@@ -568,12 +568,6 @@ func TestStorePrecheckAMigratedStoreOfTheProjectIsCleanAndAnotherProjectsHoldRef
 	}
 }
 
-const writerRetirementsSchema = `create table if not exists writer_retirements (
-	project text not null,
-	fenced_epoch bigint not null,
-	retired_at timestamptz not null,
-	primary key (project, fenced_epoch))`
-
 func TestStoreRetireWriterPrintsNoPartOfItsDSNOnAnyPath(t *testing.T) {
 	t.Parallel()
 	host := testport.Refused(t)
@@ -618,13 +612,9 @@ func TestStoreRetireWriterFencesAStoppedProjectAndRefusesALiveOne(t *testing.T) 
 	if _, err := st.RecordWorkflowBoot(ctx, "PROOF", time.Now(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{
-		writerRetirementsSchema,
-		`insert into daemon_boot (project, started_at, stopped_at) values ('OTHER', now(), now())`,
-	} {
-		if _, err := st.Pool().Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := st.Pool().Exec(ctx,
+		`insert into daemon_boot (project, started_at, stopped_at) values ('OTHER', now(), now())`); err != nil {
+		t.Fatal(err)
 	}
 	file := dsnFile(t, dsn)
 	settings := precheckTestSettings("")

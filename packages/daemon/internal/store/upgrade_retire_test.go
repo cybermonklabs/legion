@@ -5,53 +5,32 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const writerRetirementsInterim = `create table if not exists writer_retirements (
-	project text not null,
-	fenced_epoch bigint not null,
-	retired_at timestamptz not null,
-	primary key (project, fenced_epoch))`
-
-const upgradeCutoverInterim = `create table if not exists upgrade_cutover (
-	conversion_id uuid primary key default gen_random_uuid(),
-	state text not null check (state in ('native', 'converted', 'reversed')),
-	recorded_versions bigint[] not null,
-	admission_contract text not null check (admission_contract <> ''),
-	boot bigint,
-	capture jsonb not null default '{}'::jsonb check (jsonb_typeof(capture) = 'object'),
-	written_at timestamptz not null default now(),
-	state_at timestamptz not null default now())`
-
-const leaderAdmissionInterim = `create or replace function legion_leader_admission() returns trigger language plpgsql as $admission$
-declare
-    contract text;
-begin
-    select admission_contract into contract from upgrade_cutover where state <> 'reversed';
-    if contract is null
-        or current_setting('legion.leader_admission', true) is distinct from contract
-        or not exists (select 1 from pg_locks l
-            where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.granted
-              and l.database = (select d.oid from pg_database d where d.datname = current_database())
-              and l.classid = 0 and l.objid = 1208001 and l.objsubid = 1) then
-        raise exception using errcode = 'LGA01',
-            message = format('leader_admission: project %s takes no epoch', new.project);
-    end if;
-    return new;
-end $admission$`
-
-const leaderAdmissionTriggerInterim = `create trigger leader_admission before insert or update of epoch, project on leader
-	for each row execute function legion_leader_admission()`
-
 func retirementStore(t *testing.T) *Store {
 	t.Helper()
-	st := censusStore(t)
-	execAll(t, st, writerRetirementsInterim)
+	st := migratedStore(t)
+	recordBoot(t, st, precheckProject)
 	return st
+}
+
+func takeEpochOf(t *testing.T, st *Store, project string) int64 {
+	t.Helper()
+	pool, err := pg.Open(t.Context(), st.Pool().Config().ConnConfig.ConnString(), pg.WithGate(pg.Gate{Project: project}))
+	if err != nil {
+		t.Fatalf("open a gated pool of %s: %v", project, err)
+	}
+	defer pool.Close()
+	epoch, err := pool.TakeEpoch(t.Context())
+	if err != nil {
+		t.Fatalf("take the leader epoch of %s: %v", project, err)
+	}
+	return epoch.Epoch
 }
 
 func retirementOf(t *testing.T, st *Store, project string) UpgradeRetirement {
@@ -105,7 +84,7 @@ func TestRetiringAWriterRefusesWhileTheProjectIsLive(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			st := retirementStore(t)
-			execAll(t, st, `insert into leader (project, epoch) values ('`+censusOther+`', 4)`)
+			epoch := takeEpochOf(t, st, censusOther)
 			release := tc.hold(t, st)
 
 			refused := retirementOf(t, st, censusOther)
@@ -117,16 +96,18 @@ func TestRetiringAWriterRefusesWhileTheProjectIsLive(t *testing.T) {
 			if rows := retirementRows(t, st); len(rows) != 0 {
 				t.Fatalf("the refused retirement wrote %q", rows)
 			}
-			if got, want := leaderEpochs(t, st), []string{censusOther + " 4"}; !reflect.DeepEqual(got, want) {
+			if got, want := leaderEpochs(t, st), []string{fmt.Sprintf("%s %d", censusOther, epoch)}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the refusal the epochs are %q; want %q", got, want)
 			}
 
 			release()
 			retired := retirementOf(t, st, censusOther)
-			if retired.Status != WriterRetired || retired.FencedEpoch != 5 {
-				t.Fatalf("control: once nothing of %s is held its retirement is %+v; want retired at epoch 5", censusOther, retired)
+			if retired.Status != WriterRetired || retired.FencedEpoch != epoch+1 {
+				t.Fatalf("control: once nothing of %s is held its retirement is %+v; want retired at epoch %d",
+					censusOther, retired, epoch+1)
 			}
-			if got, want := retirementRows(t, st), []string{censusOther + " 5"}; !reflect.DeepEqual(got, want) {
+			want := []string{fmt.Sprintf("%s %d", censusOther, epoch+1)}
+			if got := retirementRows(t, st); !reflect.DeepEqual(got, want) {
 				t.Fatalf("control: the retirement wrote %q; want %q", got, want)
 			}
 		})
@@ -185,13 +166,9 @@ func TestRetiringAWriterThatTookNoEpochFencesItAtItsFirstEpoch(t *testing.T) {
 func TestRetiringAWriterPassesTheLeaderAdmissionFence(t *testing.T) {
 	t.Parallel()
 	st := retirementStore(t)
-	execAll(t, st, upgradeCutoverInterim,
-		fmt.Sprintf(`insert into upgrade_cutover (state, recorded_versions, admission_contract)
-			values ('converted', '{}'::bigint[], '%s')`, pg.LeaderAdmissionContract),
-		leaderAdmissionInterim, leaderAdmissionTriggerInterim)
-	if _, err := st.Pool().Exec(t.Context(),
-		`insert into leader (project, epoch) values ('`+censusOther+`', 1)`); err == nil {
-		t.Fatalf("control: the admission fence took an epoch of %s from a writer that set no contract", censusOther)
+	_, err := st.Pool().Exec(t.Context(), `insert into leader (project, epoch) values ('`+censusOther+`', 1)`)
+	if !leaderAdmissionRefused(err) {
+		t.Fatalf("control: the admission fence took an epoch of %s from a writer that set no contract: %v", censusOther, err)
 	}
 
 	retired := retirementOf(t, st, censusOther)
@@ -200,21 +177,92 @@ func TestRetiringAWriterPassesTheLeaderAdmissionFence(t *testing.T) {
 	}
 }
 
-func TestRetiringAWriterOnAStoreWithoutTheRepairSchemaWritesNothing(t *testing.T) {
-	t.Parallel()
-	st := censusStore(t)
-	unknown := retirementOf(t, st, censusOther)
-	if unknown.Status != UpgradeUnknown || unknown.Error == nil || *unknown.Error != PrecheckErrorSchema ||
-		unknown.FencedEpoch != 0 {
-		t.Fatalf("over a store with no retirement table the retirement is %+v; want unknown for %s", unknown, PrecheckErrorSchema)
+func relationShape(t *testing.T, st *Store, relation string) []string {
+	t.Helper()
+	return rowsAsText(t, st, `select shape from (
+		select 'column ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+				|| ' notnull=' || a.attnotnull || ' default=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') as shape
+			from pg_catalog.pg_attribute a
+			left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+			where a.attrelid = $1::regclass and a.attnum > 0 and not a.attisdropped
+		union all
+		select 'constraint ' || c.conname || ' ' || pg_get_constraintdef(c.oid)
+			from pg_catalog.pg_constraint c where c.conrelid = $1::regclass
+		union all
+		select 'index ' || pg_get_indexdef(x.indexrelid)
+			from pg_catalog.pg_index x where x.indrelid = $1::regclass
+		union all
+		select 'trigger ' || t.tgname || ' ' || pg_get_triggerdef(t.oid)
+			from pg_catalog.pg_trigger t where t.tgrelid = $1::regclass and not t.tgisinternal) shapes
+		order by shape collate "C"`, relation)
+}
+
+func convertStore(t *testing.T, dsn, project string) {
+	t.Helper()
+	st := bootingStore(t, dsn, project)
+	if _, err := st.migrateForBoot(testwait.Context(t), project, capturingSteps(&stepLog{})); err != nil {
+		t.Fatalf("convert the store of %s: %v", project, err)
 	}
-	if got := leaderEpochs(t, st); len(got) != 0 {
-		t.Fatalf("the retirement that wrote no row left the epochs %q; want none", got)
+}
+
+func TestRetiringAWriterBeforeTheConversionCreatesOnlyItsOwnTable(t *testing.T) {
+	t.Parallel()
+	seed, dsn := sOldStore(t)
+	recordBoot(t, seed, precheckProject)
+	execAll(t, seed, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+	if err := oldBootEpoch(t, seed, censusOther); err != nil {
+		t.Fatalf("the 6ca8f1c4 daemon of %s took no epoch: %v", censusOther, err)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "while a historical writer of another project stands",
+		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+
+	retired := retirementOf(t, seed, censusOther)
+	if retired.Status != WriterRetired || retired.FencedEpoch != 2 || retired.Error != nil {
+		t.Fatalf("on a store before its conversion the retirement of %s is %+v; want retired at epoch 2", censusOther, retired)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "once that historical writer is retired", UpgradeClean, "", nil)
+
+	arrived := rowsAsText(t, seed, `select relname::text from pg_catalog.pg_class
+		where relname in ('writer_retirements', 'upgrade_cutover', 'claim_holds', 'release_obligations')
+		order by relname collate "C"`)
+	if !slices.Equal(arrived, []string{"writer_retirements"}) {
+		t.Fatalf("the retirement left the repair's tables %q; want writer_retirements alone", arrived)
+	}
+	if fences := rowsAsText(t, seed, `select tgname::text from pg_catalog.pg_trigger
+		where tgrelid = 'leader'::regclass and not tgisinternal`); len(fences) != 0 {
+		t.Fatalf("the retirement left the triggers %q on leader; want none", fences)
+	}
+	if err := oldBootEpoch(t, seed, precheckProject); err != nil {
+		t.Fatalf("control: the 6ca8f1c4 daemon of %s took no epoch after the retirement: %v", precheckProject, err)
 	}
 
-	execAll(t, st, writerRetirementsInterim)
-	retired := retirementOf(t, st, censusOther)
-	if retired.Status != WriterRetired || retired.FencedEpoch != 1 {
-		t.Fatalf("control: once the table is there the retirement is %+v; want retired at epoch 1", retired)
+	convertStore(t, dsn, precheckProject)
+	if got := rowsAsText(t, seed, `select state::text from upgrade_cutover`); !slices.Equal(got, []string{"converted"}) {
+		t.Fatalf("after the conversion the cutover rows are %q; want one converted row", got)
+	}
+}
+
+func TestTheRetirementsTableIsTheOneTheRepairMigrationWrites(t *testing.T) {
+	t.Parallel()
+	seed, dsn := sOldStore(t)
+	recordBoot(t, seed, precheckProject)
+	if retired := retirementOf(t, seed, censusOther); retired.Status != WriterRetired {
+		t.Fatalf("the retirement before the conversion is %+v; want retired", retired)
+	}
+	convertStore(t, dsn, precheckProject)
+
+	early := relationShape(t, seed, "writer_retirements")
+	native := relationShape(t, migratedStore(t), "writer_retirements")
+	if !slices.Equal(early, native) {
+		t.Fatalf("writer_retirements after an early creation reads\n%q\nand after the migration alone\n%q", early, native)
+	}
+	if len(early) == 0 {
+		t.Fatal("the shape of writer_retirements is empty, so this test compares nothing")
+	}
+
+	execAll(t, seed, `create table retirements_probe (like writer_retirements including all)`,
+		`alter table retirements_probe add column extra integer`)
+	if probe := relationShape(t, seed, "retirements_probe"); len(probe) == len(early) {
+		t.Fatalf("control: the shape read of a table with one column more holds the same %d lines", len(probe))
 	}
 }

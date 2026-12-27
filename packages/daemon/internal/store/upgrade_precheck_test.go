@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -176,6 +177,7 @@ func TestThePrecheckReadsTheHistoryAConversionCaptured(t *testing.T) {
 	t.Parallel()
 	st := storeBefore(t, claimSuspensionRemovedVersion)
 	recordBoot(t, st, precheckProject)
+	execAll(t, st, upgradeRepairMigration(t).SQL)
 	histories := func() []string {
 		t.Helper()
 		read := []string{}
@@ -192,10 +194,9 @@ func TestThePrecheckReadsTheHistoryAConversionCaptured(t *testing.T) {
 		t.Fatalf("control: with no cutover row the store applied those versions as %q; want %q", got, unavailable)
 	}
 
-	execAll(t, st, upgradeCutoverInterim,
-		`insert into upgrade_cutover (state, recorded_versions, admission_contract, capture)
-			values ('converted', '{}'::bigint[], 'legion-upgrade-repair-1',
-				'{"20261225235258":"captured","20261225235300":"captured"}'::jsonb)`)
+	execAll(t, st, fmt.Sprintf(`insert into upgrade_cutover (state, recorded_versions, admission_contract, capture)
+		values ('converted', '{}'::bigint[], '%s',
+			'{"20261225235258":"captured","20261225235300":"captured"}'::jsonb)`, pg.LeaderAdmissionContract))
 	captured := []string{
 		"20261225235258 true captured", "20261225235259 true unavailable_history",
 		"20261225235300 true captured", "20261225235301 true unavailable_history",
@@ -249,9 +250,9 @@ func TestThePrecheckDoesNotRefuseTheSuspendedWorkTheConversionCarries(t *testing
 	execAll(t, st, `delete from schema_version where version = 20991231235959`)
 	carried("once that version is gone again")
 
-	execAll(t, st, upgradeCutoverInterim,
-		`insert into upgrade_cutover (state, recorded_versions, admission_contract)
-			values ('native', '{}'::bigint[], 'legion-upgrade-repair-1')`)
+	execAll(t, st, upgradeRepairMigration(t).SQL,
+		fmt.Sprintf(`insert into upgrade_cutover (state, recorded_versions, admission_contract)
+			values ('native', '{}'::bigint[], '%s')`, pg.LeaderAdmissionContract))
 	lost("control: over a store that reached this schema with no conversion")
 	execAll(t, st, `update upgrade_cutover set state = 'reversed'`)
 	carried("once no cutover row stands")

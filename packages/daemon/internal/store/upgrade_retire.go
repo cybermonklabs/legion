@@ -3,10 +3,13 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // WriterRetired is the status of a store whose writer this command retired: the project's epoch
@@ -24,6 +27,31 @@ const (
 	tryRetireWriter = `select pg_try_advisory_xact_lock(%d, hashtext($1::text))`
 	writeRetirement = `insert into writer_retirements (project, fenced_epoch, retired_at) values ($1, $2, now())`
 )
+
+const retirementsStatement = "create table if not exists writer_retirements"
+
+func retirementsTableSQL() (string, error) {
+	all, err := migrations.All()
+	if err != nil {
+		return "", fmt.Errorf("read the embedded migrations: %w", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == migrations.UpgradeRepair
+	})
+	if at < 0 {
+		return "", fmt.Errorf("store: this build embeds no migration %d, which writes writer_retirements", migrations.UpgradeRepair)
+	}
+	sql := all[at].SQL
+	from := strings.Index(sql, retirementsStatement)
+	if from < 0 {
+		return "", fmt.Errorf("store: migration %d holds no %q statement", migrations.UpgradeRepair, retirementsStatement)
+	}
+	end := strings.Index(sql[from:], ";")
+	if end < 0 {
+		return "", fmt.Errorf("store: the %q statement of migration %d does not end", retirementsStatement, migrations.UpgradeRepair)
+	}
+	return sql[from : from+end], nil
+}
 
 // UpgradeRetirement is what `legion store retire-writer` prints: the fenced epoch of a retired
 // writer, the evidence that the project is still live, or why the store could not be written.
@@ -48,6 +76,12 @@ func UpgradeRetirementFailure(project, code string) UpgradeRetirement {
 // it takes the project's next leader epoch, which deposes any pool of that project that outlived
 // its daemon, and records the retirement at that epoch, which the writer census reads as the one
 // proof that a writer is gone. A project with no leader row is retired at its first epoch.
+//
+// A store the conversion has not yet run on holds no writer_retirements table, and that is where a
+// historical foreign writer most needs retiring, since the census stops the conversion while it
+// cannot tell. The retirement creates the table there with the shared repair migration's own
+// statement, and nothing else of that migration: an earlier daemon of the store keeps working,
+// since the table it never reads is all that arrives.
 func RetireWriter(ctx context.Context, tx pgx.Tx, project string) UpgradeRetirement {
 	for _, gate := range []struct{ sql, condition string }{
 		{tryRetireHold, retireHoldCondition},
@@ -60,6 +94,13 @@ func RetireWriter(ctx context.Context, tx pgx.Tx, project string) UpgradeRetirem
 		if !took {
 			return UpgradeRetirement{Status: UpgradeRefused, Project: project, Condition: gate.condition}
 		}
+	}
+	retirements, err := retirementsTableSQL()
+	if err != nil {
+		return retirementUnknown(project, err)
+	}
+	if _, err := tx.Exec(ctx, retirements); err != nil {
+		return retirementUnknown(project, err)
 	}
 	epoch, err := pg.TakeEpochTx(ctx, tx, project)
 	if err != nil {

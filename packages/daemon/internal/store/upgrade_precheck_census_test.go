@@ -204,16 +204,18 @@ func TestTheWriterCensusLeavesTheOtherSingleKeyLocksAlone(t *testing.T) {
 func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 	t.Parallel()
 	st := retirementStore(t)
-	execAll(t, st,
-		`insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`,
-		`insert into leader (project, epoch) values ('`+censusOther+`', 3)`)
+	execAll(t, st, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+	epoch := takeEpochOf(t, st, censusOther)
 	assertCensus(t, precheckRead(t, st, precheckProject), "while another project's boot and epoch stand with no retirement",
 		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
 
-	execAll(t, st, `insert into writer_retirements (project, fenced_epoch, retired_at) values ('`+censusOther+`', 3, now())`)
+	execAll(t, st, fmt.Sprintf(`insert into writer_retirements (project, fenced_epoch, retired_at) values ('%s', %d, now())`,
+		censusOther, epoch))
 	assertCensus(t, precheckRead(t, st, precheckProject), "once a retirement fences that project's epoch", UpgradeClean, "", nil)
 
-	execAll(t, st, `update leader set epoch = 4 where project = '`+censusOther+`'`)
+	if later := takeEpochOf(t, st, censusOther); later != epoch+1 {
+		t.Fatalf("the later take of %s read epoch %d; want %d", censusOther, later, epoch+1)
+	}
 	assertCensus(t, precheckRead(t, st, precheckProject), "once a later take moved that project's epoch past the retirement",
 		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
 }
@@ -221,8 +223,9 @@ func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 func TestTheWriterCensusReadsNoWriterIntoTheLocksOfItsOwnSession(t *testing.T) {
 	t.Parallel()
 	st := retirementStore(t)
-	execAll(t, st, `insert into leader (project, epoch) values ('`+censusOther+`', 1)`,
-		`insert into writer_retirements (project, fenced_epoch, retired_at) values ('`+censusOther+`', 1, now())`)
+	epoch := takeEpochOf(t, st, censusOther)
+	execAll(t, st, fmt.Sprintf(`insert into writer_retirements (project, fenced_epoch, retired_at) values ('%s', %d, now())`,
+		censusOther, epoch))
 	ctx := t.Context()
 	conn := sessionOn(t, st.Pool().Config().ConnConfig, "the conversion of "+precheckProject)
 	tx, err := conn.Begin(ctx)
