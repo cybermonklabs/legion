@@ -59,7 +59,7 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 		t.Fatalf("mailbox row settings = %+v, want %+v", store.Stream, want)
 	}
 	want.Metadata = map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())}
-	wire := topology.WireConfig{StreamConfig: want, AllowAtomicPublish: true}
+	wire := topology.WireConfig{StreamConfig: want}
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, wire) {
 		t.Fatalf("mailbox create = %+v, want %+v", got, wire)
 	}

@@ -19,6 +19,21 @@ const ImportingAccountNameMaxBytes = len("CATCHUP_STORE")
 //
 // Two longer forms are outside this bound:
 //   - svc names a second import on the path (server/client.go:5251-5258);
-//   - reply comes with a fast batch (FastBatchSuffix).
+//   - reply comes with a fast batch (FastBatchRequestInfoHeaderMaxBytes).
 const RequestInfoHeaderMaxBytes = len("Nats-Request-Info: ") + len(`{"acc":"`) + ImportingAccountNameMaxBytes +
 	len(`","rtt":`) + len("9223372036854775807") + len("}") + len("\r\n")
+
+// FastBatchRequestInfoHeaderMaxBytes is RequestInfoHeaderMaxBytes for a message of a fast batch,
+// whose reply subject the server adds to the value as "reply" (server/client.go:5262-5264).
+// Dispatch's outbox alone sends fast batches, with the reply
+// _INBOX_envoy.dispatch.<machine id>.outbox.<nuid>.<flow>.<gap>.<sequence>.<operation>.$FI. This
+// bound takes the longest machine id that names a listener durable (bus.CheckListenerMachineID),
+// written with no character JSON escapes, and each number at its type's largest value.
+const FastBatchRequestInfoHeaderMaxBytes = RequestInfoHeaderMaxBytes + len(`,"reply":""`) +
+	len("_INBOX_envoy.dispatch.") + machineIDMaxBytes + len(".outbox.") + nuidBytes +
+	len(".65535.fail.18446744073709551615.4.$FI")
+
+const (
+	machineIDMaxBytes = 255 - len("listener-")
+	nuidBytes         = 22
+)
