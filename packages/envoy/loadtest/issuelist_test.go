@@ -56,7 +56,7 @@ type issueListForm struct {
 	name, template string
 	class          int
 	rate           float64
-	identity       identity
+	identity       requestReader
 	gzip, trees    bool
 }
 
@@ -169,7 +169,7 @@ func checkIssueListMix(t *testing.T, name string) routeMix {
 		t.Fatal(err)
 	}
 	for _, rt := range mix.Routes {
-		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "")
+		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", nil, "")
 		if strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
 		}
@@ -636,7 +636,7 @@ func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
 			a := newAPI(srv.URL, "token", 4)
 			var recs []reqRec
 			for range c.sends {
-				res, outcome := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				res, outcome := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 				recs = append(recs, requestRecord(rt, res, outcome))
 			}
 			if sent := server.sent(); !slices.Equal(sent, c.want) {
@@ -721,7 +721,7 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 	a := newAPI(srv.URL, "token", 4)
 	var recs []reqRec
 	for range pages {
-		res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+		res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 		recs = append(recs, requestRecord(rt, res, outcome))
 	}
 	seed := strconv.FormatInt(corpus.ChangedAfter, 10)
@@ -1292,8 +1292,8 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", "")
-			res := a.callForm(ctx, path, as, rt.form)
+			path := rt.render(seedIssue{}, "", nil, "")
+			res := rt.call(ctx, a, path, as, "")
 			var page struct {
 				Total *int64 `json:"total"`
 			}
@@ -1310,14 +1310,14 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 
 // TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or
 // gzip and then trees alone, and a fixed person's identity a login as the stack's people are
-// named; any other word, trees with no encoding, a word past trees, person: with no login or a
+// named; any other word, trees before an encoding, a word past trees, person: with no login or a
 // malformed one and a placeholder the issue list does not fill are refused by their line. A corpus
 // that holds no value of a placeholder a line uses is refused naming it, and so is a pinned=true
 // line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
 func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
-		"trees with no encoding":   "1 v1-x token GET /api/v1/issues trees",
+		"trees before an encoding": "1 v1-x token GET /api/v1/issues trees identity",
 		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
 		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
 		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
@@ -1353,6 +1353,49 @@ func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	}
 	if err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, "1 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees\n")); err != nil {
 		t.Fatalf("the pinned line read as the corpus's pinner was refused: %v", err)
+	}
+}
+
+// TestANumberedRequestOfAFormReachesBothJudges: a request that carries its step and its number keeps
+// its form's name as the agent's tag, so the window's judge counts it by the number and the access
+// log's judge by the form, a cycled value and its page with it.
+func TestANumberedRequestOfAFormReachesBothJudges(t *testing.T) {
+	var agents []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agents = append(agents, r.UserAgent())
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"offset":0}`))
+	}))
+	defer srv.Close()
+	mix := mustMix(t, "1 v2-list token GET /api/v2/issues?limit=50 identity\n"+
+		"1 v2-level token GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority\n")
+	corpus := testIssueListCorpus()
+	if err := bindIssueList(corpus, "corpus.json", mix); err != nil {
+		t.Fatal(err)
+	}
+	a := newAPI(srv.URL, "token", 1)
+	window := &requestWindow{requests: map[uint64]windowRequest{}, lines: map[string]latencyWindowRoute{}}
+	for i := range mix.Routes {
+		rt := mix.Routes[i].nextRequest()
+		seq := uint64(i + 1)
+		window.requests[seq] = windowRequest{name: rt.Name, answered: true}
+		rt.send(t.Context(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token"}, "loadgen/1 issue-lists "+strconv.FormatUint(seq, 10))
+	}
+	forms := []string{"v2-list", "v2-level/0/0/-1/2"}
+	if len(agents) != len(forms) {
+		t.Fatalf("the server got %d requests, want %d", len(agents), len(forms))
+	}
+	for i, agent := range agents {
+		if form, ok := issueListFormOf(agent); !ok || form != forms[i] {
+			t.Errorf("the access log's judge reads %q as the form %q (%t), want %q", agent, form, ok, forms[i])
+		}
+		if in, err := window.match(requestLine{agent: agent}); err != nil || !in {
+			t.Errorf("the window's judge does not count %q: in %t, %v", agent, in, err)
+		}
+	}
+	for _, agent := range []string{"loadgen/1 issue-lists 3", "loadgen/1 issue-lists 3 " + conditionalAgent, "curl/8.5"} {
+		if form, ok := issueListFormOf(agent); ok {
+			t.Errorf("the access log's judge reads %q as the form %q, want none", agent, form)
+		}
 	}
 }
 
@@ -1551,7 +1594,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		if rt.Caller == "v1-gone" {
 			client = gone
 		}
-		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng))
+		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", nil, ""), cfg.requestIdentity(rt, rng), "")
 		if cursor != "" {
 			t.Errorf("%s has no cursor, and its answer moved one: %q", rt.Name, cursor)
 		}
@@ -1734,7 +1777,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		a := newAPI(srv.URL, "token", 4)
 		var recs []reqRec
 		for range pages {
-			res, cursor := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+			res, cursor := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 			recs = append(recs, requestRecord(rt, res, cursor))
 		}
 		want := []string{seed}
@@ -1956,10 +1999,10 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 	rt := &mix.Routes[0]
 	rt.form.keep = true
 	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
-	res := newAPI(base, issueListAgentToken, 4).callForm(context.Background(), rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
+	res := rt.call(context.Background(), newAPI(base, issueListAgentToken, 4), rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
 	var items []json.RawMessage
 	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != issues {
-		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", ""), res.status, len(items), res.err, issues)
+		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", nil, ""), res.status, len(items), res.err, issues)
 	}
 	if perIssue := res.bytes / int64(len(items)); perIssue < 1100 || perIssue > 1350 {
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
@@ -2340,7 +2383,7 @@ func TestTheV2FilterCyclesKeepOriginalValuesAndIndependentPages(t *testing.T) {
 			var recs []reqRec
 			for range len(tc.want) * 2 {
 				rt := mix.Routes[0].nextRequest()
-				res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 				recs = append(recs, requestRecord(rt, res, outcome))
 			}
 			var want []string
@@ -2385,24 +2428,24 @@ func TestTheV2FilterCycleLateResponsesUpdateOnlyTheirOwnPager(t *testing.T) {
 	defer srv.Close()
 	a := newAPI(srv.URL, "token", 4)
 	first := mix.Routes[0].nextRequest()
-	path := first.render(seedIssue{}, "", "")
+	path := first.render(seedIssue{}, "", nil, "")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		first.send(context.Background(), a, path, who{token: "dsp_token_of_person-0"})
+		first.send(context.Background(), a, path, who{token: "dsp_token_of_person-0"}, "")
 	}()
 	<-started
 	second := mix.Routes[0].nextRequest()
-	second.send(context.Background(), a, second.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+	second.send(context.Background(), a, second.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 	for range 6 {
 		mix.Routes[0].nextRequest()
 	}
 	close(release)
 	<-done
-	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=0&") || !strings.HasSuffix(next, "offset=2") {
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", nil, ""); !strings.Contains(next, "priority=0&") || !strings.HasSuffix(next, "offset=2") {
 		t.Fatalf("late original response left its next request at %s, want priority=0 offset=2", next)
 	}
-	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=none&") || !strings.HasSuffix(next, "offset=0") {
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", nil, ""); !strings.Contains(next, "priority=none&") || !strings.HasSuffix(next, "offset=0") {
 		t.Fatalf("original response changed the none pager: %s", next)
 	}
 }
@@ -2792,7 +2835,7 @@ func TestTheV2OriginalValuePagesInOrderWithinItsWeightedSlots(t *testing.T) {
 		if request.value != "0" {
 			continue
 		}
-		path := request.render(seedIssue{}, "", "")
+		path := request.render(seedIssue{}, "", nil, "")
 		u, err := url.Parse(path)
 		if err != nil {
 			t.Fatal(err)

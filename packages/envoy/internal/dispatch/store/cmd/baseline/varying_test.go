@@ -161,19 +161,20 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 
 // guardedFile is a crafted file in the form of 20261130131125_pull_request_texts.up.sql's guard: a
 // function that answers why the database is refused, one that raises that answer, its select and
-// its drop. It refuses a database whose bytea_output is not hex.
-const guardedFile = `create function bytea_refusal() returns text language sql stable as $$ select case when current_setting('bytea_output') <> 'hex' then 'dispatch-test: bytea_output is ' || current_setting('bytea_output') || ', not hex' end $$;
-create function bytea_refuse() returns void language plpgsql as $guard$
+// its drop. It refuses a database whose xmlbinary is not base64: the store sets no xmlbinary of its
+// own on a connection (sessionSettings), so the guard reads the database's.
+const guardedFile = `create function xmlbinary_refusal() returns text language sql stable as $$ select case when current_setting('xmlbinary') <> 'base64' then 'dispatch-test: xmlbinary is ' || current_setting('xmlbinary') || ', not base64' end $$;
+create function xmlbinary_refuse() returns void language plpgsql as $guard$
 declare
-  refusal text := bytea_refusal();
+  refusal text := xmlbinary_refusal();
 begin
   if refusal is not null then
     raise exception '%', refusal;
   end if;
 end
 $guard$;
-select bytea_refuse();
-drop function bytea_refuse();
+select xmlbinary_refuse();
+drop function xmlbinary_refuse();
 create table guarded_t (id integer primary key);
 `
 
@@ -185,26 +186,26 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	commit := repo.commit(set)
 	repo.setMain(commit)
 	ctx := context.Background()
-	declared := []guard{{file: "0001_guarded.up.sql", statements: []string{"create function bytea_refuse()", "select bytea_refuse()", "drop function bytea_refuse()"}}}
+	declared := []guard{{file: "0001_guarded.up.sql", statements: []string{"create function xmlbinary_refuse()", "select xmlbinary_refuse()", "drop function xmlbinary_refuse()"}}}
 	inputs := cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, guards: declared}
 	text, err := cutBaseline(ctx, &testLog{t: t}, inputs)
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
-	escape := func(t *testing.T) scratchDatabase {
+	hexed := func(t *testing.T) scratchDatabase {
 		t.Helper()
 		database := testDatabase(t, server)
-		if err := admin(ctx, server, "alter database "+database.name+" set bytea_output = 'escape'"); err != nil {
+		if err := admin(ctx, server, "alter database "+database.name+" set xmlbinary = 'hex'"); err != nil {
 			t.Fatal(err)
 		}
 		return database
 	}
 
-	refused := escape(t)
+	refused := hexed(t)
 	err = migrateWithTexts(t, refused.url, set.with(crafted{name: text}))
-	if err == nil || !strings.Contains(err.Error(), "dispatch-test: bytea_output is escape, not hex") {
-		t.Fatalf("the baseline on an escape database: %v; want the guard's refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "dispatch-test: xmlbinary is hex, not base64") {
+		t.Fatalf("the baseline on a database with xmlbinary hex: %v; want the guard's refusal", err)
 	}
 	conn, err := connect(ctx, refused.url)
 	if err != nil {
@@ -239,13 +240,13 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		}
 		unguarded = strings.Replace(unguarded, statement+";\n", "", 1)
 	}
-	if err := migrateWithTexts(t, escape(t).url, set.with(crafted{name: unguarded})); err != nil {
-		t.Errorf("the baseline without the guard's statements on an escape database: %v", err)
+	if err := migrateWithTexts(t, hexed(t).url, set.with(crafted{name: unguarded})); err != nil {
+		t.Errorf("the baseline without the guard's statements on a database with xmlbinary hex: %v", err)
 	}
 
-	missing := []guard{{file: "0001_guarded.up.sql", statements: []string{"select bytea_refuse()", "select bytea_absent()"}}}
+	missing := []guard{{file: "0001_guarded.up.sql", statements: []string{"select xmlbinary_refuse()", "select xmlbinary_absent()"}}}
 	inputs.guards = missing
-	if _, err := cutBaseline(ctx, &testLog{t: t}, inputs); err == nil || !strings.Contains(err.Error(), "select bytea_absent()") {
+	if _, err := cutBaseline(ctx, &testLog{t: t}, inputs); err == nil || !strings.Contains(err.Error(), "select xmlbinary_absent()") {
 		t.Errorf("a cut whose guard declares a statement its file lacks: %v; want a refusal naming it", err)
 	}
 }

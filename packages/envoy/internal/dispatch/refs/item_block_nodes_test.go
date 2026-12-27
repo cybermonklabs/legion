@@ -373,7 +373,7 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		}
 		node := itemBlockNodeID(first.kind, first.id, first.blockID)
 		missing := itemBlockNodeID(first.kind, first.id, "absent")
-		texts, err := ItemBlockTextsAt(ctx, tx, first.kind, map[string]int{node: 1, missing: 1})
+		texts, err := ItemTextsAt(ctx, tx, first.kind, map[string]int{node: 1, missing: 1}, nil)
 		if err != nil || len(texts) != 1 || texts[node] != first.wants {
 			t.Fatalf("batch text of %s and missing block at revision 1 = %v, %v; want only %q", node, texts, err, first.wants)
 		}
