@@ -85,7 +85,8 @@ The migrated ClickHouse services in `//bazel/clickhouse` use a cached native bac
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
 Both set `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
-A later `Start` in the same binary, for example under `-test.count`, clears the store.
+A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store and runs the full schema again.
+Mapping a multi-test target to `clickhouse_migrated` therefore avoids only the first test's migrations unless the tests share one store or run in separate targets.
 The `clickhouse` service starts empty and each test applies its migrations.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations keep the syncs that make acknowledged rows survive a crash.
