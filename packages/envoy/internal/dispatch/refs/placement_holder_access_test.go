@@ -21,7 +21,7 @@ import (
 //   - ACME-4: a readable document moved away and was indexed again, so only its legacy node id is
 //     the endpoint's, and the block that holds the endpoint now is reserved for alice. Bob gets no
 //     parent and no issue key; alice, who may read both, gets the block of the document that moved
-//     away, as main names it, and the issue key of the document at the endpoint's address.
+//     away, and the issue key of the document at the endpoint's address.
 //   - ACME-6: only a document reserved for alice holds the endpoint, and the readable document at
 //     the endpoint's address holds no block there and never removed one. Bob gets no parent and no
 //     issue key.
