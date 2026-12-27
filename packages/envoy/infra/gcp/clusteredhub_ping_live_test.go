@@ -113,6 +113,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	}
 	require.NoError(t, pub.FlushTimeout(30*time.Second))
 	d.queued = time.Now()
+	row167Stop(t, a, b)
 	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
 	d.crossed = received.Load()
 	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
