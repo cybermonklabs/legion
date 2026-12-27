@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -301,6 +302,18 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	if config.slots.Clock == nil {
 		slotRun = catchuptest.NewRunClock()
 		config.slots.Clock = slotRun.Clock(1)
+	}
+	conditional := config.hooks.ConditionalWrite
+	config.hooks.ConditionalWrite = func(ctx context.Context, kind, subject string, expected uint64) error {
+		if conditional != nil {
+			if err := conditional(ctx, kind, subject, expected); err != nil {
+				return err
+			}
+		}
+		if kind == "head-confirmation" || kind == "head-delete" {
+			delayHeadSource(r, kind)
+		}
+		return nil
 	}
 	env := append([]string{catchup.NATSURLsSetting + "=" + url}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
@@ -1104,4 +1117,36 @@ func resultOf(t *testing.T, what string, requestID string, answer listenerwire.C
 		t.Fatalf("%s was answered %s, want a result for request %s", what, raw, requestID)
 	}
 	return *answer.Result
+}
+
+// delayHeadSource holds the copies of envoy_context_records' heads back for a second, unless a test
+// paused that source itself.
+func delayHeadSource(r *rig, kind string) {
+	const delay = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for epoch := uint64(3); epoch > 0; epoch-- {
+		name := catchuptest.HeadSourceConsumer(epoch)
+		consumer, err := r.js.PushConsumer(ctx, catchuptest.ContextRecordsStream, name)
+		if err != nil {
+			continue
+		}
+		info, err := consumer.Info(ctx)
+		if err != nil || info.Paused && info.PauseRemaining > 2*delay {
+			fmt.Fprintf(os.Stderr, "\nDELAY %s skipped epoch=%d err=%v\n", kind, epoch, err)
+			return
+		}
+		if _, err := r.js.PauseConsumer(ctx, catchuptest.ContextRecordsStream, name, time.Now().Add(delay)); err != nil {
+			fmt.Fprintf(os.Stderr, "\nDELAY %s failed epoch=%d err=%v\n", kind, epoch, err)
+			return
+		}
+		for ctx.Err() == nil {
+			if info, err = consumer.Info(ctx); err == nil && info.Paused {
+				fmt.Fprintf(os.Stderr, "\nDELAY %s planted epoch=%d\n", kind, epoch)
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "\nDELAY %s found no source\n", kind)
 }
