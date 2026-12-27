@@ -249,7 +249,7 @@ const GithubReadinessKind = "readiness"
 // topic takes it.
 const GithubBodyKind = "body"
 
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
