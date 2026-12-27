@@ -52,6 +52,7 @@ func useWatchmanHelper(t *testing.T) string {
 }
 
 const watchmanDefaultStateRoot = "/usr/local/var/run"
+const watchmanFixtureGateway = "/var/run/operator/token"
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWatchmanHelper(t *testing.T) {
@@ -65,6 +66,13 @@ func TestWatchmanHelper(t *testing.T) {
 		os.Exit(WatchmanSetupFailedExit)
 	}
 	plan.Config.systemRoot = plan.SystemRoot
+	if err := requireLaunched("watchman fixture", plan.Config.MicroVM); err != nil {
+		t.Fatal("the synthetic projection requires the real launcher child")
+	}
+	if err := requireLauncherNamespace("watchman fixture"); err != nil {
+		t.Fatal("the synthetic projection requires the launcher's user namespace")
+	}
+	prepareWatchmanFixtureGateway(t)
 	if _, err := os.Stat(watchmanDefaultStateRoot); err == nil {
 		if err := syscall.Mount("tmpfs", watchmanDefaultStateRoot, "tmpfs", syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=4k"); err != nil {
 			fmt.Fprintln(os.Stderr, "watchman: cover watchman's default state directory:", err)
@@ -77,6 +85,42 @@ func TestWatchmanHelper(t *testing.T) {
 		os.Exit(WatchmanSetupFailedExit)
 	}
 	exitHelper(t)
+}
+
+func prepareWatchmanFixtureGateway(t *testing.T) {
+	t.Helper()
+	if err := privateMounts(); err != nil {
+		t.Fatal("could not isolate the Watchman fixture's mounts")
+	}
+	if run, err := filepath.EvalSymlinks("/var/run"); err != nil || run != "/run" {
+		t.Fatal("the fixture expects /var/run to resolve to /run")
+	}
+	if err := mountTmpfs("/run", "size=4m,mode=0755"); err != nil {
+		t.Fatal("could not mount the Watchman fixture's own /run")
+	}
+	dir := filepath.Dir(watchmanFixtureGateway)
+	version := filepath.Join(dir, "..fixture")
+	if err := os.MkdirAll(version, 0o755); err != nil {
+		t.Fatal("could not create the synthetic projection")
+	}
+	if err := os.WriteFile(filepath.Join(version, "token"), nil, 0o444); err != nil {
+		t.Fatal("could not create the synthetic file")
+	}
+	if err := os.Symlink("..fixture", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal("could not link the synthetic projection directory")
+	}
+	if err := os.Symlink("..data/token", watchmanFixtureGateway); err != nil {
+		t.Fatal("could not link the synthetic file")
+	}
+	if err := bindReadOnly(dir, dir); err != nil {
+		t.Fatal("could not make the synthetic projection read-only")
+	}
+	file, err := os.Open(watchmanFixtureGateway)
+	if err != nil {
+		t.Fatal("control: Watchman fixture cannot open the synthetic file before the cover")
+	}
+	_ = file.Close()
+	fmt.Println("watchman: fixture projection open before cover=yes")
 }
 
 func requireWatchman(t *testing.T) string {
@@ -161,6 +205,9 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		t.Errorf("the socket every role is told leads to %q (%v), want watchman's listener", target, err)
 	}
 	lines := log.String()
+	if !strings.Contains(lines, "launcher: watchman: fixture projection open before cover=yes") {
+		t.Fatal("control: the Watchman helper did not open the synthetic file before the cover")
+	}
 	crawled, serving, snapshot := strings.Index(lines, "launcher: watchman: the crawl of "+ws+" has ended"), strings.Index(lines, "launcher: watchman: serving at "+sock), strings.Index(lines, snapshotKept)
 	if crawled < 0 || !(crawled < serving && serving < snapshot) || !strings.Contains(lines, "launcher: watchman: watching "+ws+"; watch-project") {
 		t.Errorf("the log does not watch, end the crawl, serve and then make the first snapshot, in that order:\n%s", lines)
@@ -219,10 +266,11 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 
 	saw := filepath.Join(ws, ".jj", "trigger-saw")
 	probe := `r=$(ls -A "$1" 2>&1); re=$?; w=$(ls -A "$2" 2>&1); we=$?; ` +
-		`printf 'roles=%s exit=%s\nworkspace=%s exit=%s\n' "$(printf %s "$r" | tr '\n' ,)" "$re" "$(printf %s "$w" | tr '\n' ,)" "$we" >"$3.part" && mv "$3.part" "$3"`
+		`gateway=no; if (: <"$4") 2>/dev/null; then gateway=yes; fi; ` +
+		`printf 'roles=%s exit=%s\nworkspace=%s exit=%s\ngateway=%s\n' "$(printf %s "$r" | tr '\n' ,)" "$re" "$(printf %s "$w" | tr '\n' ,)" "$we" "$gateway" >"$3.part" && mv "$3.part" "$3"`
 	trigger, err := json.Marshal([]any{"trigger", ws, map[string]any{
 		"name": "probe", "expression": []any{"name", "probe-me"}, "append_files": false,
-		"command": []string{"/bin/sh", "-c", probe, "sh", rolesDir, ws, saw},
+		"command": []string{"/bin/sh", "-c", probe, "sh", rolesDir, ws, saw, watchmanFixtureGateway},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -238,12 +286,21 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	}) {
 		t.Fatalf("the trigger never ran; the log:\n%s", log.String())
 	}
-	roles, workspaceListing, _ := strings.Cut(strings.TrimSpace(string(listed)), "\n")
+	roles, remaining, _ := strings.Cut(strings.TrimSpace(string(listed)), "\n")
+	workspaceListing, gateway, _ := strings.Cut(remaining, "\n")
 	if !strings.HasPrefix(workspaceListing, "workspace=") || !strings.Contains(workspaceListing, "base.txt") || !strings.HasSuffix(workspaceListing, " exit=0") {
 		t.Fatalf("control: the trigger's listing of the workspace reads %q, want base.txt and exit 0", workspaceListing)
 	}
 	if roles != "roles= exit=0" {
 		t.Errorf("a trigger watchman ran listed the roles directory as %q, want it listed empty: a client of the socket reaches every role's files", roles)
+	}
+
+	if gateway != "gateway=no" {
+		if gateway == "gateway=yes" {
+			t.Error("the trusted Watchman trigger opened the synthetic gateway projection")
+		} else {
+			t.Error("the trusted Watchman trigger did not report a synthetic gateway open result")
+		}
 	}
 
 	client("", "shutdown-server")

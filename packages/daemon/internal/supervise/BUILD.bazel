@@ -37,6 +37,7 @@ go_library(
         "sessionrun.go",
         "stallbackstop.go",
         "table.go",
+        "task_guidance.go",
         "turnoutcome.go",
         "wake.go",
         "wake_place.go",
