@@ -159,7 +159,11 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 			refused.LastApplied = newest
 			return 0, refused
 		}
-		return s.convertForBoot(ctx, project, all, steps)
+		applied, err := s.convertForBoot(ctx, project, all, steps)
+		if refused := (*UpgradeRefusedError)(nil); errors.As(err, &refused) {
+			refused.LastApplied = newest
+		}
+		return applied, err
 	}
 	if upgradeStopsTheBoot(result, pending) {
 		return 0, &UpgradeRefusedError{Result: result, LastApplied: newest}

@@ -492,6 +492,38 @@ func TestAnotherProjectsHeldLeaderKeyRefusesTheConversion(t *testing.T) {
 	}
 }
 
+func TestARefusalUnderTheConversionsLocksNamesTheNewestVersionTheStoreRecords(t *testing.T) {
+	t.Parallel()
+	const project, other = "LASTOWNER", "LASTOTHER"
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 40*time.Second)
+	defer cancel()
+	seed, dsn := sOldStore(t)
+	execAll(t, seed, `insert into leader (project, epoch) values ('`+project+`', 1), ('`+other+`', 1)`)
+	if retired := retirementOf(t, seed, other); retired.Status != WriterRetired {
+		t.Fatalf("retire %s before the boot: %+v", other, retired)
+	}
+	recorded := schemaVersionRows(t, seed)
+	var once sync.Once
+	onConversionStage(t, project, func(_ context.Context, _ *upgradeConversion, stage string) {
+		if stage == "attempt" {
+			once.Do(func() { holdLeaderKey(t, seed, other) })
+		}
+	})
+
+	_, err := bootingStore(t, dsn, project).migrateForBoot(ctx, project, capturingSteps(&stepLog{}))
+
+	var refused *UpgradeRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("the boot beside %s's writer gate taken under the conversion's locks = %v, want an *UpgradeRefusedError", other, err)
+	}
+	if newest := recorded[len(recorded)-1]; strconv.FormatInt(refused.LastApplied, 10) != newest {
+		t.Errorf("the refusal under the conversion's locks names %d as the newest version the store records, want %s", refused.LastApplied, newest)
+	}
+	if got := schemaVersionRows(t, seed); !slices.Equal(got, recorded) {
+		t.Errorf("schema_version records %d versions after the refusal, want the %d it held", len(got), len(recorded))
+	}
+}
+
 const lockedTable = "claims"
 
 func holdTable(t *testing.T, st *Store) pgx.Tx {
