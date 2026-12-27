@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -147,9 +148,10 @@ func leaseRangeIn(stream, project, role string, from, through uint64) string {
 
 func everyMemberLease() rolelease.Lease {
 	pair := leasetest.Pair(7, 41)
+	push, scope := leasetest.Context("ses-holder", "PROJ", "OTHER")
 	return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
-			Session: "ses-holder", ClientInstanceID: "proc-1", LivePushContext: keyHash64,
+			Session: "ses-holder", ClientInstanceID: "proc-1", LivePushContext: push, Context: &scope,
 			ClaimedAt: leaseTime(1), HandBack: &rolelease.HandBack{AgeBase: leaseTime(2)},
 		},
 		Pair:               pair,
@@ -164,6 +166,7 @@ func everyMemberLease() rolelease.Lease {
 		},
 		Recovered:      &rolelease.RecoveryRef{Generation: 6, RecoveryID: "advance-6"},
 		SweepWatermark: &rolelease.StreamPosition{StreamID: leaseStream, Sequence: 500},
+		OwedLinks:      []rolelease.OwedLink{{Successor: "ses-holder", Predecessor: "ses-earlier", ClaimedAt: leaseTime(1)}},
 		Projects: map[string]rolelease.ProjectState{
 			"PROJ": {
 				Handled: 510, Floor: 505, StreamID: leaseStream, ExposedThrough: 530, UncertainThrough: 520,
@@ -206,6 +209,23 @@ func quiescedActivating(evidence string) *rolelease.Activating {
 	return &rolelease.Activating{ActivationID: leaseNonce, Deadline: leaseTime(30), Mover: mover, Phase: rolelease.PhaseQuiesced, Quiesced: q}
 }
 
+func largestContext(session string) (string, rolelease.HolderScope) {
+	var projects []string
+	for n := range native.MarkProjectsMax {
+		projects = append(projects, fmt.Sprintf("ABCDEFGH%02d", n))
+	}
+	id, scope, err := rolelease.NewHolderScope(session, strings.Repeat(`"`, rolelease.MaxContextScopeBytes), false, projects)
+	if err != nil {
+		panic(err)
+	}
+	return id, scope
+}
+
+func undecidedAt(lease rolelease.Lease, sequence uint64, loss bool) rolelease.Lease {
+	lease.Undecided = &rolelease.Undecided{StreamID: leaseStream, Sequence: sequence, PossibleLoss: loss}
+	return lease
+}
+
 func largestLease(projects int) rolelease.Lease {
 	role := longestRoleKey()
 	escaped := strings.Repeat(`"`, 1024)
@@ -215,9 +235,14 @@ func largestLease(projects int) rolelease.Lease {
 	late := rolelease.RecordTime(time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC))
 	pair := leasetest.Pair(rolelease.MaxGeneration, rolelease.CountsPerGeneration-1)
 	recovery := rolelease.RecoveryRef{Generation: rolelease.MaxGeneration, RecoveryID: strings.Repeat(`"`, rolelease.MaxRecoveryIDBytes)}
+	push, scope := largestContext(session)
+	var owed []rolelease.OwedLink
+	for n := range rolelease.MaxOwedLinks {
+		owed = append(owed, rolelease.OwedLink{Successor: session, Predecessor: fmt.Sprintf("%02d%s", n, session[2:]), ClaimedAt: late})
+	}
 	lease := rolelease.Lease{Generation: rolelease.MaxGeneration, Role: role, Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
-			Session: session, ClientInstanceID: instance, LivePushContext: keyHash64,
+			Session: session, ClientInstanceID: instance, LivePushContext: push, Context: &scope,
 			ClaimedAt: late, HandBack: &rolelease.HandBack{AgeBase: late},
 		},
 		Pair: pair, Side: rolelease.SideRoleService, SideSeq: rolelease.MaxCounter,
@@ -229,6 +254,7 @@ func largestLease(projects int) rolelease.Lease {
 		},
 		Recovered:      &recovery,
 		SweepWatermark: &maxPos,
+		OwedLinks:      owed,
 		Projects:       map[string]rolelease.ProjectState{},
 	}}
 	for i := range projects {
@@ -316,7 +342,7 @@ func leaseFixtures() []leaseFixture {
 	refusedEarlier.Active.Projects["OTHER"] = past
 
 	moved := everyMemberLease()
-	moved.Active.Holder.LivePushContext, moved.Active.Holder.HandBack = rolelease.UnknownContext, nil
+	moved.Active.Holder.LivePushContext, moved.Active.Holder.Context, moved.Active.Holder.HandBack = rolelease.UnknownContext, nil, nil
 	moved.Active.PendingImport.Recovery, moved.Active.Recovered = nil, nil
 	guarding := func(phase rolelease.ActivationPhase) rolelease.Lease {
 		return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
@@ -335,7 +361,7 @@ func leaseFixtures() []leaseFixture {
 		{"active vacant at the first pair", vacantFirst},
 		{"active held with every member", everyMemberLease()},
 		{"active held by an empty-id process", emptyID},
-		{"active held since a first move whose old claim named no context", moved},
+		{leaseUnknownPush, moved},
 		{"active vacant after a release keeps its evidence", released},
 		{"active with a pending boundary whose gate closed", gateClosed},
 		{"active with a pending boundary whose issuers drained", drained},
@@ -343,6 +369,9 @@ func leaseFixtures() []leaseFixture {
 		{leaseEvidenced, evidenced},
 		{"active with a recipient refusal whose holder no surviving write names", holderless},
 		{"active with a recipient refusal by a holder of an earlier generation", refusedEarlier},
+		{"active with every member under an undecided mark", undecidedAt(everyMemberLease(), 512, true)},
+		{leaseBareMark, undecidedAt(rolelease.Lease{Generation: 7, Role: "PROJ.reviewer"}, 512, false)},
+		{"largest undecided mark alone", undecidedAt(rolelease.Lease{Generation: rolelease.MaxGeneration, Role: longestRoleKey()}, rolelease.MaxCounter, false)},
 		{"largest active lease with one project", largestLease(1)},
 		{"largest active lease with two projects", largestLease(2)},
 	}
@@ -358,6 +387,8 @@ const (
 	leaseEvidenced   = "active with a recipient refusal that a recovery evidenced"
 	leaseGuard       = "a recovery's guard"
 	leaseDecided     = "a recovery's guard decided for no lease"
+	leaseBareMark    = "an undecided mark alone"
+	leaseUnknownPush = "active held since a first move whose old claim named no context"
 	leaseOverMax     = 9007199254740992
 )
 
@@ -383,6 +414,34 @@ func leaseMalformations() []leaseMalformation {
 	owner := project + "/owner"
 	notice := project + "/pending/notice"
 	refusal := "/active/projects/OTHER/pending/refusal"
+	const (
+		bare        = leaseBareMark
+		unknownPush = leaseUnknownPush
+		context     = "/active/holder/context"
+		noted       = "2026-12-24T09:00:01.123456789Z"
+	)
+	mark := map[string]any{"stream_id": leaseStream, "sequence": 512, "possible_loss": false}
+	owes := func(successor, predecessor string) map[string]any {
+		return map[string]any{"successor": successor, "predecessor": predecessor, "claimed_at": noted}
+	}
+	var tooManyOwed []any
+	for n := range rolelease.MaxOwedLinks + 1 {
+		tooManyOwed = append(tooManyOwed, owes("ses-holder", fmt.Sprintf("ses-%d", n)))
+	}
+	rescoped := func(scope string, projects []string) func(testing.TB, []byte) []byte {
+		return func(t testing.TB, value []byte) []byte {
+			id, err := native.ContextID("ses-holder", scope, false, projects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value = setLeaseMember(t, value, "/active/holder/live_push_context", id)
+			return setLeaseMember(t, value, context, map[string]any{"scope": scope, "read_only": false, "projects": projects})
+		}
+	}
+	var tooManyProjects []string
+	for n := range native.MarkProjectsMax + 1 {
+		tooManyProjects = append(tooManyProjects, fmt.Sprintf("P%02d", n))
+	}
 	return []leaseMalformation{
 		{"an empty value", everyMember, raw("")},
 		{"a value that is not JSON", everyMember, raw("lease")},
@@ -543,6 +602,40 @@ func leaseMalformations() []leaseMalformation {
 		{"a guard whose recovery id is over its bound", guard, set("/activating/recovery/recovery_id", strings.Repeat("r", rolelease.MaxRecoveryIDBytes+1))},
 		{"a guard whose recovery id holds a control character", guard, set("/activating/recovery/recovery_id", "advance\n8")},
 		{"a guard with no time", guard, drop("/activating/guarded_at")},
+		{"an undecided mark beside an Activating value", guard, set("/undecided", mark)},
+		{"an undecided mark with no stream identity", bare, drop("/undecided/stream_id")},
+		{"an undecided mark with no sequence", bare, drop("/undecided/sequence")},
+		{"an undecided mark that does not say whether a record can be lost", bare, drop("/undecided/possible_loss")},
+		{"an undecided mark of sequence 0", bare, set("/undecided/sequence", 0)},
+		{"an undecided mark above 2^53-1", bare, set("/undecided/sequence", overMax)},
+		{"an undecided mark of a short stream identity", bare, set("/undecided/stream_id", "0011")},
+		{"an undecided mark whose possible loss is a text", bare, set("/undecided/possible_loss", "false")},
+		{"an undecided mark with another member", bare, set("/undecided/role", "PROJ.reviewer")},
+		{"a null undecided mark", everyMember, set("/undecided", nil)},
+		{"a bare mark that names a holder's pair", bare, set("/holder_epoch", 1)},
+		{"a context that names no scope", everyMember, drop(context)},
+		{"an unknown context with a scope", unknownPush, set(context, map[string]any{"scope": "named", "read_only": false, "projects": []any{}})},
+		{"a context with no scope text", everyMember, drop(context + "/scope")},
+		{"a context with no read-only flag", everyMember, drop(context + "/read_only")},
+		{"a context with no projects", everyMember, drop(context + "/projects")},
+		{"a context with another member", everyMember, set(context+"/visibility", "public")},
+		{"a context whose scope is not its id's", everyMember, set(context+"/scope", "public")},
+		{"a context whose read-only flag is not its id's", everyMember, set(context+"/read_only", true)},
+		{"a context whose projects are not its id's", everyMember, set(context+"/projects", []any{"PROJ"})},
+		{"a context whose projects are out of order", everyMember, set(context+"/projects", []any{"PROJ", "OTHER"})},
+		{"a context that names a project twice", everyMember, set(context+"/projects", []any{"OTHER", "OTHER", "PROJ"})},
+		{"a context that names no project key", everyMember, rescoped("named", []string{"OTHER", "PROJ", "_"})},
+		{"a context of more projects than its bound", everyMember, rescoped("named", tooManyProjects)},
+		{"a context whose scope text is past its bound", everyMember, rescoped(strings.Repeat("s", rolelease.MaxContextScopeBytes+1), []string{})},
+		{"an empty list of owed links", everyMember, set("/active/owed_links", []any{})},
+		{"an owed link with no predecessor", everyMember, set("/active/owed_links", []any{map[string]any{"successor": "ses-a", "claimed_at": noted}})},
+		{"an owed link with no successor", everyMember, set("/active/owed_links", []any{map[string]any{"predecessor": "ses-a", "claimed_at": noted}})},
+		{"an owed link with no time", everyMember, set("/active/owed_links", []any{map[string]any{"successor": "ses-a", "predecessor": "ses-b"}})},
+		{"an owed link with another member", everyMember, set("/active/owed_links", []any{map[string]any{"successor": "ses-a", "predecessor": "ses-b", "claimed_at": noted, "end": noted}})},
+		{"an owed link of a session to itself", everyMember, set("/active/owed_links", []any{owes("ses-a", "ses-a")})},
+		{"an owed link of no session", everyMember, set("/active/owed_links", []any{owes("ses.a", "ses-b")})},
+		{"an owed link noted twice for one claim", everyMember, set("/active/owed_links", []any{owes("ses-a", "ses-b"), owes("ses-a", "ses-b")})},
+		{"more owed links than the bound", everyMember, set("/active/owed_links", tooManyOwed)},
 		{"a guard with a mover", guard, set("/activating/mover", "operator")},
 		{"a decided guard with a deadline", decided, set("/activating/deadline", "2026-12-24T09:00:01.123456789Z")},
 		{"a decided guard that names no recovery", decided, drop("/activating/recovery")},
@@ -615,6 +708,9 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	noBoundary.Active.PendingBoundary = nil
 	noRecovery := largestLease(1)
 	noRecovery.Active.PendingImport.Recovery, noRecovery.Active.Recovered = nil, nil
+	noContext, owesNone := largestLease(1), largestLease(1)
+	noContext.Active.Holder.LivePushContext, noContext.Active.Holder.Context = rolelease.UnknownContext, nil
+	owesNone.Active.OwedLinks = nil
 
 	claimable := largestLease(1)
 	state = claimable.Active.Projects[project]
@@ -667,6 +763,9 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 		{Name: "O of a project at its maximum", Bytes: len(largest) - len(encode(noOwner))},
 		{Name: "the pending boundary at its maximum", Bytes: len(largest) - len(encode(noBoundary))},
 		{Name: "the recovery references of the largest lease", Bytes: len(largest) - len(encode(noRecovery))},
+		{Name: "the known context of the largest lease", Bytes: len(largest) - len(encode(noContext))},
+		{Name: "the owed links of the largest lease", Bytes: len(largest) - len(encode(owesNone))},
+		{Name: "the largest lease with one project under an undecided mark", Bytes: len(encode(undecidedAt(largestLease(1), rolelease.MaxCounter, false)))},
 		{Name: "an input claim's write of the largest lease, key and value", Bytes: writeBytes(claim.Write)},
 		{Name: "an owner clear's write of the largest lease, key and value", Bytes: writeBytes(cleared.Write)},
 	}
@@ -876,7 +975,7 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 		}
 	}
 	a := base.Active
-	claim, err := c.claim(read, rolelease.ClaimRequest{Session: "ses-other", ClientInstanceID: "proc-2", Context: keyHash64, Projects: []string{"PROJ"}, Mode: rolelease.ClaimHard, Coordinator: true})
+	claim, err := c.claim(read, claimIn(rolelease.ClaimRequest{Session: "ses-other", ClientInstanceID: "proc-2", Projects: []string{"PROJ"}, Mode: rolelease.ClaimHard, Coordinator: true}, 1))
 	keeps("a claim keeps the watermark", claim.Write, err)
 	release, err := c.release(read, rolelease.ReleaseRequest{Session: a.Holder.Session, ClientInstanceID: a.Holder.ClientInstanceID})
 	keeps("a release keeps the watermark", release.Write, err)
@@ -998,5 +1097,62 @@ func TestLeaseSweepWatermarkCodec(t *testing.T) {
 				t.Errorf("the fault %q passes the row %q; it fails %q", fault.name, fault.row, failed)
 			}
 		}
+	})
+}
+
+type roomCheck struct {
+	room   func(a *rolelease.Active) error
+	encode func(lease rolelease.Lease) ([]byte, error)
+}
+
+func TestALeaseHoldsABoundedNumberOfOwedLinks(t *testing.T) {
+	note := func(n int) rolelease.OwedLink {
+		return rolelease.OwedLink{Successor: "ses-holder", Predecessor: fmt.Sprintf("ses-%d", n), ClaimedAt: leaseTime(n)}
+	}
+	owing := func(notes int) rolelease.Lease {
+		lease := everyMemberLease()
+		lease.Active.OwedLinks = nil
+		for n := range notes {
+			lease.Active.OwedLinks = append(lease.Active.OwedLinks, note(n))
+		}
+		return lease
+	}
+	rows := []recRow[roomCheck]{
+		{"full-then-one-cleared-then-room", func(c roomCheck) error {
+			lease := owing(rolelease.MaxOwedLinks)
+			if _, err := c.encode(lease); err != nil {
+				return fmt.Errorf("a lease with %d notes does not encode: %w", rolelease.MaxOwedLinks, err)
+			}
+			if err := c.room(lease.Active); !errors.Is(err, rolelease.ErrOwedLinksFull) {
+				return fmt.Errorf("a full lease answers %v, want ErrOwedLinksFull", err)
+			}
+			lease.Active.OwedLinks = append(lease.Active.OwedLinks[1:], note(rolelease.MaxOwedLinks))
+			if _, err := c.encode(lease); err != nil {
+				return fmt.Errorf("with one note cleared the take's note does not encode: %w", err)
+			}
+			if err := c.room(owing(rolelease.MaxOwedLinks - 1).Active); err != nil {
+				return fmt.Errorf("with one note cleared the lease has no room: %w", err)
+			}
+			return nil
+		}},
+		{"no-write-past-the-bound", func(c roomCheck) error {
+			if value, err := c.encode(owing(rolelease.MaxOwedLinks + 1)); !errors.Is(err, rolelease.ErrOwedLinksFull) || value != nil {
+				return fmt.Errorf("a lease with one note too many encodes to %d bytes, %v; want no value and ErrOwedLinksFull", len(value), err)
+			}
+			return nil
+		}},
+	}
+	real := roomCheck{room: (*rolelease.Active).RoomForOwedLink, encode: rolelease.EncodeLease}
+	recRunRows(t, real, rows, []recFault[roomCheck]{
+		{"ask-only-the-codec", "full-then-one-cleared-then-room", roomCheck{encode: real.encode, room: func(a *rolelease.Active) error {
+			_, err := rolelease.EncodeLease(rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: a})
+			return err
+		}}},
+		{"drop-the-oldest-note-at-the-bound", "no-write-past-the-bound", roomCheck{room: real.room, encode: func(lease rolelease.Lease) ([]byte, error) {
+			if owed := lease.Active.OwedLinks; len(owed) > rolelease.MaxOwedLinks {
+				lease.Active.OwedLinks = owed[1:]
+			}
+			return rolelease.EncodeLease(lease)
+		}}},
 	})
 }

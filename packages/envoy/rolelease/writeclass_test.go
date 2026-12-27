@@ -1277,11 +1277,178 @@ type classRow struct {
 	refused func(context.Context) error
 }
 
+func classKept(ctx context.Context, rec *classRecorder) error {
+	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	apply := func(b *leasetest.Bucket, batch rolelease.Batch) error {
+		_, err := b.Apply(ctx, rec.value(batch))
+		return err
+	}
+	for _, state := range []rolelease.CopyState{rolelease.CopyUnread, rolelease.CopyPending, rolelease.CopyTold} {
+		listing, err := b.List(ctx, rolelease.RoleFilters(3, recRole)...)
+		if err != nil {
+			return err
+		}
+		records, err := rolelease.ReadCopyRecords(3, recRole, listing)
+		if err != nil {
+			return err
+		}
+		op, kind, err := rolelease.CopyRecordWrite(records, copyRecord(state))
+		if err != nil {
+			return err
+		}
+		if err := apply(b, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{kind}, op)); err != nil {
+			return err
+		}
+	}
+	if err := apply(b, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteCopyRecordDelete}, rolelease.DeleteOp(copyRecordKey, b.LastSequence()))); err != nil {
+		return err
+	}
+	for _, step := range []struct {
+		kind  rolelease.WriteKind
+		lease rolelease.Lease
+	}{
+		{rolelease.WriteUndecided, undecidedAt(everyMemberLease(), 88, false)},
+		{rolelease.WriteOwedLinkClear, func() rolelease.Lease {
+			lease := everyMemberLease()
+			lease.Active.OwedLinks = nil
+			return lease
+		}()},
+	} {
+		value, err := rolelease.EncodeLease(step.lease)
+		if err != nil {
+			return err
+		}
+		if err := apply(b, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{step.kind}, rolelease.PutOp(leaseKey, value))); err != nil {
+			return err
+		}
+	}
+	s := leasetest.NewBucket(rolelease.SuccessionBucket, nil)
+	leaving := suspendedRole(recSession, recRole, 3)
+	leaving.Leaving = true
+	for _, step := range []struct {
+		kind rolelease.WriteKind
+		role rolelease.SuspendedRole
+	}{{rolelease.WriteSuspendRecord, suspendedRole(recSession, recRole, 3)}, {rolelease.WriteSuspendLeaving, leaving}} {
+		value, err := rolelease.EncodeSuspendRecord(suspendKey, suspendRecord(rolelease.SuspendComplete, suspendForm(5, step.role), nil))
+		if err != nil {
+			return err
+		}
+		if err := apply(s, rolelease.NewBatch(rolelease.SuccessionBucket, []rolelease.WriteKind{step.kind}, rolelease.PutOp(suspendKey, value))); err != nil {
+			return err
+		}
+	}
+	return apply(s, rolelease.NewBatch(rolelease.SuccessionBucket, []rolelease.WriteKind{rolelease.WriteSuspendDelete}, rolelease.DeleteOp(suspendKey, s.LastSequence())))
+}
+
+func classRefusedKept(ctx context.Context) error {
+	for bucket, key := range map[string]string{rolelease.LeaseBucket: copyRecordKey, rolelease.SuccessionBucket: suspendKey} {
+		b := leasetest.NewBucket(bucket, nil)
+		revision := b.Put(key, []byte("held"))
+		classFull(b)
+		remove := rolelease.NewBatch(bucket, []rolelease.WriteKind{rolelease.WriteCopyRecordDelete}, rolelease.DeleteOp(key, revision))
+		if _, err := b.Apply(ctx, remove); !errors.Is(err, rolelease.ErrStoreFull) {
+			return fmt.Errorf("the delete of %s at a full store answers %v", key, err)
+		}
+		b.SetMaxBytes(0)
+		if entry, ok := b.Peek(key); !ok || entry.Deleted || entry.Revision != revision {
+			return fmt.Errorf("the refused delete left %+v", entry)
+		}
+		if _, err := b.Apply(ctx, remove); err != nil {
+			return fmt.Errorf("the next pass's delete of %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func classOpening(ctx context.Context, rec *classRecorder) error {
+	object, stamp, closing := classOpeningReads()
+	purge, _, err := rolelease.DecideOpening(object, stamp, closing)
+	if err == nil && purge == nil {
+		err = errors.New("the start purges nothing")
+	}
+	if err != nil {
+		return err
+	}
+	described, ok := rec.describe(*purge).(rolelease.Purge)
+	if !ok {
+		return errors.New("the purge is described as another write")
+	}
+	rec.got = append(rec.got, described)
+	return nil
+}
+
+func classOpeningReads() (rolelease.GenerationCopy, rolelease.KeyRead, rolelease.LeaseRead) {
+	serving := servingAt(5)
+	text := serving.String()
+	stamp, _ := rolelease.EncodeStamp(serving)
+	closing, _ := rolelease.EncodeRebuiltClosed(rolelease.RebuiltClosed{Generation: 5})
+	return rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: 5, RecoveryID: "advance-5", State: rolelease.GenerationServing, Stamp: &text}, Token: "token-2"},
+		rolelease.KeyRead{Found: true, Entry: rolelease.Entry{Key: rolelease.StampKey, Value: stamp, Revision: 30}},
+		rolelease.LeaseRead{Key: rolelease.RebuiltClosedKey, Found: true, Entry: rolelease.Entry{Key: rolelease.RebuiltClosedKey, Value: closing, Revision: 1}}
+}
+
+func classRefusedOpening(ctx context.Context) error {
+	object, stamp, closing := classOpeningReads()
+	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	b.Put(closing.Key, closing.Entry.Value)
+	for range 2 {
+		purge, ready, err := rolelease.DecideOpening(object, stamp, closing)
+		if err != nil || ready || purge == nil {
+			return fmt.Errorf("while the key stands the start answers %+v, ready %t, %v", purge, ready, err)
+		}
+		if err := b.Purge(ctx, *purge); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func classUnknownMark(ctx context.Context, rec *classRecorder) error {
+	write, err := rolelease.RoleTurnWrite(classFenceSubject, rolelease.RoleTurn{Kind: rolelease.TurnUnknown, Generation: 5}, 0)
+	if err != nil {
+		return err
+	}
+	rec.publish(write)
+	return nil
+}
+
+func classRefusedUnknownMark(ctx context.Context) error {
+	m := leasetest.NewMailbox("ENVOY_NOTIFICATIONS", recStream, nil)
+	mark := rolelease.RoleTurn{Kind: rolelease.TurnUnknown, Generation: 5}
+	early, err := rolelease.RoleTurnWrite(classFenceSubject, mark, 0)
+	if err != nil {
+		return err
+	}
+	turn, err := rolelease.RoleTurnWrite(classFenceSubject, rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a", Duration: time.Second}, 0)
+	if err != nil {
+		return err
+	}
+	stored, err := m.Publish(ctx, turn)
+	if err != nil {
+		return err
+	}
+	if _, err := m.Publish(ctx, early); !errors.Is(err, rolelease.ErrConditionFailed) {
+		return fmt.Errorf("an unknown mark over a turn that it did not read answers %v", err)
+	}
+	again, err := rolelease.RoleTurnWrite(classFenceSubject, mark, stored.Sequence)
+	if err != nil {
+		return err
+	}
+	if _, err := m.Publish(ctx, again); err != nil {
+		return fmt.Errorf("the mark from a new read: %w", err)
+	}
+	if repeat, err := m.Publish(ctx, again); err != nil || !repeat.Duplicate {
+		return fmt.Errorf("a repeated mark answers %+v, %v; want a duplicate", repeat, err)
+	}
+	return nil
+}
+
 var classOutsideKinds = []rolelease.WriteKind{
 	rolelease.WriteProbe, rolelease.WriteGenerationStamp, rolelease.WriteGenerationCopy, rolelease.WriteGenerationComplete,
 	rolelease.WriteForwardStart, rolelease.WriteMarkerCheckpoint, rolelease.WriteSweepWatermark,
 	rolelease.WriteSuccessionCheckpoint, rolelease.WriteSuccessionDelete,
 	rolelease.WriteRoleTurn, rolelease.WriteTurnRelease, rolelease.WriteMoveFence, rolelease.WriteCommitMark,
+	rolelease.WriteUnknownMark, rolelease.WriteCopyRecordDelete, rolelease.WriteSuspendDelete, rolelease.WriteOldPathOpening,
 }
 
 func classRows() []classRow {
@@ -1342,6 +1509,16 @@ func classRows() []classRow {
 		one(rolelease.WriteRecoveryGuard, s, classGuard),
 		one(rolelease.WriteStageDisposal, s, activation),
 		one(rolelease.WriteImportCompletion, s, activation),
+		one(rolelease.WriteUndecided, s, classKept),
+		one(rolelease.WriteUnreadCopy, o, classKept),
+		one(rolelease.WriteCopyRecord, s, classKept),
+		one(rolelease.WriteSuspendRecord, o, classKept),
+		one(rolelease.WriteSuspendLeaving, o, classKept),
+		one(rolelease.WriteOwedLinkClear, s, classKept),
+		outside(rolelease.WriteCopyRecordDelete, classRefusedKept, classKept),
+		outside(rolelease.WriteSuspendDelete, classRefusedKept, classKept),
+		outside(rolelease.WriteOldPathOpening, classRefusedOpening, classOpening),
+		outside(rolelease.WriteUnknownMark, classRefusedUnknownMark, classUnknownMark),
 		outside(rolelease.WriteProbe, classRefusedStart, start),
 		outside(rolelease.WriteGenerationStamp, classRefusedMove, generation),
 		outside(rolelease.WriteGenerationCopy, classRefusedMove, generation),
@@ -1426,6 +1603,9 @@ func classAs(class rolelease.Class, kinds ...rolelease.WriteKind) classImpl {
 		case rolelease.Publish:
 			v.Class = class
 			return v
+		case rolelease.Purge:
+			v.Class = class
+			return v
 		}
 		return w
 	}}
@@ -1469,6 +1649,10 @@ func TestEachBatchDescriptionCarriesItsWriteClass(t *testing.T) {
 		rolelease.WriteInputClaim, rolelease.WriteOwnerClear, rolelease.WriteHandBackMark, rolelease.WriteReap, rolelease.WriteAdapterCut, rolelease.WriteRefusalInstall)
 	plant("describe-the-superseding-admission-as-settling", classAs(s, rolelease.WriteSupersedingAdmission), rolelease.WriteSupersedingAdmission)
 	plant("state-settling-for-a-mixed-batch", classAs(s, rolelease.WriteForwardCreation, rolelease.WriteControlStart), rolelease.WriteForwardCreation, rolelease.WriteControlStart)
+	plant("refuse-the-end-of-a-debt-at-a-full-store", classAs(o, rolelease.WriteCopyRecord, rolelease.WriteOwedLinkClear), rolelease.WriteCopyRecord, rolelease.WriteOwedLinkClear)
+	plant("refuse-an-undecided-mark-at-a-full-store", classAs(o, rolelease.WriteUndecided), rolelease.WriteUndecided)
+	plant("hold-a-record-until-the-store-has-room", classAs(s, rolelease.WriteUnreadCopy, rolelease.WriteSuspendRecord, rolelease.WriteSuspendLeaving),
+		rolelease.WriteUnreadCopy, rolelease.WriteSuspendRecord, rolelease.WriteSuspendLeaving)
 	plant("give-a-write-outside-the-registry-a-class", classAs(s, classOutsideKinds...), classOutsideKinds...)
 	faults = append(faults,
 		recFault[classImpl]{"leave-stop-at-off-a-send-copy", "send-copy-stop-time", classStop(func(time.Time) time.Time { return time.Time{} })},

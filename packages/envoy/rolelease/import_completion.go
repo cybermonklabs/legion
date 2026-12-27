@@ -57,8 +57,7 @@ func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, 
 		if known(target) {
 			continue
 		}
-		r := recovery{in: RecoveryInput{Role: snapshot.role, Basis: RecoveryBasis{Generation: snapshot.generation}}}
-		key, send, err := r.orphanRecord(project, copy)
+		key, send, err := readRoleCopy(snapshot.generation, snapshot.role, project, copy)
 		if err != nil {
 			return nil, err
 		}
@@ -188,13 +187,12 @@ func stageAnswered(in StageLossInput, send SendRecord) (bool, error) {
 		held, ok := messageOf(other)
 		return ok && held == message && other.Role == send.Role && (other.Path != PathAction || other.Converted)
 	}
-	r := recovery{in: RecoveryInput{Role: send.Role, Basis: RecoveryBasis{Generation: stage.Generation}}}
 	for _, c := range in.Copies {
 		project, ok := copyProjectOf(send.Role, c)
 		if !ok {
 			continue
 		}
-		if _, held, err := r.orphanRecord(project, c); err == nil && held.Anchor == nil && same(held) {
+		if _, held, err := readRoleCopy(stage.Generation, send.Role, project, c); err == nil && held.Anchor == nil && same(held) {
 			return true, nil
 		}
 	}

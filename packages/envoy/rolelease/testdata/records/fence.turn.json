@@ -15,6 +15,21 @@
       "name": "fence",
       "key": "",
       "value": "{\"kind\":\"fence\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
+    },
+    {
+      "name": "commit",
+      "key": "",
+      "value": "{\"kind\":\"commit\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
+    },
+    {
+      "name": "commit-of-a-recovery",
+      "key": "",
+      "value": "{\"kind\":\"commit\",\"generation\":5}"
+    },
+    {
+      "name": "unknown",
+      "key": "",
+      "value": "{\"kind\":\"unknown\",\"generation\":67108863}"
     }
   ],
   "malformed": [
@@ -49,6 +64,61 @@
       "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"fence\",\"writer\":\"x\"}"
     },
     {
+      "name": "fence-of-a-generation",
+      "key": "",
+      "value": "{\"generation\":5,\"kind\":\"fence\"}"
+    },
+    {
+      "name": "turn-of-a-generation",
+      "key": "",
+      "value": "{\"duration_ms\":1500,\"generation\":5,\"kind\":\"turn\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "release-of-a-generation",
+      "key": "",
+      "value": "{\"generation\":5,\"kind\":\"release\",\"releases\":41,\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "commit-of-nothing",
+      "key": "",
+      "value": "{\"kind\":\"commit\"}"
+    },
+    {
+      "name": "commit-of-an-activation-and-a-recovery",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"generation\":5,\"kind\":\"commit\"}"
+    },
+    {
+      "name": "unknown-with-no-generation",
+      "key": "",
+      "value": "{\"kind\":\"unknown\"}"
+    },
+    {
+      "name": "unknown-of-an-activation",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"generation\":67108863,\"kind\":\"unknown\"}"
+    },
+    {
+      "name": "unknown-with-writer",
+      "key": "",
+      "value": "{\"generation\":67108863,\"kind\":\"unknown\",\"writer\":\"x\"}"
+    },
+    {
+      "name": "unknown-of-generation-0",
+      "key": "",
+      "value": "{\"kind\":\"unknown\",\"generation\":0}"
+    },
+    {
+      "name": "unknown-above-the-generation-bound",
+      "key": "",
+      "value": "{\"kind\":\"unknown\",\"generation\":67108864}"
+    },
+    {
+      "name": "unknown-member",
+      "key": "",
+      "value": "{\"generation\":67108863,\"kind\":\"unknown\",\"role\":\"INFRA.reviewer\"}"
+    },
+    {
       "name": "unknown-kind",
       "key": "",
       "value": "{\"duration_ms\":1500,\"kind\":\"lease\",\"writer\":\"listener-a/executor\"}"
@@ -60,8 +130,8 @@
     }
   ],
   "largest_value": {
-    "name": "fence",
-    "bytes": 67
+    "name": "commit",
+    "bytes": 68
   },
   "longest_key": {
     "name": "",

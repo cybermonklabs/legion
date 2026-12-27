@@ -75,11 +75,24 @@ func (l Listing) whole(filters ...string) error {
 }
 
 // RoleFilters are the filters of a listing that holds every key of role in generation: its lease, its
-// index entries, its import groups, coverage and staged decisions, and the admission records of the
-// generation, whose keys name no role.
+// index entries, its import groups, coverage and staged decisions, the records of its copies, and the
+// admission records of the generation, whose keys name no role.
 func RoleFilters(generation uint64, role string) []string {
 	g := strconv.FormatUint(generation, 10)
-	return []string{"lease." + g + "." + role, "adm." + g + ".*", "seq." + g + "." + role + ".>", "kimp." + g + "." + role + ".*", "kcov." + g + "." + role, "kdec." + g + "." + role + ".*"}
+	return []string{
+		"lease." + g + "." + role, "adm." + g + ".*", "seq." + g + "." + role + ".>", "kimp." + g + "." + role + ".*", "kcov." + g + "." + role, "kdec." + g + "." + role + ".*",
+		copyRecordFilter(generation, role),
+	}
+}
+
+// CopyRecordFilter is the filter of a listing that holds the copy records of every role in generation,
+// which the bound of a whole stack counts.
+func CopyRecordFilter(generation uint64) string {
+	return "copy." + strconv.FormatUint(generation, 10) + ".>"
+}
+
+func copyRecordFilter(generation uint64, role string) string {
+	return "copy." + strconv.FormatUint(generation, 10) + "." + role + ".*"
 }
 
 // Bucket is a key-value bucket. Get answers a key's last version, a delete marker as an Entry with
@@ -261,16 +274,31 @@ const (
 	WriteStageDisposal WriteKind = "stage_disposal"
 	// The clear of a committed import's stages and, last, of its pending import.
 	WriteImportCompletion WriteKind = "import_completion"
+	// The set, the move and the clear of a role's undecided mark, or of a record that nothing proves. A
+	// recovery has no caller to answer, and a refused mark would keep the role closed, so it waits as the
+	// guard does that it takes over.
+	WriteUndecided WriteKind = "undecided_mark"
+	// A copy's own record: in the states pending and told it owes a notice or ends that debt, and as
+	// unread it is refused where its bound is reached.
+	WriteCopyRecord WriteKind = "copy_record"
+	WriteUnreadCopy WriteKind = "unread_copy_record"
+	// A suspended session's record, and the mark of a role in it that a take puts before its lease write.
+	WriteSuspendRecord  WriteKind = "suspend_record"
+	WriteSuspendLeaving WriteKind = "suspend_leaving"
+	// The clear of a claim's note once its succession link is decided.
+	WriteOwedLinkClear WriteKind = "owed_link_clear"
 )
 
 // The write kinds outside the registry. A description of one carries no class, and its writer
 // retries it from a new read: a refused probe put, generation stamp, generation copy or complete
 // key ends the start's or the move's attempt; a refused forward start ends its serving attempt; a
-// refused marker checkpoint, sweep watermark raise, succession checkpoint advance or link delete
-// leaves the earlier value to the next pass; a refused turn is a turn not taken; a refused release
-// leaves its turn to end at its stated end; a refused fence is read again and retried within the
-// move's deadline, or while the recovery's guard stands; and a refused commit mark is read back and
-// written again while its own fence is the last message, with no deadline.
+// refused marker checkpoint, sweep watermark raise, succession checkpoint advance, or delete of a link, of
+// a copy's record or of a suspend record leaves the earlier value to the next pass; a refused purge of the
+// closing key keeps the start from ready, which asks again; a refused turn is a turn not taken; a refused
+// release leaves its turn to end at its stated end; a refused fence is read again and retried within the
+// move's deadline, or while the recovery's guard stands; a refused commit mark is read back and written
+// again while its own fence is the last message, with no deadline; and a refused unknown mark keeps the
+// held command's writers held until it lands.
 const (
 	WriteProbe                WriteKind = "probe_put"
 	WriteGenerationStamp      WriteKind = "generation_stamp"
@@ -285,6 +313,10 @@ const (
 	WriteTurnRelease          WriteKind = "role_turn_release"
 	WriteMoveFence            WriteKind = "move_fence"
 	WriteCommitMark           WriteKind = "commit_mark"
+	WriteUnknownMark          WriteKind = "unknown_mark"
+	WriteCopyRecordDelete     WriteKind = "copy_record_delete"
+	WriteSuspendDelete        WriteKind = "suspend_delete"
+	WriteOldPathOpening       WriteKind = "old_path_opening"
 )
 
 var writeClasses = [...]struct {
@@ -335,6 +367,12 @@ var writeClasses = [...]struct {
 	{WriteRecoveryGuard, Settling},
 	{WriteStageDisposal, Settling},
 	{WriteImportCompletion, Settling},
+	{WriteUndecided, Settling},
+	{WriteCopyRecord, Settling},
+	{WriteUnreadCopy, Ordinary},
+	{WriteSuspendRecord, Ordinary},
+	{WriteSuspendLeaving, Ordinary},
+	{WriteOwedLinkClear, Settling},
 }
 
 // WriteKinds returns every write kind of the registry.
@@ -375,7 +413,7 @@ func ClassOf(kinds ...WriteKind) Class {
 	return Ordinary
 }
 
-// Write is one write description: a Batch or a Publish. Describe returns the class it states and
+// Write is one write description: a Batch, a Publish or a Purge. Describe returns the class it states and
 // the kinds of write it holds.
 type Write interface {
 	Describe() (Class, []WriteKind)
@@ -449,6 +487,19 @@ func NewBatch(bucket string, kinds []WriteKind, ops ...KeyOp) Batch {
 
 // Describe returns the batch's class and kinds.
 func (b Batch) Describe() (Class, []WriteKind) { return b.Class, b.Kinds }
+
+// Purge removes Key's message where its sequence is at most Through, the one that was read, and leaves no
+// delete marker. A later put of the key stays.
+type Purge struct {
+	Bucket  string
+	Key     string
+	Through uint64
+	Kind    WriteKind
+	Class   Class
+}
+
+// Describe returns the purge's class and its one kind.
+func (p Purge) Describe() (Class, []WriteKind) { return p.Class, []WriteKind{p.Kind} }
 
 // Publish is one message: its subject, message id, headers and body, the publication id it
 // carries where it carries one, the expected last sequence of its subject where its rule
