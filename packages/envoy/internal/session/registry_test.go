@@ -722,6 +722,8 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	}
 }
 
+// The history read fails for one session and answers for the other. After a failed read the delete
+// removes the row itself; after an answered one only the marker in the history removes it.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
@@ -753,6 +755,22 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
 	if _, err := reg.Get(sessionID); err == nil {
 		t.Fatal("Get returned a session restored by a stale watcher update")
+	}
+
+	const answered = "ses_delete_answered"
+	if err := reg.Put(answered, item); err != nil {
+		t.Fatalf("Put %s: %v", answered, err)
+	}
+	stored, err := reg.watch().KV().Get(answered)
+	if err != nil {
+		t.Fatalf("Get seeded entry of %s: %v", answered, err)
+	}
+	if err := reg.Delete(context.Background(), answered); err != nil {
+		t.Fatalf("Delete %s: %v", answered, err)
+	}
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(stored), kvwatch.Read{})
+	if _, err := reg.Get(answered); err == nil {
+		t.Fatal("Get returned a session after a delete whose history read answered, and a stale watcher update")
 	}
 }
 

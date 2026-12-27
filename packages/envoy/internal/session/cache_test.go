@@ -43,6 +43,7 @@ func waitFollowing(t *testing.T, r *SessionRegistry) {
 	if err := r.watch().WaitFollowing(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache's read to complete: %v", err)
 	}
+	waitFor(t, "the session registry's Following to answer true", r.watch().Following)
 }
 
 func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
@@ -243,6 +244,7 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	if len(entries) != 1 || entries[0].SessionID != "ses_boot" {
 		t.Fatalf("expected ses_boot after bootstrap, got %v", entries)
 	}
+	waitFollowing(t, reg2)
 }
 
 func TestSessionWatch_PropagatesExternalPut(t *testing.T) {

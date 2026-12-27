@@ -1,7 +1,10 @@
 kind: Fixed
 body: |-
-  Two session registry tests check again what they checked before: a registry makes its bucket with the
-  replicas it was opened with, and its cache gate does not answer before the first read has ended.
+  Session tests check again what they checked before. A registry makes its bucket with the replicas it
+  was opened with, and with no request wait of its own it has 10 s. Its cache gate does not answer
+  before the first read has ended. A watcher that completed a read says that it follows its bucket and
+  is ready. A delete during the reaper's write reaches OnChange, and a delete marker in a key's history
+  removes the session. A refused move of the known-session store retries at the grant's backoff.
 time: 2026-12-27T21:55:00Z
 custom:
     Issue: INFRA-8445
