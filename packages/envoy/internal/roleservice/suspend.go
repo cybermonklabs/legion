@@ -142,9 +142,13 @@ func (e *Engine) noneWaits(ctx context.Context, mark rolelease.Mark, roles []rol
 	for _, role := range roles {
 		none := false
 		if err := e.serve(ctx, role, func(ctx context.Context, _ Group) error {
-			mail, unreadable, err := e.unread(ctx, role)
-			none = err == nil && unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
-			return err
+			box, err := e.mailboxOf(ctx, role)
+			if err != nil {
+				return err
+			}
+			mail, unreadable := e.unread(ctx, role, box)
+			none = unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
+			return nil
 		}); err != nil || !none {
 			return false, err
 		}

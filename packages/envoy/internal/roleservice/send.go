@@ -125,7 +125,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	_, err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.New{ID: rolemailbox.ID(m.id), Meta: meta, Body: m.body})
+	err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
 	if errors.Is(err, rolemailbox.ErrTooLarge) {
 		in.TooLarge = true
 		return e.decide(ctx, in, role, m)

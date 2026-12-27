@@ -1,8 +1,12 @@
 package roleservice_test
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -63,6 +67,25 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 					t.Errorf("the sender got %d notices", told)
 				}
 			})
+		}
+	}
+}
+
+func TestALogOfARefusalHoldsNoTextOfTheHolder(t *testing.T) {
+	for reason, want := range map[native.DeadLetterReason]string{
+		{Kind: "the payload said hello"}:                                          "reason=other",
+		{Kind: native.AgentInputRefused, Case: native.AgentInputRefusalMalformed}: "reason=" + native.AgentInputRefusalMalformed,
+	} {
+		s, a, log := plainScene(t), agent(sessionA), &bytes.Buffer{}
+		s.holds(a)
+		s.send(sender, "m-1", nil)
+		s.read(a)
+		engine := roleservice.New(s.world.Stores(), roleservice.Options{
+			Now: s.world.Now, Logger: slog.New(slog.NewTextHandler(log, nil)), Signals: roleservice.NewSignals(metrics.New()),
+		})
+		got := engine.Refuse(t.Context(), a, native.RoleRefuseRequest{RoleReceiptRequest: s.ref(a), Reason: reason})
+		if got.Result != native.RoleEndResultDone || !strings.Contains(log.String(), want) || strings.Contains(log.String(), "hello") {
+			t.Errorf("a refusal for %+v hears %+v, and the log says %s", reason, got, log)
 		}
 	}
 }

@@ -254,7 +254,7 @@ type act struct {
 	client  *client
 	started int
 	receipt *native.RoleReceiptRequest
-	put     int
+	put     string
 	ended   func()
 	over    atomic.Bool
 }
@@ -303,15 +303,15 @@ type orders struct {
 	told       int
 	toldOfNone bool
 	// These are steps: of the last mark, of the last change of holder, of each copy's store, of the last
-	// wake of the owner, and of the last time that passed.
-	markedAt, heldSince, wokenAt, passedAt int
-	puts                                   map[string]int
-	pushes                                 int
-	notices                                int
-	pushed                                 map[string]bool
-	epochs                                 []answeredEpoch
-	messages                               []*message
-	lost                                   string
+	// wake of the owner, of the last word to it that none waits, and of the last time that passed.
+	markedAt, heldSince, wokenAt, freedAt, passedAt int
+	puts                                            map[string]int
+	pushes                                          int
+	notices                                         int
+	pushed                                          map[string]bool
+	epochs                                          []answeredEpoch
+	messages                                        []*message
+	lost                                            string
 }
 
 type answeredEpoch struct {
@@ -396,7 +396,7 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 			before := r.inMailbox(call.Key)
 			err := do()
 			if !before && r.inMailbox(call.Key) {
-				r.puts[call.Key], h.act.put = r.step, r.step
+				r.puts[call.Key], h.act.put = r.step, call.Key
 			}
 			return err
 		}
@@ -480,10 +480,11 @@ func (r *orders) judgeNoneWaits() {
 }
 
 // judgeWake holds a send to its wake: a copy that was stored after the mark has told the owner by the time
-// that its sender hears of it, if the send had its whole time.
+// that its sender hears of it, if the send had its whole time. A wake for the same mark is enough, until
+// the owner hears that none waits.
 func (r *orders) judgeWake(a *act) {
 	r.hear()
-	if a.put > r.markedAt && r.keepsMarked() && r.wokenAt < a.put && r.passedAt < a.started {
+	if r.puts[a.put] > r.markedAt && r.keepsMarked() && r.wokenAt < max(r.markedAt, r.freedAt) && r.passedAt < a.started {
 		r.fail("a message is stored for the suspended session, and its owner does not hear of it")
 	}
 }
@@ -889,7 +890,7 @@ func (r *orders) hear() {
 		switch {
 		case notice.Subject == ownerLane && strings.Contains(body, `"nonewaits"`):
 			if r.mark.Stands == rolelease.Yes && strings.Contains(body, fmt.Sprintf(`"n":%d`, r.mark.Number)) {
-				r.toldOfNone = true
+				r.toldOfNone, r.freedAt = true, r.step
 				r.judgeNoneWaits()
 				if r.holder() == r.agents[0].by.Session {
 					r.told = r.step

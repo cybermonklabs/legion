@@ -69,48 +69,19 @@ func TestStoreContract(t *testing.T) {
 				cluster.AwaitReady(t)
 			}
 		}
-		rig.StandStill = func(t *testing.T) func() { return standStill(t, cluster.Servers...) }
+		rig.StandStill = func(t *testing.T) func() {
+			var thaws []func()
+			for _, server := range cluster.Servers {
+				thaws = append(thaws, server.Freeze(t))
+			}
+			return func() {
+				for _, thaw := range thaws {
+					thaw()
+				}
+			}
+		}
 		return rig
 	})
-}
-
-func TestStoreContractOnOneServer(t *testing.T) {
-	t.Parallel()
-	server, url := testnats.Start(t)
-	streams := 0
-	rolemailboxtest.Run(t, func(t *testing.T) rolemailboxtest.Rig {
-		streams++
-		stream := fmt.Sprintf("MAILBOXES_%d", streams)
-		prefix := fmt.Sprintf("notifications.envoy.mailbox.case%d.", streams)
-		conn := connect(t, url)
-		testnats.CreateStreamOn(t, conn, streamConfig(stream, prefix, 1))
-		store := jsstore.New(conn, stream)
-		return rolemailboxtest.Rig{
-			Store: store, Prefix: prefix, Others: []rolemailbox.Store{store},
-			Break: func(t *testing.T, unopenable, damaged string) func() {
-				mend := breakCopies(t, server, stream, unopenable, damaged)
-				testwait.Until(t, "the store to answer after the restart", func() (error, bool) {
-					_, err := store.Identity(t.Context())
-					return err, err == nil
-				})
-				return mend
-			},
-			StandStill: func(t *testing.T) func() { return standStill(t, server) },
-		}
-	})
-}
-
-func standStill(t *testing.T, servers ...*testnats.Server) (goOn func()) {
-	t.Helper()
-	var thaws []func()
-	for _, server := range servers {
-		thaws = append(thaws, server.Freeze(t))
-	}
-	return func() {
-		for _, thaw := range thaws {
-			thaw()
-		}
-	}
 }
 
 func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
@@ -197,12 +168,12 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
 	began := time.Now()
-	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
-		t.Fatalf("a put whose answer was lost: %+v, %v after %s", stored, err, time.Since(began))
+	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
+		t.Fatalf("a put whose answer was lost: %v after %s", err, time.Since(began))
 	}
 	withheld.Release()
-	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); err != nil || !stored.Found || stored.Sequence != 1 {
-		t.Fatalf("the same put again: %+v, %v", stored, err)
+	if err := through.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+		t.Fatalf("the same put again: %v", err)
 	}
 	if last := streamState(t, jetStream(t, direct), stream).LastSeq; last != 1 {
 		t.Fatalf("the stream ends at %d: the put was sent more than once", last)
@@ -235,19 +206,6 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 			}
 		})
 	}
-	withheld = proxy.WithholdPublishAck(stream, 2)
-	group.Go(func() {
-		if stored, err := through.Put(t.Context(), prefix+"a.b.2", nil, []byte("x")); err != nil || stored.Found || stored.Sequence != 2 {
-			t.Errorf("a put whose answer is three seconds late: %+v, %v", stored, err)
-		}
-	})
-	<-withheld.Held()
-	held := time.Now()
-	testwait.Until(t, "the answer to be three seconds late", func() (time.Duration, bool) {
-		late := time.Since(held)
-		return late, late >= 3*time.Second
-	})
-	withheld.Release()
 	group.Wait()
 	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("the copy after an end that never arrived: %+v, %v", got, err)
@@ -271,24 +229,18 @@ func TestWhatTheServerRefuses(t *testing.T) {
 		t.Errorf("a stream without an identity calls itself %q, %v", identity, err)
 	}
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
-		if _, err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
+		if err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	long := map[string]string{"Envoy-Projects": strings.Repeat("x", 70_000)}
+	long := map[string]string{"Envoy-Role-Copy": strings.Repeat("x", 70_000)}
 	config.MaxMsgSize = -1
 	testnats.UpdateStream(t, jetStream(t, conn), config)
-	if _, err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("a header above the server's limit: %v", err)
 	}
-	if _, err := jetStream(t, conn).PublishMsg(&nats.Msg{Subject: subject, Header: nats.Header{rolemailbox.FirstHeader: {"yesterday"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
-		t.Errorf("a copy of another form: %+v, %v", got, err)
-	}
 	conn.Close()
-	if _, err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a closed connection: %v", err)
 	}
 }

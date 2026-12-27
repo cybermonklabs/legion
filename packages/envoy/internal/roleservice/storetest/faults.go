@@ -92,8 +92,8 @@ func (m aroundMail) Identity(ctx context.Context) (string, error) {
 	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
 }
 
-func (m aroundMail) Put(ctx context.Context, subject string, header map[string]string, body []byte) (rolemailbox.Stored, error) {
-	return around(ctx, m.hook, Call{"Mail.Put", subject}, func() (rolemailbox.Stored, error) { return m.Store.Put(ctx, subject, header, body) })
+func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(ctx, subject, meta, body) })
 }
 
 func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {

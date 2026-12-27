@@ -116,11 +116,11 @@ func (w *World) Seen(session, process string) {
 	w.presence[roleservice.Process{Session: session, ID: process}] = w.time()
 }
 
-// Gone deletes the presence of a process.
+// Gone deletes the presence of a process, which leaves its key known.
 func (w *World) Gone(session, process string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	delete(w.presence, roleservice.Process{Session: session, ID: process})
+	w.presence[roleservice.Process{Session: session, ID: process}] = time.Time{}
 }
 
 // LosePresence makes the store of presences again, empty.

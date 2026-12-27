@@ -101,16 +101,12 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, bad := range map[string]rolemailbox.New{
+	for id, bad := range map[string]rolemailbox.Copy{
 		strings.Repeat("1", 64): {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body},
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		header, err := rolemailbox.Header(bad)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, header, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body); err != nil {
 			t.Fatal(err)
 		}
 	}

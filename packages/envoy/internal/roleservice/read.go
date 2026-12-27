@@ -34,8 +34,8 @@ type reader struct {
 
 // MayAct needs the role's project for a page alone. A holder that lost it hears that its receipt is
 // done, so that it has nothing to repeat.
-func (r *reader) MayAct(ctx context.Context, do rolemailbox.Act) error {
-	if do == rolemailbox.Read {
+func (r *reader) MayAct(ctx context.Context) error {
+	if r.page != nil {
 		switch r.by.Sees(r.facts.Lease.Role.Project, r.public(ctx)) {
 		case rolelease.No:
 			return refused(native.RoleCatchupResultNotAllowed)

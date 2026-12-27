@@ -56,8 +56,8 @@ func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role
 	}
 	next, do := rolelease.TidyLease(f.Facts, false)
 	if do == rolelease.Delete {
-		mail, unreadable, failed := e.unread(ctx, role)
-		next, do = rolelease.TidyLease(f.Facts, failed != nil || len(mail)+unreadable > 0)
+		box, failed := e.mailboxOf(ctx, role)
+		next, do = rolelease.TidyLease(f.Facts, failed != nil || len(box.Copies)+box.Unreadable > 0)
 		err = failed
 	}
 	switch do {
