@@ -217,6 +217,8 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
+	projectionCtx := withHeldViewer(ctx, page.Viewer)
+	projectApprovalGates(projectionCtx, gates)
 	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
@@ -237,7 +239,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
+		reads, ranks, err := s.decodeInboxAsks(withHeldViewer(groupCtx, page.Viewer), page.Asks, request.RewriteBound)
 		if err != nil {
 			return err
 		}
@@ -254,7 +256,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = shapeInboxAsks(withHeldViewer(groupCtx, page.Viewer), reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
 		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})

@@ -237,11 +237,11 @@ with pending_rows as materialized (
 		and (not (select public.dispatch_request_role()) or ((select public.dispatch_viewer_sees_every_project()) and not c.source_restricted))
 		and c.definition = $2::text
 		and c.storage = coalesce((
-	select case when count(part) = 111 then md5(string_agg(part, ',' order by part)) end
+	select case when count(part) = 113 then md5(string_agg(part, ',' order by part)) end
 	from (
 		select case when c.relfilenode = pg_relation_filenode(c.oid) and c.relpersistence = 'p'
 			then concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) end as part
-		from unnest(array['artifacts', 'ask_block_refs', 'ask_blocks', 'asks', 'backlink_count_epochs', 'backlink_counts', 'backlink_marks', 'backlink_pending', 'block_refs', 'check_results', 'comment_block_refs', 'comment_blocks', 'comments', 'components', 'document_blocks', 'graph_nodes', 'graph_tuples', 'handoffs', 'issues', 'message_block_refs', 'message_blocks', 'messages', 'projects', 'refs']) as kept(name)
+		from unnest(array['artifacts', 'ask_block_refs', 'ask_blocks', 'asks', 'backlink_count_epochs', 'backlink_counts', 'backlink_marks', 'backlink_pending', 'block_refs', 'check_results', 'comment_block_refs', 'comment_blocks', 'comments', 'components', 'document_blocks', 'graph_nodes', 'graph_tuples', 'handoffs', 'issues', 'message_block_refs', 'message_blocks', 'messages', 'project_privacy_preparations', 'projects', 'refs']) as kept(name)
 		join pg_class c on c.oid = to_regclass(kept.name)
 		union all
 		select concat_ws(' ', 'trigger', t.tgname, t.oid, t.xmin, p.oid, p.xmin)
@@ -254,7 +254,7 @@ with pending_rows as materialized (
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		union all
 		select concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid)))
-		from unnest(array['block_pointer_targets(text, text)', 'block_ref_listed(text[], text)', 'user_threads_login(text)', 'dispatch_graph_node_recorded(text, text)', 'dispatch_viewer_open()', 'dispatch_viewer_parties()', 'dispatch_viewer_person()', 'dispatch_viewer_projects()']) as kept(signature)
+		from unnest(array['block_pointer_targets(text, text)', 'block_ref_listed(text[], text)', 'user_threads_login(text)', 'dispatch_graph_node_recorded(text, text)', 'dispatch_privacy_active()', 'dispatch_viewer_open()', 'dispatch_viewer_parties()', 'dispatch_viewer_person()', 'dispatch_viewer_projects()']) as kept(signature)
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		union all
 		select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs

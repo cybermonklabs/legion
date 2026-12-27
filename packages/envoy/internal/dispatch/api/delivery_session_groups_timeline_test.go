@@ -79,15 +79,28 @@ func readGroupsTimeline(t *testing.T, database *store.Store, query string) group
 	return decodeDeliveryBody[groupsTimeline](t, database, deliveryLiveTimeline, query)
 }
 
-func readRelationshipDeliveryView(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) json.RawMessage {
+func subscribeRelationshipDeliveryView(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) *socketClient {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
 	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"dev"}}.Encode()
 	client := openLiveSocketAt(t, gws.DefaultDialer, address, asUser(login)).read()
-	defer client.conn.Close()
 	client.send(t, deliverySubscribe("delivery", view))
+	return client
+}
+
+func readRelationshipDeliveryView(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) json.RawMessage {
+	t.Helper()
+	client := subscribeRelationshipDeliveryView(t, handler, view, login)
+	defer client.conn.Close()
 	return client.snapshot(t, "delivery").Body
+}
+
+func assertRelationshipDeliveryViewRefusal(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) {
+	t.Helper()
+	client := subscribeRelationshipDeliveryView(t, handler, view, login)
+	defer client.conn.Close()
+	client.refusal(t, "delivery", "RESTRICTED_MEMBER")
 }
 
 func (body groupsTimeline) parentAgents() map[string]string {
@@ -217,6 +230,22 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		where repo = 'acme/widgets' and number = 3`, hiddenIssue)
 	seedExec(t, rig.database, "visible pull-request inherited priority", `
 		update delivery_pull_requests set issue_key = $1 where repo = 'acme/widgets' and number = 4`, visibleIssue)
+	for _, number := range []int{1, 2, 4} {
+		var updated time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, number).Scan(&updated); err != nil {
+			t.Fatal(err)
+		}
+		branch := []string{}
+		if number == 4 {
+			branch = []string{visibleIssue}
+		}
+		if err := delivery.StoreAttributionInputs(t.Context(), rig.database.Pool, "acme/widgets", number, updated, delivery.AttributionInputs{
+			TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: branch,
+			CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new("acme/widgets"),
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	seedMember(t, rig.database, rig.deps, "limited-timeline@example.com", "restricted", brokerTestProject)
@@ -227,6 +256,11 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	query := "parent_agent=group:" + group.ID
 	filteredView.Query = &query
 	for _, person := range []string{"bob", "limited-timeline@example.com"} {
+		if person == "limited-timeline@example.com" {
+			assertRelationshipDeliveryViewRefusal(t, rig.handler, view, person)
+			assertRelationshipDeliveryViewRefusal(t, rig.handler, filteredView, person)
+			continue
+		}
 		response := readRelationshipDeliveryView(t, rig.handler, view, person)
 		var body groupsTimeline
 		if err := json.Unmarshal(response, &body); err != nil {

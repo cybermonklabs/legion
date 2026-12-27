@@ -22,35 +22,52 @@ const (
 
 const fillIssueSessionsCursorQuery = `select issue_key, seq from issue_sessions_fill`
 
-const fillIssueSessionsFirstBatchQuery = `
+const fillIssueSessionsFirstWindow = `
 	with batch as materialized (
 		select issue_key, seq, actor, created_at
 		  from events
 		 where issue_key is not null
 		 order by issue_key, seq
 		 limit $1
-	), ` + fillIssueSessionsBatchTail
+	), `
 
-const fillIssueSessionsNextBatchQuery = `
+const fillIssueSessionsNextWindow = `
 	with batch as materialized (
 		select issue_key, seq, actor, created_at
 		  from events
 		 where (issue_key, seq) > ($1, $2)
 		 order by issue_key, seq
 		 limit $3
-	), ` + fillIssueSessionsBatchTail
+	), `
 
-const fillIssueSessionsBatchTail = `pairs as (
+const fillIssueSessionsFirstBatchQuery = fillIssueSessionsFirstWindow + fillIssueSessionsBatchTail
+const fillIssueSessionsNextBatchQuery = fillIssueSessionsNextWindow + fillIssueSessionsBatchTail
+
+const fillIssueSessionsPairs = `pairs as (
 		select issue_key, actor->>'id' as session_id, min(created_at) as first_at
 		  from batch
 		 where actor->>'kind' = 'session' and actor->>'id' is not null
 		 group by issue_key, actor->>'id'
-	), parents as materialized (
+	), last_row as (
+		select issue_key, seq
+		  from batch
+		 order by issue_key desc, seq desc
+		 limit 1
+	)`
+
+const fillIssueSessionsOwnersTail = fillIssueSessionsPairs + `
+	select array(select distinct issue_key from pairs),
+	       (select issue_key from last_row),
+	       (select seq from last_row)`
+
+const fillIssueSessionsFirstOwners = `select * from (` + fillIssueSessionsFirstWindow + fillIssueSessionsOwnersTail + `) owner_batch`
+const fillIssueSessionsNextOwners = `select * from (` + fillIssueSessionsNextWindow + fillIssueSessionsOwnersTail + `) owner_batch`
+
+const fillIssueSessionsBatchTail = fillIssueSessionsPairs + `, parents as materialized (
 		select issue.key
 		  from public.issues issue
 		 where issue.key in (select issue_key from pairs)
 		 order by issue.key
-		   for key share of issue nowait
 	), filled as (
 		insert into issue_sessions (issue_key, session_id, first_at)
 		select pairs.issue_key, pairs.session_id, pairs.first_at
@@ -59,11 +76,6 @@ const fillIssueSessionsBatchTail = `pairs as (
 		   set first_at = excluded.first_at
 		 where excluded.first_at < issue_sessions.first_at
 		returning 1
-	), last_row as (
-		select issue_key, seq
-		  from batch
-		 order by issue_key desc, seq desc
-		 limit 1
 	)
 	select (select count(*) from filled),
 	       (select issue_key from last_row),
@@ -156,30 +168,56 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 		return 0, false, true, fmt.Errorf("read the issue_sessions fill's progress: %w", err)
 	}
 
-	var written int64
-	var lastIssueKey *string
-	var lastSeq *int32
+	var ownersQuery, fillQuery string
+	var args []any
 	switch {
 	case cursorIssueKey == nil && cursorSeq == nil:
-		err = tx.QueryRow(ctx, fillIssueSessionsFirstBatchQuery, batchSize).Scan(&written, &lastIssueKey, &lastSeq)
+		ownersQuery, fillQuery, args = fillIssueSessionsFirstOwners, fillIssueSessionsFirstBatchQuery, []any{batchSize}
 	case cursorIssueKey != nil && cursorSeq != nil:
-		err = tx.QueryRow(ctx, fillIssueSessionsNextBatchQuery, *cursorIssueKey, *cursorSeq, batchSize).Scan(&written, &lastIssueKey, &lastSeq)
+		ownersQuery, fillQuery, args = fillIssueSessionsNextOwners, fillIssueSessionsNextBatchQuery, []any{*cursorIssueKey, *cursorSeq, batchSize}
 	default:
 		return 0, false, true, fmt.Errorf("corrupt issue_sessions_fill cursor: issue_key nil=%t, seq nil=%t", cursorIssueKey == nil, cursorSeq == nil)
 	}
+	var issueKeys []string
+	var nextIssue *string
+	var nextSeq *int32
+	if err := tx.QueryRow(ctx, ownersQuery, args...).Scan(&issueKeys, &nextIssue, &nextSeq); err != nil {
+		return 0, false, true, fmt.Errorf("read the owners of an issue_sessions fill batch: %w", err)
+	}
+	// A progress-row holder must not keep a route waiting for an owner's lock.
+	if nextIssue == nil {
+		if _, err := tx.Exec(ctx, `delete from issue_sessions_fill`); err != nil {
+			return 0, false, true, fmt.Errorf("finish the issue_sessions fill: %w", err)
+		}
+	} else if _, err := tx.Exec(ctx, `update issue_sessions_fill set issue_key = $1, seq = $2`, *nextIssue, *nextSeq); err != nil {
+		return 0, false, true, fmt.Errorf("move the issue_sessions fill's cursor: %w", err)
+	}
+	owners := make([]Owner, len(issueKeys))
+	for index, key := range issueKeys {
+		owners[index] = IssueOwner(key)
+	}
+	held, err := TryLockOwners(ctx, tx, owners...)
 	if err != nil {
+		return 0, false, true, fmt.Errorf("try the owners of an issue_sessions fill batch: %w", err)
+	}
+	if len(held) != len(owners) {
+		return 0, false, false, nil
+	}
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+		return 0, false, true, fmt.Errorf("bound an issue_sessions fill batch's wait for a parent: %w", err)
+	}
+	var written int64
+	var lastIssueKey *string
+	var lastSeq *int32
+	if err := tx.QueryRow(ctx, fillQuery, args...).Scan(&written, &lastIssueKey, &lastSeq); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, true, fmt.Errorf("fill a batch of issue_sessions: %w", err)
 	}
-
-	if lastIssueKey == nil {
-		if _, err := tx.Exec(ctx, `delete from issue_sessions_fill`); err != nil {
-			return 0, false, true, fmt.Errorf("finish the issue_sessions fill: %w", err)
-		}
-	} else if _, err := tx.Exec(ctx, `update issue_sessions_fill set issue_key = $1, seq = $2`, *lastIssueKey, *lastSeq); err != nil {
-		return 0, false, true, fmt.Errorf("move the issue_sessions fill's cursor: %w", err)
+	// Non-session events can shift a LIMIT without waiting for the pair table.
+	if (nextIssue == nil) != (lastIssueKey == nil) || (nextIssue != nil && (*nextIssue != *lastIssueKey || *nextSeq != *lastSeq)) {
+		return 0, false, false, nil
 	}
 
 	if err := tx.Commit(ctx); err != nil {

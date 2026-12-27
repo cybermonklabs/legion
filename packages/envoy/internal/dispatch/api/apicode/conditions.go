@@ -369,6 +369,11 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
+	// DeployRepositoryClosed is a non-recorder post to a repository whose stored records its caller
+	// may not read, whether or not the program holds a deploy.
+	DeployRepositoryClosed = Condition{"caller is not the configured recorder and cannot read the records of the repository"}
+	// DeployProgramHoldsHiddenRow is a non-recorder post to a program with an inaccessible deploy.
+	DeployProgramHoldsHiddenRow = Condition{"caller is not the configured recorder and cannot see every deploy of the program"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}

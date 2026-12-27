@@ -322,8 +322,11 @@ begin
 		and s.artifact_id is not distinct from t.artifact_id
 		and s.item_id is not distinct from t.item_id
 		and s.old_search is not distinct from t.old_search) expected;
-  if not found and tg_op = 'INSERT' then
-    raise exception 'the actual source of search_term_queue is missing' using errcode = 'foreign_key_violation';
+  if not found then
+    if tg_op = 'INSERT' then
+      raise exception 'the actual source of search_term_queue is missing' using errcode = 'foreign_key_violation';
+    end if;
+    return old;
   end if;
   new.project_key := k.key_project_key;
   new.owner := k.key_owner;
@@ -339,11 +342,12 @@ begin
   return new;
 end $$;
 revoke all on function public.search_term_queue_row_security_stamp() from public;
+drop trigger if exists zz_row_security_stamp_unfilled on public.search_term_queue;
 create or replace trigger zz_row_security_stamp before insert or update on public.search_term_queue
   for each row execute function public.search_term_queue_row_security_stamp();
 alter table public.search_term_queue enable trigger zz_row_security_stamp;
 drop policy if exists dispatch_row_security on public.search_term_queue;
-create policy dispatch_row_security on public.search_term_queue to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
+create policy dispatch_row_security on public.search_term_queue to dispatch_app using (((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and ("project_key" is not null or "owner" is not null) and "target_project_keys" is not null and "target_owner_required" is not null and "target_parties" is not null) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check (((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and ("project_key" is not null or "owner" is not null) and "target_project_keys" is not null and "target_owner_required" is not null and "target_parties" is not null) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
 create or replace function public.search_coverage_issue_refresh(p_key text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -406,22 +410,31 @@ end $$;
 revoke all on function public.search_coverage_issue_refresh(text) from public;
 
 create or replace function public.search_coverage_issues_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.search_coverage_issues; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.search_coverage_issues; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
 begin
 if tg_op = 'UPDATE' then replacing := (new.key is distinct from old.key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.key;
-if (tg_op = 'INSERT' or replacing) and (t.key is not null) and not found then
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if true then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (tg_op = 'INSERT' or replacing) and (t.key is not null) and not source_0_present then
   raise exception 'the named parent of search_coverage_issues is missing' using errcode = 'foreign_key_violation';
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.key) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.key) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -429,4 +442,5 @@ return new;
 end
 $$;
 revoke all on function public.search_coverage_issues_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.search_coverage_issues for each row execute function public.search_coverage_issues_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "key", "project_key" on public.search_coverage_issues for each row execute function public.search_coverage_issues_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.search_coverage_issues for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.search_coverage_issues_row_security_stamp();

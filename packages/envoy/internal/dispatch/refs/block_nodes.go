@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -376,15 +378,19 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) (tuples []graphstore.UncausedTuple, held []indexedLink, err error) {
+	defer func() {
+		if err == nil {
+			err = b.appendReferenceSourceLocks(&b.stated.SourceLocks)
+		}
+	}()
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
 	}
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
-	var tuples []graphstore.UncausedTuple
-	var kept []indexedLink
 	needsPublicationRead := false
+	var kept []indexedLink
 	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
@@ -605,7 +611,43 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
+// AppendSourceLocks includes the graph write and every planned, moved or retained citation target.
+func (b BlockIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	return b.stated.AppendSourceLocks(inputs, "")
+}
+
+func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	source, err := uuid.Parse(b.artifactID)
+	if err != nil {
+		return fmt.Errorf("lock references of document %q: %w", b.artifactID, err)
+	}
+	add := func(target Target) {
+		inputs.DocumentIDs = append(inputs.DocumentIDs, source)
+		inputs.DocumentToKinds = append(inputs.DocumentToKinds, target.Kind)
+		inputs.DocumentToIDs = append(inputs.DocumentToIDs, target.ID)
+	}
+	add(Target{})
+	for _, pair := range b.pairs {
+		add(pair.target)
+	}
+	for _, target := range b.moved {
+		add(target)
+	}
+	for _, links := range [][]indexedLink{b.rehomed, b.copied, b.planned} {
+		for _, link := range links {
+			add(link.target)
+		}
+	}
+	return nil
+}
+
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	var inputs store.GraphSourceLockInputs
+	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(batch, store.OwnerWritesTextReferences, inputs)
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))
 	kinds := make([]string, len(pairs))

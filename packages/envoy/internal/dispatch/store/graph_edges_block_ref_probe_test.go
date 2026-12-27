@@ -15,8 +15,8 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement, readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue)); err != nil {
+		t.Fatalf("migrate without %s, %s, %s, %s and %s: %v", kindsRestatement, readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue, err)
 	}
 	probe := readMigrationText(t, probeRestatement+".up.sql")
 	if count := strings.Count(probe, blockRefProbeKindTest); count != 1 {
@@ -65,8 +65,8 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement, readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue)); err != nil {
+		t.Fatalf("migrate without %s, %s, %s, %s and %s: %v", kindsRestatement, readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue, err)
 	}
 	down := readMigrationText(t, probeRestatement+".down.sql")
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")

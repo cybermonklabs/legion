@@ -97,11 +97,7 @@ func ensureGraphArmNodes(t testing.TB, tx pgx.Tx, arms []GraphArmFixture, artifa
 		if project != "" {
 			projectKey = &project
 		}
-		execFixture(t, tx, "ensure graph endpoint "+kind+" "+id, `
-			insert into graph_nodes (kind, id, supertag, visibility, state, project_key, made_at, made_by, source_event)
-			values ($1, $2, $1, 'project', 'live', $3, now(), '{"kind":"user","id":"alice"}', 0)
-			on conflict (kind, id) do update set project_key = excluded.project_key
-		`, kind, id, projectKey)
+		execFixture(t, tx, "ensure graph endpoint "+kind+" "+id, graphSeedSQL(t, "arm-endpoint-node"), kind, id, projectKey)
 		if err := store.CopyKeys(context.Background(), tx, "graph_nodes", map[string]any{"kind": kind, "id": id}); err != nil {
 			t.Fatalf("copy graph endpoint keys for %s/%s: %v", kind, id, err)
 		}

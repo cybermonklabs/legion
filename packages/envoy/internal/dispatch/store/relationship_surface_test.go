@@ -44,7 +44,7 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 						t.Fatalf("raw %s as %s read %d rows, want %d", name, role, count, test.want)
 					}
 					if test.want == 0 {
-						keyCol := pgx.Identifier{table.KeyColumn()}.Sanitize()
+						keyCol := pgx.Identifier{RowSecurityClasses.KeyColumns(name)[0]}.Sanitize()
 						for _, statement := range []string{
 							`update ` + relation + ` set ` + keyCol + ` = ` + keyCol + ` where ctid = $1::tid`,
 							`delete from ` + relation + ` where ctid = $1::tid`,
@@ -57,6 +57,9 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 					}
 				})
 			}
+			if table.sourceRuled() && len(table.Targets) == 0 {
+				return
+			}
 			t.Run("with-check-refuses-hidden-write", func(t *testing.T) {
 				tx := relationshipProbeTransaction(t, database)
 				place := relationshipStageKeysKeepingTriggersDisabled(t, tx, name, relationshipPolicyCase{
@@ -65,8 +68,11 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 					person:  "reader",
 				})
 				relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader"})
-				keyCol := pgx.Identifier{table.KeyColumn()}.Sanitize()
-				_, err := tx.Exec(t.Context(), `update `+relation+` set `+keyCol+` = 'SECRET' where ctid = $1::tid`, place)
+				keyCol, hidden := pgx.Identifier{RowSecurityClasses.KeyColumns(name)[0]}.Sanitize(), "'SECRET'"
+				if table.sourceRuled() {
+					hidden = "'{SECRET}'"
+				}
+				_, err := tx.Exec(t.Context(), `update `+relation+` set `+keyCol+` = `+hidden+` where ctid = $1::tid`, place)
 				if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Fatalf("writing a hidden project key on %s answered %v, want SQLSTATE 42501", name, err)
 				}

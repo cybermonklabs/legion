@@ -36,6 +36,14 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
+// RouteOf is the route whose owner rules ctx declares, or "" for the work of no route.
+func RouteOf(ctx context.Context) string {
+	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
+		return declared.route
+	}
+	return ""
+}
+
 // RequireOwnerRule checks a route's declaration without changing the database role.
 func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
 	return checkOwnerRule(ctx, rule)

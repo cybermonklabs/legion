@@ -68,6 +68,17 @@ func graphViewTestWrapper(body string) string {
   WHERE ` + guard("from") + ` AND ` + guard("to") + `;`
 }
 
+func graphViewTestKeyedWrapper(body string) string {
+	definition := graphViewTestWrapper(body)
+	for _, end := range []string{"from", "to"} {
+		definition = strings.Replace(definition, `SELECT true FROM graph_nodes endpoint
+			WHERE endpoint.kind = g.`+end+`_kind AND endpoint.id = g.`+end+`_id`,
+			`SELECT true FROM (SELECT g.`+end+`_kind AS kind, g.`+end+`_id AS id OFFSET 0) endpoint_key
+			JOIN graph_nodes endpoint ON endpoint.kind = endpoint_key.kind AND endpoint.id = endpoint_key.id`, 1)
+	}
+	return definition
+}
+
 func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 	t.Parallel()
 	want := []GraphViewArm{
@@ -83,6 +94,12 @@ func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 		"bare":             graphViewTestSource + ";\n",
 		"wrapped":          graphViewTestWrapper(wrappedBody),
 		"server-rewritten": graphViewTestWrapper(strings.NewReplacer("'issue'::text", "'issue'::text AS text", "'child_of'::text", "'child_of'::text AS text").Replace(wrappedBody)),
+		"keyed":            graphViewTestKeyedWrapper(wrappedBody),
+		"keyed-addresses": strings.NewReplacer(
+			"g.from_kind AS kind", "CASE g.from_kind WHEN 'lens_block'::text THEN 'block'::text ELSE g.from_kind END AS kind",
+			"g.to_kind AS kind", "CASE g.to_kind WHEN 'lens_block'::text THEN 'block'::text ELSE g.to_kind END AS kind",
+			"g.from_id AS id", "CASE g.from_kind WHEN 'artifact'::text THEN g.from_id ELSE g.from_id END AS id",
+		).Replace(graphViewTestKeyedWrapper(wrappedBody)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := ParseGraphViewArms(t, definition); !slices.Equal(got, want) {
@@ -137,6 +154,31 @@ func TestGraphViewArmsRejectUnknownShapes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if arms, err := parseGraphViewArms(definition); err == nil {
 				t.Fatalf("accepted an unknown graph view shape as %+v", arms)
+			}
+		})
+	}
+}
+
+func TestGraphViewArmsRejectMalformedKeyedGuards(t *testing.T) {
+	t.Parallel()
+	wrapped := graphViewTestKeyedWrapper(strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1))
+	for name, definition := range map[string]string{
+		"wrong endpoint key":  strings.Replace(wrapped, "g.to_id AS id", "g.from_id AS id", 1),
+		"wrong endpoint kind": strings.Replace(wrapped, "g.to_kind AS kind", "g.from_kind AS kind", 1),
+		"missing key fence":   strings.Replace(wrapped, " AS id OFFSET 0", " AS id", 1),
+		"nonzero key offset":  strings.Replace(wrapped, " AS id OFFSET 0", " AS id OFFSET 1", 1),
+		"wrong key column":    strings.Replace(wrapped, "endpoint.id = endpoint_key.id", "endpoint.id = endpoint_key.kind", 1),
+		"missing id match":    strings.Replace(wrapped, " AND endpoint.id = endpoint_key.id", "", 1),
+		"left endpoint join":  strings.Replace(wrapped, "JOIN graph_nodes endpoint", "LEFT JOIN graph_nodes endpoint", 1),
+		"filtered key":        strings.Replace(wrapped, " AS id OFFSET 0", " AS id WHERE false OFFSET 0", 1),
+		"key reads rows":      strings.Replace(wrapped, " AS id OFFSET 0", " AS id FROM refs OFFSET 0", 1),
+		"extra key column":    strings.Replace(wrapped, " AS id OFFSET 0", " AS id, g.kind AS extra OFFSET 0", 1),
+		"other schema":        strings.Replace(wrapped, "JOIN graph_nodes endpoint", "JOIN other.graph_nodes endpoint", 1),
+		"renamed endpoint":    strings.Replace(wrapped, "JOIN graph_nodes endpoint", "JOIN graph_nodes endpoint(kind, id)", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if arms, err := parseGraphViewArms(definition); err == nil {
+				t.Fatalf("accepted a malformed keyed guard as %+v", arms)
 			}
 		})
 	}

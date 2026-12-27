@@ -732,7 +732,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q store.Queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey

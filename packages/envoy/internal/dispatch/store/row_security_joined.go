@@ -1,0 +1,213 @@
+package store
+
+import (
+	"fmt"
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	joinedRecipientColumns = "20261227123701_joined_recipient_columns"
+	joinedRowSecurity      = "20261227123702_joined_row_security"
+	joinedCommentsIndex    = "20261227123703_joined_comments_beyond_project"
+	joinedMessagesIndex    = "20261227123704_joined_messages_beyond_project"
+)
+
+const joinedRecipientColumnsHeader = `-- A message records what its recipient gave it, so that a later write does not decide it again by what that writer sees.
+-- The columns are nullable and have no default: an earlier build writes messages without them.
+set local lock_timeout = '500ms';
+`
+
+const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The stage of each surface
+-- installed the functions that its own registry knew, and a later stage left some of them without a source of an earlier
+-- one. This installs each function and trigger that differs from the registry's, and nothing else. The key fills whose
+-- progress ends in _joined_retained and _joined_sources repair the rows that the earlier functions stamped.
+set local lock_timeout = '500ms';
+`
+
+type installedObject struct{ text, altered string }
+
+var (
+	createdObject = regexp.MustCompile(`(?m)^create (?:or replace )?(?:function public\.(\w+)\(|trigger (zz_row_security_\w+) [^;]*? on public\.(\w+)\b)`)
+	functionBody  = regexp.MustCompile(`\bas (\$\w*\$)`)
+	madeParallel  = regexp.MustCompile(`(?m)^alter (function public\.[^;]+) parallel safe;\n`)
+)
+
+// createdObjects splits sql into the functions and row-security triggers that it creates, each with its privileges and
+// under the name that drops it, and the text around them. It leaves a function with no revoke in that text.
+func createdObjects(sql string) (around string, names []string, texts map[string]string) {
+	texts = map[string]string{}
+	var kept strings.Builder
+	for {
+		at := createdObject.FindStringSubmatchIndex(sql)
+		if at == nil {
+			kept.WriteString(sql)
+			return kept.String(), names, texts
+		}
+		kept.WriteString(sql[:at[0]])
+		sql = sql[at[0]:]
+		name, end := "", 0
+		if at[2] < 0 {
+			name = "trigger " + sql[at[4]-at[0]:at[5]-at[0]] + " on public." + sql[at[6]-at[0]:at[7]-at[0]]
+			end = strings.Index(sql, ";\n") + len(";\n")
+		} else if tag := functionBody.FindStringSubmatchIndex(sql); tag != nil {
+			quote := sql[tag[2]:tag[3]] + ";\n"
+			if closed := strings.Index(sql[tag[3]:], quote); closed >= 0 {
+				end = tag[3] + closed + len(quote)
+				called := "function public." + sql[at[2]-at[0]:at[3]-at[0]] + "("
+				if rest := sql[end:]; strings.HasPrefix(rest, "revoke all on "+called) {
+					name, _, _ = strings.Cut(strings.TrimPrefix(rest, "revoke all on "), " from ")
+					end += strings.Index(rest, ";\n") + len(";\n")
+				}
+				if rest := sql[end:]; name != "" && strings.HasPrefix(rest, "grant execute on "+called) {
+					end += strings.Index(rest, ";\n") + len(";\n")
+				}
+			}
+		}
+		if name == "" {
+			line := strings.Index(sql, "\n") + 1
+			kept.WriteString(sql[:line])
+			sql = sql[line:]
+			continue
+		}
+		if _, found := texts[name]; !found {
+			names = append(names, name)
+		}
+		texts[name] = strings.Replace(sql[:end], "create function ", "create or replace function ", 1)
+		sql = sql[end:]
+	}
+}
+
+// installedObjects are the objects as the migrations before version leave them, with the text of those migrations.
+func installedObjects(files fs.FS, version string) (map[string]installedObject, string, error) {
+	entries, err := fs.ReadDir(files, "migrations")
+	if err != nil {
+		return nil, "", err
+	}
+	installed := map[string]installedObject{}
+	var text strings.Builder
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".up.sql") || entry.Name() >= version {
+			continue
+		}
+		content, err := fs.ReadFile(files, "migrations/"+entry.Name())
+		if err != nil {
+			return nil, "", err
+		}
+		text.Write(content)
+		_, names, texts := createdObjects(string(content))
+		for _, name := range names {
+			installed[name] = installedObject{text: texts[name]}
+		}
+		for _, altered := range madeParallel.FindAllStringSubmatch(string(content), -1) {
+			if held, found := installed[altered[1]]; found {
+				held.altered = altered[0]
+				installed[altered[1]] = held
+			}
+		}
+	}
+	return installed, text.String(), nil
+}
+
+// joinedObjects renders each function and trigger of classes, a function before those that call it.
+func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+	keys, err := writerKeysSQL(classes)
+	if err != nil {
+		return nil, nil, err
+	}
+	statements, err := rowSecuritySQL(classes, stampedRelations(classes))
+	if err != nil {
+		return nil, nil, err
+	}
+	var sql strings.Builder
+	sql.WriteString(keys + statements.Stamps)
+	for _, render := range []func(RowSecurityList) (string, error){
+		rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL, RowSecurityEventKeySQL,
+	} {
+		rendered, err := render(classes)
+		if err != nil {
+			return nil, nil, err
+		}
+		sql.WriteString(rendered)
+	}
+	_, names, texts := createdObjects(sql.String())
+	return names, texts, nil
+}
+
+// changedObjects renders each of the objects that installed does not hold as texts gives it, and what puts back the
+// objects that it replaces.
+func changedObjects(names []string, texts map[string]string, installed map[string]installedObject) (up, down string) {
+	var changed strings.Builder
+	var restored []string
+	for _, name := range names {
+		held, found := installed[name]
+		if held.text == texts[name] {
+			continue
+		}
+		changed.WriteString(texts[name] + held.altered)
+		if !found {
+			held.text = "drop " + name + ";\n"
+		}
+		restored = append(restored, held.text+held.altered)
+	}
+	slices.Reverse(restored)
+	return changed.String(), strings.Join(restored, "")
+}
+
+// RowSecurityJoinedMigrations renders what the joined registry installs above every migration before it, and nothing that
+// those already hold. Each Down restores the text that its Up replaced.
+func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
+	return rowSecurityJoinedMigrations(migrationFiles)
+}
+
+func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
+	installed, earlier, err := installedObjects(files, joinedRecipientColumns)
+	if err != nil {
+		return nil, err
+	}
+	var migrations []RowSecurityMigration
+	var columns, drops, readable []string
+	for _, column := range recipientDecisionColumns {
+		name := pgx.Identifier{column.Name}.Sanitize()
+		if added := "add column if not exists " + name + " " + column.Type; !strings.Contains(earlier, added) {
+			columns, drops, readable = append(columns, added), append(drops, "drop column "+name), append(readable, name)
+		}
+	}
+	if len(columns) != 0 {
+		const messages = `"public"."messages"`
+		migrations = append(migrations, RowSecurityMigration{
+			Name: joinedRecipientColumns,
+			Up: joinedRecipientColumnsHeader + "lock table only " + messages + " in access exclusive mode nowait;\nalter table " + messages + " " + strings.Join(columns, ", ") + ";\n" +
+				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+messages+" to dispatch_reader;\n"),
+			Down: "alter table " + messages + " " + strings.Join(drops, ", ") + ";\n",
+		})
+	}
+	names, texts, err := joinedObjects(joinedMigrationRegistry)
+	if err != nil {
+		return nil, err
+	}
+	changed, restored := changedObjects(names, texts, installed)
+	migrations = append(migrations, RowSecurityMigration{
+		Name: joinedRowSecurity,
+		Up:   joinedRowSecurityHeader + changed + "insert into public.backlink_pending (kind, key) values ('everything', '');\n",
+		Down: "set local lock_timeout = '500ms';\n" + restored,
+	})
+	for _, index := range []struct{ migration, table string }{{joinedCommentsIndex, "comments"}, {joinedMessagesIndex, "messages"}} {
+		up, down, err := RowSecurityBeyondProjectIndexSQL(joinedMigrationRegistry, index.table)
+		if err != nil {
+			return nil, err
+		}
+		if strings.Contains(earlier, up) {
+			continue
+		}
+		if name := index.table + "_beyond_project"; strings.Contains(earlier, "create index concurrently if not exists "+name+"\n") {
+			return nil, fmt.Errorf("row security: an earlier migration builds %s with a predicate that leaves out rows of the joined registry", name)
+		}
+		migrations = append(migrations, RowSecurityMigration{Name: index.migration, Up: up, Down: down})
+	}
+	return migrations, nil
+}

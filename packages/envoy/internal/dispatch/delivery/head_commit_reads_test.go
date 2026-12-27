@@ -169,6 +169,40 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 	}
 }
 
+func TestALimitedReaderStoresWhatGitHubAnsweredOfACommit(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	requests, now := storetest.Request(t, database).Pool, time.Now()
+	limited := store.WithViewer(t.Context(), store.Viewer{Person: "limited@example.com", Sees: []string{"GDGT"}})
+	for _, reader := range []struct {
+		name, repo string
+		rules      []store.OwnerRule
+		stores     bool
+	}{
+		{"a route that declares the rule", "acme/unnamed", []store.OwnerRule{store.OwnerStoresPullRequestHeads}, true},
+		{"control, a route that does not", "acme/undeclared", nil, false},
+	} {
+		ctx := store.WithOwnerRules(limited, reader.name, reader.rules)
+		compared := recordBranchComparison(ctx, requests, reader.repo, "main", headReadX, true, now)
+		answered := RecordCommitPullAnswered(ctx, requests, reader.repo, headReadX, now.Add(time.Hour), now, false)
+		storeCommitHolds(ctx, requests, reader.repo, headReadX, headReadMerge, true, now)
+		for _, err := range []error{compared, answered} {
+			if reader.stores && err != nil || !reader.stores && !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+				t.Errorf("%s: %v", reader.name, err)
+			}
+		}
+		var branches, reads, holds bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from branch_commits where repo = $1),
+			exists (select from commit_pull_reads where repo = $1), exists (select from commit_holds where repo = $1)`,
+			reader.repo).Scan(&branches, &reads, &holds); err != nil {
+			t.Fatal(err)
+		}
+		if branches != reader.stores || reads != reader.stores || holds != reader.stores {
+			t.Errorf("%s stored the branch answer: %t, the read: %t, the hold: %t, want %t for each", reader.name, branches, reads, holds, reader.stores)
+		}
+	}
+}
+
 func TestARequestStoresTheOwnersCommitReadInputsWithoutChangingItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

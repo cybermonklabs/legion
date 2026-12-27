@@ -367,8 +367,8 @@ func renameMessages(t *testing.T, database *store.Store) {
 }
 
 var searchEntryPoints = map[string][]string{
-	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
-	"goingSearch":  {searchorigin.AnswererSource},
+	"searchAnswer":          {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
+	"goingSearchForRequest": {searchorigin.AnswererSource},
 }
 
 // Each search runSearch handles stores exactly one record, whatever its entry point: a search of

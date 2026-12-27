@@ -164,6 +164,7 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
+	deps.Store = cmp.Or(deps.System, deps.Store)
 	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
 }
 

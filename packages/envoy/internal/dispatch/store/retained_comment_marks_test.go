@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestRetainedCommentMarksCaptureFreshDeferredDeletion(t *testing.T) {
@@ -245,19 +247,28 @@ func TestRetainedCommentMarksExpectedKeysIgnoreMutableOutput(t *testing.T) {
 	retainedMarkWant(t, database, comment, "ALPHA-1", "ALPHA", []string{}, "")
 }
 
-func TestRetainedCommentMarksFollowLiveProtectionWithoutSemanticRewind(t *testing.T) {
+func TestRetainedCommentMarksFollowCredentialAskEditWithoutSemanticRewind(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	retainedMarkProjects(t, database)
+	seedRowSecurityFile(t, database)
 	const comment = "a7000000-0000-4000-8000-000000000001"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'old writer')`, comment)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"dave","project":"BETA"}', 'From the project?')`, rowSecurityAsk, rowSecurityFile)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, ask_id)
+		values ($1, $2, '{"kind":"user","id":"carol"}', 'old writer', $3)`, comment, rowSecurityFile, rowSecurityAsk)
+	want := func(parties string) {
+		t.Helper()
+		for _, table := range []string{"comments where id", "comment_list_marks where comment_id"} {
+			contentWant(t, database, `select owner || ' ' || parties::text from `+table+` = '`+comment+`'`, "person:carol "+parties)
+		}
+	}
+	want("{person:carol}")
 	var before int64
 	if err := database.Pool.QueryRow(t.Context(), `select seq from comment_list_marks where comment_id = $1`, comment).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update issues set project_key = 'BETA' where key = 'ALPHA-1'`)
-	retainedMarkWant(t, database, comment, "ALPHA-1", "BETA", []string{}, "")
+	contentCredentialWrite(t, database, "dave", "", `update asks set question = 'From me alone?', edited_at = now() where id = $1`, rowSecurityAsk)
+	want("{person:carol,person:dave}")
 	var after int64
 	if err := database.Pool.QueryRow(t.Context(), `select seq from comment_list_marks where comment_id = $1`, comment).Scan(&after); err != nil || after != before {
 		t.Fatalf("protection maintenance changed semantic sequence %d -> %d (%v)", before, after, err)
@@ -281,7 +292,7 @@ func TestRetainedCommentMarksFillCapturesOnlyMatchingLiveSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{
-		table: "comment_list_mark_sources", over: "comments", statement: RowSecurityRetainedCommentFillSQL(),
+		table: "comment_list_mark_sources", over: "comments", run: fillRetainedCommentSources,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,5 +377,70 @@ func retainedMarkRead(t *testing.T, database *Store, comment, projects, person s
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRetainedCommentFillTakesOwnerBeforeComment(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, 20261226000501))
+	retainedMarkProjects(t, database)
+	const comment = "a9000000-0000-4000-8000-000000000001"
+	changeRow(t, database, `insert into comments (id, issue_key, author, body)
+		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'before retained capture')`, comment)
+	if err := database.migrate(t.Context(), migrationsThrough(t, 20261226000501)); err != nil {
+		t.Fatal(err)
+	}
+	var fill keyFill
+	for _, candidate := range rowSecurityKeyFills() {
+		if candidate.progress == "comment_list_mark_sources" {
+			fill = candidate
+		}
+	}
+	if fill.table == "" {
+		t.Fatal("the retained source fill is absent")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := LockOwner(ctx, holder, IssueOwner("ALPHA-1")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- database.fillTable(ctx, discardLog, RowSecurityClasses, fill)
+	}()
+	defer func() {
+		cancel()
+		_ = holder.Rollback(context.Background())
+		if done != nil {
+			testwait.ReceiveInCleanup(t, "the retained source fill to stop", done)
+		}
+	}()
+	testwait.UntilBeforeAnswer(t, "the retained source fill to wait on its owner", "the retained source fill", done, func() (bool, bool) {
+		var waiting bool
+		if err := holder.QueryRow(ctx, `select exists (select from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if _, err := holder.Exec(ctx, `select id from comments where id = $1 for no key update nowait`, comment); err != nil {
+		t.Fatalf("retained source fill locked the comment before its owner: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the retained source fill to finish", done); err != nil {
+		t.Fatal(err)
+	}
+	done = nil
+	retainedMarkWant(t, database, comment, "ALPHA-1", "ALPHA", []string{}, "")
+	if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 1 {
+		t.Fatalf("retained fill progress %+v, want one committed capture and done", record)
 	}
 }

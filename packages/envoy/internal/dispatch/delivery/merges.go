@@ -255,7 +255,7 @@ func pairFailure(err error) bool {
 }
 
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing

@@ -163,8 +163,8 @@ func TestGraphIssueParentRequiresItsOwnVisibility(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values
-			('PCHILD', 'Visible child', 'alice'), ('PHIDDEN', 'Hidden parent', 'alice')`,
+		`insert into projects (key, name, default_assignee, visibility) values
+			('PCHILD', 'Visible child', 'alice', 'public'), ('PHIDDEN', 'Hidden parent', 'alice', 'private')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
 			('PHIDDEN-1', 'PHIDDEN', 1, 'Private parent', '{"kind":"user","id":"alice"}', 'a'),
 			('PCHILD-1', 'PCHILD', 1, 'Visible child', '{"kind":"user","id":"alice"}', 'a')`,

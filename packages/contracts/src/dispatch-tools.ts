@@ -2681,7 +2681,7 @@ export const dispatchToolSpecs = byOrderThenName([
       commit: "1111111111111111111111111111111111111111",
     },
     description:
-      "Record a deployed program's build. Dispatch records the credential's writer; the body cannot choose one. A repeat of the current commit changes nothing, including its time. An older time at another commit is DEPLOY_NOT_NEWEST and names the current build. The repository must hold the commit. A project-scoped credential cannot write a deployment-wide fact. --dry-run checks the arguments and sends nothing; --json prints the complete wire answer.",
+      "Record a deployed program's build. Dispatch records the credential's writer, not a writer from the body. If you cannot read the records of the repository, or cannot see every deploy of the program, the route returns one neutral 409 DEPLOY_NOT_NEWEST. This refusal precedes stored-deploy comparisons and GitHub reads, including repeats. Nothing is written. The configured recorder for this repository and program is exempt. Otherwise, a repeat of the current commit changes nothing, including its time. An older time at another commit returns DEPLOY_NOT_NEWEST and names the current build. The repository must hold the commit. A project-scoped credential cannot write a deployment-wide fact. --dry-run checks the arguments and sends nothing. --json prints the complete wire answer.",
     arguments: (z) => ({
       repo: z.string().describe("The deployed repository, owner/repo."),
       program: z

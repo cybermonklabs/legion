@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -64,6 +66,54 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			}
 			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
 				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			}
+		})
+	}
+}
+
+func TestAMessageThatNeedsEveryProjectReachesAViewerOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const session, needsEvery, needsOwn = "reader-every-project", "7c1d0f52-6b0e-4c55-9a41-2d1f8f0a2001", "7c1d0f52-6b0e-4c55-9a41-2d1f8f0a2002"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, owner, visibility) values
+			('AN', 'Answers', 'alice', 'alice', 'private'), ('OTHER', 'Other', 'bob', 'bob', 'private');
+		insert into messages (id, author, body, target, copied_project_keys) values
+			('7c1d0f52-6b0e-4c55-9a41-2d1f8f0a2001', '{"kind":"user","id":"alice","project":"AN"}', 'Needs every project.', 'session:reader-every-project', array['AN', '*']),
+			('7c1d0f52-6b0e-4c55-9a41-2d1f8f0a2002', '{"kind":"user","id":"alice","project":"AN"}', 'Needs its own project.', 'session:reader-every-project', array['AN']);
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+			select id, 1, 'steer', 'reader-every-project', 'sent' from messages`); err != nil {
+		t.Fatal(err)
+	}
+	token := func(projects ...string) model.Actor {
+		return model.Actor{Service: new("example-workload"), Credential: &model.Credential{Projects: projects}}
+	}
+	for _, tc := range []struct {
+		name   string
+		caller model.Actor
+		want   []string
+	}{
+		{"every project", token("AN", "OTHER"), []string{needsEvery, needsOwn}},
+		{"one project missing", token("AN"), []string{needsOwn}},
+		{"the reserved key listed", token("*", "AN"), []string{needsOwn}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viewer, err := access.Resolve(ctx, database.Pool, tc.caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := List(ctx, database.Pool, viewer, session, time.Now().Add(-time.Hour), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, len(items))
+			for index, item := range items {
+				got[index] = item.ID
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("a viewer of %v reads messages %v, want %v", viewer.Sees, got, tc.want)
 			}
 		})
 	}

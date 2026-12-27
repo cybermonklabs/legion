@@ -1,9 +1,41 @@
--- Missing transaction-local viewer settings admit no project or unscoped row.
-create function public.dispatch_viewer_projects() returns text[]
-language sql stable parallel safe
+-- A project counts as private from the start of its preparation, so no request that skips its hidden-row
+-- checks starts after that. A project's newest preparation alone decides: a cancelled one ends its older ones.
+-- It runs as its owner: a policy on projects would hide from dispatch_app the private project it looks for.
+create function public.dispatch_privacy_active() returns boolean
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
 as $$
-  select coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[])
+  select exists (select from public.projects where visibility = 'private')
+    or exists (
+      select from (
+        select distinct on (project_key) state
+        from public.project_privacy_preparations
+        order by project_key, revision desc
+      ) newest
+      where newest.state in ('preparing', 'committed'))
 $$;
+
+revoke execute on function public.dispatch_privacy_active() from public;
+grant execute on function public.dispatch_privacy_active() to dispatch_app;
+
+-- Missing transaction-local viewer settings admit no project or unscoped row.
+-- The server skips its hidden-row checks for an open viewer while privacy is not active, so that viewer's
+-- projects are then every project of the statement's snapshot, one made after its grants were read included.
+create function public.dispatch_viewer_projects() returns text[]
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select case
+    when current_setting('dispatch.viewer_open', true) = 'true'
+      and not public.dispatch_privacy_active()
+      then installed.keys || array(select key from public.projects where key <> all(installed.keys))
+    else installed.keys
+  end
+  from (select coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]) as keys) installed
+$$;
+
+revoke execute on function public.dispatch_viewer_projects() from public;
+grant execute on function public.dispatch_viewer_projects() to dispatch_app;
 
 create function public.dispatch_viewer_open() returns boolean
 language sql stable parallel safe

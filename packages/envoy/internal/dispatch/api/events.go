@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,6 +40,11 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const eventPeopleKnown = `((select public.dispatch_viewer_open())
+	or (e.type <> 'settings.project_default_assignee.updated'
+		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
+			or e.payload->>'login' = (select public.dispatch_viewer_person()))))`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -53,9 +59,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := restrictedPersonViewer(r.Context())
+	reused := !atCut && !viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	if !atCut && !limited {
+	if reused {
 		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -93,7 +100,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEvents(events))
+	encoded, err := encodeListAnswer(r.Context(), scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -102,7 +109,19 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	if !reused {
+		writeFreshEventPage(w, r, encoded)
+		return
+	}
 	s.writeListAnswer(w, kept, encoded, issueHeld)
+}
+
+func writeFreshEventPage(w http.ResponseWriter, r *http.Request, encoded listAnswerBytes) {
+	sum := sha256.Sum256(encoded)
+	if answerNotModified(w, r, quotedTag(sum[:])) {
+		return
+	}
+	writeListAnswerBytes(w, false, encoded)
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options eventListOptions, sight string, trees bool) string {
@@ -308,10 +327,28 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+	marks, arguments, err := s.ownMarksInSight(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
+}
+
+func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments []any) (string, []any, error) {
+	if who.Credential.Holds(model.ScopePerson) {
+		return "", arguments, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return "", arguments, err
+	}
+	arguments = append(arguments, access.VisibilityArgument(viewer))
+	param := "$" + strconv.Itoa(len(arguments))
+	return ` and (e.type <> '` + agentMarkEvent + `' or e.payload->>'login' is distinct from ` + access.ViewerPerson(param) +
+		` or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, arguments, nil
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
@@ -426,9 +463,12 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
+		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
+		if err != nil {
+			return nil, err
+		}
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := projectEventRelationships(&events[i], reader); err != nil {
 				return nil, err
 			}
 		}
@@ -568,6 +608,9 @@ type decodedAskEventPayload struct {
 }
 
 func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+	if err := s.attachApprovalFollowers(ctx, events); err != nil {
+		return err
+	}
 	asks := []model.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
@@ -621,6 +664,44 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return fmt.Errorf("encode %s payload: %w", payload.event.Type, err)
 		}
 		payload.event.Payload = json.RawMessage(encoded)
+	}
+	return nil
+}
+
+func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
+	ids := []int64{}
+	indices := make(map[int64]int)
+	for index := range events {
+		if !strings.HasPrefix(events[index].Type, "comment.") {
+			continue
+		}
+		ids = append(ids, events[index].ID)
+		indices[events[index].ID] = index
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id, `+asof.ApprovalFollowerActorsSQL("e")+`
+		from events e where e.id = any($1::bigint[])
+	`, ids)
+	if err != nil {
+		return fmt.Errorf("read copied approval follower actors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var followers map[string]model.Actor
+		if err := rows.Scan(&id, &followers); err != nil {
+			return err
+		}
+		index := indices[id]
+		if len(followers) != 0 {
+			events[index].ApprovalFollowers = followers
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	return nil
 }

@@ -1,0 +1,152 @@
+package delivery
+
+import "github.com/sjawhar/envoy/internal/dispatch/refs"
+
+func itemClaimMarksSQL() string {
+	return `create table public.pull_request_item_claim_marks (
+    id bigserial primary key,
+    repo text not null,
+    number integer not null,
+    writer_xid xid8 not null default pg_current_xact_id(),
+    created_at timestamptz not null default now(),
+    head_sha text,
+    head_ref text,
+    read_via text,
+    own_issue_keys text[] not null default '{}',
+    own_unread boolean not null default false,
+    own_words_unread boolean
+);
+create index pull_request_item_claim_marks_item on public.pull_request_item_claim_marks (repo, number, id);
+create index pull_request_item_claim_marks_writer on public.pull_request_item_claim_marks (writer_xid, id);
+alter table only public.pull_request_item_claim_marks enable row level security;
+create policy dispatch_row_security on public.pull_request_item_claim_marks to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role()));
+revoke all on public.pull_request_item_claim_marks from public, dispatch_app, dispatch_row_limited;
+
+create function public.pull_request_item_claim_marks_notify() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+    if exists (select from inserted_marks) then
+        perform pg_notify('dispatch_item_claim_marks', '');
+        raise info 'dispatch_item_claim_marks';
+    end if;
+    return null;
+end $$;
+create trigger pull_request_item_claim_marks_notify after insert on public.pull_request_item_claim_marks
+    referencing new table as inserted_marks for each statement execute function public.pull_request_item_claim_marks_notify();
+
+create function public.request_pull_request_item_claim_marks() returns text
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_xid xid8 := pg_current_xact_id_if_assigned();
+begin
+    if v_xid is null or not exists (select from public.pull_request_item_claim_marks where writer_xid = v_xid) then
+        return null;
+    end if;
+    if public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted') then
+        return v_xid::text;
+    end if;
+    return null;
+end $$;
+
+create function public.settle_pull_request_item_claim_marks(p_repo text, p_number integer, p_writes jsonb default '[]') returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_seen_ids bigint[];
+    v_writes jsonb;
+begin
+    perform pg_advisory_xact_lock(` + refs.PullRequestHeadLockKeyOf("v_repo") + `) from (values (p_number)) pr(number);
+    select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
+    from public.pull_request_item_claim_marks m where m.repo = v_repo and m.number = p_number;
+    if v_writes = '[]'::jsonb then
+        return;
+    end if;
+    perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
+    perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
+        order by h.repo for no key update;
+    perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
+        order by d.repo for no key update;
+    insert into public.pull_request_items (repo, number)
+    select v_repo, p_number
+    where exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
+    on conflict do nothing;
+    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+    select distinct v_repo, p_number, lower(w.head_sha), coalesce(w.head_ref, ''),
+        regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '')
+    from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text)
+    where w.head_sha <> ''
+    on conflict do nothing;
+    update public.pull_request_items i
+    set own_issue_keys = array(select distinct k.key from (
+            select unnest(i.own_issue_keys) as key
+            union all
+            select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
+        ) k order by k.key),
+        own_claims_unread = i.own_claims_unread
+            or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
+        own_words_unread = case
+            when exists (select from jsonb_to_recordset(v_writes) w(own_words_unread boolean) where w.own_words_unread) then true
+            when exists (select from jsonb_to_recordset(v_writes) w(own_words_unread boolean) where w.own_words_unread is false) then coalesce(i.own_words_unread, false)
+            else i.own_words_unread end,
+        item_claims_gone_since = case
+            when exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread) then null
+            else i.item_claims_gone_since end,
+        item_claims_retry_after = case
+            when exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread) then null
+            else i.item_claims_retry_after end
+    where i.repo = v_repo and i.number = p_number
+        and exists (select from jsonb_to_recordset(v_writes) w(own_issue_keys text[], own_unread boolean, own_words_unread boolean)
+            where cardinality(w.own_issue_keys) > 0 or w.own_unread or w.own_words_unread is not null);
+    perform public.refresh_pull_request_item_claims(v_repo, p_number);
+    delete from public.pull_request_item_claim_marks m where m.id = any(v_seen_ids);
+end $$;
+
+create function public.maintain_pull_request_item_claims(p_writes jsonb, p_writer boolean default false) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_marked jsonb := '[]';
+    r record;
+begin
+    if p_writer then
+        v_marked := coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb;
+    end if;
+    insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread, own_words_unread)
+    select distinct n.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
+    from jsonb_to_recordset(p_writes) w(repo text, number integer, head_sha text, head_ref text, read_via text,
+        own_issue_keys text[], own_unread boolean, own_words_unread boolean)
+    cross join lateral (select regexp_replace(lower(w.repo), '\.git$', '') as repo) n
+    where n.repo <> '' and w.number > 0 and not (v_marked ? (n.repo || '#' || w.number::text));
+    for r in
+        select item.repo, item.number, item.writes
+        from (
+            select regexp_replace(lower(w.value->>'repo'), '\.git$', '') as repo, (w.value->>'number')::integer as number,
+                jsonb_agg(w.value) as writes
+            from jsonb_array_elements(p_writes) w(value)
+            group by 1, 2
+        ) item
+        where v_marked ? (item.repo || '#' || item.number::text)
+        order by ` + refs.PullRequestHeadLockKeyOf("item.repo") + `
+    loop
+        perform public.settle_pull_request_item_claim_marks(r.repo, r.number, r.writes);
+    end loop;
+end $$;
+
+revoke all on function
+    public.pull_request_item_claim_marks_notify(),
+    public.request_pull_request_item_claim_marks(),
+    public.settle_pull_request_item_claim_marks(text, integer, jsonb),
+    public.maintain_pull_request_item_claims(jsonb, boolean)
+from public, dispatch_app, dispatch_row_limited;
+grant execute on function public.request_pull_request_item_claim_marks() to dispatch_app;
+`
+}
+
+func itemClaimMarksDownSQL() string {
+	return `drop function if exists public.maintain_pull_request_item_claims(jsonb, boolean);
+drop function if exists public.settle_pull_request_item_claim_marks(text, integer, jsonb);
+drop function if exists public.request_pull_request_item_claim_marks();
+drop table if exists public.pull_request_item_claim_marks;
+drop function if exists public.pull_request_item_claim_marks_notify();
+`
+}

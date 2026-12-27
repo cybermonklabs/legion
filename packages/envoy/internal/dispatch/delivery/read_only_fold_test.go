@@ -26,7 +26,7 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
-	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
+	{read: "NewestPullRequestHead", function: "NewestPullRequestItemHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
 	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
 	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
 	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
@@ -40,6 +40,9 @@ var answeredReads = []string{
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
+	"NewestPullRequestHead",
+	"ReadPullRequestItemUsesWithAnswers",
+	"readItemUsesWithAnswers",
 }
 
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}

@@ -1,0 +1,577 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+var copiedEventTypes = []string{
+	"deploy.recorded", "deploy.written", "issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed",
+	"merge_bot.group_recorded", "merge_window.stack_lending_changed",
+}
+
+const (
+	copiedEvents = `select (payload ->> 'case') || ' ' || type from events where payload ? 'case' order by ((payload ->> 'case') || ' ' || type) collate "C"`
+
+	// unfillCopiedEvents leaves the events as an earlier build stored them.
+	unfillCopiedEvents = `set local session_replication_role = replica;
+		update events set target_project_keys = '{}', source_rule_required = null, words_unread = null where payload ? 'case';
+		set local session_replication_role = origin`
+)
+
+// eachCopy is what copiedEvents reads of the named cases, one event of each type for each case.
+func eachCopy(cases ...string) []string {
+	var events []string
+	for _, name := range cases {
+		for _, kind := range copiedEventTypes {
+			events = append(events, name+" "+kind)
+		}
+	}
+	slices.Sort(events)
+	return events
+}
+
+// storeCopiedEvents stores a deploy and a group about a pull request, and then one event of each type that copies the
+// deploy, the group or the pull request. Each event stands on project, or on its first issue.
+func storeCopiedEvents(t *testing.T, database *Store, name, project, repo string, number int) {
+	t.Helper()
+	commit := fmt.Sprintf("%040x", number)
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ($1, $2, $3, now(), 'route', '{}')`, repo, name, commit)
+	changeRow(t, database, `insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
+		values ($1, gen_random_uuid(), now(), 1, $2, jsonb_build_array(jsonb_build_object('number', $3::int)), 1, '[]', 'print')`, repo, name, number)
+	changeRow(t, database, `insert into events (project_key, issue_key, seq, type, actor, payload, notify)
+		select case when not on_issue then $1::text end, case when on_issue then $1::text || '-1' end,
+			(select coalesce(max(seq), 0) from events) + row_number() over (), type, '{"kind":"system","id":"test"}',
+			copied || jsonb_build_object('case', $2::text, 'repo', $3::text), false
+		from (values
+			('deploy.written', false, (select jsonb_build_object('id', id) from deploys where program = $2)),
+			('deploy.recorded', true, jsonb_build_object('program', $2::text, 'commit', $5::text, 'deployed_at', now(), 'source', 'route')),
+			('merge_bot.group_recorded', false, (select jsonb_build_object('group', id) from merge_bot_groups where base_sha = $2)),
+			('issue.deployed', true, jsonb_build_object('number', $4::int)),
+			('issue.pull_request_attribution_changed', true, jsonb_build_object('number', $4::int)),
+			('issue.pull_request_closed', true, jsonb_build_object('number', $4::int)),
+			('merge_window.stack_lending_changed', false, jsonb_build_object('lending', jsonb_build_array(jsonb_build_object('lower', $4::int, 'lender', $4::int))))
+		) stored(type, on_issue, copied)`, project, name, repo, number, commit)
+}
+
+func copiedEventRule(t *testing.T, classes RowSecurityList, viewer RowSecurityViewer) string {
+	t.Helper()
+	predicate, err := RowSecurityPredicate(classes, "events", "", viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return predicate
+}
+
+func eventPolicy(rule string) string {
+	return "alter policy " + RowSecurityPolicyName + " on public.events using (" + rule + ")"
+}
+
+func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/closed", 10, "VISA-1", false)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storePullRequest(t, database, "acme/closed", 12, "", false)
+	storePullRequest(t, database, "acme/default", 13, "", false)
+	storePullRequest(t, database, "acme/default", 14, "", true)
+	storeCopiedEvents(t, database, "claimed", "VISA", "acme/closed", 10)
+	storeCopiedEvents(t, database, "hidden", "VISA", "acme/free", 11)
+	storeCopiedEvents(t, database, "closed", "VISA", "acme/closed", 12)
+	storeCopiedEvents(t, database, "opened", "VISA", "acme/default", 13)
+	storeCopiedEvents(t, database, "unread", "VISA", "acme/default", 14)
+	storeCopiedEvents(t, database, "elsewhere", "HIDE", "acme/closed", 10)
+
+	requireRepositoryRows(t, database, openOutsider, "as stored", "", copiedEvents, eachCopy("claimed", "opened")...)
+	requireRepositoryRows(t, database, limitedOutsider, "as stored", "", copiedEvents, eachCopy("claimed")...)
+	requireRepositoryRows(t, database, openMember, "as stored", "", copiedEvents, eachCopy("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
+	requireRepositoryRows(t, database, limitedMember, "as stored", "", copiedEvents)
+	requireRepositoryRows(t, database, noReader, "as stored", "", copiedEvents)
+
+	former := eventPolicy(copiedEventRule(t, repositoryRowRegistry, requestRowViewer))
+	requireRepositoryRows(t, database, openOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
+	requireRepositoryRows(t, database, limitedOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
+	requireRepositoryRows(t, database, openOutsider, "with neither the source rule nor the targets of the row", unfillCopiedEvents+"; "+former,
+		copiedEvents, eachCopy("claimed", "closed", "hidden", "opened", "unread")...)
+	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, copiedEvents,
+		eachCopy("claimed", "closed", "opened", "unread")...)
+}
+
+func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
+	t.Parallel()
+	former, rule := copiedEventRule(t, repositoryRowRegistry, requestRowViewer), copiedEventRule(t, RowSecurityClasses, requestRowViewer)
+	const types = `"type" in ('deploy.written', 'deploy.recorded', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', ` +
+		`'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed')`
+	if added, found := strings.CutPrefix(rule, former+" and case when "+types+" then "); !found || !strings.HasSuffix(added, " else true end") {
+		t.Errorf("the rule of an event is\n\t%s\nwant the former rule\n\t%s\nand the source rule for seven types", rule, former)
+	}
+	for name, missing := range map[string]func(*RowSecurityViewer){
+		"closed":       func(viewer *RowSecurityViewer) { viewer.ClosedRepositories = "" },
+		"hidden-named": func(viewer *RowSecurityViewer) { viewer.HiddenNamedRepositories = "" },
+	} {
+		viewer := receiverOf("'{VISA}'::text[]")
+		missing(&viewer)
+		if predicate, err := RowSecurityPredicate(RowSecurityClasses, "events", "t", viewer); err == nil || predicate != "" {
+			t.Errorf("without the %s repositories an event has the rule %q (%v), want a refusal", name, predicate, err)
+		}
+	}
+}
+
+func TestTwoProjectsEventsOfOneDeployAreReadByTheirProjects(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `update issues set repo = 'acme/closed' where key = 'VISA-1'`)
+	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
+		select project, 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', id, 'repo', repo), false
+		from deploys, unnest(array['VISA', 'HIDE']) opens(project) where repo = 'acme/closed'`)
+	const written = `select project_key from events where type = 'deploy.written' order by 1`
+	requireRepositoryRows(t, database, openOutsider, "the deploy", "", `select repo from deploys where repo = 'acme/closed'`, "acme/closed")
+	requireRepositoryRows(t, database, openOutsider, "as stored", "", written, "VISA")
+	requireRepositoryRows(t, database, openMember, "as stored", "", written, "HIDE", "VISA")
+
+	targets, err := RowSecurityTargetPredicate(RowSecurityClasses, "events", "", requestRowViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	column := func(name string) string { return pgx.Identifier{name}.Sanitize() }
+	inPlace := eventPolicy(targets + " and " + sourceRulePredicate(RowSecurityClasses["events"], "events", column, requestRowViewer))
+	requireRepositoryRows(t, database, openOutsider, "with the source rule in place of the project's", inPlace, written, "HIDE", "VISA")
+}
+
+func TestAnEventFollowsTheRowThatItCopies(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storeCopiedEvents(t, database, "moved", "VISA", "acme/free", 11)
+	claim := func(issue string) {
+		t.Helper()
+		changeRow(t, database, `update delivery_pull_requests set attribution_title_keys = array[$1] where repo = 'acme/free' and number = 11`, issue)
+		settleItems(t, database)
+	}
+	requireRepositoryRows(t, database, limitedOutsider, "while the pull request names HIDE-1", "", copiedEvents)
+	claim("VISA-1")
+	requireRepositoryRows(t, database, limitedOutsider, "once the pull request names VISA-1", "", copiedEvents, eachCopy("moved")...)
+	claim("HIDE-1")
+	requireRepositoryRows(t, database, openOutsider, "once the pull request names HIDE-1 again", "", copiedEvents)
+
+	sources := []string{"deploys", "merge_bot_groups", "pull_request_heads", "delivery_pull_requests", "pull_request_items"}
+	for _, source := range sources {
+		changeRow(t, database, "alter table "+source+" disable trigger zz_row_security_propagate")
+	}
+	claim("VISA-1")
+	requireRepositoryRows(t, database, limitedOutsider, "with no propagation from what the events copy", "", copiedEvents)
+}
+
+func TestAnEventStoredBeforeItsRowTakesItsKeysWhenTheRowComes(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	head := fmt.Sprintf("%040x", 11)
+	const deploy = `insert into deploys (id, repo, program, commit_sha, deployed_at, source, recorded_by) values (9001, 'acme/free', 'late', '%s', now(), 'route', '{}')`
+	for _, late := range []struct{ kind, payload, row string }{
+		{"deploy.written", `{"id":9001}`, fmt.Sprintf(deploy, head)},
+		{"deploy.recorded", `{"program":"late","commit":"` + head + `"}`, fmt.Sprintf(deploy, head)},
+		{"merge_bot.group_recorded", `{"group":"a0000000-0000-4000-8000-000000000009"}`,
+			`insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
+				values ('acme/free', 'a0000000-0000-4000-8000-000000000009', now(), 1, 'b', '[{"number":11}]', 1, '[]', 'print')`},
+	} {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := func() (keys string) {
+			t.Helper()
+			if err := tx.QueryRow(t.Context(), `select concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where type = $1`, late.kind).Scan(&keys); err != nil {
+				t.Fatal(err)
+			}
+			return keys
+		}
+		if _, err := tx.Exec(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify)
+			values ('VISA', 1, $1, '{"kind":"system","id":"test"}', $2::jsonb || '{"repo":"acme/free"}', false)`, late.kind, late.payload); err != nil {
+			t.Fatal(err)
+		}
+		if keys := held(); keys != "{} t t" {
+			t.Errorf("before its row %s holds %q, want the source rule and unread words", late.kind, keys)
+		}
+		if _, err := tx.Exec(t.Context(), late.row); err != nil {
+			t.Fatal(err)
+		}
+		if keys := held(); keys != "{HIDE} f f" {
+			t.Errorf("after its row %s holds %q, want the keys of the row", late.kind, keys)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	changeRow(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('VISA-1', 1, 'issue.deployed', '{"kind":"system","id":"test"}', '{"repo":"acme/free","number":21}', false)`)
+	const deployed = `select concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where type = 'issue.deployed'`
+	contentWant(t, database, deployed, "{} t t")
+	storePullRequest(t, database, "acme/free", 21, "HIDE-1", false)
+	contentWant(t, database, deployed, "{HIDE} f f")
+}
+
+func TestALendingOfNoPullRequestTakesTheSourceRuleAlone(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
+		select 'VISA', row_number() over (), 'merge_window.stack_lending_changed', '{"kind":"system","id":"test"}', jsonb_build_object('repo', repo, 'lending', '[]'::jsonb), false
+		from unnest(array['acme/closed', 'acme/default']) named(repo)`)
+	requireRepositoryRows(t, database, openOutsider, "as stored", "", `select payload ->> 'repo' from events where type = 'merge_window.stack_lending_changed' order by 1`, "acme/default")
+}
+
+func TestAnEventKeepsItsKeysOnceItsRowIsGone(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/closed", 10, "VISA-1", false)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storeCopiedEvents(t, database, "claimed", "VISA", "acme/closed", 10)
+	storeCopiedEvents(t, database, "hidden", "VISA", "acme/free", 11)
+	const (
+		gone = `set local session_replication_role = replica;
+			delete from deploys; delete from merge_bot_groups; delete from pull_request_heads; delete from delivery_pull_requests; delete from pull_request_items;
+			set local session_replication_role = origin; `
+		restamped = `update events set target_project_keys = '{VISA}', source_rule_required = true, words_unread = false where payload ? 'case'`
+	)
+	for _, reader := range []repositoryReader{openOutsider, limitedOutsider} {
+		requireRepositoryRows(t, database, reader, "once the rows are gone", gone+restamped, copiedEvents, eachCopy("claimed")...)
+	}
+	requireRepositoryRows(t, database, openMember, "once the rows are gone", gone+restamped, copiedEvents, eachCopy("claimed", "hidden")...)
+
+	expected, err := RowSecurityExpectedKeys(RowSecurityClasses, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const held = `(t.target_project_keys, t.target_owner_required, t.target_parties, t.source_rule_required, t.words_unread)`
+	const want = `(k.key_target_project_keys, k.key_target_owner_required, k.key_target_parties, k.key_source_rule_required, k.key_words_unread)`
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	var differing int
+	if err := tx.QueryRow(t.Context(), `select count(*) from events t cross join lateral (`+expected+`) k where t.payload ? 'case' and `+held+` is distinct from `+want).Scan(&differing); err != nil {
+		t.Fatal(err)
+	}
+	if differing != 0 {
+		t.Errorf("the keys expected of %d events differ from the ones that they keep", differing)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// An event that held no keys when its row went has nothing to keep, and no project names acme/free.
+	requireRepositoryRows(t, database, openOutsider, "where the event held no keys", unfillCopiedEvents+"; "+gone+restamped, copiedEvents, eachCopy("hidden")...)
+}
+
+func TestAnEventWithoutItsSourceRuleAdmitsAnOpenViewerAlone(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/closed", 10, "VISA-1", false)
+	storeCopiedEvents(t, database, "claimed", "VISA", "acme/closed", 10)
+	const public = `update projects set visibility = 'public'; `
+	requireRepositoryRows(t, database, limitedOutsider, "filled while no project is private", public, copiedEvents, eachCopy("claimed")...)
+	requireRepositoryRows(t, database, openOutsider, "unfilled while no project is private", public+unfillCopiedEvents, copiedEvents, eachCopy("claimed")...)
+	requireRepositoryRows(t, database, limitedOutsider, "unfilled while no project is private", public+unfillCopiedEvents, copiedEvents)
+	requireRepositoryRows(t, database, openOutsider, "unfilled beside a private project", unfillCopiedEvents, copiedEvents)
+}
+
+func TestAnAnonymousViewerReadsACopiedEventOnlyWithBothKeys(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	viewer := RowSecurityViewer{Projects: "'{VISA}'::text[]", Open: "false", Parties: "'{}'::text[]", Anonymous: true}
+	const rows = `(select name, type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner, null::text[] as parties, null::text as reader_person,
+			targets::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties, required as source_rule_required, unread as words_unread
+		from (values
+			('claimed', 'deploy.written', '{VISA}', false, false),
+			('hidden', 'deploy.written', '{HIDE}', false, false),
+			('null source rule', 'deploy.written', '{VISA}', null::boolean, false),
+			('null words', 'deploy.written', '{VISA}', false, null::boolean),
+			('ordinary', 'issue.updated', '{}', null, null),
+			('source rule', 'deploy.written', '{VISA}', true, false)
+		) kept(name, type, targets, required, unread)) t`
+	rule, err := RowSecurityPredicate(RowSecurityClasses, "events", "t", viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rule, "public.") {
+		t.Errorf("the rule of an event calls a function that an anonymous viewer may not run: %s", rule)
+	}
+	nullPasses := strings.NewReplacer(`"source_rule_required" is false`, `"source_rule_required" is not true`, `"words_unread" is false`, `"words_unread" is not true`).Replace(rule)
+	for _, read := range []struct {
+		what, rule string
+		want       []string
+	}{
+		{"by its rule", rule, []string{"claimed", "ordinary"}},
+		{"where a null key passes", nullPasses, []string{"claimed", "null source rule", "null words", "ordinary"}},
+	} {
+		var got []string
+		if err := database.Pool.QueryRow(t.Context(), `select array(select t.name from `+rows+` where `+read.rule+` order by t.name)`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("%s an anonymous viewer reads %q, want %q", read.what, got, read.want)
+		}
+	}
+}
+
+func TestOnlyACopiedEventRunsTheRepositoryFunctions(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/closed", 12, "", false)
+	storeCopiedEvents(t, database, "closed", "VISA", "acme/closed", 12)
+	changeRow(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'VISA-1', 100 + n, 'issue.updated', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, 3) n`)
+	runs := func(condition string) (read, functions, ran float64) {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', 'VISA', true), set_config('dispatch.viewer_open', 'true', true)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(t.Context(), `explain (analyze, verbose, format json) select id from events where `+condition).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+		for _, node := range nodes {
+			output := strings.Join(node.Output, " ")
+			if strings.Contains(output, viewerClosedRepositories) || strings.Contains(output, viewerHiddenNamedRepositories) {
+				functions, ran = functions+1, ran+node.Loops
+			}
+		}
+		return nodes[0].Rows, functions, ran
+	}
+	if read, functions, ran := runs(`type = 'issue.updated'`); read != 3 || functions != 2 || ran != 0 {
+		t.Errorf("a list of 3 ordinary events reads %v, plans %v repository functions and runs them %v times, want 3, 2 and none", read, functions, ran)
+	}
+	if read, functions, ran := runs(`type = 'issue.deployed'`); read != 0 || functions != 2 || ran == 0 {
+		t.Errorf("a list of a copied event reads %v, plans %v repository functions and runs them %v times, want 0, 2 and some", read, functions, ran)
+	}
+}
+
+func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, owner) values ('LONG', 'Long', 'carol', 'carol')`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify)
+			select 'LONG', row_number() over (), type, '{"kind":"system","id":"test"}',
+				jsonb_build_object('repo', 'acme/free', 'id', n, 'program', 'web', 'commit', lpad(to_hex(n), 40, '0'), 'group', gen_random_uuid(), 'number', n,
+					'lending', jsonb_build_array(jsonb_build_object('lower', n, 'lender', n + 1))), false
+			from generate_series(1000, 1999) n, unnest($1::text[] || array['issue.updated', 'comment.created', 'message.created']) kinds(type)`, copiedEventTypes)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `analyze events`)
+	planner := newPropagationPlanner(t, database)
+	sources := []string{"delivery_pull_requests", "deploys", "merge_bot_groups", "pull_request_heads", "pull_request_items"}
+	unsearched := func() (failing []string, plans string) {
+		t.Helper()
+		planned := map[string]bool{}
+		for _, lookup := range installedPropagationLookups(t, database) {
+			if lookup.child != "events" || !slices.Contains(sources, lookup.source) {
+				continue
+			}
+			planned[lookup.source] = true
+			statement := propagationRow.ReplaceAllString(lookup.sql, "($$1).*")
+			if !lookup.update {
+				statement = "select" + strings.TrimPrefix(statement, "perform")
+			}
+			plan := explaintest.GenericPlan(t, t.Context(), planner.session, "event_lookup", statement,
+				[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
+			if problems := unsearchedRepositoryRows(t, plan, lookup.alias); len(problems) != 0 {
+				failing = append(failing, lookup.source)
+				plans += lookup.String() + "\n" + strings.Join(problems, "\n") + "\n"
+			}
+		}
+		for _, source := range sources {
+			if !planned[source] {
+				t.Errorf("no change of a row of %s looks for the events that copy it", source)
+			}
+		}
+		slices.Sort(failing)
+		return slices.Compact(failing), plans
+	}
+	if failing, plans := unsearched(); len(failing) != 0 {
+		t.Errorf("a changed row of %v reads the log without searching an index:\n%s", failing, plans)
+	}
+	for _, copied := range []struct {
+		table string
+		row   map[string]any
+	}{
+		{"pull_request_heads", map[string]any{"repo": "acme/free", "number": 1500}},
+		{"deploys", map[string]any{"id": 1500, "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
+	} {
+		searched := false
+		if err := RowSecurityClasses.copyKeysBelow(copied.table, copied.row, func(child, statement string, identity []byte) (bool, error) {
+			if child != "events" {
+				return false, nil
+			}
+			searched = true
+			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement, []string{"set local enable_seqscan = off"}, "(0,0)", "(4294967295,0)", identity)
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Relation == "events" && (node.Type == "Seq Scan" || node.Type == "Tid Range Scan") {
+					t.Errorf("CopyKeys of %s reads the log:\n%s", copied.table, explaintest.Outline(t, plan))
+				}
+			}
+			return false, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !searched {
+			t.Errorf("CopyKeys of %s passes nothing to the events", copied.table)
+		}
+	}
+
+	pullRequests := []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
+	for name, failing := range map[string][]string{
+		"events_deploy_written": {"deploys"}, "events_deploy_recorded": {"deploys"}, "events_merge_bot_group": {"merge_bot_groups"},
+		"events_pull_request_deployed": pullRequests, "events_pull_request_attribution": pullRequests, "events_pull_request_closed": pullRequests,
+		"events_stack_lending": pullRequests,
+	} {
+		var definition string
+		if err := database.Pool.QueryRow(t.Context(), `select pg_get_indexdef(('public.' || $1)::regclass)`, name).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, database, "drop index "+name)
+		if found, _ := unsearched(); !slices.Equal(found, failing) {
+			t.Errorf("without %s the check finds the changes of %v, want %v", name, found, failing)
+		}
+		changeRow(t, database, definition)
+	}
+}
+
+func copiedEventFill(t *testing.T) keyFill {
+	t.Helper()
+	fills := rowSecurityKeyFills()
+	at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.progress == "events_source_rule" })
+	if at < 0 {
+		t.Fatal("no fill gives the stored events their source rule")
+	}
+	for place, fill := range fills {
+		if place > at && strings.HasSuffix(fill.progress, "_source_rule") {
+			t.Errorf("the fill of the events runs before %s, whose rows some of them copy", fill.progress)
+		}
+	}
+	return fills[at]
+}
+
+func TestTheFillOfCopiedEventsTakesThemAloneAndResumes(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storeCopiedEvents(t, database, "stored", "VISA", "acme/free", 11)
+	fillRowSecurityKeys(t, database)
+	changeRow(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'VISA-1', 100 + n, 'issue.updated', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, 2000) n`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), unfillCopiedEvents+`; delete from key_fills where table_name = 'events_source_rule'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `analyze events`)
+	ordinary := func() (rows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select md5(string_agg(ctid::text || xmin::text || coalesce(source_rule_required::text, '-'), ',' order by id)) from events where type = 'issue.updated'`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	const lacking = `select count(*)::text from events where payload ? 'case' and source_rule_required is null`
+	before := ordinary()
+
+	statement, err := RowSecurityClasses.sourceRuleFillStatement("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taken int64
+	if err := database.Pool.QueryRow(t.Context(), statement, 2).Scan(&taken); err != nil || taken != 2 {
+		t.Fatalf("a batch of at most 2 events takes %d (%v)", taken, err)
+	}
+	contentWant(t, database, lacking, "5")
+	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement, nil, 2)
+	searched := false
+	for _, node := range explaintest.Nodes(t, plan) {
+		searched = searched || node.Index == "events_without_source_rule"
+		if node.Relation == "events" && (node.Type == "Seq Scan" || node.Type == "Tid Range Scan") {
+			searched = false
+			break
+		}
+	}
+	if !searched {
+		t.Errorf("a batch does not find its events by their index alone:\n%s", explaintest.Outline(t, plan))
+	}
+
+	fill := copiedEventFill(t)
+	stopped := errors.New("stop after the first committed batch")
+	fill.around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		done, err := batch()
+		if err == nil && readKeyFill(t, database, fill.progress).filled != 0 {
+			return false, stopped
+		}
+		return done, err
+	}
+	if err := database.fillTable(t.Context(), discardLog, RowSecurityClasses, fill); !errors.Is(err, stopped) {
+		t.Fatalf("the interrupted fill ends with %v, want %v", err, stopped)
+	}
+	if record := readKeyFill(t, database, fill.progress); record.done || record.filled != 5 {
+		t.Fatalf("the interrupted fill records %+v, want 5 events and not done", record)
+	}
+	if done, err := database.KeyFillsDone(t.Context()); err != nil || done {
+		t.Fatalf("before the events' fill has ended KeyFillsDone=%t (%v), want false", done, err)
+	}
+	fillRowSecurityKeys(t, database)
+	if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 5 {
+		t.Errorf("the resumed fill records %+v, want done with the same 5 events", record)
+	}
+	contentWant(t, database, lacking, "0")
+	contentWant(t, database, `select distinct concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where payload ? 'case'`, "{HIDE} f f")
+	if after := ordinary(); after != before {
+		t.Error("the fill writes an event that copies no row about a repository")
+	}
+}
+
+func TestOnlyTheNoteOfAnUndeliveredEventTakesAnEventsTargets(t *testing.T) {
+	t.Parallel()
+	marked := RowSecurityClasses.everyProjectTables()
+	if !marked["events"] {
+		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
+	}
+	for name, table := range RowSecurityClasses {
+		for _, edge := range table.edges() {
+			if edge.Table != "events" || !edge.Second || name == "events" {
+				continue
+			}
+			if name != "outbox_role_undelivered_notes" {
+				t.Errorf("%s takes the targets of an event too, which the EveryProjectStops of events denies", name)
+			}
+			if marked[name] {
+				t.Errorf("%s keeps a '*' although events stop it", name)
+			}
+		}
+	}
+}

@@ -941,6 +941,7 @@ const standInPayloadFieldBytes = 256
 //     the command that answers the ask and whose turn it is (packages/envoy-client's
 //     ownsRepliedAsk). It grows by one session id with each of the ask's owners, not with the
 //     reply's body, and seven 36-character ids are already past standInPayloadFieldBytes.
+//   - approval_followers keeps the recorded actors needed to project the ask_sessions identities.
 //   - project_key and artifact_slug, on a comment on a project document, address that document:
 //     a reply command posts into it (packages/envoy-client's dispatchCommentReplyWith), and a
 //     reader on its own topic, which names no document, learns it from these alone. They grow
@@ -953,7 +954,7 @@ const standInPayloadFieldBytes = 256
 //     route with each party the text names, not with the answer's text, and eight session routes
 //     are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
-	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
+	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true, "approval_followers": true,
 }
 
 // standInEnvelope is item with the event's payload left out: the same topic, event id and

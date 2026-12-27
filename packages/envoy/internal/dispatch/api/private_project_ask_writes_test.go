@@ -13,11 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	missingAsk         = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	askFollowerSession = "abcdef0123456789"
+	askFileNonparty    = "ask-file-nonparty@example.com"
+	askFileParty       = "ask-file-party@example.com"
 )
 
 type askWrite struct {
@@ -101,6 +104,7 @@ func askWrites() []askWrite {
 
 type askCaller struct {
 	name            string
+	fileHidden      func(*http.Request)
 	hidden, control func(*http.Request)
 	refuses         map[string]apicode.Code
 }
@@ -111,9 +115,10 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 		return func(r *http.Request) { r.Header.Set("X-Dispatch-User", login) }
 	}
 	return []askCaller{
-		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson)},
+		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson), fileHidden: browser(askFileNonparty)},
 		{name: "by a broker token naming the private project", hidden: rig.presenting(t, rig.namingTokenOf(unlistedPerson)),
-			control: rig.presenting(t, rig.namingTokenOf(listedPerson)), refuses: map[string]apicode.Code{
+			fileHidden: rig.presenting(t, rig.namingTokenOf(askFileNonparty)),
+			control:    rig.presenting(t, rig.namingTokenOf(listedPerson)), refuses: map[string]apicode.Code{
 				"PATCH /api/v1/asks/{id}":                         apicode.NotAuthor,
 				"PATCH /api/v2/asks/{id}":                         apicode.NotAuthor,
 				"PUT /api/v1/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,
@@ -135,6 +140,8 @@ func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
+	seedMember(t, rig.database, rig.deps, askFileNonparty, "restricted", "")
+	seedMember(t, rig.database, rig.deps, askFileParty, "restricted", "")
 	return rig
 }
 
@@ -153,8 +160,16 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 
 func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
 	t.Helper()
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if err := store.SetViewer(t.Context(), tx, store.Viewer{Person: askFileParty, Session: conversationSession}); err != nil {
+		t.Fatal(err)
+	}
 	var ask string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
+	if err := tx.QueryRow(t.Context(), `
 		with file as (
 			insert into artifacts (session_id, slug, name, kind, created_by)
 			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
@@ -163,6 +178,19 @@ func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
 		select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
 		returning id::text`, conversationSession, id).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
+	}
+	var project *string
+	var owner string
+	var party, nonparty bool
+	if err := tx.QueryRow(t.Context(), `select project_key, owner, $2 = any(parties), $3 = any(parties)
+		from asks where id = $1::uuid`, ask, "person:"+askFileParty, "person:"+askFileNonparty).Scan(&project, &owner, &party, &nonparty); err != nil {
+		t.Fatal(err)
+	}
+	if project != nil || owner != "session:"+conversationSession || !party || nonparty {
+		t.Fatalf("conversation-file ask protection = project %v owner %q party %t nonparty %t", project, owner, party, nonparty)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	return ask
 }
@@ -177,7 +205,7 @@ func (rig *privateProjectRig) fileTwins(t *testing.T) string {
 func (rig *privateProjectRig) fileSessionToken() string {
 	token := "the conversation's own session's token"
 	answer := liveNamedToken(rig.caller.jkt)
-	answer.Session, answer.Person = conversationSession, listedPerson
+	answer.Session, answer.Person = conversationSession, askFileParty
 	rig.broker.Says(token, answer)
 	return token
 }
@@ -306,6 +334,23 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		}
 	}
 	rig.makePrivate(t)
+	for _, caller := range rig.askCallers(t) {
+		for _, probe := range []struct {
+			present      func(*http.Request)
+			person, kind string
+		}{
+			{caller.fileHidden, askFileNonparty, "restricted"},
+			{caller.hidden, unlistedPerson, "full"},
+			{rig.presenting(t, rig.fileSessionToken()), askFileParty, "restricted"},
+		} {
+			identity := rig.sendWrite(askWrite{route: "GET /api/v2/me", path: "/api/v2/me"}, "", "", 0, "", probe.present, "")
+			requireTaken(t, "read the conversation-file caller's identity", identity, http.StatusOK)
+			me := decodeBody[meV2](t, identity)
+			if me.Person == nil || *me.Person != probe.person || me.MemberKind == nil || *me.MemberKind != probe.kind {
+				t.Fatalf("conversation-file caller = %s, want person %q, member kind %q", identity.Body, probe.person, probe.kind)
+			}
+		}
+	}
 	for index, c := range cases {
 		name := c.write.name() + ", " + c.caller.name
 		method, _, _ := strings.Cut(c.write.route, " ")
@@ -319,11 +364,15 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 			hiddenID, missingID, controlID = c.hidden[:8], missingAsk[:8], c.control[:8]
 		}
 		before := rig.askWritten(t, c.issue, c.hidden)
-		hidden := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
-		hiddenAgain := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
+		present := c.caller.hidden
+		if c.write.onFile {
+			present = c.caller.fileHidden
+		}
+		hidden := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, present, hiddenKey)
+		hiddenAgain := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, present, hiddenKey)
 		after := rig.askWritten(t, c.issue, c.hidden)
-		missing := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
-		missingAgain := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
+		missing := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, present, missingKey)
+		missingAgain := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, present, missingKey)
 		read := []string{missingID, hiddenID, missingIssue, c.issue}
 		if hiddenKey != "" {
 			read = append(read, missingKey, hiddenKey)
@@ -335,6 +384,9 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		}
 		t.Logf("ROW %s | (a) missing: %d %s | (b) private: %d %s | (b) writes: %s", name,
 			missing.Code, strings.TrimSpace(missing.Body.String()), hidden.Code, strings.TrimSpace(hidden.Body.String()), written)
+		if c.write.onFile && (hidden.Code != http.StatusNotFound || missing.Code != http.StatusNotFound) {
+			t.Errorf("%s: conversation-file non-party answered hidden=%d missing=%d, want both target refusals", name, hidden.Code, missing.Code)
+		}
 		if differences := answerDifferences(hidden, missing, private); len(differences) > 0 {
 			t.Errorf("%s: the private project's ask %s", name, strings.Join(differences, "; "))
 		}
@@ -356,6 +408,23 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 			t.Logf("CONTROL %s: refused its credential, %d %s, as the route refuses it for any ask", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))
+		}
+		if c.write.onFile {
+			full := rig.sendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.caller.hidden, "")
+			want := http.StatusOK
+			if c.write.twin {
+				want = http.StatusConflict
+				if !answersCode(t, full, apicode.IDAmbiguous) {
+					t.Errorf("%s: full member's ambiguous prefix = %s, want ID_AMBIGUOUS", name, full.Body)
+				}
+			}
+			requireTaken(t, "read a projectless ask as a full member", full, want)
+			if differences := answerDifferences(full, taken, strings.NewReplacer()); len(differences) > 0 {
+				t.Errorf("%s: the full member and the conversation's party differ: %s", name, strings.Join(differences, "; "))
+			}
+			if final := rig.askWritten(t, c.issue, c.hidden); final != before {
+				t.Errorf("%s: conversation-file reads changed %s to %s", name, before, final)
+			}
 		}
 		rig.settleRewrite(t, c.hidden)
 		rig.settleRewrite(t, c.control)

@@ -339,9 +339,18 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 	if err != nil {
 		return nil, err
 	}
-	subjects, err := checkStateSubjects(ctx, s.deps.Store.Pool, attributed)
-	if err != nil {
-		return nil, err
+	var subjects []checkStateSubject
+	if reader.captureItemIdentities {
+		captured, found := reader.itemSubjects[issue]
+		if !found {
+			return nil, fmt.Errorf("result CI subjects have no captured item decisions")
+		}
+		subjects = captured.subjects
+	} else {
+		subjects, err = reader.facts.subjects(ctx, s.deps.Store.Pool, attributed)
+		if err != nil {
+			return nil, err
+		}
 	}
 	heads := make(map[ciHeadKey]checkStateHead, len(subjects))
 	for _, subject := range subjects {
@@ -365,12 +374,16 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 		}) {
 			subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: head.Number, isFormer: true, rowRepo: rowRepo})
 		}
+		if reader.captureItemIdentities {
+			captured := reader.itemSubjects[issue]
+			captured.hidden[key] = captured.hidden[key] || reader.itemHeads[head]
+		}
 		heads[key] = subject
 	}
 	return heads, nil
 }
 
-func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
+func (s *server) readBridgeCIAt(ctx context.Context, reader *comparisonReader, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
 	check displaymodel.CheckBlock, name string, head delivery.NewestHead, words lineWords,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -378,12 +391,13 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 	if !held {
 		bucket = readHeadCIRecords(ctx, s.deps.CIRecords, subject)
 		if subject.merged && bucket.expired {
-			retained, held, err := delivery.MergedHeadCI(ctx, s.deps.Store.Pool, head.Repo, head.HeadSHA)
+			kept, hidden, err := reader.facts.mergedHeadCI(ctx, s.deps.Store.Pool, head)
 			if err != nil {
 				return bridgeUnread(check, name, head, "Dispatch could not read the retained CI record for this merged head.", words), err
 			}
-			if held {
-				bucket.retained = &retained
+			bucket.retained = kept.retained
+			if hidden {
+				reader.hideCI(head)
 			}
 		}
 		cache[key] = bucket

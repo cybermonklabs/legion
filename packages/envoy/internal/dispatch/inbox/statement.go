@@ -391,6 +391,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		return st, nil
 	}
 
+	head += `,
+	       array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees')),
+	       ` + access.ViewerFlag(viewer, "open") + `,
+	       ` + access.ViewerFlag(viewer, "private")
+
 	ctes += `,
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
@@ -566,7 +571,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	if err != nil {
 		return nil, "", err
 	}
-	countArgs := []string{pageAsks + `::text[]`, b.bind(fixed(kinds)), visibility}
+	countArgs := []string{`array(select asked.id::text from unnest(` + pageAsks + `) asked (id))`, b.bind(fixed(kinds)), visibility}
 	if excluded != nil {
 		countArgs = append(countArgs, b.bind(fixed(excluded)))
 	}

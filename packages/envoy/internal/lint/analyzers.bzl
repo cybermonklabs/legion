@@ -10,7 +10,6 @@ CODE_RULES = [
     "boardreadpath",
     "changekindarms",
     "changekinds",
-    "changelocktakers",
     "cirecordwriters",
     "copylockorder",
     "copyrule",

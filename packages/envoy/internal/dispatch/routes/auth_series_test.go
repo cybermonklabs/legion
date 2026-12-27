@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -112,6 +113,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		registry := metrics.New()
 		rig := newSignInRig(t, "http://dispatch.test")
 		options := rig.options
+		options.Store = storetest.Open(t)
 		options.Metrics = registry
 		options.App = app
 		options.GitHubAPIBase = githubURL
@@ -193,6 +195,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			SigningKey:    testSigningKey,
 			People:        people,
 			Identity:      identity.HeaderIdentity{People: people},
+			Store:         storetest.Open(t),
 			App:           app,
 			GitHubAPIBase: githubURL,
 			Metrics:       registry,

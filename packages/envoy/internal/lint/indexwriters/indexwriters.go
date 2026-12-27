@@ -123,7 +123,7 @@ var IndexPasses = map[string]string{
 	"graphcensus/orphans.go#StateStaleLensesGone":              "each lens's recorded row and the artifacts row at its document's address, the rows of every node beneath each stale one, and the database's clock",
 	"graphstore/lens_row.go#queueLensArtifactIDs":              "the part_of tuples the write places lenses by, the artifacts row at the address of the document each names, and the artifact_id each lens holds",
 	"graphstore/arms.go#nodeArm":                               "the nodes its caller states",
-	"graphstore/arms.go#claimArms":                             "the claims its caller states",
+	"graphstore/arms.go#claimWriteArms":                        "the claims its caller states",
 	"graphstore/arms.go#tupleInsert":                           "the tuples its caller states",
 	"graphstore/graphseedtest/graphseedtest.go#SeedAuthorOnly": "the nodes its test hands it, and whether the store holds each",
 	"graphstore/graphseedtest/graphseedtest.go#SeedSupertags":  "the type names its test hands it",

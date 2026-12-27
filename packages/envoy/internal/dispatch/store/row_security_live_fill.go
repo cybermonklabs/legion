@@ -19,7 +19,7 @@ func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 	}
 	fills := []keyFill{
 		{table: "outbox_role_undelivered_notes", progress: "outbox_role_undelivered_notes_copies", run: fillUndeliveredCopies("outbox_role_undelivered_notes")},
-		{table: "messages", progress: "messages_undelivered_identities", statement: undeliveredIdentitiesOfNotes},
+		{table: "messages", progress: "messages_undelivered_identities", run: fillUndeliveredIdentities},
 	}
 	for _, name := range order {
 		table := RowSecurityClasses[name]
@@ -38,7 +38,7 @@ const undeliveredIdentitiesOfNotes = `with changed as (
 		from public.messages m
 		join public.outbox_role_undelivered_notes n on n.message_id = m.id
 		left join public.events original on original.id = n.event_id
-		where m.ctid >= $1::tid and m.ctid < $2::tid and m.undelivered_role is null and m.undelivered_event_ids is null
+		where m.id = any($1::uuid[]) and m.undelivered_role is null and m.undelivered_event_ids is null
 		group by m.id
 		having count(distinct n.role) = 1 and count(original.id) = count(*) and min(n.event_id) > 0
 			and bool_and(n.issue_key is not distinct from m.issue_key) and btrim(min(n.role)) <> ''
@@ -46,6 +46,25 @@ const undeliveredIdentitiesOfNotes = `with changed as (
 	where t.id = source.id and t.undelivered_role is null and t.undelivered_event_ids is null
 	returning 1
 ) select count(*) from changed`
+
+func fillUndeliveredIdentities(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+	rows, err := tx.Query(ctx, `select t.id::text from public.messages t
+		where t.ctid >= $1::tid and t.ctid < $2::tid and t.undelivered_role is null and t.undelivered_event_ids is null
+		  and exists (select from public.outbox_role_undelivered_notes n where n.message_id = t.id)`, first, past)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	if err := lockCopiedItemOwners(ctx, tx, "messages", ids); err != nil {
+		return 0, err
+	}
+	var changed int64
+	err = tx.QueryRow(ctx, undeliveredIdentitiesOfNotes, ids).Scan(&changed)
+	return changed, err
+}
 
 func fillUndeliveredCopies(name string) func(context.Context, pgx.Tx, string, string) (int64, error) {
 	return func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {

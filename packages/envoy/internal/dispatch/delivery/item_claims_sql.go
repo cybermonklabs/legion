@@ -1,0 +1,260 @@
+package delivery
+
+import "strings"
+
+// ItemClaimSQL returns the additive SQL body for migration 20261226234600_pull_request_item_claims.up.sql.
+// It composes directly from the canonical attribution candidate/citation builders and shared GitHub
+// item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
+// ranking and repository resolution as Go attribution.
+func ItemClaimSQL() string {
+	var b strings.Builder
+	b.WriteString(`-- Pull request item-claim metadata and retained protection records.
+-- Keeps known claim issue keys and unread uncertainty on pull_request_heads and
+-- delivery_pull_requests so raw writes, link edits and older builds maintain complete item claims
+-- atomically, while retaining authenticated PR-kind and current/former head protection across
+-- close, reopen and raw head deletion without changing pull_request_former_heads semantics.
+set local lock_timeout = '500ms';
+
+alter table public.pull_request_heads
+    add column item_claim_issue_keys text[],
+    add column item_claims_unread boolean,
+    add column item_own_claimed boolean,
+    add column item_words_unread boolean;
+
+alter table public.delivery_pull_requests
+    add column item_claim_issue_keys text[],
+    add column item_claims_unread boolean,
+    add column item_own_claimed boolean,
+    add column item_words_unread boolean;
+
+do $$
+begin
+    if exists (select from pg_roles where rolname = 'dispatch_reader') then
+        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.pull_request_heads to dispatch_reader;
+        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.delivery_pull_requests to dispatch_reader;
+    end if;
+end $$;
+
+create table public.pull_request_items (
+    repo text not null,
+    number integer not null,
+    item_claim_issue_keys text[] not null default '{}',
+    item_claims_unread boolean not null default false,
+    item_own_claimed boolean not null default false,
+    item_words_unread boolean not null default false,
+    own_issue_keys text[] not null default '{}',
+    own_claims_unread boolean not null default false,
+    own_words_unread boolean,
+    own_inputs jsonb,
+    item_claims_gone_since timestamptz,
+    item_claims_retry_after timestamptz,
+    primary key (repo, number)
+);
+alter table only public.pull_request_items enable row level security;
+create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
+
+create table public.pull_request_item_heads (
+    repo text not null,
+    number integer not null,
+    head_sha text not null,
+    head_ref text not null default '',
+    read_via text not null default '',
+    primary key (repo, number, head_sha, head_ref, read_via)
+);
+create index pull_request_item_heads_repo_sha on public.pull_request_item_heads (repo, head_sha);
+create index pull_request_item_heads_read_via_sha on public.pull_request_item_heads (read_via, head_sha) where read_via <> '';
+create index pull_request_item_heads_repo_ref on public.pull_request_item_heads (repo, head_ref) where head_ref <> '';
+create index pull_request_item_heads_read_via_ref on public.pull_request_item_heads (read_via, head_ref) where read_via <> '' and head_ref <> '';
+alter table only public.pull_request_item_heads enable row level security;
+create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
+
+` + itemClaimMarksSQL() + `
+
+create or replace function public.pull_request_item_pick(
+    text, text[], text[], text[], text[], text, text[], text[], text[]
+) returns table (issue_key text, source text)
+language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
+select picked.key, picked.source
+from (
+` + attributionCandidatesQuery + `
+) picked
+where picked.held
+order by picked.n, picked.key collate "C"
+limit 1
+$$;
+
+create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
+language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
+with recursive ` + attributionCitedHeld(attributionColumns{
+		Repo: "$1::text", Number: "0", CitedIssues: "$2::text[]",
+	}) + `
+select coalesce(array_agg(distinct k.key order by k.key), '{}'::text[])
+from cited_held h
+    cross join lateral unnest(h.keys) k(key)
+$$;
+
+create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
+returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean)
+language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
+` + pullRequestItemClaimsQuery(storedItemClaimSources("p_repo", "p_number")) + `
+$$;
+
+create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_keys text[];
+    v_unread boolean;
+    v_own_claimed boolean;
+    v_words_unread boolean;
+begin
+    if v_repo is null or v_repo = '' or p_number is null or p_number < 1 then
+        return;
+    end if;
+    select c.issue_keys, c.unread, c.own_claimed, c.words_unread into v_keys, v_unread, v_own_claimed, v_words_unread
+    from public.pull_request_item_claims(v_repo, p_number) c;
+
+    update public.pull_request_heads h
+    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
+        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
+    where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
+        and (h.item_claim_issue_keys is distinct from v_keys or h.item_claims_unread is distinct from v_unread
+            or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
+
+    update public.delivery_pull_requests d
+    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
+        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
+    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
+        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread
+            or d.item_own_claimed is distinct from v_own_claimed or d.item_words_unread is distinct from v_words_unread);
+
+    update public.pull_request_items i
+    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
+        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
+    where i.repo = v_repo and i.number = p_number
+        and (i.item_claim_issue_keys is distinct from v_keys or i.item_claims_unread is distinct from v_unread
+            or i.item_own_claimed is distinct from v_own_claimed or i.item_words_unread is distinct from v_words_unread);
+end $$;
+
+create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_writes jsonb;
+begin
+    select jsonb_build_array(jsonb_build_object('repo', v_repo, 'number', p_number, 'head_sha', ''))
+        || coalesce(jsonb_agg(provenance.item), '[]'::jsonb) into v_writes
+    from (
+        select jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref,
+            'read_via', h.read_via) as item
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
+        union all
+        select jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via',
+            (select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1))
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number
+    ) provenance;
+    perform public.settle_pull_request_item_claim_marks(v_repo, p_number, v_writes);
+end $$;
+
+` + itemClaimMarksTriggersSQL() + `
+
+-- Exclude raw item-claim protection columns from delivery change logging to prevent event churn.
+create or replace function public.delivery_pull_requests_changed() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
+        'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
+        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties',
+        'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread', 'source_rule_required', 'words_unread'];
+begin
+    if tg_op = 'INSERT' then
+        perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
+    elsif tg_op = 'DELETE' then
+        perform delivery_change_log('pull_request', null, old.repo, old.number::text, old.merged_at, null);
+    elsif (to_jsonb(old) - ignored) is distinct from (to_jsonb(new) - ignored) then
+        perform delivery_change_log('pull_request', null, new.repo, new.number::text, old.merged_at, new.merged_at);
+    end if;
+    return null;
+end $$;
+
+` + itemClaimMarksTriggerDDL() + `
+
+revoke all on function
+    public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
+    public.pull_request_item_cited_keys(text, text[]),
+    public.pull_request_item_claims(text, integer),
+    public.refresh_pull_request_item_claims(text, integer),
+    public.fill_pull_request_item_claims(text, integer),
+    public.pull_request_heads_item_claims(),
+    public.pull_request_former_heads_item_heads(),
+    public.delivery_pull_requests_item_claims(),
+    public.issue_external_links_item_claims(),
+    public.refresh_issue_pull_request_item_claims(text[]),
+    public.issues_item_claims(),
+    public.projects_item_claims(),
+    public.delivery_pull_requests_changed()
+from public, dispatch_app, dispatch_row_limited;
+`)
+	b.WriteString(pullRequestItemAdmissionSQL())
+	return b.String()
+}
+
+// ItemClaimDownSQL returns the rollback SQL body for migration 20261226234600_pull_request_item_claims.down.sql.
+func ItemClaimDownSQL() string {
+	return `set local lock_timeout = '500ms';
+
+` + itemClaimMarksTriggerDownSQL() + itemClaimMarksDownSQL() + `
+drop function if exists public.projects_item_claims();
+drop function if exists public.issues_item_claims();
+drop function if exists public.refresh_issue_pull_request_item_claims(text[]);
+drop function if exists public.issue_external_links_item_claims();
+drop function if exists public.delivery_pull_requests_item_claims();
+drop function if exists public.pull_request_former_heads_item_heads();
+drop function if exists public.pull_request_heads_item_claims();
+drop function if exists public.fill_pull_request_item_claims(text, integer);
+drop function if exists public.pull_request_item_admission(text, integer);
+drop function if exists public.refresh_pull_request_item_claims(text, integer);
+drop function if exists public.pull_request_item_claims(text, integer);
+drop function if exists public.pull_request_item_cited_keys(text, text[]);
+drop function if exists public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]);
+
+create or replace function public.delivery_pull_requests_changed() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
+        'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
+        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties'];
+begin
+    if tg_op = 'INSERT' then
+        perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
+    elsif tg_op = 'DELETE' then
+        perform delivery_change_log('pull_request', null, old.repo, old.number::text, old.merged_at, null);
+    elsif (to_jsonb(old) - ignored) is distinct from (to_jsonb(new) - ignored) then
+        perform delivery_change_log('pull_request', null, new.repo, new.number::text, old.merged_at, new.merged_at);
+    end if;
+    return null;
+end $$;
+revoke all on function public.delivery_pull_requests_changed() from public;
+
+drop table if exists public.pull_request_item_heads;
+drop table if exists public.pull_request_items;
+
+alter table public.delivery_pull_requests
+    drop column if exists item_words_unread,
+    drop column if exists item_own_claimed,
+    drop column if exists item_claims_unread,
+    drop column if exists item_claim_issue_keys;
+
+alter table public.pull_request_heads
+    drop column if exists item_words_unread,
+    drop column if exists item_own_claimed,
+    drop column if exists item_claims_unread,
+    drop column if exists item_claim_issue_keys;
+`
+}

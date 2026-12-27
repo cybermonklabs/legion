@@ -57,7 +57,7 @@ func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner
 	reader := served.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(reads)
+	encoded, err := encodeListAnswer(ctx, reads)
 	if err != nil {
 		t.Fatalf("encode the list whole: %v", err)
 	}

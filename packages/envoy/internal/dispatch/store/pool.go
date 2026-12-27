@@ -1910,6 +1910,44 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	tx, err := p.beginAttempt(ctx, settings, options, source, cut, atCut)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return tx, err
+	}
+	if options.BeginQuery != "" {
+		return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+	}
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	for {
+		if work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ctx.Err() == nil && work.Err() != nil {
+				return nil, context.Cause(work)
+			}
+			return nil, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		resolve := func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		}
+		tx, err = p.beginAttempt(work, settings, options, resolve, cut, atCut)
+		if err != nil && ctx.Err() == nil && work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return tx, err
+		}
+	}
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource, cut asof.Cut, atCut bool) (pgx.Tx, error) {
 	tx, err := beginOn(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -1919,12 +1957,14 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		request = &requestTx{Tx: tx}
 		if settings.form == asRequestRole {
 			request.role = &txRole{}
+			request.Tx = p.request.observed(tx, request.role)
 		}
 		tx = request
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	itemCommit := p.itemClaimCommit()
+	if poolguard.Tracked(ctx) || beforeCommit != nil || itemCommit != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, itemCommit: itemCommit}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2051,17 +2091,33 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	itemCommit   *itemClaimCommit
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return &BeforeCommitError{Err: err}
+	if (t.beforeCommit != nil || t.itemCommit != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		if t.beforeCommit != nil {
+			if err := t.beforeCommit(ctx, t.Tx); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return &BeforeCommitError{Err: err}
+			}
+		}
+		if t.itemCommit != nil {
+			if err := t.itemCommit.capture(ctx, t.Tx); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return &BeforeCommitError{Err: err}
+			}
 		}
 	}
-	return t.Tx.Commit(ctx)
+	if err := t.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	t.end()
+	if t.itemCommit != nil {
+		t.itemCommit.committed(ctx)
+	}
+	return nil
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
@@ -2073,6 +2129,7 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+		t.release = nil
 	}
 }
 
