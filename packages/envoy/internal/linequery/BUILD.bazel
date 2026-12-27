@@ -13,6 +13,7 @@ _QUERY_FILE_PARTS = {
     "linequery_native_day_live_paired_stores_test": ["TestTheFanOutNumbersOfNativeDayLivePairedStores"],
     "linequery_native_day_live_reads_test": ["TestTheFanOutNumbersOfNativeDayLiveAccountReads"],
     "linequery_native_day_terminal_and_gaps_test": ["TestTheFanOutNumbersOfNativeDayTerminalAndGapRules"],
+    "linequery_native_day_unreadable_answers_test": ["TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses"],
     "linequery_recipients_test": ["TestTheQueryFilesOfRecipients"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
     "linequery_session_ends_test": ["TestTheQueryFilesOfSessionEnds"],

@@ -142,12 +142,33 @@ var (
 	nativeStatelessSuccess  = control{"read a success with no state", []edit{{"\n            AND json_type(response, '$.state') IS NOT NULL", ""}}}
 	nativeUntypedSubjects   = control{"read an answer whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
 	nativeUntypedErrCode    = control{"read an err_code that is no integer", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT')", ""}}}
+
+	nativeMissing         = nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`))
+	nativeOmittedSubjects = nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{}}`))
 )
 
+type nativeAnswerClass struct {
+	name             string
+	rows             []linequery.NativeRead
+	unaccepted, head bool
+	controls         []control
+}
+
+func nativeCheckClasses(t *testing.T, classes []nativeAnswerClass) {
+	t.Helper()
+	for _, c := range classes {
+		nativeCheck(t, c.name, c.rows, c.unaccepted, c.head, c.controls)
+	}
+}
+
+func nativeUnread(result string) linequery.NativeRead {
+	r := nativeMissing
+	r.Result, r.Response = result, nil
+	return r
+}
+
 func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
-	missing := json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
-	static := nativeRow("answer", "2026-12-03T12:00:00Z", missing)
-	single := static
+	single := nativeMissing
 	single.Mode, single.Account, single.StoreAccount = "single", "CLIENTS", "JETSTREAM"
 	single.StoreAccounts, single.BucketStore = []string{"JETSTREAM"}, "JETSTREAM"
 	noPlacement := single
@@ -162,14 +183,7 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 	declaredReached := wrongStore
 	declaredReached.BucketStore = "JETSTREAM"
 	leaderless := nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("", false))
-	omitted := nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{}}`))
-	unread := static
-	unread.Result, unread.Response = "no_responders", nil
-	malformed := func(row linequery.NativeRead, response string) []linequery.NativeRead {
-		row.Response = json.RawMessage(response)
-		return []linequery.NativeRead{row}
-	}
-	pairMissing := static
+	pairMissing := nativeMissing
 	pairMissing.Mode, pairMissing.StoreAccount = "paired", "JETSTREAM"
 	pairMissing.StoreAccounts, pairMissing.ReaderAccounts = []string{"JETSTREAM", "Store"}, nativeReaders("JETSTREAM", "Store")
 	pairMissing.Account = pairMissing.ReaderAccounts["JETSTREAM"]
@@ -183,19 +197,13 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 	alternateReader.ReaderAccounts["Store"] = alternateReader.Account
 	alternateFirst := pairMissing
 	alternateFirst.ReaderAccounts = alternateReader.ReaderAccounts
-	type answerClass struct {
-		name             string
-		rows             []linequery.NativeRead
-		unaccepted, head bool
-		controls         []control
-	}
-	cases := []answerClass{
-		{"static 10059 without cluster", []linequery.NativeRead{static}, false, false, []control{nativeStaticPair, native404Leader}},
+	nativeCheckClasses(t, []nativeAnswerClass{
+		{"static 10059 without cluster", []linequery.NativeRead{nativeMissing}, false, false, []control{nativeStaticPair, native404Leader}},
 		{"empty subjects with leader", []linequery.NativeRead{nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("fixture", false))}, false, false, nil},
-		{"omitted subjects with leader", []linequery.NativeRead{omitted}, false, false, nil},
+		{"omitted subjects with leader", []linequery.NativeRead{nativeOmittedSubjects}, false, false, nil},
 		{"head with leader", []linequery.NativeRead{nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("fixture", true))}, true, true, nil},
 		{"leaderless success", []linequery.NativeRead{leaderless}, true, false, []control{nativeLeaderlessEmpty}},
-		{"no import unread", []linequery.NativeRead{unread}, true, false, []control{nativeUnreadAsEmpty}},
+		{"no import unread", []linequery.NativeRead{nativeUnread("no_responders")}, true, false, []control{nativeUnreadAsEmpty}},
 		{"CLIENTS correct declared store absent", []linequery.NativeRead{single}, false, false, []control{nativeNonStatic404}},
 		{"CLIENTS correct declared store empty", []linequery.NativeRead{func() linequery.NativeRead { r := single; r.Response = nativeAnswer("fixture", false); return r }()}, false, false, nil},
 		{"single store without placement", []linequery.NativeRead{noPlacement}, false, false, []control{nativeRequirePlacement}},
@@ -206,23 +214,27 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 		{"paired candidate missing", []linequery.NativeRead{pairMissing}, true, false, nil},
 		{"paired API error", []linequery.NativeRead{pairedAPIError, pairedOther}, true, false, nil},
 		{"declared Store reader name", []linequery.NativeRead{alternateFirst, alternateReader}, false, false, nil},
-		{"decoded success with a number cluster.leader", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":5},"state":{"subjects":{}}}`), true, false, []control{nativeUntypedLeader}},
-		{"decoded success with state null", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":null}`), true, false, []control{nativeUntypedState}},
-		{"decoded success with no state", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"}}`), true, false, []control{nativeStatelessSuccess}},
-		{"decoded success with a string state.subjects", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":"$KV.envoy_context_records.h.session.context"}}`), true, false, []control{nativeUntypedSubjects}},
-		{"decoded success with an array state.subjects holding a head", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":["$KV.envoy_context_records.h.session.context"]}}`), true, false, []control{nativeUntypedSubjects}},
-		{"decoded 10059 with a string err_code", malformed(static, `{"error":{"code":404,"err_code":"10059","description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
-		{"decoded 10059 with a near-miss decimal err_code", malformed(static, `{"error":{"code":404,"err_code":10059.0000000000001,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
-		{"decoded 10059 with an exponent err_code", malformed(static, `{"error":{"code":404,"err_code":10059e0,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
-		{"decoded 10059 with a number config.name", malformed(static, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), true, false, []control{nativeUntypedName}},
-		{"decoded 10059 with a string state", malformed(static, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), true, false, []control{nativeUncheckedNotFound, nativeUntypedState}},
+	})
+}
+
+func TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses(t *testing.T) {
+	malformed := func(row linequery.NativeRead, response string) []linequery.NativeRead {
+		row.Response = json.RawMessage(response)
+		return []linequery.NativeRead{row}
 	}
-	for _, result := range []string{"timeout", "refused", "malformed"} {
-		r := unread
-		r.Result = result
-		cases = append(cases, answerClass{result, []linequery.NativeRead{r}, true, false, nil})
-	}
-	for _, c := range cases {
-		nativeCheck(t, c.name, c.rows, c.unaccepted, c.head, c.controls)
-	}
+	nativeCheckClasses(t, []nativeAnswerClass{
+		{"decoded success with a number cluster.leader", malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":5},"state":{"subjects":{}}}`), true, false, []control{nativeUntypedLeader}},
+		{"decoded success with state null", malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":null}`), true, false, []control{nativeUntypedState}},
+		{"decoded success with no state", malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"}}`), true, false, []control{nativeStatelessSuccess}},
+		{"decoded success with a string state.subjects", malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":"$KV.envoy_context_records.h.session.context"}}`), true, false, []control{nativeUntypedSubjects}},
+		{"decoded success with an array state.subjects holding a head", malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":["$KV.envoy_context_records.h.session.context"]}}`), true, false, []control{nativeUntypedSubjects}},
+		{"decoded 10059 with a string err_code", malformed(nativeMissing, `{"error":{"code":404,"err_code":"10059","description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with a near-miss decimal err_code", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059.0000000000001,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with an exponent err_code", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059e0,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with a number config.name", malformed(nativeMissing, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), true, false, []control{nativeUntypedName}},
+		{"decoded 10059 with a string state", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), true, false, []control{nativeUncheckedNotFound, nativeUntypedState}},
+		{"timeout", []linequery.NativeRead{nativeUnread("timeout")}, true, false, nil},
+		{"refused", []linequery.NativeRead{nativeUnread("refused")}, true, false, nil},
+		{"malformed", []linequery.NativeRead{nativeUnread("malformed")}, true, false, nil},
+	})
 }
