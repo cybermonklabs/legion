@@ -551,13 +551,12 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	raws := make([]cievents.Raw, len(messages))
 	var newestSeq uint64
 	var newest time.Time
-	now := c.tuning.now()
 	for i, msg := range messages {
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
 			Stream: c.stream, Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
 			CanHold:          c.canHold,
-			ParkLockConflict: alone && now.Sub(msg.Published) >= ciConflictParkAge,
+			ParkLockConflict: alone,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
 				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
 			},
