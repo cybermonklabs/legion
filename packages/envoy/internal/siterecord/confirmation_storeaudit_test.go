@@ -706,6 +706,64 @@ func TestAnAnsweredRequestStaysOpenWhileItsConnectionDrains(t *testing.T) {
 	}
 }
 
+// TestARequestSentWhileItsConnectionDrainsIsConfirmed: a draining connection takes publishes until
+// its subscriptions are gone, which is after the closing fence. A handler that runs holds the drain
+// there, and the request sent then ends confirmed with no answer, while the unsent one is dropped by
+// the close. It fails where only the closing fence confirms, since the close then drops a request
+// that the server saw.
+func TestARequestSentWhileItsConnectionDrainsIsConfirmed(t *testing.T) {
+	const subject = "$JS.API.STREAM.INFO.S"
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	server := testnats.Connect(t, uri)
+	seen, err := server.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := tracedConnection(t, uri)
+	handling, finish := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(release)
+	if _, err := conn.Subscribe("held", func(*nats.Msg) {
+		close(handling)
+		<-finish
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Publish("held", nil); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the held subscription's handler to run", handling)
+	Closing(conn)
+	if err := conn.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	defer Enter("sent-while-draining")()
+	sent := Raw(testwait.Context(t), conn, subject)
+	func() {
+		defer NativePublication(conn, subject, "PublishRequest")()
+		if err := conn.PublishRequest(subject, nats.NewInbox(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if _, err := seen.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("the server did not see the request: %v", err)
+	}
+	testwait.Until(t, "the request that the server saw to be confirmed while the drain is held", func() (string, bool) {
+		_, ends := resolved(t, path)
+		return ends[sent.candidate.id], ends[sent.candidate.id] == "confirmed"
+	})
+	unsent := Raw(testwait.Context(t), conn, subject)
+	release()
+	testwait.Until(t, "the drained connection to close", func() (bool, bool) { return conn.IsClosed(), conn.IsClosed() })
+	if _, ends := awaitEnded(t, path); ends[unsent.candidate.id] != "dropped" {
+		t.Fatalf("the unsent request ended %q, want dropped by the close", ends[unsent.candidate.id])
+	}
+}
+
 // TestAClosingFenceConfirmsTheRequestTheCloseCutsOff confirms the queued request and drops the unsent one.
 func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
 	path := recorderFile(t)
