@@ -29,6 +29,9 @@ structure Compiled where
   used : Array Used := #[]
   /-- The files of other modules that it opened, for which its questions stand. -/
   inParts : Array String := #[]
+  /-- Puts its files in their places and takes its record in, so that answers change. The server does this in one step with
+  the line that says that the module ended. -/
+  settle : IO Unit := pure ()
   /-- What may be missing from the questions, each a sentence. -/
   missing : Array String := #[]
   ms : Nat := 0
@@ -117,19 +120,19 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     unless now.digest == saw do
       let saw := Lake.Usage.Answer.ofDigest saw
       missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
-  let mut outputs := #[]
-  for (part, file) in parts ++ #[("qcontrib", mod.qcontribFile), ("qtrace", mod.qtraceFile)] do
-    if ← (staged file).pathExists then
-      if let some dir := file.parent then IO.FS.createDirAll dir
-      IO.FS.rename (staged file) file
-      outputs := outputs.push (part, file)
   -- the messages, as Lake keeps them, since who keeps a module shows them again
   let logFile := mod.leanLibPath "log.json"
-  IO.FS.writeFile logFile (toJson (log.filter (·.level ≥ .info))).compress
-  outputs := outputs.push ("log", logFile)
-  IO.FS.removeDirAll stage
-  p.readRecord m
+  IO.FS.writeFile (staged logFile) (toJson (log.filter (·.level ≥ .info))).compress
+  let outputs ← (parts ++ #[("qcontrib", mod.qcontribFile), ("qtrace", mod.qtraceFile), ("log", logFile)]).filterM
+    fun (_, file) => (staged file).pathExists
+  let settle : IO Unit := do
+    for (_, file) in outputs do
+      if let some dir := file.parent then IO.FS.createDirAll dir
+      IO.FS.rename (staged file) file
+    IO.FS.removeDirAll stage
+    p.readRecord m
   return {
+    settle
     outputs := outputs.map fun (n, f) => (n, p.name f), questions := trace.questions, used, inParts, missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 

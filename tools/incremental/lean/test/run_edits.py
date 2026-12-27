@@ -179,12 +179,25 @@ def main():
         builds.with_lake(trees["nothing"], work / "nothing-cache")
         ready.write_text(made_with)
     rows = []
-    for name in options.edits or ["none", *edits.EDITS]:
+    for name in options.edits or ["none", *edits.EDITS, *edits.THERE_AND_BACK]:
         for part in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
             replace_tree(base / part, work / part)
         replace_tree(HERE / "garden", trees["nothing"])
         replace_tree(None, work / "nothing-cache")
-        if name != "none":
+        if name in edits.THERE_AND_BACK:
+            for who in ("engine", "lake"):
+                originals = {p: p.read_text() for p in trees[who].rglob("*.lean") if ".lake" not in p.parts}
+                edits.apply(edits.THERE_AND_BACK[name][1], trees[who])
+                done = builds.with_engine(trees[who])[1] if who == "engine" else builds.with_lake(trees[who], work / "lake-cache")[1]
+                if done.returncode:
+                    sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
+                for path, text in originals.items():
+                    if path.read_text() != text:
+                        path.write_text(text)
+            if name == "back-and-on":
+                for tree in trees.values():
+                    edits.apply("proof", tree)
+        elif name != "none":
             for tree in trees.values():
                 edits.apply(name, tree)
         engine, engine_done, engine_took = builds.with_engine(trees["engine"])
@@ -192,7 +205,8 @@ def main():
         fresh, fresh_done, fresh_took = builds.with_lake(trees["nothing"], work / "nothing-cache")
         row = {
             "edit": name,
-            "what": edits.EDITS[name][0] if name != "none" else "nothing changed",
+            "what": (edits.EDITS | edits.THERE_AND_BACK).get(name, ("nothing changed",))[0],
+            "restored": sum(line.startswith("restored") for line in engine_done.stdout.splitlines()),
             "engine": engine,
             "lake": lake,
             "nothing": sorted(fresh),
@@ -212,7 +226,7 @@ def main():
                 same[who] = "fails the same" if row[f"{who}_errors"] == row["nothing_errors"] != [] else row[f"{who}_errors"]
             else:
                 same[who] = "equal" if row[f"{who}_differs"] == [] else row[f"{who}_differs"]
-        print(f"{name}: engine {len(engine)}, lake {len(lake)}, from nothing {len(fresh)}; exits {row['exits']}; "
+        print(f"{name}: engine {len(engine)} and {row['restored']} put back, lake {len(lake)}, from nothing {len(fresh)}; exits {row['exits']}; "
               f"{row['compared']} compared, engine {same['engine']}, lake {same['lake']}; {row['seconds']} s", flush=True)
         for only, other, who in ((engine, lake, "engine"), (lake, engine, "lake")):
             for module in sorted(only.keys() - other.keys()):

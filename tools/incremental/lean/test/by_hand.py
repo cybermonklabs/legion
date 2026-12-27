@@ -70,6 +70,22 @@ class PlugIn:
                 self.asked[ran["unit"]] = ran["asked"]
         return asked
 
+    def run_asking(self, unit, question):
+        """Runs `unit` and asks `question` over and over meanwhile. Gives each answer, and whether the unit had ended by then,
+        which is when its `ran` line was there."""
+        self.say({"run": {"id": self.runs, "units": [{"unit": unit, "why": "no_record"}]}})
+        self.runs += 1
+        seen, ended, done = [], False, False
+        while not done:
+            self.say({"answer": {"asker": None, "questions": [question], "values": []}})
+            while "answers" not in (message := self.read()):
+                self.names += message.get("names", [])
+                self.facts += message.get("facts", [])
+                ended |= "ran" in message
+                done |= "done" in message
+            seen.append((message["answers"][0]["answer"], ended))
+        return seen
+
 
 failures = []
 
@@ -142,8 +158,12 @@ def main():
     before = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
     shed = project / "Garden/Shed.lean"
     shed.write_text(shed.read_text().replace("end Garden.Shed", "def rake (n : Nat) : Nat := n + 100\n\nend Garden.Shed"))
-    lean.run("Garden.Shed")
+    meanwhile = lean.run_asking("Garden.Shed", nearer)
     after = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
+    early = [answer for answer, ended in meanwhile if not ended]
+    late = [answer for answer, ended in meanwhile if ended]
+    check("an answer changes only after the line that says that the unit ended", early and set(early) == {before[0]}, f"{len(early)} answers before it")
+    check("and has changed after it", late and set(late) == {after[0]}, f"{len(late)} after it")
     check("the module sees the same", before[1] == after[1])
     check("its answer is another one", before[2] is False and after[2] not in (False, None))
     check("so an answer for all from before the import was compiled must not be used after it (test 11)", before[0] != after[0])

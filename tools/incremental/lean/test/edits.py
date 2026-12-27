@@ -100,6 +100,13 @@ EDITS = {
 }
 
 
+# what is built first and then taken back, so that the engine puts older results in their places again
+THERE_AND_BACK = {
+    "back": ("another body of a definition, built, and then the old one again", "body"),
+    "back-and-on": ("the same, and with the old body another proof", "body"),
+}
+
+
 def apply(name, root):
     for step in EDITS[name][1]:
         step(pathlib.Path(root))

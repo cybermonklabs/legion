@@ -109,6 +109,9 @@ structure Server where
   asked : IO.Ref (Array Ask)
   /-- How many requests to run are not done. -/
   running : IO.Ref Nat
+  /-- Held while a request is answered, and while a module ends: the engine takes an answer to be of the state after the
+  `ran` lines that came before it, and of no later one. -/
+  still : Std.Mutex Unit
 
 def Server.sayLine (s : Server) (line : String) : IO Unit :=
   s.lock.atomically (m := IO) do s.out.putStr (line.push '\n'); s.out.flush
@@ -242,8 +245,9 @@ def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Arr
 def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   let base := [("unit", Json.str m.toString), ("took_ms", toJson c.ms)]
   s.counts.modify fun n => {n with asks := n.asks + c.questions.size}
+  let failed (why : String) := Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "failed"), ("word", .str why)])]
   if let some why := c.failed? then
-    s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "failed"), ("word", .str why)])]
+    s.say (failed why)
     return
   let file (f : String) : Json := Json.mkObj [("file", .str f)]
   let used := c.used.map fun
@@ -258,13 +262,15 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   let asked := if c.inParts.isEmpty then used ++ facts else used
   let outputs := c.outputs.map (fun (n, f) => (n, Json.mkObj [("path", .str f.toString)])) ++
     c.texts.map fun (n, t) => (n, Json.mkObj [("text", .str t)])
-  s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"),
+  let done := Json.compress <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"),
     ("asked", .arr asked), ("parts", .arr parts),
     ("complete", if c.missing.isEmpty then .bool true else .str ("; ".intercalate c.missing.toList)),
     -- `lean --reads` lists what the process read, started and connected to, `readsOf` puts what no question stands for
     -- in `missing`, and `unsupported?` refuses native code, which could do more than Lean can list
     ("observed_by", .str "plug-in"),
     ("outputs", Json.mkObj outputs.toList)])]
+  s.still.atomically (m := IO) do
+    s.sayLine (← try c.settle; pure done catch e => pure (failed (toString e)).compress)
 
 /-- Compiles these modules, one after the other, and says how each ended. -/
 def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
@@ -296,9 +302,9 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     (forAll : BaseIO (Question → BaseIO Digest) := return (← backend.records.own).free backend.githash) : IO UInt32 := do
   let s : Server := {
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
-    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0 }
+    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new () }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"4, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
+    ("version", .str s!"5, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
   repeat
     let line ← stdin.getLine
@@ -320,15 +326,16 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
           | q => ofExcept "a request" (Ask.ofJson q)
         let before ← s.counts.get
         let start ← IO.monoNanosNow
-        let line ← s.answers asker? asks
-        let took := (← IO.monoNanosNow) - start
-        s.counts.modify fun n =>
-          let others := (n.units + n.before + n.seeing) - (before.units + before.before + before.seeing)
-          if asker?.isSome then {n with
-            requests := n.requests + 1, forOne := n.forOne + asks.size, answeringOne := n.answeringOne + (took - others)}
-          else {n with
-            requests := n.requests + 1, forAll := n.forAll + asks.size, answeringAll := n.answeringAll + (took - others)}
-        s.timed (fun n t => {n with writing := n.writing + t}) (s.sayLine line)
+        s.still.atomically (m := IO) do
+          let line ← s.answers asker? asks
+          let took := (← IO.monoNanosNow) - start
+          s.counts.modify fun n =>
+            let others := (n.units + n.before + n.seeing) - (before.units + before.before + before.seeing)
+            if asker?.isSome then {n with
+              requests := n.requests + 1, forOne := n.forOne + asks.size, answeringOne := n.answeringOne + (took - others)}
+            else {n with
+              requests := n.requests + 1, forAll := n.forAll + asks.size, answeringAll := n.answeringAll + (took - others)}
+          s.timed (fun n t => {n with writing := n.writing + t}) (s.sayLine line)
       else
         let r ← ofExcept "a request" (request.getObjVal? "run")
         let id ← ofExcept "a request" (r.getObjValAs? Nat "id")
