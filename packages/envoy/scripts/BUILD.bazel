@@ -5,11 +5,33 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
+
+tool_harness_test(
+    name = "daemon_release_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "daemon_release_gate_test",
+    ],
+    data = [
+        "daemon-release-gate.sh",
+        "daemon_release_gate_test.py",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
 
 sh_binary(
     name = "e2e_local_runner",
@@ -77,6 +99,12 @@ static_binaries(
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig": "refillrig",
     },
+)
+
+filegroup(
+    name = "reads_dispatch_config",
+    srcs = ["fixtures/shell-quote.json"],
+    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
 )
 
 filegroup(
@@ -246,6 +274,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
+
+# keep
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,
@@ -295,30 +331,37 @@ forced_order_binaries(
 )
 
 # keep
-with_tools_test(
-    name = "forced_order_intake_test",
-    size = "small",
-    args = [
-        "packages/daemon",
-        "github.com/sjawhar/legion/daemon",
-        "$(rootpath :forced_order_intake_binaries)",
-        "$(rootpath //bazel/go:test2json)",
-        "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
-    ] + _FORCED_ORDER_INTAKE,
-    data = _FORCED_ORDER_INTAKE_SOURCES + [
-        ":forced_order_intake_binaries",
-        "//bazel/go:test2json",
-    ],
-    services = ["postgres"],
-    shard_count = 12,
-    tags = [
-        "cpu:2",
-        "resources:memory:1700",
-        "x86_64",
-    ],
-    test = ":forced-order-run.sh",
-    tools = ["jq"],
-)
+[
+    with_tools_test(
+        name = "forced_order_intake%s_test" % suffix,
+        size = "small",
+        args = [
+            "packages/daemon",
+            "github.com/sjawhar/legion/daemon",
+            "$(rootpath :forced_order_intake_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
+        ] + _FORCED_ORDER_INTAKE,
+        data = _FORCED_ORDER_INTAKE_SOURCES + [
+            ":forced_order_intake_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
+        services = ["postgres"],
+        shard_count = 12 if order < 0 else 0,
+        tags = [
+            "cpu:2",
+            "resources:memory:1700",
+            "x86_64",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for suffix, order in [("", -1)] + [(
+        "_r3_treatment_%d" % (order + 1),
+        order,
+    ) for order in range(4)]
+]
 
 # keep
 with_tools_test(
@@ -478,6 +521,28 @@ lastseqfault_tests(
 )
 
 # keep
+with_tools_test(
+    name = "hooked_copy_path_test",
+    size = "small",
+    args = [
+        "$(rootpath :forced_order_intake_binaries)",
+        "$(rootpath :forced_order_linked_binaries)",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath :lastseqfault_binaries)",
+        "$(rootpath :lastseqfault_listener_binaries)",
+    ],
+    data = [
+        ":forced_order_intake_binaries",
+        ":forced_order_linked_binaries",
+        ":forced_order_v2_10_29_binaries",
+        ":lastseqfault_binaries",
+        ":lastseqfault_listener_binaries",
+    ],
+    test = ":hooked-copy-path.test.sh",
+    tools = ["go_sdk"],
+)
+
+# keep
 go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
@@ -536,6 +601,7 @@ static_binaries(
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",
     "//packages/proof-editor:srcs",
@@ -681,6 +747,31 @@ sh_binary(
 )
 
 sh_binary(
+    name = "required_cases_check",
+    srcs = ["required-cases-check.sh"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "//bazel/go:test2json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+tool_harness_test(
+    name = "required_cases_check_test",
+    size = "small",
+    src = "required-cases-check.test.sh",
+    args = ["$(rootpath //bazel/go:test2json)"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "required-cases-check.sh",
+        "//bazel/go:test2json",
+    ],
+    tools = ["jq"],
+)
+
+sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
@@ -691,7 +782,6 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
-        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )

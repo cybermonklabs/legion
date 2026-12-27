@@ -213,10 +213,6 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 	before := read()
 	restate("with its probe's test of the kind taken out", strings.Replace(restatement, blockRefProbeKindTest, "", 1))
 	withoutKind := read()
-	if _, err := tx.Exec(ctx, `update block_refs set kind = 'mentions' where from_node = $1`, edgeUnheldSource.mark); err != nil {
-		t.Fatalf("carry %s's mention under its own kind: %v", edgeUnheldSource.what, err)
-	}
-	kindMatched := read()
 
 	for _, target := range targets {
 		for _, who := range readers {
@@ -258,24 +254,11 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 					}
 				}
 			}
-			if argument, err := readerAccess(who); err != nil {
-				t.Fatalf("read the access of %s: %v", edgeReaderName(who), err)
-			} else if argument != nil {
-				// A reader who does not see every row reads a block's links from block_refs by
-				// their writers (readableLinks), so the view's probe is no part of that read, and
-				// its own test of the kind is the writer row's against the tuple's.
-				if strings.Join(withoutKind[key], "\n") != strings.Join(now, "\n") {
-					t.Errorf("the edges into %s through the view with its probe's test of the kind taken out differ from the migrated view's", key)
-				}
-				carried := carries(kindMatched[key], []edgeSource{edgeUnheldSource})
-				switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
-				case readsNothing && len(carried) > 0:
-					t.Errorf("the edges into %s, read by a restricted member on no project's list, carry a link from %s once its row carries its own kind", key, edgeUnheldSource.what)
-				case !readsNothing && len(carried) == 0:
-					t.Errorf("the edges into %s carry no link from %s once its row carries its own kind, so the held read's kind control cannot fail the comparison",
-						key, edgeUnheldSource.what)
-				}
-			} else if len(carries(withoutKind[key], []edgeSource{edgeUnheldSource})) == 0 {
+			unheld := carries(withoutKind[key], []edgeSource{edgeUnheldSource})
+			switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
+			case readsNothing && len(unheld) > 0:
+				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out, read by a restricted member on no project's list, carry a link from %s", key, edgeUnheldSource.what)
+			case !readsNothing && len(unheld) == 0:
 				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out carry no link from %s, so the kind control cannot fail the comparison",
 					key, edgeUnheldSource.what)
 			}

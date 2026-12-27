@@ -172,6 +172,9 @@ var errNoRequestViewer = errors.New("api: the caller's projects were read on a r
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
+	if caller.Act != nil && goingMutation(ctx) != nil {
+		caller = goingVisibilityActor(caller)
+	}
 	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
 		if access.ResolvesAlike(carried.caller, caller) {
 			return ctx

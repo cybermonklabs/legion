@@ -16,9 +16,7 @@ var _ = declareRoute(routeDecl{
 		" The graph can return edges across projects, and answers a node the caller may not read, of any " +
 		"kind, as one that no node holds. Read as the node, it is the 404 of a missing node, in the same " +
 		"words. As an edge's other end, or as the block an edge is at, its edge is left out. As the parent " +
-		"or the issue_key that a node the caller may read names, it is withheld: the parent is null, or for " +
-		"a comment or an ask the item's own issue, with a null parent_version, and the issue_key is left " +
-		"out. A restricted member gets 403 RESTRICTED_MEMBER. It returns the newest edges first. Supply exactly one " +
+		"or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. It returns the newest edges first. Supply exactly one " +
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
 		"text index length limit. kind accepts a comma-separated list of structural edge kinds and block[] " +
 		"attribute names. A kind this build does not emit returns no edges and appears in unknown_kinds. " +
@@ -52,8 +50,9 @@ var _ = declareRoute(routeDecl{
 		"?dependency_kind=build or runtime selects the depends_on edges of that kind alone; " +
 		"any other value returns 400 INVALID_QUERY. Each depends_on edge between components " +
 		"answers its kind as dependency_kind.",
-	Handler:   (*server).getReferences,
-	Successor: successorIs(http.MethodGet, "/references"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
-	Shape:     routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
+	Handler:               (*server).getReferences,
+	Successor:             successorIs(http.MethodGet, "/references"),
+	Read:                  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
+	Shape:                 routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
+	ResolvesQueryIDPrefix: true,
 })

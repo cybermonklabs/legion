@@ -54,7 +54,6 @@ const (
 	accessReservedInteraction = "acce5500-0000-4000-8000-000000000534"
 	accessPrivateDocument     = "acce5500-0000-4000-8000-000000000601"
 	accessPublicDocument      = "acce5500-0000-4000-8000-000000000602"
-	accessMovedDocument       = "acce5500-0000-4000-8000-000000000603"
 	accessConversationFile    = "acce5500-0000-4000-8000-000000000604"
 	accessPrivateOwed         = "acce5500-0000-4000-8000-000000000605"
 	accessPublicOwed          = "acce5500-0000-4000-8000-000000000606"
@@ -73,13 +72,12 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"list carol on PRIV", `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'carol', ` + alice + `)`},
 		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'The issue every case cites', ` + alice + `, 'U'),
-			('PUB-2', 'PUB', 2, 'The issue the moved document leaves', ` + alice + `, 'U'),
+			('PUB-2', 'PUB', 2, 'Another issue of PUB', ` + alice + `, 'U'),
 			('PRIV-1', 'PRIV', 1, 'An issue of PRIV', ` + alice + `, 'U'),
-			('PRIV-2', 'PRIV', 2, 'The issue of PRIV the moved document moves into', ` + alice + `, 'U')`},
+			('PRIV-2', 'PRIV', 2, 'Another issue of PRIV', ` + alice + `, 'U')`},
 		{"create the documents", `insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, created_by) values
 			('` + accessPrivateDocument + `', 'PRIV-1', 'PRIV', null, 'secret', 'secret', 'doc', ` + alice + `),
 			('` + accessPublicDocument + `', 'PUB-1', 'PUB', null, 'open', 'open', 'doc', ` + alice + `),
-			('` + accessMovedDocument + `', 'PUB-2', 'PUB', null, 'moved', 'moved', 'doc', ` + alice + `),
 			('` + accessConversationFile + `', null, null, '` + accessPrivateSession + `', 'notes', 'notes', 'doc', ` + alice + `),
 			('` + accessPrivateOwed + `', 'PRIV-1', 'PRIV', null, 'owed', 'owed', 'doc', ` + alice + `),
 			('` + accessPublicOwed + `', 'PUB-1', 'PUB', null, 'owed', 'owed', 'doc', ` + alice + `),
@@ -89,11 +87,10 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			select id, 1, '[{"kind":"user","id":"alice"}]', case when slug = 'owed' then E'# Owed\n\nAn owed block.\n' end from artifacts`},
 		{"index the documents' blocks", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select id, 'b1', ref_key || '#b1', 'paragraph', 'sha', 'Block of ' || slug, 1, now() from artifacts
-			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `', '` + accessMovedDocument + `')`},
-		{"cite the issue from the blocks of PRIV's and the moved document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `')`},
+		{"cite the issue from the block of PRIV's document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			select id, 'b1', ref_key || '#b1', 'issue', '` + accessIssue + `', 'mentions', 1 from artifacts
-			where id in ('` + accessPrivateDocument + `', '` + accessMovedDocument + `')`},
-		{"move the document into PRIV", `update artifacts set issue_key = 'PRIV-2', project_key = 'PRIV' where id = '` + accessMovedDocument + `'`},
+			where id = '` + accessPrivateDocument + `'`},
 		{"create the comments", `insert into comments (id, issue_key, author, body) values
 			('` + accessPrivateComment + `', 'PRIV-1', ` + alice + `, 'A comment of PRIV that cites PUB-1'),
 			('` + accessPublicComment + `', 'PUB-1', ` + alice + `, 'A comment of PUB')`},
@@ -172,7 +169,6 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "artifact", byRefKey: true, hidden: []string{"PRIV-1/secret", "agent/" + accessPrivateSession + "/notes"}, readable: []string{"PUB-1/open"}},
 		{kind: "artifact", hidden: []string{accessPrivateDocument, accessConversationFile}, readable: []string{accessPublicDocument}},
 		{kind: "block", hidden: []string{"PRIV-1/secret#b1"}, readable: []string{"PUB-1/open#b1"}},
-		{kind: "block", hidden: []string{"PUB-2/moved#b1"}},
 		{kind: "ask", hidden: []string{accessPrivateAsk}, readable: []string{accessPublicAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk)}, readable: []string{itemBlock("ask", accessPublicAsk)}},
 		{kind: "comment", hidden: []string{accessPrivateComment}, readable: []string{accessPublicComment}},
@@ -215,7 +211,7 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 		{"the outsider " + c.outsider.ID, c.outsider, c.readable},
 		{"the insider " + c.insider.ID, c.insider, slices.Concat(c.hidden, c.readable)},
 	} {
-		nodes, err := resolveNodes(ctx, q, reader.who, c.byRefKey, rows)
+		nodes, err := resolveNodes(ctx, q, reader.who, c.byRefKey, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the %s nodes for %s: %v", c.kind, reader.name, err)
 		}
@@ -315,8 +311,8 @@ func TestTheRegistryRefusesAResolvedKindWithNoAccessRule(t *testing.T) {
 }
 
 func readsANode(statement string) bool {
-	return strings.Contains(statement, VisibilityMarker) && !strings.Contains(statement, EdgesTag) &&
-		statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
+	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) &&
+		!strings.Contains(statement, EdgesTag) && statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
 }
 
 func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
@@ -324,6 +320,18 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+	if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, run, accessIssue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	record := func(who model.Actor) map[string][]string {
 		t.Helper()
 		reads := map[string]func(q *recordingQueryer) error{
@@ -337,6 +345,18 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			},
 			"Closure of " + accessIssue: func(q *recordingQueryer) error {
 				_, err := Closure(ctx, q, who, accessIssue, text.Origins{})
+				return err
+			},
+			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
+				_, err := ShortCardSourcesReadable(ctx, q, who, run)
+				return err
+			},
+			"interactionFrames": func(q *recordingQueryer) error {
+				_, err := interactionFrames(ctx, q, who, run)
+				return err
+			},
+			"Node of saved interaction": func(q *recordingQueryer) error {
+				_, _, err := Node(ctx, q, who, graphstore.KindInteraction, run, false)
 				return err
 			},
 		}

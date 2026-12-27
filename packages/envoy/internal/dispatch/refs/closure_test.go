@@ -497,7 +497,7 @@ func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part 
 	return explaintest.Part{
 		Name:   "the plain join of each own " + string(kind) + "'s blocks",
 		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
-		Closes: itemBlockVisibleByID(kind, `b.node_id`, closureSeen),
+		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
 		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
 	}
 }
@@ -714,8 +714,8 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	for index, statement := range statements {
 		t.Logf("statement %d: %s", index+1, statement.head())
 	}
-	if len(statements) < 2 || len(statements)-3 > fixture.namedKinds {
-		t.Errorf("Closure sent %d statements; want the out statement, the in statement, at most one statement for each of the %d kinds of node it names and the names pass's one",
+	if len(statements) < 2 || len(statements)-2 > fixture.namedKinds {
+		t.Errorf("Closure sent %d statements; want the out statement, the in statement and at most one statement for each of the %d kinds of node it names",
 			len(statements), fixture.namedKinds)
 	}
 	for index := range min(2, len(statements)) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Subprocess } from "bun";
 import { useRowGuard } from "./deadline";
 
 export interface Wait {
@@ -110,37 +111,48 @@ export async function spawnWithinAsync(
   options: {
     readonly cwd?: string;
     readonly env?: Record<string, string | undefined>;
-  } = {}
+  } = {},
+  fallback?: { readonly part: string; readonly command: string[] }
 ): Promise<{ exitCode: number | null; stderr: string }> {
   const running = currentClock();
   const timeout = timeoutOf(wait, running);
-  const child = Bun.spawn(command, {
-    ...options,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "pipe",
-  });
+  let child: Subprocess | undefined;
   let killed = false;
   const timer = Number.isFinite(timeout)
     ? setTimeout(() => {
         killed = true;
-        child.kill("SIGKILL");
+        child?.kill("SIGKILL");
       }, timeout)
     : undefined;
-  let exitCode: number | null;
-  let stderr: Uint8Array;
-  try {
-    let buffer: ArrayBuffer;
-    [exitCode, buffer] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).arrayBuffer(),
+  const run = async (part: string, argv: string[]) => {
+    const started = Bun.spawn(argv, {
+      ...options,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    child = started;
+    const [exitCode, buffer] = await Promise.all([
+      started.exited,
+      new Response(started.stderr).arrayBuffer(),
     ]);
-    stderr = new Uint8Array(buffer);
+    if (killed) throw timedOut({ ...wait, part }, running, timeout, new Uint8Array(buffer));
+    return { exitCode, stderr: new TextDecoder().decode(buffer) };
+  };
+  try {
+    if (fallback === undefined) return await run(wait.part, command);
+    const first = await run(wait.part, command).catch(notStarted);
+    if (first?.exitCode === 0) return first;
+    return await run(fallback.part, fallback.command);
   } finally {
     clearTimeout(timer);
   }
-  if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
-  throw timedOut(wait, running, timeout, stderr);
+}
+
+function notStarted(error: unknown): undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EACCES") return undefined;
+  throw error;
 }
 
 function timeoutOf(wait: Wait, running: Clock | undefined): number {

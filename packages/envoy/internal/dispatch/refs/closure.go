@@ -130,7 +130,7 @@ func linksOut(viewer func() string) string {
 			from `+own+` o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       `+itemBlockCurrent+` and `+itemBlockVisibleByID(item, `r.from_node`, closureSeen)+` as counts
+				       `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts
 				from `+tables.refs+` r left join `+tables.blocks+` b on b.`+tables.item+` = r.`+tables.item+` and b.block_id = r.block_id
 				where r.`+tables.item+` = o.id
 				offset 0
@@ -140,7 +140,7 @@ func linksOut(viewer func() string) string {
 	leftOut := `not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`
 	if viewer != nil {
 		leftOut += `
-		  and (` + textLink("f", closureLinkKinds) + ` or ` + sourceReadable("f.node_kind", "f.node_id", closureSeen, true, viewer) + `)`
+		  and (` + textLink("f", closureLinkKinds) + ` or ` + sourceReadable("f.node_kind", "f.node_id", true, viewer) + `)`
 	}
 	return `
 		with own_documents as (
@@ -187,8 +187,7 @@ func linksOut(viewer func() string) string {
 			where (` + documentTarget + ` or r.to_kind not in ('artifact', 'block'))
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
 			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
-		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) +
-		` and ` + documentBlockVisible(documentOfTarget, closureSeen) + `)
+		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
 			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
 		)` + oneRowPerNode(leftOut, movedDocument)
 }
@@ -247,16 +246,16 @@ func linksIn(viewer func() string) string {
 				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
 				offset 0
 			) b
-			where `+itemBlockVisibleByID(item, `b.node_id`, closureSeen))
+			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + itemBlockCurrent + ` and ` + itemBlockVisibleByID(item, `r.from_node`, closureSeen)
+					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
 	}
 	readable := ""
 	if viewer != nil {
-		readable = ` and ` + sourceReadable("r.node_kind", "r.node_id", closureSeen, true, viewer)
+		readable = ` and ` + sourceReadable("r.node_kind", "r.node_id", true, viewer)
 	}
 	return `
 		with own_documents as (
@@ -368,7 +367,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 			}
 		}
 	}
-	nodes, err := resolveNodes(ctx, tagged, who, true, lookups)
+	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
 	if err != nil {
 		return References{}, err
 	}

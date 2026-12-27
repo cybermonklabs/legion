@@ -40,10 +40,11 @@ type grantProtocolRig struct {
 	pods       podclient.Pods
 	pod, other podclient.Pod
 	db         *pgx.Conn
+	binary     string
 	env        []string
 }
 
-func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
+func newGrantProtocolRig(t *testing.T, judged bool, binary string, extraEnv ...string) grantProtocolRig {
 	t.Helper()
 	database := storetest.URL(t)
 	issuer := oidctest.New(t)
@@ -74,13 +75,14 @@ func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 		"BROKER_SERVICE_LOGINS=" + grantService + "=" + grantLoginAccount,
 		"BROKER_SERVICES=" + grantService + "=" + grantAccount + " " + grantService + "=" + otherGrantAccount,
 	}
+	env = append(env, extraEnv...)
 	if judged {
 		model, dispatch := newCountingServer(t, `{}`), newCountingServer(t, `{}`)
 		env = append(env, "BROKER_JUDGE_MODEL_URL="+model.URL,
 			"BROKER_JUDGE_MODEL="+testJudgeModel, "BROKER_JUDGE_MODEL_AUDIENCE="+testJudgeAudience,
 			"BROKER_JUDGE_DISPATCH_URL="+dispatch.URL, "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE="+judgeTokenFile(t))
 	}
-	broker := startBroker(t, brokerOptions{Env: env})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	requireHealthy(t, broker.Addr)
 	pods := podclient.Pods{T: t, Base: "http://" + broker.Addr, Token: podclient.IssuerTokens(t, issuer, key, "grant-test")}
 	launcher := pods.LogIn(grantService, grantLoginAccount)
@@ -91,7 +93,7 @@ func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close(context.Background()) })
-	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, env: env}
+	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, binary: binary, env: env}
 }
 
 type protocolGrant struct {
@@ -142,7 +144,7 @@ func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env .
 		query[key] = values
 	}
 	database.RawQuery = query.Encode()
-	broker := startBroker(t, brokerOptions{Env: append(append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String()), env...)})
+	broker := startBroker(t, brokerOptions{Binary: rig.binary, Env: append(append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String()), env...)})
 	pods := rig.pods
 	pods.Base = "http://" + broker.Addr
 	return pods
@@ -179,10 +181,10 @@ func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 	return file
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, true)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, true, binary, giveUp)
 	long := 7200
 	for _, row := range []struct {
 		name     string
@@ -232,7 +234,8 @@ func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 
 func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	g1 := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	ordinary := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	if ordinary.GrantID != g1.GrantID {
@@ -283,7 +286,8 @@ func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 
 func TestAOneSecondGrantGetsAnOverlappingSuccessor(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SECOND_KEY"}})
 	bound := cipherclient.LifetimeBound(body)
 	if status != http.StatusBadRequest || bound == nil || bound.MaxLifetimeSeconds != 1 {
@@ -313,7 +317,8 @@ func TestAOneSecondGrantGetsAnOverlappingSuccessor(t *testing.T) {
 
 func TestReplacementHidesUnknownForeignRevokedAndExpiredGrants(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	foreign := protocolGranted(t, rig.pods, rig.other, "HOUR_KEY", 3600, "")
 	revoked := protocolGranted(t, rig.pods, rig.pod, "REVOKED_KEY", 3600, "")
 	if status, _ := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+revoked.GrantID+"/revoke", nil); status != http.StatusOK {
@@ -439,7 +444,8 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newGrantProtocolRig(t, false)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, false, binary, giveUp)
 			if row.app {
 				rig.pods = protocolAppBroker(t, rig)
 			}
@@ -497,7 +503,8 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 		{"checks a new candidate", true, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newGrantProtocolRig(t, false)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, false, binary, giveUp)
 			ctx := testwait.Context(t)
 			application := "successor-one-connection-" + uuid.NewString()
 			rig.pods = protocolBroker(t, rig, url.Values{"pool_max_conns": {"1"}, "application_name": {application}})
@@ -587,7 +594,8 @@ func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 		`update grants set revoked_at=clock_timestamp(), revoked_by='broker' where id=$1`,
 		`update grants set expires_at=clock_timestamp() where id=$1`,
 	} {
-		rig := newGrantProtocolRig(t, false)
+		binary, giveUp := brokerGivingUp(t)
+		rig := newGrantProtocolRig(t, false, binary, giveUp)
 		g1 := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
 		ctx := testwait.Context(t)
 		tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
@@ -622,7 +630,8 @@ func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 
 func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	grant := protocolGranted(t, rig.pods, rig.pod, "POLICY_KEY", 3600, "")
 	hour := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	pods := protocolBroker(t, rig, nil, "BROKER_SERVICES="+grantService+"="+otherGrantAccount, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{
@@ -647,7 +656,6 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -668,7 +676,8 @@ func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newGrantProtocolRig(t, true)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, true, binary, giveUp)
 			before := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.before}))
 			first := protocolGranted(t, before, rig.pod, row.key, row.seconds, "")
 			after := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.after}))
@@ -690,7 +699,8 @@ func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 
 func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SESSION_KEY"}})
 	var endless struct {
 		State           string `json:"state"`
@@ -735,7 +745,8 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 
 func TestOrdinaryAndSuccessorGrantsUseTheSameExpiryInsert(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	first := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	fixed, setClock, pods := protocolHoldClock(t, rig)
 	fixed = fixed.Add(time.Second)

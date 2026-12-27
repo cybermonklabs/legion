@@ -152,7 +152,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		slices.Sort(kinds)
 		return kinds
 	}
-	current, err := resolveNodes(ctx, tx, model.ServerReader, false, ends)
+	current, err := resolveNodes(ctx, tx, model.ServerReader, false, allScopes, ends)
 	if err != nil {
 		t.Fatalf("resolve the ends: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		entry.load = nil
 		previous[kind] = entry
 	}
-	older, err := resolveNodesWith(ctx, tx, model.ServerReader, false, ends, previous)
+	older, err := resolveNodesWith(ctx, tx, model.ServerReader, false, allScopes, ends, previous)
 	if err != nil {
 		t.Fatalf("resolve the ends as the previous release: %v", err)
 	}

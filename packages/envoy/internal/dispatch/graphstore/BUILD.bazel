@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "graphstore",
@@ -39,6 +39,9 @@ go_library(
     ],
 )
 
+# keep
+_READS_REST_ON = ["TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit"]
+
 go_test(
     name = "graphstore_test",
     srcs = [
@@ -70,6 +73,10 @@ go_test(
         "wider_than_parent_test.go",
         "writer_encoder_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_READS_REST_ON),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphstore/graphstore_test.tsv",
     data = [
         "//:go_work",  # keep
@@ -94,4 +101,18 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "graphstore_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "graphstore_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    shared = True,
 )

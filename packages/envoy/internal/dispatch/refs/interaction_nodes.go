@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)))
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
@@ -34,9 +37,9 @@ import (
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", "$4", false)
+	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", false)
 	if err != nil {
 		return err
 	}
@@ -75,20 +78,21 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 // (graphstore.RunNextSequenceSQL, through api's endGoingRun).
 var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
 
-// interactionFramesOf is the frames the run's own address answers, over its node's graph_nodes row
-// held and its uuid run.id, with $5 the frame attribute, $6 the withdrawal's name and $7 its
-// payload's JSON (interactionFrames): for a run whose going_requests row is gone
-// (graphstore.RunRowGoneSQL), null, no frame; for a withdrawn run (graphstore.RunWithdrawnSQL),
-// the withdrawal alone, its value written as graphstore.FrameValueSQL writes every frame's; for
-// any other, every frame value its node holds, in sequence, and null where it holds none.
-var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + `
+var (
+	interactionFramesOf     = sync.OnceValue(func() string { return interactionFramesFor(nil) })
+	heldInteractionFramesOf = sync.OnceValue(func() string { return interactionFramesFor(func() string { return "$8" }) })
+)
+
+func interactionFramesFor(viewer func() string) string {
+	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", viewer) + `)
 		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
 		end`
+}
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
 // own address answers as the node's Frames (Node): its `frame` value tuples
@@ -98,18 +102,10 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 // answered to reads none of them. The stream reads the same frames from going_events, their
 // projection (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
 //
-// A withdrawn run answers what its stream answers, since this read is a second view of the frames
-// the stream decides on and does not decide it again (api's goingWithdrawal): once a comment or an
-// issue message whose text the run gave its model no longer stands (graphstore.RunWithdrawnSQL,
-// the one test the stream reads too), the node's frames are the one frame the stream writes, the
-// withdrawal (graphstore.RunWithdrawal), and none of the frames the run stored, which may quote the
-// post. The withdrawal is encoded as every stored frame is (graphstore.FrameValueSQL over its name
-// and its payload's JSON, graphstore.RunWithdrawalData), at the sequence of the run's stored
-// ending, where the stream writes it; where the run has stored no ending yet, at the sequence the
-// stream's own ending of the run would take (interactionWithdrawalSequence), and the read writes
-// nothing. The row test, the verdict, the ending and the frames are read in one statement, under
-// the one predicate over the run's row, so a reader the run is not answered to reads no withdrawal
-// either.
+// A run's saved answer can quote an input without citing it. A deleted post or a source
+// the current viewer cannot read therefore withdraws every frame, using the stream's
+// stored ending sequence or its next sequence without writing a new frame.
+// Source access, deletion, ending and frame payload are read in one statement snapshot.
 //
 // A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
 // the release before removes that row an hour after the run was asked, and leaves the node live.
@@ -118,16 +114,25 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 // stored, which may quote a deleted post, is answered. Its node stays live until this build's
 // sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
+	argument, err := readerAccess(who)
+	if err != nil {
+		return nil, err
+	}
+	args := []any{graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
+		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData}
+	framesOf := interactionFramesOf()
+	if argument != nil {
+		args = append(args, argument)
+		framesOf = heldInteractionFramesOf()
+	}
 	var frames *string
-	err := q.QueryRow(ctx, `
-		select (`+interactionFramesOf+`)::text
+	err = q.QueryRow(ctx, `
+		select (`+framesOf+`)::text
 		from graph_nodes held
 		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
 		where held.kind = $1 and held.id = $2 and held.state <> $3
 			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
-			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
-		graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
-		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData).Scan(&frames)
+			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"), args...).Scan(&frames)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

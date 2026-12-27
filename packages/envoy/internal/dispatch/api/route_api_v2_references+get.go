@@ -31,9 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 POSITION_INVALID naming the parameter and source_seq. The edges can cross projects, and a node the " +
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
-			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is " +
-			"null, or for a comment or an ask the item's own issue, with a null parent_version, and the issue_key is " +
-			"left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
+			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},

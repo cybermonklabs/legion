@@ -111,6 +111,7 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_core.go#writeIssues":              "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeAsks":               "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages":           "the seed's own plan",
+	"store/storetest/listseed/listseed.go#Seed":                "the list seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes":      "the seed's own plan",
 	"graphcensus/backfill_blocks.go#writeBlockBatch":           "each pre-store document_blocks row's own content and the document it is in",
 	"graphcensus/backfill_block_refs.go#writeBlockRefBatch":    "each pre-store block_refs row's own content",
@@ -143,8 +144,6 @@ var IndexPasses = map[string]string{
 	"refs/block_nodes.go#queueRehomed":                         "the version's render, and the node each of the document's surviving block_refs rows names",
 	"refs/decision_nodes.go#Queue":                             "the version's render and the credential its write proved",
 	"refs/refs.go#queueStamp":                                  "the event that recorded the write",
-
-	"api/apitest/references_access_world.go#WriteConversationFileComment": "the comment its test hands it: the conversation file it is on, the session that wrote it and its body",
 }
 
 type write struct {
