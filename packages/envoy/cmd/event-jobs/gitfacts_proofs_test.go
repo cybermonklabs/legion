@@ -234,7 +234,9 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 		{"an unclear message with no brace in any later string", "throwNamedError missingProof\n  \"sorry\"\nthrowErrorAt (mkIdentFrom ref \"x\") \"admit\"\nexample := { a := sorry }", 1},
 		{"a prefixed string after an unclear message", "throwErrorAt (f \"x\")\n  m!\"{sorry} {(\"admit\" : String)}\"", 1},
 		{"a raw string after an unclear message", "throwErrorAt ref\n  r\"{sorry}\" sorry", 1},
-		{"another argument before a plain string", `throwError e "{" sorry`, 1},
+		{"a form in the braces of a clear message", `throwError "{throwErrorAt x "{sorry}"} {sorry}" s!"{throwError "{sorry}"}"`, 3},
+		{"a field named as a form", `(m).throwError "{sorry}" (m).throwErrorAt x "{sorry}" sorry`, 1},
+		{"code in the brackets of a name that is no trace form", "trace[f sorry] + trace[sorry]", 2},
 		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
 		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
 		{"a subscript after a name", "sorry₉ sorryₐ sorryᵢ sorryⱼ", 0},
@@ -267,6 +269,23 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a comment over lines":                               "throwErrorAt x /- why\n -/ \"{sorry}\"",
 		"a brace in a later string":                          "throwErrorAt x e\nexample := \"{\" ++ sorry",
 		"an unclear message inside an interpolation":         "s!\"{throwErrorAt x\n \"{sorry}\"}\"",
+		"a form as an argument":                              `throwErrorAt throwError "x" "{sorry}"`,
+		"a form with an argument as an argument":             `throwNamedErrorAt throwNamedError missingProof "x" missingProof "{sorry}"`,
+		"a trace form as an argument":                        `throwErrorAt Macro.trace[a] "x" "{sorry}"`,
+		"a form as an argument inside an interpolation":      `s!"{throwErrorAt throwError "x" "{sorry}"}"`,
+		"a name where the form takes none":                   `throwError e "{sorry}"`,
+		"a placeholder as the argument":                      `throwErrorAt sorry "{sorry}"`,
+		"a number as the argument":                           `throwErrorAt 1 "{sorry}"`,
+		"a quoted name as the argument":                      "throwErrorAt `a \"{sorry}\"",
+		"a character as the argument":                        `throwErrorAt 'a' "{sorry}"`,
+		"a raw string as the argument":                       `throwErrorAt r"a" "{sorry}"`,
+		"braces as the arguments":                            `throwNamedErrorAt {} "{sorry}"`,
+		"a clear message after an unclear one":               `throwErrorAt x e throwError "{sorry}"`,
+		"an unclear message in braces that have closed":      `s!"{throwErrorAt x e}" "{sorry}"`,
+		"an unclear message in a message's closed braces":    `throwError "{throwErrorAt x e}" "{sorry}"`,
+		"braces that close on a form with no message":        `s!"{throwErrorAt x}" "{sorry}"`,
+		"a string in braces after an unclear message":        `throwErrorAt x e s!"{f "{"}"`,
+		"brackets that hold more than a trace's name":        `trace[f x] "{sorry}"`,
 	}
 	for _, form := range []string{"println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
 		"trace[a]", "trace_goal[a]", "Macro.trace[a]", "throwErrorAt x", "throwNamedError a.b", "throwNamedErrorAt x a.b", "logNamedError a.b",
@@ -281,6 +300,53 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLeanPlaceholdersAreUncertainWhereverOneFormSitsInAnother(t *testing.T) {
+	t.Parallel()
+	forms := map[string][]string{
+		"println!": nil, "throwError": nil, "dbg_trace": nil, "reportIssue!": nil, "reportDbgIssue!": nil, "reportEMatchIssue!": nil,
+		"trace[a.b]": nil, "trace_goal[a]": nil, "Macro.trace[a]": nil, "throwErrorAt": {"x"}, "throwNamedError": {"a.b"},
+		"throwNamedErrorAt": {"x", "a.b"}, "logNamedError": {"a.b"}, "logNamedErrorAt": {"x", "a.b"}, "logNamedWarning": {"a.b"},
+		"logNamedWarningAt": {"x", "a.b"},
+	}
+	call := func(form string, arguments []string, message string) string {
+		return strings.Join(append(append([]string{form}, arguments...), message), " ")
+	}
+	check := func(text string, want uint32, wantCertain bool) {
+		t.Helper()
+		for _, wrap := range []struct{ before, after string }{{"", ""}, {`s!"{`, `}"`}} {
+			whole := wrap.before + text + wrap.after
+			got, certain := leanPlaceholders([]byte(whole))
+			if certain != wantCertain || (certain && got != want) {
+				t.Errorf("placeholders of %q = %d, certain %v; want %d, certain %v", whole, got, certain, want, wantCertain)
+			}
+		}
+	}
+	for outer, arguments := range forms {
+		check(call(outer, arguments, `"{sorry}"`), 1, true)
+		for inner, innerArguments := range forms {
+			nested := call(inner, innerArguments, `"x"`)
+			for position := range len(arguments) + 1 {
+				placed := slices.Insert(slices.Clone(arguments), position, nested)
+				check(call(outer, placed, `"{sorry}"`), 0, false)
+				check(call(outer, placed, `"y"`), 0, true)
+			}
+			check(call(outer, arguments, `"{`+call(inner, innerArguments, `"{sorry}"`)+`} {sorry}"`), 2, true)
+			check(call(outer, arguments, `"{`+call(inner, append(slices.Clone(innerArguments), "e"), `"{sorry}"`)+`}"`), 0, false)
+		}
+	}
+}
+
+func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
+	t.Parallel()
+	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
+	h := newProofHistory(t, proofRepo, map[string]string{a: proofText("A", 1), b: proofText("B", 1)})
+	sha := h.landed("Prove A and B (#5)", map[string]string{a: "elab \"a\" : tactic => throwErrorAt throwError \"x\" \"{sorry}\"\n" + proofText("A", 0),
+		b: proofText("B", 0)})
+	wantProofs(t, h.only(3, sha), "incomplete",
+		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(1)},
+		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
 func TestGitFactsMarksAProofFileItCannotCountIncomplete(t *testing.T) {

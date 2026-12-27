@@ -309,109 +309,123 @@ var leanMessageArguments = map[string]int{
 
 var leanTraces = []string{"trace", "trace_goal", "Macro.trace"}
 
-type leanMessage struct {
-	awaited   bool
-	first     bool
-	arguments int
-	unclear   bool
-}
+type leanKind int
 
-func (m *leanMessage) await(arguments int) {
-	m.awaited, m.first, m.arguments = true, arguments == 0, arguments
-}
+const (
+	leanOther leanKind = iota
+	leanPlainName
+	leanPlaceholder
+	leanPrefix
+	leanForm
+	leanQuote
+	leanOpenBrace
+	leanCloseBrace
+)
 
-func (m *leanMessage) lose() {
-	m.unclear, m.awaited = m.unclear || m.awaited, false
-}
-
-func (m *leanMessage) pass(plainName bool) {
-	switch {
-	case plainName && m.arguments > 0:
-		m.arguments--
-	case m.first:
-		m.awaited = false
-	default:
-		m.lose()
+func leanToken(text []byte, at int) (kind leanKind, width, arguments int) {
+	rest := text[at:]
+	switch rest[0] {
+	case '"':
+		return leanQuote, leanString(rest), 0
+	case '{':
+		return leanOpenBrace, 1, 0
+	case '}':
+		return leanCloseBrace, 1, 0
+	case '\'':
+		return leanOther, leanCharacter(rest), 0
+	case '`':
+		ticks := len(rest) - len(bytes.TrimLeft(rest, "`"))
+		return leanOther, ticks + leanName(rest[ticks:]), 0
 	}
+	if width = leanRawString(rest); width > 0 {
+		return leanOther, width, 0
+	}
+	if width = leanName(rest); width == 0 {
+		_, width = utf8.DecodeRune(rest)
+		return leanOther, width, 0
+	}
+	name := string(rest[:width])
+	arguments, takesMessage := leanMessageArguments[name]
+	switch {
+	case leanFieldFollows(text[:at]):
+		return leanOther, width, 0
+	case leanPlaceholderName(name):
+		return leanPlaceholder, width, 0
+	case slices.Contains(leanStringPrefixes, name):
+		return leanPrefix, width, 0
+	case takesMessage:
+		return leanForm, width, arguments
+	case slices.Contains(leanTraces, name) && bytes.HasPrefix(rest[width:], []byte("[")):
+		return leanForm, width + leanTraceName(rest[width:]), 0
+	}
+	return leanPlainName, width, 0
+}
+
+func leanPlaceholderName(name string) bool { return name == "sorry" || name == "admit" }
+
+func leanTraceName(brackets []byte) int {
+	end := bytes.IndexByte(brackets, ']')
+	if end < 0 {
+		return 0
+	}
+	name := bytes.Trim(brackets[1:end], " ")
+	if len(name) == 0 || leanName(name) != len(name) || leanPlaceholderName(string(name)) {
+		return 0
+	}
+	return end + 1
 }
 
 func leanPlaceholders(text []byte) (count uint32, certain bool) {
-	count, _, certain = leanCode(text, false)
+	unclear := false
+	count, _, certain = leanCode(text, false, &unclear)
 	return count, certain
 }
 
-func leanCode(text []byte, interpolated bool) (count uint32, size int, certain bool) {
-	var message leanMessage
-	braces, prefixed := 0, false
+const noForm = -1
+
+func leanCode(text []byte, interpolated bool, unclear *bool) (count uint32, size int, certain bool) {
+	braces, prefixed, argumentsLeft := 0, false, noForm
 	for size < len(text) {
-		rest := text[size:]
-		if blank := leanBlank(rest); blank > 0 {
-			if bytes.IndexByte(rest[:blank], '\n') >= 0 {
-				message.lose()
+		if blank := leanBlank(text[size:]); blank > 0 {
+			if argumentsLeft != noForm && bytes.IndexByte(text[size:size+blank], '\n') >= 0 {
+				*unclear, argumentsLeft = true, noForm
 			}
 			size += blank
 			continue
 		}
-		token, prefix, plainName, arguments := 0, false, false, -1
-		switch rest[0] {
-		case '"':
-			isMessage := message.awaited && message.arguments == 0
-			if !prefixed && !isMessage {
-				message.lose()
-				token = leanString(rest)
-				if message.unclear && bytes.IndexByte(rest[:token], '{') >= 0 {
-					return 0, size, false
-				}
-				break
-			}
-			var inside uint32
-			if inside, token, certain = leanInterpolated(rest); !certain {
-				return 0, size, false
-			}
-			count += inside
-			message.awaited = false
-		case '\'':
-			token = leanCharacter(rest)
-		case '`':
-			token = len(rest) - len(bytes.TrimLeft(rest, "`"))
-			token += leanName(rest[token:])
-		case '{':
+		kind, width, arguments := leanToken(text, size)
+		isMessage := kind == leanQuote && argumentsLeft == 0
+		if kind == leanPlainName && argumentsLeft > 0 {
+			argumentsLeft--
+		} else if argumentsLeft != noForm {
+			*unclear, argumentsLeft = *unclear || !isMessage, noForm
+		}
+		switch kind {
+		case leanPlaceholder:
+			count++
+		case leanForm:
+			argumentsLeft = arguments
+		case leanOpenBrace:
 			braces++
-			token = 1
-		case '}':
+		case leanCloseBrace:
 			if interpolated && braces == 0 {
 				return count, size + 1, true
 			}
 			braces--
-			token = 1
-		default:
-			if token = leanRawString(rest); token > 0 {
-				break
+		case leanQuote:
+			if !prefixed && *unclear && bytes.IndexByte(text[size:size+width], '{') >= 0 {
+				return 0, size, false
 			}
-			if token = leanName(rest); token == 0 {
-				_, token = utf8.DecodeRune(rest)
-				break
-			}
-			name := string(rest[:token])
-			prefix = slices.Contains(leanStringPrefixes, name)
-			plainName = !prefix
-			if n, takesMessage := leanMessageArguments[name]; takesMessage {
-				arguments = n
-			} else if slices.Contains(leanTraces, name) && token < len(rest) && rest[token] == '[' {
-				token += until(rest[token:], "]")
-				arguments = 0
-			} else if (name == "sorry" || name == "admit") && !leanFieldFollows(text[:size]) {
-				count++
+			if prefixed || isMessage {
+				var inside uint32
+				if inside, width, certain = leanInterpolated(text[size:], unclear); !certain {
+					return 0, size, false
+				}
+				count += inside
 			}
 		}
-		if rest[0] != '"' {
-			message.pass(plainName)
-		}
-		if arguments >= 0 {
-			message.await(arguments)
-		}
-		prefixed = prefix
-		size += token
+		prefixed = kind == leanPrefix
+		size += width
 	}
 	return count, size, true
 }
@@ -429,11 +443,14 @@ func leanBlank(text []byte) int {
 }
 
 func leanFieldFollows(before []byte) bool {
+	if !bytes.HasSuffix(before, []byte(".")) || bytes.HasSuffix(before, []byte("..")) {
+		return false
+	}
 	line := before[bytes.LastIndexByte(before, '\n')+1:]
-	return bytes.HasSuffix(line, []byte(".")) && !bytes.HasSuffix(line, []byte("..")) && len(bytes.TrimLeft(line, " .")) > 0
+	return len(bytes.TrimLeft(line, " .")) > 0
 }
 
-func leanInterpolated(text []byte) (count uint32, size int, certain bool) {
+func leanInterpolated(text []byte, unclear *bool) (count uint32, size int, certain bool) {
 	for size = 1; size < len(text); {
 		switch text[size] {
 		case '\\':
@@ -441,7 +458,7 @@ func leanInterpolated(text []byte) (count uint32, size int, certain bool) {
 		case '"':
 			return count, size + 1, true
 		case '{':
-			inside, end, certain := leanCode(text[size+1:], true)
+			inside, end, certain := leanCode(text[size+1:], true, unclear)
 			if !certain {
 				return 0, size, false
 			}
