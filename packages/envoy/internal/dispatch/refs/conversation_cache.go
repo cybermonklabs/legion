@@ -55,6 +55,13 @@ func (c *ConversationReader) Projection(ctx context.Context, q store.Queryer, wh
 	if who.Viewer == nil {
 		return nil, nil
 	}
+	if _, committed := q.(*store.Pool); !committed {
+		nodes, err := readConversationProjection(ctx, q, who, issue, kind)
+		if err != nil {
+			return nil, err
+		}
+		return resolveProjection(ctx, q, who, nodes)
+	}
 	viewer := access.VisibilityArgument(*who.Viewer)
 	credential, _ := graphstore.ActingCredentialBytes(who)
 	key := projectionKey{issue, kind, string(credential), string(viewer)}
@@ -84,6 +91,10 @@ func (c *ConversationReader) Projection(ctx context.Context, q store.Queryer, wh
 			}
 		}
 	}
+	return resolveProjection(ctx, q, who, nodes)
+}
+
+func resolveProjection(ctx context.Context, q store.Queryer, who model.Actor, nodes []ConversationProjectionNode) ([]ConversationProjectionNode, error) {
 	// Never share a resolved parent, including its removed flag, between reads.
 	if err := resolveConversationParents(ctx, q, who.Reader(), nodes, func(node *ConversationProjectionNode) *model.GraphNode { return &node.GraphNode }); err != nil {
 		return nil, err

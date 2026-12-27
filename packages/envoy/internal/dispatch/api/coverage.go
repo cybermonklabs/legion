@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -47,20 +48,50 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
-	coverage, err := s.issueCoverageBlocks(ctx, q, who, issueKey, trees)
+	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
+	specRefKey, err := s.readCoverageDocuments(ctx, q, &coverage, trees)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		if err := s.appendConversationCoverage(ctx, q, who, &coverage, trees); err != nil {
+	_, historical := asof.CutFrom(ctx)
+	var authored []refs.ConversationProjectionNode
+	if !historical {
+		viewer, err := access.Resolve(ctx, q, who)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		who.Viewer = &viewer
+		authored, err = s.conversationReads.Projection(ctx, q, who, issueKey, graphstore.KindRequirement)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+	}
+	issues := []string{issueKey}
+	if len(coverage.Requirements)+len(authored) > 0 {
+		descendants, err := refs.IssueDescendants(ctx, q, who, issueKey)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		issues = append(issues, descendants...)
+	}
+	if len(coverage.Requirements) != 0 {
+		if err := countDocumentCoverage(ctx, q, who, &coverage, specRefKey, issues); err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+	}
+	if !historical && (len(authored) != 0 || coverage.HasPlan) {
+		if err := s.appendConversationCoverage(ctx, q, who, &coverage, trees, authored, issues); err != nil {
 			return displaymodel.IssueCoverage{}, err
 		}
 	}
 	return coverage, nil
 }
 
-func (s *server) issueCoverageBlocks(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
-	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
+func (s *server) readCoverageDocuments(ctx context.Context, q queryer, coverage *displaymodel.IssueCoverage, trees *displayTreeReader) (string, error) {
+	issueKey := coverage.Issue
 	var specRefKey string
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
@@ -68,34 +99,33 @@ func (s *server) issueCoverageBlocks(ctx context.Context, q queryer, who model.A
 		       exists (select 1 from artifacts a where a.issue_key = $1 and `+aliasedPlanRole+`)
 	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
-		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
+		return "", fmt.Errorf("read the documents of %s: %w", issueKey, err)
 	}
 	if coverage.SpecArtifactID == "" {
 		coverage.Gaps = []string{noRequirementsGap}
-		return coverage, nil
+		return "", nil
 	}
 	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, trees)
 	if err != nil {
-		return displaymodel.IssueCoverage{}, err
+		return "", err
 	}
 	if len(requirements) == 0 {
 		coverage.Gaps = []string{noRequirementsGap}
-		return coverage, nil
+		return specRefKey, nil
 	}
-	descendants, err := refs.IssueDescendants(ctx, q, who, issueKey)
-	if err != nil {
-		return displaymodel.IssueCoverage{}, err
-	}
-	if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
-		return displaymodel.IssueCoverage{}, err
-	}
+	coverage.Requirements = requirements
+	return specRefKey, nil
+}
+
+func countDocumentCoverage(ctx context.Context, q queryer, who model.Actor, coverage *displaymodel.IssueCoverage, specRefKey string, issues []string) error {
+	requirements, issueKey := coverage.Requirements, coverage.Issue
 	batch := &pgx.Batch{}
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}
 	queueRequirementStates(batch, who, specRefKey, requirements, states)
-	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
+	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, issues, served)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return displaymodel.IssueCoverage{}, err
+		return err
 	}
 	for index := range requirements {
 		requirement := &requirements[index]
@@ -118,8 +148,7 @@ func (s *server) issueCoverageBlocks(ctx context.Context, q queryer, who model.A
 			coverage.Gaps = append(coverage.Gaps, requirement.BlockID+" "+reason)
 		}
 	}
-	coverage.Requirements = requirements
-	return coverage, nil
+	return nil
 }
 
 var requirementStatesQuery = `

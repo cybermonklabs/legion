@@ -521,8 +521,14 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return
 		}
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
+	reader, present, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	actor, err := recordedActor(r, reader, present, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()
@@ -530,7 +536,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
+	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, reader, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -12,36 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func (s *server) appendConversationCoverage(ctx context.Context, q queryer, who model.Actor, coverage *displaymodel.IssueCoverage, trees *displayTreeReader) error {
-	viewer, err := access.Resolve(ctx, q, who)
-	if err != nil {
-		return err
-	}
-	who.Viewer = &viewer
-	issue := coverage.Issue
-	requirements, err := s.conversationReads.Projection(ctx, q, who, issue, graphstore.KindRequirement)
-	if err != nil {
-		return err
-	}
-	if len(requirements) == 0 && !coverage.HasPlan {
-		return nil
-	}
+func (s *server) appendConversationCoverage(ctx context.Context, q queryer, who model.Actor, coverage *displaymodel.IssueCoverage, trees *displayTreeReader, requirements []refs.ConversationProjectionNode, issues []string) error {
 	ids := make([]string, len(requirements))
 	for index, requirement := range requirements {
 		ids[index] = requirement.ID
 	}
-	issues := []string{issue}
-	if len(requirements) != 0 {
-		descendants, err := refs.IssueDescendants(ctx, q, who, issue)
-		if err != nil {
-			return err
-		}
-		if descendants, err = seenDescendants(ctx, q, issue, descendants); err != nil {
-			return err
-		}
-		issues = append(issues, descendants...)
-	}
-	counts, orphans, err := conversationServingCounts(ctx, q, who, ids, issues, issue, coverage.HasPlan)
+	counts, orphans, err := s.servingCounts(ctx, q, who, ids, issues, coverage.HasPlan)
 	if err != nil {
 		return err
 	}
@@ -76,6 +53,63 @@ func (s *server) appendConversationCoverage(ctx context.Context, q queryer, who 
 		coverage.Gaps = append(coverage.Gaps, task+" serves no requirement")
 	}
 	return nil
+}
+
+type coverageCountsReader struct {
+	mu   sync.Mutex
+	last *coverageCounts
+}
+
+type coverageCounts struct {
+	snapshot, viewer, credential string
+	targets, issues              []string
+	hasPlan                      bool
+	counts                       map[string]servingCounts
+	orphans                      []string
+}
+
+// Reuse only a complete, committed read. A transaction may see its own
+// uncommitted changes without any change to its PostgreSQL snapshot.
+func (s *server) servingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, hasPlan bool) (map[string]servingCounts, []string, error) {
+	if q != s.deps.Store.Pool || who.Viewer == nil {
+		return conversationServingCounts(ctx, q, who, targets, issues, issues[0], hasPlan)
+	}
+	const cut = `select pg_postmaster_start_time()::text || '/' || pg_current_snapshot()::text`
+	var snapshot string
+	if err := q.QueryRow(ctx, cut).Scan(&snapshot); err != nil {
+		return nil, nil, err
+	}
+	viewer := string(access.VisibilityArgument(*who.Viewer))
+	credential, _ := graphstore.ActingCredentialBytes(who)
+	c := &s.coverageReads
+	c.mu.Lock()
+	prior := c.last
+	c.mu.Unlock()
+	if prior != nil && prior.snapshot == snapshot && prior.hasPlan == hasPlan &&
+		prior.viewer == viewer && prior.credential == string(credential) &&
+		slices.Equal(prior.issues, issues) && slices.Equal(prior.targets, targets) {
+		return prior.counts, prior.orphans, nil
+	}
+	counts, orphans, err := conversationServingCounts(ctx, q, who, targets, issues, issues[0], hasPlan)
+	if err != nil {
+		return nil, nil, err
+	}
+	// No permission, owner, target, task, or check transaction may have
+	// become visible while collecting the aggregate. Never retain a partial set.
+	var current string
+	if err := q.QueryRow(ctx, cut).Scan(&current); err != nil {
+		return nil, nil, err
+	}
+	if current == snapshot && len(issues)+len(targets)+len(orphans) <= 4096 {
+		entry := &coverageCounts{
+			snapshot: snapshot, viewer: viewer, credential: string(credential),
+			issues: issues, targets: targets, hasPlan: hasPlan, counts: counts, orphans: orphans,
+		}
+		c.mu.Lock()
+		c.last = entry
+		c.mu.Unlock()
+	}
+	return counts, orphans, nil
 }
 
 func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, issue string, hasPlan bool) (map[string]servingCounts, []string, error) {

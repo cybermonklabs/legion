@@ -13,6 +13,7 @@ import (
 
 type serverResultsState struct {
 	conversationReads      refs.ConversationReader
+	coverageReads          coverageCountsReader
 	specReads              specresults.Reads
 	resultRolesNamed       *metrics.Counter
 	processLiveWindow      time.Duration

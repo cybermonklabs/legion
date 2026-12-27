@@ -295,7 +295,7 @@ func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 
 func TestMixedPlanCoversBothStorageKinds(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler, db, _, s := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "MXD", "One plan", twoRequirements)
 	path := "/api/v1/issues/" + issue.Key
 	legacy := "dispatch://" + issue.Key + "/spec#b-r1"
@@ -304,6 +304,10 @@ func TestMixedPlanCoversBothStorageKinds(t *testing.T) {
 	before := readCoverage(t, handler, issue.Key)
 	if len(before.Requirements) != 3 || !slices.Equal(before.Gaps, []string{"r2 has no check"}) {
 		t.Fatalf("coverage before the plan: %+v", before)
+	}
+	answer := requestSpecApproval(t, handler, issue.PrimaryArtifactID)
+	if answer.CoverageUnread || !slices.Equal(answer.Coverage, []string{"r2 has no check"}) {
+		t.Fatalf("the approval reader lost its credential or mixed the two requirement kinds: %+v", answer)
 	}
 	graph := before.Requirements[2]
 	if !strings.HasPrefix(graph.Ref, "dispatch://requirement/") || graph.Checks != 1 {
@@ -319,6 +323,33 @@ func TestMixedPlanCoversBothStorageKinds(t *testing.T) {
 	if !slices.Equal(first.Gaps, []string{"r2 has no check", "r2 has no plan task"}) {
 		t.Fatalf("wrong gaps in the mixed issue: %v", first.Gaps)
 	}
+	// A transaction sees its own deletion even if the committed snapshot
+	// has not advanced. Rolling back must not put that view in the next read.
+	ctx := t.Context()
+	checkCount := func(q queryer, want int) {
+		t.Helper()
+		got, err := s.issueCoverage(ctx, q, model.BrowserActor("alice"), issue.Key, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := requirementOf(t, got, graph.BlockID).PlanTasks; n != want {
+			t.Fatalf("shared links = %d, want %d", n, want)
+		}
+	}
+	checkCount(db.Pool, 1)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from block_refs where kind='serves' and to_kind='requirement' and to_id=$1`, graph.BlockID); err != nil {
+		t.Fatal(err)
+	}
+	checkCount(tx, 0)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkCount(db.Pool, 1)
 	uploadDocument(t, handler, path, "plan.md", planTaskServing("shared", legacy))
 	second := readCoverage(t, handler, issue.Key)
 	if got := requirementOf(t, second, graph.BlockID); got.Checks != 1 || got.PlanTasks != 0 || !slices.Equal(got.Gaps, []string{noPlanTaskReason}) {
