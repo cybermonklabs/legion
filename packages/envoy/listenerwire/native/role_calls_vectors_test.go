@@ -103,8 +103,8 @@ func plainClaim(c native.RoleClaimRequest) map[string]any {
 	if c.PreviousSessionID != "" {
 		fields["previous_session_id"] = c.PreviousSessionID
 	}
-	if c.IfEpoch != 0 {
-		fields["if_epoch"] = c.IfEpoch
+	if c.IfEpoch != nil {
+		fields["if_epoch"] = *c.IfEpoch
 	}
 	return fields
 }
@@ -163,7 +163,7 @@ func plainHolders(a native.RoleHoldersAnswer) map[string]any {
 		holder["session"], holder["client_instance_id"] = h.Session, h.ClientInstanceID
 		holders = append(holders, holder)
 	}
-	fields["next"], fields["holders"] = orNull(a.Next), holders
+	fields["next"], fields["listener_serves_all"], fields["holders"] = orNull(a.Next), a.ListenerServesAll, holders
 	return fields
 }
 
@@ -227,7 +227,7 @@ func TestRoleCopyFitsPageVectors(t *testing.T) {
 		} `json:"page_fits"`
 	}
 	readVectors(t, "role-calls", &vectors)
-	atLeast(t, "page fits", len(vectors.PageFits), 5)
+	atLeast(t, "page fits", len(vectors.PageFits), 6)
 	for _, v := range vectors.PageFits {
 		t.Run(v.Name, func(t *testing.T) {
 			if got := native.RoleCopyFitsPage(native.RoleMailCopy(v.Copy), v.MaxPayload); got != v.Fits {
@@ -265,6 +265,20 @@ func TestARolePageHoldsWhatFits(t *testing.T) {
 	}
 }
 
+func TestARoleMailBodyOfManyBracketsIsText(t *testing.T) {
+	want := native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, Next: 1, Copies: []native.RoleMailCopy{{
+		Copy: strings.Repeat("a", 64), Seq: 1, FirstAt: 1, PublicationDigest: strings.Repeat("b", 64), OriginSubject: "a",
+		Body: strings.Repeat("[", 10001),
+	}}}
+	raw, err := native.EncodeRoleCatchupAnswer(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := native.DecodeRoleCatchupAnswer(raw); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the page came back as %+v (%v)", got, err)
+	}
+}
+
 func TestARoleCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	copied := native.RoleMailCopy{Copy: strings.Repeat("a", 64), Seq: 1, FirstAt: 1, PublicationDigest: strings.Repeat("b", 64), OriginSubject: "a"}
 	past := copied
@@ -282,11 +296,12 @@ func TestARoleCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	}
 	_, held := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld})
 	for name, err := range map[string]error{
-		"a soft claim with if_epoch":     claim(native.RoleClaimRequest{Role: "r", Project: "ACME", Mode: native.RoleClaimModeSoft, IfEpoch: 1}),
-		"a role that is not UTF-8":       claim(native.RoleClaimRequest{Role: "\xff", Project: "ACME", Mode: native.RoleClaimModeSoft}),
-		"a held role with no epoch":      held,
-		"a page that repeats a sequence": page(copied, copied),
-		"a sequence past 2^53 - 1":       page(past),
+		"a soft claim with if_epoch":      claim(native.RoleClaimRequest{Role: "r", Project: "ACME", Mode: native.RoleClaimModeSoft, IfEpoch: new(uint64(1))}),
+		"a hard claim with an epoch of 0": claim(native.RoleClaimRequest{Role: "r", Project: "ACME", Mode: native.RoleClaimModeHard, IfEpoch: new(uint64)}),
+		"a role that is not UTF-8":        claim(native.RoleClaimRequest{Role: "\xff", Project: "ACME", Mode: native.RoleClaimModeSoft}),
+		"a held role with no epoch":       held,
+		"a page that repeats a sequence":  page(copied, copied),
+		"a sequence past 2^53 - 1":        page(past),
 	} {
 		if err == nil {
 			t.Errorf("%s was written", name)

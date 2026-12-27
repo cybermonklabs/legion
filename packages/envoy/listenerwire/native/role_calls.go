@@ -1,16 +1,21 @@
 package native
 
-import "strconv"
+import (
+	"cmp"
+	"strconv"
+	"strings"
+)
 
-// RoleClaimRequest asks for a role. An empty PreviousSessionID and an IfEpoch of 0 are absent fields,
-// and IfEpoch, the epoch that the caller saw, is a hard claim's alone.
+// RoleClaimRequest asks for a role. An empty PreviousSessionID and a nil IfEpoch are absent fields.
+// IfEpoch, the epoch that the caller saw, is a hard claim's alone. It is a pointer so that an epoch
+// which the caller failed to read is refused, and never sent as a claim with no condition.
 type RoleClaimRequest struct {
 	Role              string
 	Project           string
 	ClientInstanceID  string
 	Mode              string
 	PreviousSessionID string
-	IfEpoch           uint64
+	IfEpoch           *uint64
 }
 
 // RoleClaimAnswer answers a claim: RoleClaimResultHeld with HolderEpoch, RoleClaimResultRefused with
@@ -52,7 +57,10 @@ type RoleMailCopy struct {
 }
 
 // RoleCatchupAnswer answers a read: RoleCatchupResultPage with Next, More, GapAt (0 where the role has
-// no gap) and Copies, RoleCatchupResultUnavailable with RetryAfterMs, or another result alone.
+// no gap) and Copies, RoleCatchupResultUnavailable with RetryAfterMs, or another result alone. Next is
+// the After of the next request, and lies above this request's while More is true. It can lie above
+// the last copy, and a page can be empty: the service passes over a copy that the caller may not see,
+// and over one that it cannot write in this form.
 type RoleCatchupAnswer struct {
 	Result       string
 	Next         uint64
@@ -101,77 +109,36 @@ type RoleHeldBy struct {
 	ClientInstanceID string
 }
 
-// RoleHoldersAnswer answers a read of the holders: RoleHoldersResultPage with Holders and with Next,
-// empty on the last page, or RoleHoldersResultUnavailable with RetryAfterMs.
+// RoleHoldersAnswer answers a read of the holders: RoleHoldersResultPage with Holders, in the order of
+// their projects and then of their roles, by their bytes, and with Next, empty on the last page, or
+// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is false from the first moment of a
+// move of a group.
 type RoleHoldersAnswer struct {
-	Result       string
-	Next         string
-	Holders      []RoleHeldBy
-	RetryAfterMs uint64
+	Result            string
+	Next              string
+	ListenerServesAll bool
+	Holders           []RoleHeldBy
+	RetryAfterMs      uint64
 }
 
-type roleCallObject struct {
-	out  []byte
-	open bool
+func roleCall() *markObject {
+	return newMarkObject().number("protocol", RoleCallProtocol)
 }
 
-func (o *roleCallObject) key(name string) {
-	if o.open {
-		o.out = append(o.out, ',')
-	} else {
-		o.out, o.open = append(o.out, '{'), true
-	}
-	o.out = append(append(append(o.out, '"'), name...), `":`...)
-}
-
-func (o *roleCallObject) raw(name, value string) {
-	o.key(name)
-	o.out = append(o.out, value...)
-}
-
-func (o *roleCallObject) text(name, value string) {
-	o.key(name)
-	o.out = appendJSONString(o.out, value)
-}
-
-func (o *roleCallObject) number(name string, value uint64) {
-	o.key(name)
-	o.out = strconv.AppendUint(o.out, value, 10)
-}
-
-func (o *roleCallObject) held(h HeldRole) {
-	o.text("role", h.Role)
-	o.text("project", h.Project)
-	o.number("holder_epoch", h.HolderEpoch)
-}
-
-func (o *roleCallObject) receipt(r RoleReceiptRequest) {
-	o.held(r.HeldRole)
-	o.text("copy", r.Copy)
-	o.number("seq", r.Seq)
-}
-
-func roleCall() *roleCallObject {
-	o := new(roleCallObject)
-	o.number("protocol", RoleCallProtocol)
-	return o
-}
-
-func roleCallAnswer(result string, retryAfterMs uint64) *roleCallObject {
-	o := roleCall()
-	o.text("result", result)
+func roleCallAnswer(result string, retryAfterMs uint64) *markObject {
+	o := roleCall().text("result", result)
 	if result == RoleEndResultUnavailable {
 		o.number("retry_after_ms", retryAfterMs)
 	}
 	return o
 }
 
-func endRoleCall[T any](o *roleCallObject, decode func([]byte) (T, error)) ([]byte, error) {
-	raw := append(o.out, '}')
-	if _, err := decode(raw); err != nil {
-		return nil, err
-	}
-	return raw, nil
+func heldRoleCall(h HeldRole) *markObject {
+	return roleCall().text("role", h.Role).text("project", h.Project).number("holder_epoch", h.HolderEpoch)
+}
+
+func roleReceiptCall(r RoleReceiptRequest) *markObject {
+	return heldRoleCall(r.HeldRole).text("copy", r.Copy).number("seq", r.Seq)
 }
 
 func readRoleCall(what string, raw []byte, required []string, optional ...string) *recordReader {
@@ -239,7 +206,7 @@ func DecodeRoleClaimRequest(raw []byte) (RoleClaimRequest, error) {
 		c.PreviousSessionID = r.session("previous_session_id")
 	}
 	if r.has("if_epoch") {
-		c.IfEpoch = r.integerWithin("if_epoch", 1, JSONSequenceMax)
+		c.IfEpoch = new(r.integerWithin("if_epoch", 1, JSONSequenceMax))
 	}
 	return roleCallResult(r, c)
 }
@@ -247,18 +214,15 @@ func DecodeRoleClaimRequest(raw []byte) (RoleClaimRequest, error) {
 // EncodeRoleClaimRequest is the text of c, which DecodeRoleClaimRequest reads. This and every other
 // encoder here refuses a value that its decoder refuses.
 func EncodeRoleClaimRequest(c RoleClaimRequest) ([]byte, error) {
-	o := roleCall()
-	o.text("role", c.Role)
-	o.text("project", c.Project)
-	o.text("client_instance_id", c.ClientInstanceID)
-	o.text("mode", c.Mode)
+	o := roleCall().text("role", c.Role).text("project", c.Project).
+		text("client_instance_id", c.ClientInstanceID).text("mode", c.Mode)
 	if c.PreviousSessionID != "" {
 		o.text("previous_session_id", c.PreviousSessionID)
 	}
-	if c.IfEpoch != 0 {
-		o.number("if_epoch", c.IfEpoch)
+	if c.IfEpoch != nil {
+		o.number("if_epoch", *c.IfEpoch)
 	}
-	return endRoleCall(o, DecodeRoleClaimRequest)
+	return checked(o.bytes(), DecodeRoleClaimRequest)
 }
 
 // DecodeRoleClaimAnswer reads the answer of a claim.
@@ -290,11 +254,10 @@ func EncodeRoleClaimAnswer(a RoleClaimAnswer) ([]byte, error) {
 	case RoleClaimResultRefused:
 		o.text("reason", a.Reason)
 		if a.Holder != nil {
-			o.key("holder")
-			o.out = appendRoleLeaseHolder(o.out, a.Holder)
+			o.raw("holder", appendRoleLeaseHolder(nil, a.Holder))
 		}
 	}
-	return endRoleCall(o, DecodeRoleClaimAnswer)
+	return checked(o.bytes(), DecodeRoleClaimAnswer)
 }
 
 // DecodeRoleCatchupRequest reads a read of a role's mailbox.
@@ -305,10 +268,7 @@ func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
 
 // EncodeRoleCatchupRequest is the text of c.
 func EncodeRoleCatchupRequest(c RoleCatchupRequest) ([]byte, error) {
-	o := roleCall()
-	o.held(c.HeldRole)
-	o.number("after", c.After)
-	return endRoleCall(o, DecodeRoleCatchupRequest)
+	return checked(heldRoleCall(c.HeldRole).number("after", c.After).bytes(), DecodeRoleCatchupRequest)
 }
 
 func (r *recordReader) roleCopy() RoleMailCopy {
@@ -324,17 +284,10 @@ func (r *recordReader) roleCopy() RoleMailCopy {
 	return c
 }
 
-func appendRoleCopy(out []byte, c RoleMailCopy) []byte {
-	o := roleCallObject{out: out}
-	o.text("copy", c.Copy)
-	o.number("seq", c.Seq)
-	o.number("first_at", c.FirstAt)
-	o.raw("repeat", strconv.FormatBool(c.Repeat))
-	o.text("publication_digest", c.PublicationDigest)
-	o.text("origin_subject", c.OriginSubject)
-	o.text("origin_project", c.OriginProject)
-	o.text("body", c.Body)
-	return append(o.out, '}')
+func (c RoleMailCopy) json() []byte {
+	return newMarkObject().text("copy", c.Copy).number("seq", c.Seq).number("first_at", c.FirstAt).
+		boolean("repeat", c.Repeat).text("publication_digest", c.PublicationDigest).
+		text("origin_subject", c.OriginSubject).text("origin_project", c.OriginProject).text("body", c.Body).bytes()
 }
 
 // DecodeRoleCatchupAnswer reads the answer of a read.
@@ -373,6 +326,9 @@ func DecodeRoleCatchupAnswer(raw []byte) (RoleCatchupAnswer, error) {
 	if a.Next < last {
 		r.fail("next %d is below the last copy %d", a.Next, last)
 	}
+	if a.More && a.Next == 0 {
+		r.fail("more beside a next of 0")
+	}
 	return roleCallResult(r, a)
 }
 
@@ -380,23 +336,15 @@ func DecodeRoleCatchupAnswer(raw []byte) (RoleCatchupAnswer, error) {
 func EncodeRoleCatchupAnswer(a RoleCatchupAnswer) ([]byte, error) {
 	o := roleCallAnswer(a.Result, a.RetryAfterMs)
 	if a.Result == RoleCatchupResultPage {
-		o.number("next", a.Next)
-		o.raw("more", strconv.FormatBool(a.More))
+		o.number("next", a.Next).boolean("more", a.More)
 		if a.GapAt == 0 {
-			o.raw("gap_at", "null")
+			o.raw("gap_at", []byte("null"))
 		} else {
 			o.number("gap_at", a.GapAt)
 		}
-		o.raw("copies", "[")
-		for i, c := range a.Copies {
-			if i > 0 {
-				o.out = append(o.out, ',')
-			}
-			o.out = appendRoleCopy(o.out, c)
-		}
-		o.out = append(o.out, ']')
+		o.raw("copies", markList(a.Copies, RoleMailCopy.json))
 	}
-	return endRoleCall(o, DecodeRoleCatchupAnswer)
+	return checked(o.bytes(), DecodeRoleCatchupAnswer)
 }
 
 // RolePageTake is how many of copies, from the first, one page of at most maxPayload bytes holds. Each
@@ -405,11 +353,9 @@ func EncodeRoleCatchupAnswer(a RoleCatchupAnswer) ([]byte, error) {
 func RolePageTake(copies []RoleMailCopy, maxPayload int) int {
 	copies = copies[:min(len(copies), RolePageMaxCopies)]
 	sizes := make([]int, len(copies))
-	var text []byte
 	for i, c := range copies {
 		c.Seq, c.FirstAt, c.Repeat = JSONSequenceMax, JSONSequenceMax, false
-		text = appendRoleCopy(text[:0], c)
-		sizes[i] = len(text)
+		sizes[i] = len(c.json())
 	}
 	return pageTake(sizes, RolePageMetadataMaxBytes, maxPayload, len(sizes))
 }
@@ -427,9 +373,7 @@ func DecodeRoleReceiptRequest(raw []byte) (RoleReceiptRequest, error) {
 
 // EncodeRoleReceiptRequest is the text of c.
 func EncodeRoleReceiptRequest(c RoleReceiptRequest) ([]byte, error) {
-	o := roleCall()
-	o.receipt(c)
-	return endRoleCall(o, DecodeRoleReceiptRequest)
+	return checked(roleReceiptCall(c).bytes(), DecodeRoleReceiptRequest)
 }
 
 // DecodeRoleRefuseRequest reads a refusal.
@@ -442,16 +386,11 @@ func DecodeRoleRefuseRequest(raw []byte) (RoleRefuseRequest, error) {
 
 // EncodeRoleRefuseRequest is the text of c.
 func EncodeRoleRefuseRequest(c RoleRefuseRequest) ([]byte, error) {
-	o := roleCall()
-	o.receipt(c.RoleReceiptRequest)
-	o.key("reason")
-	reason := roleCallObject{out: o.out}
-	reason.text("kind", c.Reason.Kind)
+	reason := newMarkObject().text("kind", c.Reason.Kind)
 	if c.Reason.Case != "" {
 		reason.text("case", c.Reason.Case)
 	}
-	o.out = append(reason.out, '}')
-	return endRoleCall(o, DecodeRoleRefuseRequest)
+	return checked(roleReceiptCall(c.RoleReceiptRequest).raw("reason", reason.bytes()).bytes(), DecodeRoleRefuseRequest)
 }
 
 // DecodeRoleReleaseRequest reads a release.
@@ -462,10 +401,7 @@ func DecodeRoleReleaseRequest(raw []byte) (RoleReleaseRequest, error) {
 
 // EncodeRoleReleaseRequest is the text of c.
 func EncodeRoleReleaseRequest(c RoleReleaseRequest) ([]byte, error) {
-	o := roleCall()
-	o.held(c.HeldRole)
-	o.text("mode", c.Mode)
-	return endRoleCall(o, DecodeRoleReleaseRequest)
+	return checked(heldRoleCall(c.HeldRole).text("mode", c.Mode).bytes(), DecodeRoleReleaseRequest)
 }
 
 // DecodeRoleEndAnswer reads the answer of a receipt, a refusal or a release.
@@ -479,7 +415,7 @@ func DecodeRoleEndAnswer(raw []byte) (RoleEndAnswer, error) {
 
 // EncodeRoleEndAnswer is the text of a.
 func EncodeRoleEndAnswer(a RoleEndAnswer) ([]byte, error) {
-	return endRoleCall(roleCallAnswer(a.Result, a.RetryAfterMs), DecodeRoleEndAnswer)
+	return checked(roleCallAnswer(a.Result, a.RetryAfterMs).bytes(), DecodeRoleEndAnswer)
 }
 
 func (r *recordReader) roleCursor(key string) string {
@@ -489,12 +425,11 @@ func (r *recordReader) roleCursor(key string) string {
 	return r.text(key, SubjectMaxBytes, true)
 }
 
-func (o *roleCallObject) cursor(name, value string) {
+func (o *markObject) cursor(name, value string) *markObject {
 	if value == "" {
-		o.raw(name, "null")
-	} else {
-		o.text(name, value)
+		return o.raw(name, []byte("null"))
 	}
+	return o.text(name, value)
 }
 
 // DecodeRoleHoldersRequest reads a read of the holders.
@@ -505,9 +440,7 @@ func DecodeRoleHoldersRequest(raw []byte) (RoleHoldersRequest, error) {
 
 // EncodeRoleHoldersRequest is the text of c.
 func EncodeRoleHoldersRequest(c RoleHoldersRequest) ([]byte, error) {
-	o := roleCall()
-	o.cursor("after", c.After)
-	return endRoleCall(o, DecodeRoleHoldersRequest)
+	return checked(roleCall().cursor("after", c.After).bytes(), DecodeRoleHoldersRequest)
 }
 
 func (r *recordReader) roleHeldBy() RoleHeldBy {
@@ -518,17 +451,27 @@ func (r *recordReader) roleHeldBy() RoleHeldBy {
 	}
 }
 
+func (h RoleHeldBy) json() []byte {
+	return newMarkObject().text("project", h.Project).text("role", h.Role).text("session", h.Session).
+		text("client_instance_id", h.ClientInstanceID).number("holder_epoch", h.HolderEpoch).bytes()
+}
+
 // DecodeRoleHoldersAnswer reads the answer of a read of the holders.
 func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 	r, result, retry := readRoleCallAnswer("role holders answer", raw, roleHoldersResults)
 	a := RoleHoldersAnswer{Result: result, RetryAfterMs: retry}
 	if result == RoleHoldersResultPage {
-		r.answerKeys("next", "holders")
+		r.answerKeys("next", "listener_serves_all", "holders")
 		a.Next = r.roleCursor("next")
+		a.ListenerServesAll = r.boolean("listener_serves_all")
 		values := r.array("holders")
 		a.Holders = make([]RoleHeldBy, 0, len(values))
 		for i, value := range values {
-			a.Holders = append(a.Holders, r.object("holder "+strconv.Itoa(i), value).roleHeldBy())
+			h := r.object("holder "+strconv.Itoa(i), value).roleHeldBy()
+			if i > 0 && cmp.Or(strings.Compare(a.Holders[i-1].Project, h.Project), strings.Compare(a.Holders[i-1].Role, h.Role)) >= 0 {
+				r.fail("holder %d is not after the holder before it", i)
+			}
+			a.Holders = append(a.Holders, h)
 		}
 		if a.Next != "" && len(values) == 0 {
 			r.fail("a next beside no holder")
@@ -541,21 +484,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 func EncodeRoleHoldersAnswer(a RoleHoldersAnswer) ([]byte, error) {
 	o := roleCallAnswer(a.Result, a.RetryAfterMs)
 	if a.Result == RoleHoldersResultPage {
-		o.cursor("next", a.Next)
-		o.raw("holders", "[")
-		for i, h := range a.Holders {
-			if i > 0 {
-				o.out = append(o.out, ',')
-			}
-			row := roleCallObject{out: o.out}
-			row.text("project", h.Project)
-			row.text("role", h.Role)
-			row.text("session", h.Session)
-			row.text("client_instance_id", h.ClientInstanceID)
-			row.number("holder_epoch", h.HolderEpoch)
-			o.out = append(row.out, '}')
-		}
-		o.out = append(o.out, ']')
+		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", markList(a.Holders, RoleHeldBy.json))
 	}
-	return endRoleCall(o, DecodeRoleHoldersAnswer)
+	return checked(o.bytes(), DecodeRoleHoldersAnswer)
 }

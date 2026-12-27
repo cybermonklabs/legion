@@ -293,8 +293,8 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
   );
 }
 
-export function roleCallSubject(verb: string, sid: string, ctx: string): string {
-  if (!(ENVOY_ROLE_CALL_VERBS as readonly string[]).includes(verb)) refuse("not a role call", verb);
+export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): string {
+  if (!ENVOY_ROLE_CALL_VERBS.includes(verb)) refuse("not a role call", verb);
   return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
 }
 

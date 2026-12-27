@@ -84,7 +84,7 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		} `json:"reads"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease reads", len(vectors.Reads), 101)
+	atLeast(t, "lease reads", len(vectors.Reads), 98)
 	for _, vector := range vectors.Reads {
 		t.Run(vector.Name, func(t *testing.T) {
 			read, err := native.DecodeRoleLeaseRead(spliced(vector.Read, vector.Splice))
@@ -130,13 +130,16 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: &changed, HolderEpoch: 1}
 	}
 	for name, bad := range map[string]native.RoleLeaseRead{
-		"no lease with a holder":          {Result: native.LeaseResultNoLease, Holder: &holder},
-		"no lease with an epoch":          {Result: native.LeaseResultNoLease, HolderEpoch: 8},
-		"no lease with a retry_after_ms":  {Result: native.LeaseResultNoLease, RetryAfterMs: 1000},
-		"unavailable with a holder":       {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, Holder: &holder},
-		"unavailable with an epoch":       {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, HolderEpoch: 8},
-		"a lease with a retry_after_ms":   {Result: native.LeaseResultLease, HolderEpoch: 8, RetryAfterMs: 1000},
-		"unavailable at retry_after_ms 0": {Result: native.LeaseResultUnavailable},
+		"no lease with a holder":            {Result: native.LeaseResultNoLease, Holder: &holder},
+		"no lease with an epoch":            {Result: native.LeaseResultNoLease, HolderEpoch: 8},
+		"no lease with a retry_after_ms":    {Result: native.LeaseResultNoLease, RetryAfterMs: 1000},
+		"not allowed with a holder":         {Result: native.LeaseResultNotAllowed, Holder: &holder},
+		"not allowed with an epoch":         {Result: native.LeaseResultNotAllowed, HolderEpoch: 8},
+		"not allowed with a retry_after_ms": {Result: native.LeaseResultNotAllowed, RetryAfterMs: 1000},
+		"unavailable with a holder":         {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, Holder: &holder},
+		"unavailable with an epoch":         {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, HolderEpoch: 8},
+		"a lease with a retry_after_ms":     {Result: native.LeaseResultLease, HolderEpoch: 8, RetryAfterMs: 1000},
+		"unavailable at retry_after_ms 0":   {Result: native.LeaseResultUnavailable},
 		"a retry_after_ms past the largest JSON one": {
 			Result: native.LeaseResultUnavailable, RetryAfterMs: native.JSONSequenceMax + 1,
 		},

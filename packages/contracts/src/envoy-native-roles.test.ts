@@ -40,7 +40,7 @@ function plain(value: object): Record<string, unknown> {
 
 test("the shared role vectors hold their rows", () => {
   expect(readRequests.length).toBeGreaterThanOrEqual(26);
-  expect(reads.length).toBeGreaterThanOrEqual(101);
+  expect(reads.length).toBeGreaterThanOrEqual(98);
 });
 
 describe("decodeRoleLeaseReadRequest", () => {
@@ -129,8 +129,10 @@ describe("decodeRoleLeaseRead", () => {
 
   test("the encoder refuses a read that carries a field of another result", () => {
     const noLease = { result: "no_lease" } as const;
+    const notAllowed = { result: "not_allowed" } as const;
     const unavailable = { result: "unavailable", retry_after_ms: 1000 } as const;
     expect(encodeRoleLeaseRead(noLease)).toBe('{"protocol":1,"result":"no_lease"}');
+    expect(encodeRoleLeaseRead(notAllowed)).toBe('{"protocol":1,"result":"not_allowed"}');
     expect(encodeRoleLeaseRead(unavailable)).toBe(
       '{"protocol":1,"result":"unavailable","retry_after_ms":1000}'
     );
@@ -140,6 +142,11 @@ describe("decodeRoleLeaseRead", () => {
       { ...noLease, holder: null },
       { ...noLease, holder_epoch: 8n },
       { ...noLease, retry_after_ms: 1000 },
+      { ...lease, ...notAllowed },
+      { ...notAllowed, holder },
+      { ...notAllowed, holder: null },
+      { ...notAllowed, holder_epoch: 8n },
+      { ...notAllowed, retry_after_ms: 1000 },
       { ...unavailable, holder },
       { ...unavailable, holder: null },
       { ...unavailable, holder_epoch: 8n },

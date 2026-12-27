@@ -35,7 +35,6 @@ import {
   PROJECT_KEY_MAX_BYTES,
   ROLE_COPY_HEADER_MAX_BYTES,
   ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_MAX_BYTES,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
   STREAM_ID_MAX_BYTES,
@@ -49,7 +48,7 @@ import {
 } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 function read<T>(name: string): T {
   return JSON.parse(
@@ -397,7 +396,7 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
 });
 
 describe("TestTheLargestRoleServiceFrame", () => {
-  test("the exported largest role service frame is the largest role frame with its wire overhead", () => {
+  test("the exported largest header block of a role service frame is the largest role frame's", () => {
     const mailboxSubject = roleMailboxSubject(
       "INFRA",
       "r".repeat(SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}INFRA.`.length)
@@ -428,7 +427,6 @@ describe("TestTheLargestRoleServiceFrame", () => {
     if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
     const body = new Uint8Array(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
     const frameBytes = utf8Bytes(encodeHeaderBlock(frame.value)) + body.byteLength;
-    const wireOverhead = NATS_MAX_CONTROL_LINE_BYTES + "\r\n".length;
     expect({
       copyHeaderBytes: headerBlockBytes(stored),
       frameHeaderBytes: headerBlockBytes(frame.value),
@@ -436,13 +434,11 @@ describe("TestTheLargestRoleServiceFrame", () => {
       withinTheLargestCap:
         frameBytes <=
         serviceFrameMaxBytes(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES, SESSION_CONTEXTS_MAX_IDS),
-      withItsWireOverhead: frameBytes + wireOverhead,
     }).toEqual({
       copyHeaderBytes: ROLE_COPY_HEADER_MAX_BYTES,
       frameHeaderBytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
       carriesContexts: false,
       withinTheLargestCap: true,
-      withItsWireOverhead: ROLE_SERVICE_FRAME_MAX_BYTES,
     });
   });
 });

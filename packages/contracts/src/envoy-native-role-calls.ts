@@ -9,7 +9,14 @@ import {
   roleLeaseHolderText,
 } from "./envoy-native-roles";
 import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
-import { DIGEST_HEX_LENGTH, isDigestHex, pageTake, wholeNumberText } from "./envoy-native-text";
+import {
+  compareBytes,
+  DIGEST_HEX_LENGTH,
+  isDigestHex,
+  pageTake,
+  textBytes,
+  wholeNumberText,
+} from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -18,8 +25,9 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * one answer each, as one JSON object. The Go twin is `role_calls.go` of
  * `packages/envoy/listenerwire/native`, and both run `fixtures/envoy-native/role-calls.json`.
  *
- * Every decoder refuses a field it does not know. Every encoder writes what its decoder takes and
- * nothing else, in one order, each text as `JSON.stringify` writes it.
+ * Every decoder refuses a field it does not know. Every encoder writes the fields of its request or
+ * of its result alone, in one order, each text as `JSON.stringify` writes it, and refuses a value
+ * that its decoder refuses.
  */
 export const ROLE_CALL_PROTOCOL = 1;
 export const ROLE_CLAIM_MODES = ["soft", "hard"] as const;
@@ -92,6 +100,11 @@ export interface RoleMailCopy {
   readonly body: string;
 }
 
+/**
+ * `next` is the `after` of the next request, and lies above this request's while `more` is true. It
+ * can lie above the last copy, and a page can be empty: the service passes over a copy that the
+ * caller may not see, and over one that it cannot write in this form.
+ */
 export type RoleCatchupAnswer =
   | {
       readonly result: "page";
@@ -131,11 +144,15 @@ export interface RoleHeldBy extends HeldRole {
   readonly client_instance_id: string;
 }
 
-/** `next` is null on the last page. */
+/**
+ * `holders` stand in the order of their projects and then of their roles, by their bytes. `next` is
+ * null on the last page. `listener_serves_all` is false from the first moment of a move of a group.
+ */
 export type RoleHoldersAnswer =
   | {
       readonly result: "page";
       readonly next: string | null;
+      readonly listener_serves_all: boolean;
       readonly holders: readonly RoleHeldBy[];
     }
   | RoleCallUnavailable;
@@ -372,6 +389,7 @@ export function decodeRoleCatchupAnswer(body: string | Uint8Array): RoleCatchupA
     last = copy.seq;
   });
   if (next < last) reader.fail(`next ${next} is below the last copy ${last}`);
+  if (more && next === 0n) reader.fail("more beside a next of 0");
   return { result, next, more, gap_at: gapAt, copies };
 }
 
@@ -513,6 +531,13 @@ function readHeldBy(reader: RecordReader): RoleHeldBy {
   };
 }
 
+function compareNames(a: RoleName, b: RoleName): number {
+  return (
+    compareBytes(textBytes(a.project), textBytes(b.project)) ||
+    compareBytes(textBytes(a.role), textBytes(b.role))
+  );
+}
+
 function heldByText(held: RoleHeldBy): string {
   return object([
     ["project", quoted(held.project)],
@@ -527,13 +552,20 @@ export function decodeRoleHoldersAnswer(body: string | Uint8Array): RoleHoldersA
   const what = "role holders answer";
   const { reader, result } = readAnswer(what, body, ROLE_HOLDERS_RESULTS);
   if (result === "unavailable") return readUnavailable(reader);
-  answerKeys(reader, "next", "holders");
+  answerKeys(reader, "next", "listener_serves_all", "holders");
   const next = readCursor(reader, "next");
+  const listenerServesAll = reader.boolean("listener_serves_all");
   const holders = reader
     .array("holders")
     .map((value, i) => readHeldBy(RecordReader.of(`${what} holder ${i}`, value)));
+  holders.forEach((held, i) => {
+    const before = holders[i - 1];
+    if (before !== undefined && compareNames(before, held) >= 0) {
+      reader.fail(`holder ${i} is not after the holder before it`);
+    }
+  });
   if (next !== null && holders.length === 0) reader.fail("a next beside no holder");
-  return { result, next, holders };
+  return { result, next, listener_serves_all: listenerServesAll, holders };
 }
 
 export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
@@ -543,6 +575,7 @@ export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
   const text = object([
     ...resultTexts(answer.result),
     ["next", answer.next === null ? "null" : quoted(answer.next)],
+    ["listener_serves_all", String(answer.listener_serves_all)],
     ["holders", `[${answer.holders.map(heldByText).join(",")}]`],
   ]);
   return checked(text, decodeRoleHoldersAnswer);

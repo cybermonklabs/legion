@@ -11,7 +11,7 @@ import { isRandomId, RANDOM_ID_HEX_LENGTH, wholeNumberText } from "./envoy-nativ
 export const CATCHUP_FORM_VERSION = 1;
 export const PROGRESS_REPORT_FIELD = "progress" as const;
 export const PREDECESSOR_MAIL_FIELD = "predecessor_mail" as const;
-export const CATCHUP_REQUEST_KINDS = ["merged_view", "inherited_read", "role"] as const;
+export const CATCHUP_REQUEST_KINDS = ["merged_view", "inherited_read"] as const;
 export type CatchupRequestKind = (typeof CATCHUP_REQUEST_KINDS)[number];
 
 export interface PredecessorSeq {
@@ -40,7 +40,7 @@ export type PendingCatchupRequest =
       readonly request: string;
       readonly covered: readonly string[];
     }
-  | { readonly kind: "merged_view" | "role"; readonly request: string };
+  | { readonly kind: "merged_view"; readonly request: string };
 
 export interface FrameAcceptanceContext {
   readonly session: string;
