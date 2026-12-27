@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -32,8 +31,9 @@ type doubt struct {
 	test string
 	sees func(h *host)
 	miss func(h *host)
-	// engine says that the plug-in alone does not see the edit, but the engine that watches. Where INCREMENTAL_ENGINE names
-	// the engine's program, each doubt runs under it. Without it the others run under the stand-in host.
+	// engine says that the plug-in alone does not see the edit, but the engine that watches: a file or a variable that a
+	// test uses. Where INCREMENTAL_ENGINE names the engine's program, each doubt runs under it. Without it these are
+	// skipped, and the others run under the stand-in host.
 	engine bool
 	// alone says what becomes of a doubt about another test of the process where each test has one of its own:
 	// failsAlone, or unchangedAlone, or nothing where the edit changes the test alone as well.
@@ -178,9 +178,10 @@ func TestDoubtAFileThatAnotherTestReadForThisOne(t *testing.T) {
 			"words.go":      "package project\n\nimport (\n\t\"os\"\n\t\"sync\"\n)\n\nvar (\n\tonce  sync.Once\n\twords string\n)\n\nfunc Words() string {\n\tonce.Do(load)\n\treturn words\n}\n\nfunc load() {\n\tdata, _ := os.ReadFile(\"words.txt\")\n\twords = string(data)\n}\n",
 			"words_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(Words()) }\n\nfunc TestSecond(t *testing.T) {\n\tif got := Words(); got != \"one\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
 		},
-		test: "TestSecond",
-		sees: editing("words.go", "words = string(data)", "words = \"not \" + string(data)"),
-		miss: writing("words.txt", "two"),
+		test:   "TestSecond",
+		engine: true,
+		sees:   editing("words.go", "words = string(data)", "words = \"not \" + string(data)"),
+		miss:   writing("words.txt", "two"),
 	}.run(t)
 }
 
@@ -191,9 +192,10 @@ func TestDoubtAVariableThatAnotherTestReadForThisOne(t *testing.T) {
 			"words.go":      "package project\n\nimport (\n\t\"os\"\n\t\"sync\"\n)\n\nvar (\n\tonce  sync.Once\n\twords string\n)\n\nfunc Words() string {\n\tonce.Do(load)\n\treturn words\n}\n\nfunc load() { words = os.Getenv(\"READER_WORDS\") }\n",
 			"words_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(Words()) }\n\nfunc TestSecond(t *testing.T) {\n\tif got := Words(); got != \"\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
 		},
-		test: "TestSecond",
-		sees: editing("words.go", "words = os", "words = \"not \" + os"),
-		miss: func(h *host) { h.env = append(h.env, "READER_WORDS=two") },
+		test:   "TestSecond",
+		engine: true,
+		sees:   editing("words.go", "words = os", "words = \"not \" + os"),
+		miss:   func(h *host) { h.env = append(h.env, "READER_WORDS=two") },
 	}.run(t)
 }
 
@@ -506,28 +508,10 @@ func TestDoubtAVariableThatAModuleReadsAsItStarts(t *testing.T) {
 			})
 			h.write("go.mod", module+"\nrequire example.com/early v1.0.0\n")
 		},
-		test: "TestColor",
-		sees: func(h *host) { h.env = append(h.env, "READER_LATE=red") },
-		miss: func(h *host) { h.env = append(h.env, "READER_EARLY=red") },
-	}.run(t)
-}
-
-// A test can open a pipe or a device. For a look by os.Stat the question about a link would tell as well.
-func TestDoubtAPipeThatIsThere(t *testing.T) {
-	doubt{
-		files: map[string]string{
-			"plain":     "x",
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIsThere(t *testing.T) {\n\tfor _, name := range []string{\"plain\", \"pipe\"} {\n\t\tfile, err := os.OpenFile(name, os.O_RDWR, 0)\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tfile.Close()\n\t}\n}\n",
-		},
-		make: func(h *host) {
-			if err := syscall.Mkfifo(filepath.Join(h.root, "pipe"), 0o644); err != nil {
-				h.t.Fatal(err)
-			}
-		},
-		test:   "TestIsThere",
+		test:   "TestColor",
 		engine: true,
-		sees:   func(h *host) { h.remove("plain") },
-		miss:   func(h *host) { h.remove("pipe") },
+		sees:   func(h *host) { h.env = append(h.env, "READER_LATE=red") },
+		miss:   func(h *host) { h.env = append(h.env, "READER_EARLY=red") },
 	}.run(t)
 }
 
@@ -793,9 +777,10 @@ func TestDoubtAVariableThatTheStandardLibraryReadsOnce(t *testing.T) {
 		make: func(h *host) {
 			h.unset = []string{"HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"}
 		},
-		test: "TestSecond",
-		sees: editing("proxy.go", "return \"none\"", "return \"not one\""),
-		miss: func(h *host) { h.env = append(h.env, "HTTP_PROXY=http://127.0.0.1:1") },
+		test:   "TestSecond",
+		engine: true,
+		sees:   editing("proxy.go", "return \"none\"", "return \"not one\""),
+		miss:   func(h *host) { h.env = append(h.env, "HTTP_PROXY=http://127.0.0.1:1") },
 	}.run(t)
 }
 

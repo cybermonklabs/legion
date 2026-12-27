@@ -79,12 +79,13 @@ func marked(args []string) (int, error) {
 // mark looks at the place that says where these units begin or end. Nothing is there: the look is what counts.
 func mark(units []string, end string) {
 	for _, unit := range units {
-		_, _ = os.Lstat(filepath.Join(os.Getenv(markVariable), end, markName(unit)))
+		_, _ = os.Lstat(markAt(os.Getenv(markVariable), end, unit))
 	}
 }
 
-// markName writes each byte of a unit's name that is no letter, no digit and none of ". _ -" as %XX.
-func markName(unit string) string {
+// markAt is that place below the engine's directory. Each byte of the unit's name that is no letter, no digit and none
+// of ". _ -" is written as %XX.
+func markAt(dir, end, unit string) string {
 	var name strings.Builder
 	for _, b := range []byte(unit) {
 		if b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || strings.IndexByte("._-", b) >= 0 {
@@ -93,5 +94,5 @@ func markName(unit string) string {
 			fmt.Fprintf(&name, "%%%02X", b)
 		}
 	}
-	return name.String()
+	return filepath.Join(dir, end, name.String())
 }

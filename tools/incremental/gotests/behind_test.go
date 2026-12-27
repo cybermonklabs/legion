@@ -110,6 +110,12 @@ func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
 	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestArea") {
 		t.Errorf("the settings file now brings a file into the binary, and only %v ran", ran)
 	}
+	// The variable itself runs each test once, whatever the analysis rests on. An analysis from before it shows only now.
+	h.kept(engine, store)
+	h.edit("shape/special.go", `len("x")`, `len("xy")`)
+	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestArea") {
+		t.Errorf("after an edit to what the file that came in does at the start only %v ran", ran)
+	}
 }
 
 // A plug-in lives for a whole build, and somebody can edit a file at any time in it.

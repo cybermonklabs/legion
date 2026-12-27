@@ -112,6 +112,8 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	// Nothing but the variable changes here, so nothing else can make the engine ask again.
 	h.env = append(h.env, "GOFLAGS=-tags=special")
 	expect("a variable that changes how the go command builds", 1, "all")
+	// The variable itself runs each test once, whatever the analysis rests on. An analysis from before it shows here.
+	expect("no edit after that variable", 1)
 	h.edit("go.mod", "go 1.24", "go 1.25")
 	expect("the language version of the module", 1, "all")
 

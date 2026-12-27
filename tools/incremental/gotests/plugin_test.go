@@ -374,7 +374,7 @@ func (h *host) edit(name, from, to string) {
 }
 
 // edits makes one edit after the other, and compares the tests that settle says ran after each with those
-// that used what the edit changed.
+// that used what the edit changed. Nobody sees which test read a variable that the engine gives, so each counts for all.
 func edits(h *host, settle func() []string) {
 	t := h.t
 	always := []string{"TestSkips"}
@@ -413,7 +413,7 @@ func edits(h *host, settle func() []string) {
 	h.write("config.txt", "there")
 	expect("a file that one test looked for and did not find", "TestConfig")
 	h.env = append(h.env, "PROJECT_NAME=you")
-	expect("a variable that one function reads", "TestGreeting", "ExampleGreeting")
+	expect("a variable that one function reads", all...)
 
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
 	expect("a new first file with an empty init", all...)

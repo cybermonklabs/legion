@@ -222,13 +222,28 @@ func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
 // The first is the example of tools/incremental/observer/README.md.
 func TestTheNameInAMarkIsWrittenAsTheRecorderReadsIt(t *testing.T) {
 	for unit, want := range map[string]string{
-		"//pkg:target":          "%2F%2Fpkg%3Atarget",
-		"a.b/c_d-e[race] TestÜ": "a.b%2Fc_d-e%5Brace%5D%20Test%C3%9C",
-		"%2F":                   "%252F",
+		"//pkg:target":          "/marks/begin/%2F%2Fpkg%3Atarget",
+		"a.b/c_d-e[race] TestÜ": "/marks/begin/a.b%2Fc_d-e%5Brace%5D%20Test%C3%9C",
+		"%2F":                   "/marks/begin/%252F",
 	} {
-		if got := markName(unit); got != want {
-			t.Errorf("%q is written %s, want %s", unit, got, want)
+		if got := markAt("/marks", "begin", unit); got != want {
+			t.Errorf("the mark of %q is %s, want %s", unit, got, want)
 		}
+	}
+}
+
+// What a named pipe gives is in no record, so a test that opens one always runs.
+func TestATestThatOpensAPipeIsNotKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestPipe(t *testing.T) {\n\tfile, err := os.OpenFile(\"pipe\", os.O_RDWR, 0)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tfile.Close()\n}\n\nfunc TestNoPipe(t *testing.T) {}\n",
+	})
+	if err := syscall.Mkfifo(filepath.Join(w.root, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.run()
+	for range 2 {
+		w.expect("no edit", "TestPipe")
 	}
 }
 
@@ -322,12 +337,17 @@ func TestCalls(t *testing.T) {
 }
 
 // Some libraries read those files as the program starts, before the recorder's hook is there, and count for themselves.
+// A package of the project is rewritten and starts after the hook, so only one of another module can do that.
 func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
 	w := watch(t, map[string]string{
-		"p.go":       "package project\n\nimport \"example.com/project/aaa\"\n\nfunc Limit() int { return aaa.Limit }\n",
-		"aaa/aaa.go": "package aaa\n\nimport \"os\"\n\nvar Limit = read()\n\nfunc read() int {\n\tdata, _ := os.ReadFile(\"/proc/self/mountinfo\")\n\treturn len(data)\n}\n",
-		"p_test.go":  "package project\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) { t.Log(Limit()) }\n",
+		"p.go":      "package project\n\nimport \"example.com/early\"\n\nfunc Limit() int { return early.Limit }\n",
+		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) { t.Log(Limit()) }\n",
 	})
+	w.proxy("example.com/early", "v1.0.0", map[string]string{
+		"go.mod":   "module example.com/early\n\ngo 1.24\n",
+		"early.go": "package early\n\nimport \"os\"\n\nvar Limit = read()\n\nfunc read() int {\n\tdata, _ := os.ReadFile(\"/proc/self/mountinfo\")\n\treturn len(data)\n}\n",
+	})
+	w.write("go.mod", module+"\nrequire example.com/early v1.0.0\n")
 	w.settled()
 	out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestLimit").Output()
 	if err != nil || !strings.Contains(string(out), `{"file":"/proc/self/mountinfo`) {
