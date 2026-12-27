@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -196,8 +197,11 @@ func (r *mainPathRig) handBack() {
 	}
 }
 
+// runStarts runs the architect's start rows queued past the last one it ran. Like the daemon's outbox, it
+// first lands the root's queued in_progress write: the root's first turn waits for it (R48).
 func (r *mainPathRig) runStarts() {
 	r.t.Helper()
+	r.landAdmissionWrite()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2 order by id`,
 		r.key, r.ran)
@@ -230,6 +234,40 @@ func (r *mainPathRig) runStarts() {
 		}
 		r.ran = row.ID
 		r.waitMachine()
+	}
+}
+
+// landAdmissionWrite runs each queued admission write of the root against a Dispatch that shows the
+// root as real Dispatch does when admission grants it: at todo, eligible, with the legion label. The
+// rig's other rows read no Dispatch, so the client serves these writes alone.
+func (r *mainPathRig) landAdmissionWrite() {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
+		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		r.key, string(record.OutboxKindDispatchStatus), string(record.AdmissionStatusRow))
+	if err != nil {
+		r.t.Fatalf("read the admission writes of %s: %v", r.key, err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
+	})
+	if err != nil {
+		r.t.Fatalf("scan the admission writes of %s: %v", r.key, err)
+	}
+	r.runner.dispatch = &outboxDispatch{statusApplied: true, issue: dispatch.Issue{Key: r.key, Project: mainPathProject,
+		Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}
+	defer func() { r.runner.dispatch = nil }()
+	for _, row := range queued {
+		row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
+		if err := r.runner.execute(r.ctx, row); err != nil {
+			r.t.Fatalf("run the admission write row %d of %s: %v", row.ID, r.key, err)
+		}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
+		}); err != nil {
+			r.t.Fatalf("finish the admission write row %d of %s: %v", row.ID, r.key, err)
+		}
 	}
 }
 
