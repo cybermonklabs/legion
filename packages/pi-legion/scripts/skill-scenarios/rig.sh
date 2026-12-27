@@ -353,7 +353,9 @@
 #                                 launch and launch_rpc, each through rig_omp; its sha256 must be
 #                                 that of bin/omp in the release archive the label's .omp-pin
 #                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
-#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
+#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is;
+#                                 LEGION_TEST_OMP itself is taken unread where LEGION_TEST_OMP_ROW,
+#                                 the release row it was built from, names that pin and digest
 #   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
 #                                 https://github.com): pinned_omp_sha256 fetches the pin's from
 #                                 <base>/<owner>/<repo>/releases/download/v<version>/, as
@@ -434,13 +436,14 @@
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
 #   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
-#                                 `batch-scored`: a whole number from 1 to 30000, the
-#                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
-#                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
-#                                 tick's card until it passes, since the daemon stand-in sends no
-#                                 start; unset, the pane names none and the plugin waits its default,
-#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
-#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
+#                                 `batch-scored`: a whole number from 1 to 30000: the run sends the
+#                                 controller no start, as over a label whose launch answer holds
+#                                 none, and its pane names it as ENVOY_STARTUP_TURN_CAP_MS,
+#                                 pi-envoy's cap on the sent start-turn mark that holds the kept
+#                                 tick's card until it passes (controller_launch); unset, the label's
+#                                 start decides, and with none the plugin waits its default, 30 s
+#                                 (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
+#                                 Production never sets this; controller-p0-run.test.ts's T38 sets
 #                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
@@ -481,7 +484,8 @@
 #                                 by lib/pack-plugin.sh from this checkout; profile installs them
 #                                 without packing again when its tree key matches
 #   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packing for the current
-#                                 checkout when its prebuilts or key are missing or its tree changed;
+#                                 checkout when its prebuilts or key are missing or its tree changed,
+#                                 and fails when the tree changes while the rig runs;
 #                                 historical checkouts still build and pack their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
@@ -597,9 +601,13 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
-# before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
-# RPC confirms the session is idle. A controller sends no activity report.
+# controller's role topic before launch. Where the label's launch answer holds the daemon's start,
+# the rig sends it once the claim is ready and the kept tick's card is held, as the daemon's shim
+# does; otherwise, or under SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, it sends no prompt, and the card
+# waits out pi-envoy's startup cap. A run settles when its turn ends before its deadline, that
+# turn's agent_end has neither willContinue nor awaitingAsyncWork set, RPC confirms the session is
+# idle, and, after a start, the turn the card wake opened has ended. A controller sends no activity
+# report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -966,7 +974,7 @@ cmd_profile() {
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
-  trap - EXIT HUP INT TERM
+  off_exit
   cat "$P/built-from"
 }
 
@@ -987,12 +995,6 @@ pinned_omp_sha256() {
     fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
-    return
-  fi
-  if [ -n "${LEGION_TEST_OMP_ROW:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ] &&
-    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin $version $digest" ]; then
-    got=$(sha256sum <"$LEGION_TEST_OMP") || fail "cannot read LEGION_TEST_OMP $LEGION_TEST_OMP"
-    printf '%s\n' "${got%% *}"
     return
   fi
   url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
@@ -1032,6 +1034,11 @@ rig_omp() {
   [ -f "$omp" ] && [ -x "$omp" ] || fail "SKILL_SCENARIOS_OMP $omp is not an executable file"
   [ "$(basename -- "$omp")" = omp ] && [ "$(basename -- "$(dirname -- "$omp")")" = bin ] ||
     fail "SKILL_SCENARIOS_OMP $omp is not <dir>/bin/omp, the layout of an install of the pin"
+  if [ "$omp" -ef "${LEGION_TEST_OMP:-}" ] && [ -n "${LEGION_TEST_OMP_ROW:-}" ] &&
+    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin ${pin##*@} $digest" ]; then
+    printf '%s\n' "$omp"
+    return
+  fi
   want=$(pinned_omp_sha256 "$pin" "$digest") || exit 1
   got=$(sha256sum <"$omp") || fail "cannot read SKILL_SCENARIOS_OMP $omp"
   got=${got%% *}
@@ -1431,20 +1438,44 @@ stop_run() {
     [ -z "$R" ] || stop_env_processes "$R" || swept=$?
     [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
     if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
-      rm -rf -- "$R/tmp/case-repository.git"
+      rm -rf -- "$R/tmp/case-repository.git" || cleanup_status=1
     fi
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
   return "$cleanup_status"
 }
 
 on_exit() {
-  # shellcheck disable=SC2064 # the handler's name, expanded now on purpose
-  trap "$1" EXIT
+  exit_handler=$1
+  trap finalize_exit EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+}
+
+off_exit() {
+  exit_handler=''
+  if [ -n "${tree_key_cached:-}" ]; then trap finalize_exit EXIT; else trap - EXIT; fi
+  trap - HUP INT TERM
+}
+
+# shellcheck disable=SC2329 # the EXIT trap runs it
+finalize_exit() {
+  local status=$? handled=0 checked=0
+  set +e
+  if [ -n "${exit_handler:-}" ]; then
+    (exit "$status")
+    eval "$exit_handler"
+    handled=$?
+  fi
+  [ -z "${tree_key_cached:-}" ] || {
+    prebuilt_tree_unchanged
+    checked=$?
+  }
+  [ "$status" != 0 ] || status=$handled
+  [ "$status" != 0 ] || status=$checked
+  exit "$status"
 }
 
 skill_reads() {
@@ -1487,6 +1518,23 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
+prebuilt_tree_key() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] && [ -z "${tree_key_cached:-}" ] || return 0
+  RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
+  export RIG_TEXTS_TREE_KEY
+  tree_key_cached=1
+  trap finalize_exit EXIT
+}
+
+prebuilt_tree_unchanged() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
+  local key
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || return 1
+  [ "$key" != "$RIG_TEXTS_TREE_KEY" ] || return 0
+  echo "skill-scenarios: the checkout changed while the rig ran: its tree key was $RIG_TEXTS_TREE_KEY when the rig started and is $key as it ends" >&2
+  return 1
+}
+
 current_prebuilt() {
   local key
   [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
@@ -1494,10 +1542,12 @@ current_prebuilt() {
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
     return 1
   fi
-  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
-    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
-    return 1
-  }
+  if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+    prebuilt_tree_key
+    key=$RIG_TEXTS_TREE_KEY
+  else
+    key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || return 1
+  fi
   if [ "$key" != "$SKILL_SCENARIOS_PREBUILT_KEY" ]; then
     if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
       echo "skill-scenarios: current tree differs from SKILL_SCENARIOS_PREBUILT_KEY" >&2
@@ -1508,27 +1558,27 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied flags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied flags=()
   supplied=${!name:-}
   [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || mapfile -t flags < <("$checkout/packages/envoy/scripts/nats-server-stamp.sh")
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
-    printf '%s\n' "$supplied"
+    printf -v "$into" '%s' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
       (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
-    printf '%s\n' "$output"
+    printf -v "$into" '%s' "$output"
   fi
 }
 
 listener_up() {
   local fixture_binary
-  listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
-  fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
+  rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
@@ -1542,12 +1592,44 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
+announced() {
+  local writer=$1 reader=$2
+  shift 2
+  exec "$@" >&"$writer" 2>&1 {writer}>&- {reader}<&-
+}
+
+start_listening() {
+  local name=$1 limit=$2 what=$3 pattern=$4 into=$5 log fifo writer out line status end
+  shift 5
+  log=$evidence/logs/$name.log
+  fifo=$evidence/logs/.$name.out
+  rm -f -- "$fifo"
+  mkfifo -m 0600 "$fifo"
+  exec {writer}<>"$fifo" {out}<"$fifo"
+  rm -f -- "$fifo"
+  start_process "$name" announced "$writer" "$out" "$@"
+  exec {writer}>&-
+  end=$((SECONDS + limit))
+  while :; do
+    [ "$SECONDS" -lt "$end" ] || fail "timed out after ${limit}s waiting for $what"
+    status=0
+    IFS= read -r -t "$((end - SECONDS))" -u "$out" line || status=$?
+    [ "$status" -le 128 ] || continue
+    [ -z "$line" ] || printf '%s\n' "$line" >>"$log"
+    [ "$status" = 0 ] || fail "$what: the process exited; see $log"
+    [[ ! $line =~ $pattern ]] || break
+  done
+  printf -v "$into" '%s' "${BASH_REMATCH[1]}"
+  cat <&"$out" >>"$log" &
+  exec {out}<&-
+}
+
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  binary=$(rig_program SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked 2>>"$log") ||
+  rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
     fail "Dispatch's build failed; see $log"
   server=$binary
   if [ "${3:-}" = with-comments ]; then
@@ -1572,10 +1654,8 @@ start_dispatch() {
   start_broker
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
-    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
+    start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
+    'msg="dispatch: listening" addr=127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }
@@ -1583,10 +1663,8 @@ start_dispatch() {
 start_broker() {
   local log=$evidence/logs/broker.log
   : >"$log"
-  FAKE_BROKER_PORT='' start_process broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
-  await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
-  broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
+  FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
+    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
 }
 
 lock_services() {
@@ -1776,11 +1854,13 @@ services_up() {
 
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
-  stop_tree "${listener_pid:-}"
+  local status=0
+  stop_tree "${listener_pid:-}" || status=$?
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
-  release_nats_host
-  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
-  rm -f "$services_env" "$services_postgres" "$S/up"
+  release_nats_host || status=$?
+  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket" || status=$?
+  rm -f "$services_env" "$services_postgres" "$S/up" || status=$?
+  return "$status"
 }
 
 own_dispatch() {
@@ -2069,7 +2149,7 @@ judge_profiles() {
       printf 'asd-ste100 %s\n' "$(cd "$root/skills/asd-ste100" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     } >"$dir/built-from"
     touch "$dir/ready"
-    trap - EXIT HUP INT TERM
+    off_exit
   fi
   exec 9>&-
 }
@@ -2230,8 +2310,8 @@ judge_run_bwrap() {
 stop_judge() {
   local cleanup_status=0
   memory_cap_remove || cleanup_status=1
-  [ $# = 0 ] || rm -rf -- "$1"
-  [ "$cleanup_status" = 0 ] || exit 1
+  [ $# = 0 ] || rm -rf -- "$1" || cleanup_status=1
+  return "$cleanup_status"
 }
 
 cmd_judge_omp() {
@@ -2532,6 +2612,7 @@ label_failure_reason() {
 
 label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
+  prebuilt_tree_key
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
   LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
@@ -2634,9 +2715,9 @@ owner_daemon() {
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
+  start_listening daemon "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" \
+    '^listening on http://127\.0\.0\.1:([0-9]+)' port \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@" --wake "$R/rpc.wake"
 }
 
 controller_launch_request() {
@@ -2661,11 +2742,18 @@ controller_launch() {
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
+    echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
+  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
     echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+  elif jq -e 'has("start")' "$R/texts/launch-answer.json" >/dev/null; then
+    jq -j '.start' "$R/texts/launch-answer.json" >"$R/start.txt"
+    rpc_controller_start=$R/start.txt
+  else
+    return 0
+  fi
+  echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl" >>"$R/pane.env"
 }
 
 pod_standins() {
@@ -2686,15 +2774,16 @@ pod_standins() {
 }
 
 route_scored_model() {
+  local model_url
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
-    await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$evidence/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$evidence/logs/model.log")"
+    start_listening model "$2" "the model stand-in to listen" '^listening on (.+)$' model_url \
+      "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
+    route_model_standin "$R/home" "$profile" "$model_url"
   fi
 }
 
 scored_session() {
-  local name=$1 texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
+  local name=$1 texts=$R/texts guidance='' subject role project tree_root port proxy_url file i plans=() phase=()
   shift
   if [ $# -gt 0 ] && [ "$1" != -- ]; then
     guidance=$1
@@ -2712,14 +2801,14 @@ scored_session() {
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
-  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
+  start_listening proxy "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" '^listening on (.+)$' proxy_url \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
   base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
   owner_launch "http://127.0.0.1:$port" "$guidance"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
+    echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
   [ ! -f "$R/pane.extra" ] || cat "$R/pane.extra" >>"$R/pane.env"
@@ -2771,18 +2860,18 @@ controller_plugin_inventory() {
 }
 
 controller_session() {
-  local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
+  local fixture=$R/fixture.json project port proxy_url rpc_reports_activity=0 rpc_controller_started_ms=''
+  local rpc_controller_start='' rpc_card_wakes=$R/card-wake.jsonl
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
-    --notices "$R/texts/launch-answer.json"
-  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+  start_listening daemon "$timeout_seconds" "the daemon stand-in to listen" '^listening on http://127\.0\.0\.1:([0-9]+)' port \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+    --notices "$R/texts/launch-answer.json" --wake "$R/rpc.wake"
+  start_listening proxy "$timeout_seconds" "the Dispatch proxy to listen" '^listening on (.+)$' proxy_url \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
-  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
@@ -4294,15 +4383,16 @@ cmd_run() {
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
-  local status=$? s sessions=() swept=0
-  stop_tree "${runs_pid:-}"
+  local status=$? s sessions=() swept=0 cleanup_status=0
+  stop_tree "${runs_pid:-}" || cleanup_status=$?
   for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null || true); do
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
   done
-  for s in "${sessions[@]}"; do stop_panes "$s"; done
+  for s in "${sessions[@]}"; do stop_panes "$s" || cleanup_status=$?; done
   stop_env_processes "$work/runs" || swept=$?
-  services_down
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  services_down || cleanup_status=$?
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
+  return "$cleanup_status"
 }
 
 cmd_batch() {
