@@ -26,7 +26,7 @@ func refreshTreeFacts(t *testing.T, store *telemetrytest.Store) {
 
 func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH AFTER 1 YEAR APPEND"); err != nil {
 		t.Fatalf("hold events.%s's schedule: %v", treeFactsRefresh, err)
 	}
 }
