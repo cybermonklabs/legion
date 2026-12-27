@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const classIssue = "PROOF-1"
@@ -16,7 +15,7 @@ const classQuiet = "PROOF-2"
 
 func classStore(t *testing.T) *Store {
 	t.Helper()
-	st := notConverted(t, storeBefore(t, int(versionObsoleteHolds)-1))
+	st := storeBefore(t, int(versionObsoleteHolds)-1)
 	recordBoot(t, st, precheckProject)
 	return st
 }
@@ -779,115 +778,4 @@ func resumeSeed(issue, pause, closed string) string {
 	return fmt.Sprintf(`insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id, closed_at)
 		values (0, '%s', '%s', 'implementer', '%s', 'delivery', now(), now(), %s, %s)`,
 		precheckProject, issue, claimOf(issue), pause, closed)
-}
-
-const ofThisConversion = `conversion_id = (select u.conversion_id from upgrade_cutover u where u.state = 'converted')`
-
-type convertedRecord struct {
-	named string
-	rows  string
-	want  []string
-}
-
-func conversionRecordsOfRefusingClasses() map[string][]convertedRecord {
-	heldClaim := func(class, reason string) []convertedRecord {
-		return []convertedRecord{{
-			named: "the hold of the stopped claim",
-			rows: `select class || ' ' || token || ' ' || issue || ' ' || role || ' ' || quote_literal(reason)
-				from claim_holds where ` + ofThisConversion + ` and issue = '` + classIssue + `' order by token`,
-			want: []string{class + " " + claimOf(classIssue) + " " + classIssue + " implementer " + reason},
-		}}
-	}
-	return map[string][]convertedRecord{
-		"hold.person": {{
-			named: "the person hold of the issue a person held",
-			rows: `select issue || ' ' || generation::text || ' plan ' || plan_version::text || ' ' ||
-				quote_literal(task) || ' ' || quote_literal(hold_reason)
-				from person_holds where ` + ofThisConversion + ` and issue = '` + classIssue + `' order by task`,
-			want: []string{classIssue + " 1 plan 0 '' ''"},
-		}},
-		"claim.suspended.operator":   heldClaim("operator", "''"),
-		"claim.suspended.controller": heldClaim("controller", "''"),
-		"claim.retired.stop_marked":  heldClaim("operator", "'an operator''s stop retired this claim before the upgrade'"),
-		"claim.retired.start_outlived": {{
-			named: "the start the stop outlived, archived",
-			rows: `select relation || ' ' || reason || ' ' || (row_image->'payload'->>'op')
-				from upgrade_archived_rows where ` + ofThisConversion + ` and relation = 'outbox'
-					and row_image->>'issue' = '` + classIssue + `' order by row_key`,
-			want: []string{"outbox superseded start"},
-		}, {
-			named: "the queued rows of its issue",
-			rows:  `select kind from outbox where issue = '` + classIssue + `' order by id`,
-			want:  nil,
-		}},
-		"claim.suspended.kept_phase_task": {{
-			named: "the claim whose phase task the conversion keeps",
-			rows: `select token || ' ' || state || ' ' || end_kept_task::text from claims
-				where issue = '` + classIssue + `' order by token`,
-			want: []string{claimOf(classIssue) + " queued true"},
-		}},
-	}
-}
-
-// A class that refuses the cold upgrade path refuses it on a store this build does not convert,
-// and on a store it converts the precheck reports the same rows instead. There the conversion
-// keeps the stop: the hold, the archived start or the kept phase task stands in the repaired
-// schema. Its control is to drop that class's restore from conversionRepairSteps, which leaves
-// the record empty.
-func TestARefusingClassStopsTheColdUpgradeAndTheConversionKeepsItsStop(t *testing.T) {
-	t.Parallel()
-	kept := conversionRecordsOfRefusingClasses()
-	for name, tc := range upgradeClassCases() {
-		if !tc.refuses {
-			continue
-		}
-		records, named := kept[name]
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if !named {
-				t.Fatalf("the class %s names no record of its stop; each refusing class leaves one the conversion keeps", name)
-			}
-			seed := append(tc.seed(classIssue, "in_progress", 0), tc.quiet...)
-
-			cold := classStore(t)
-			execAll(t, cold, seed...)
-			refused := precheckRead(t, cold, precheckProject)
-			findings := findingsOfClass(refused, tc.version, name)
-			if refused.Status != UpgradeRefused || len(findings) != 1 {
-				t.Fatalf("on a store this build does not convert the precheck over %s is %q with the findings %+v; "+
-					"want it refused on one finding of the class", name, refused.Status, findings)
-			}
-
-			st, dsn := sOldStore(t)
-			recordBoot(t, st, precheckProject)
-			execAll(t, st, seed...)
-			lifted := precheckRead(t, st, precheckProject)
-			if check := checkStatus(t, lifted, CheckSuspensionPreservation); check.Status != UpgradeClean {
-				t.Fatalf("on a store this build converts the preservation check over %s is %q with the findings %+v; want %q",
-					name, check.Status, lifted.Findings, UpgradeClean)
-			}
-			notes := notesOfClass(lifted, tc.version, name)
-			if len(notes) != 2 || notes[0].OutOfWorkflow || !notes[1].OutOfWorkflow {
-				t.Fatalf("the converting store reports %+v for %s; want its in-workflow note and then its out-of-workflow note",
-					notes, name)
-			}
-			if notes[0].Rows != findings[0].Rows || !slices.Equal(notes[0].Issues, findings[0].Issues) {
-				t.Fatalf("the converting store reports %d rows over %v for %s; want the %d rows over %v the other store refuses",
-					notes[0].Rows, notes[0].Issues, name, findings[0].Rows, findings[0].Issues)
-			}
-
-			booted := bootingStore(t, dsn, precheckProject)
-			applied, err := booted.MigrateForBoot(testwait.Context(t), precheckProject)
-			if err != nil || applied == 0 {
-				t.Fatalf("the boot's conversion of the store holding a row of %s applied %d, %v; want every pending migration",
-					name, applied, err)
-			}
-			for _, record := range records {
-				if got := rowsAsText(t, st, record.rows); !slices.Equal(got, record.want) {
-					t.Fatalf("after the conversion of a store holding a row of %s, %s reads %q; want %q",
-						name, record.named, got, record.want)
-				}
-			}
-		})
-	}
 }
