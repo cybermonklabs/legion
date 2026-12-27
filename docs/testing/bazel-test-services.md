@@ -95,6 +95,11 @@ Production migrations keep the syncs that make acknowledged rows survive a crash
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
+The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
+A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it: under `bazel test` the runner signals only the launcher, so a kill of the launcher would leave the server running and its directory in `/dev/shm`.
+In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
+The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
+The two replicas stop gently, because tests stop them and start them again.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.
