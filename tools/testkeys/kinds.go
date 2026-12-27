@@ -62,6 +62,9 @@ var kinds = map[string]kind{
 		takes:   []string{"bazel/deb/tar.lock.json", "bazel/deb/repositories.bzl"},
 	},
 	"_clickhouse_state": {defined: []definition{{"bazel/clickhouse/state.bzl", "_clickhouse_state", "d9b77e55c7712091"}}},
+	// It runs a test with a deadline: its program is a link to its _deadline, bazel/sh/deadline.sh, which every
+	// key holds with the rest of bazel/sh. cquery shows no _deadline, so a test that it runs is read with it.
+	"timed_service_test": {defined: []definition{{"bazel/sh/defs.bzl", "timed_service_test", "56c3b5cb08a223b2"}}},
 }
 
 // elsewhere are the labels of other repositories that the definitions name. MODULE.bazel decides what each is, so
@@ -72,11 +75,11 @@ var elsewhere = map[string]struct {
 	digest string
 }{
 	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
-	`"@tar//:files"`: {[]string{`"tar"`}, "1c711b4f9c4ce282"},
+	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282"},
 	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
-	`"@go_module_proxy//:proxy"`: {[]string{`"go_module_proxy"`}, "8f58157d9e956872"},
+	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872"},
 	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.
-	`"@rules_go//go:toolchain"`: {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e"},
+	"@rules_go//go:toolchain": {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e"},
 }
 
 // inputs gives the files that a rule of the kind takes by itself, with the file that defines it and all that
@@ -102,14 +105,16 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 		if why != "" {
 			return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s %s. Read which files it takes by itself, and correct kinds.go", name, d.name, d.file, why)
 		}
-		for _, label := range starlarkOf(statement) {
-			if !strings.HasPrefix(label, `"@`) {
+		for _, part := range starlarkOf(statement) {
+			// A string's content, in any of its forms. An escape can spell @, so a string with one counts as well.
+			label := strings.Trim(strings.TrimLeft(part, "rb"), `"'`)
+			if label == part || !strings.HasPrefix(label, "@") && !strings.Contains(label, `\`) {
 				continue
 			}
 			text, places := m.deciding(elsewhere[label].words)
 			if digest := shortDigest(text); digest != elsewhere[label].digest {
 				return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. What decides that, %s, is not what was read for testkeys: its digest is %s, and that one's %s. Read which files it brings in, and correct kinds.go",
-					name, d.name, d.file, label, cmp.Or(strings.Join(places, " and "), "nothing in MODULE.bazel"), digest, elsewhere[label].digest)
+					name, d.name, d.file, part, cmp.Or(strings.Join(places, " and "), "nothing in MODULE.bazel"), digest, elsewhere[label].digest)
 			}
 		}
 		defining = append(defining, d.file)

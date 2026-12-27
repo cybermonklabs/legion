@@ -40,6 +40,7 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 // ruleNames gives the kinds to which a .bzl file gives a rule. Bazel calls a rule by the first name at the top
 // level that it is given to, so name = value does that, whatever the value is, and no function and no load does.
 // It is an error if a person has not read the rule, and if the file is in a form that hides which names it gives.
+// A rule that can run a test's binary (runners) is known by its name as well.
 func ruleNames(file, text string) (names []string, err error) {
 	given, err := givenBy(file, text)
 	if err != nil {
@@ -47,11 +48,11 @@ func ruleNames(file, text string) (names []string, err error) {
 	}
 	for name, from := range given {
 		k, known := kinds[name]
-		if !known || from.text == "" {
+		if _, runs := runners[name]; !known && !runs || from.text == "" {
 			continue
 		}
 		if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == name && d.file == file }) {
-			return nil, fmt.Errorf("%s gives the name %s to what nobody has read, and kinds knows a rule by its name", file, name)
+			return nil, fmt.Errorf("%s gives the name %s to what nobody has read, and testkeys knows a rule by its name", file, name)
 		}
 		names = append(names, name)
 	}
@@ -112,6 +113,9 @@ func TestNoOtherRuleHasTheNameOfAKind(t *testing.T) {
 		makes + "go_library, x = _make(), 1",
 		makes + "x = 1; go_library = _make()",
 		makes + "_mine = _make()\ngo_library = _mine",
+		"service_test = rule(implementation = print)",
+		makes + "sh_test = _make()",
+		makes + "timed_service_test = _make()",
 	} {
 		if names, err := ruleNames(file, text+"\n"); err == nil || !strings.Contains(err.Error(), file) {
 			t.Errorf("%q gives %q (%v), want it refused", text, names, err)
@@ -159,6 +163,28 @@ func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
 	const want = "the test runs what //x:seed makes, a go_module_seed, and testkeys does not know which files that kind of rule reads"
 	if _, why := c.held(dir); why != want {
 		t.Errorf("the test has no key because %q, want %q", why, want)
+	}
+}
+
+// A timed_service_test runs its _deadline, which cquery does not show. So a test that it runs has a key only
+// while its definition is the one that was read, and the reason names it.
+func TestATestThatARuleOfOursRunsIsReadWithIt(t *testing.T) {
+	const deadline = `default = "//bazel/sh:deadline.sh"`
+	c, dir := capture(t, coldTest), t.TempDir()
+	c.alone("deps") // the capture leaves out the libraries of other packages
+	c.place(dir)
+	put(t, dir, "go.work", "go 1.27\n")
+	if _, why := c.held(dir); why != "" {
+		t.Fatalf("the test has no key as captured: %s", why)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "bazel", "sh", "defs.bzl"))
+	if err != nil || strings.Count(string(raw), deadline) != 1 {
+		t.Fatalf("bazel/sh/defs.bzl holds %q %d times (%v)", deadline, strings.Count(string(raw), deadline), err)
+	}
+	put(t, dir, "bazel/sh/defs.bzl", strings.Replace(string(raw), deadline, `default = "//tools:deadline.sh"`, 1))
+	const want = "the test runs what a rule of the kind timed_service_test makes, and the definition of timed_service_test in bazel/sh/defs.bzl is not the one that was read"
+	if _, why := c.held(dir); !strings.Contains(why, want) {
+		t.Errorf("with another _deadline, the test has no key because %q, want %q", why, want)
 	}
 }
 
@@ -340,6 +366,29 @@ func TestTheSubruleOfAReadRuleIsReadWithIt(t *testing.T) {
 	put(t, root, "x/a.bzl", strings.Replace(part, "//x:y", "//x:z", 1)+"\n\n"+rule+"\n")
 	if _, why := k.inputs(root, &module{}, "made"); !strings.Contains(why, "the definition of _compile in x/a.bzl is not the one that was read") {
 		t.Errorf("another subrule leaves no key because %q", why)
+	}
+}
+
+// A definition that names another repository is read with what MODULE.bazel says of it, in whichever form of a
+// string it names it.
+func TestALabelOfAnotherRepositoryIsSeenInEveryFormOfAString(t *testing.T) {
+	for label, want := range map[string]string{
+		`"//x:y"`:            "",
+		`"a doc"`:            "",
+		`"@none//:x"`:        `names "@none//:x"`,
+		`'@none//:x'`:        `names '@none//:x'`,
+		`r"@none//:x"`:       `names r"@none//:x"`,
+		`"""@none//:x"""`:    `names """@none//:x"""`,
+		`"\100none//:x"`:     `names "\100none//:x"`,
+		`Label("@none//:x")`: `names "@none//:x"`,
+	} {
+		rule := "made = rule(implementation = _impl, attrs = {\"_t\": attr.label(default = " + label + ")})"
+		root := t.TempDir()
+		put(t, root, "x/a.bzl", rule+"\n")
+		k := kind{defined: []definition{{"x/a.bzl", "made", shortDigest(rule)}}}
+		if _, why := k.inputs(root, &module{}, "made"); want == "" && why != "" || want != "" && !strings.Contains(why, want+". What decides that, nothing in MODULE.bazel") {
+			t.Errorf("a definition that names %s leaves no key because %q, want %q", label, why, want)
+		}
 	}
 }
 

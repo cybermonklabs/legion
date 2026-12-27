@@ -203,6 +203,13 @@ func (g *graph) account(v *bazelView, list *listing) {
 		}
 	}
 	makers = slices.DeleteFunc(makers, func(r *configuredRule) bool { return r == v.run.test || slices.Contains(v.run.runners, r) })
+	// A rule of this repository on the way to the binary takes the program that it runs from an attribute that
+	// cquery leaves out, so its definition is read as that of a rule that makes a file.
+	for _, r := range v.run.runners {
+		if len(kinds[r.RuleClass].defined) > 0 {
+			v.kinds = append(v.kinds, r.RuleClass)
+		}
+	}
 	whys = append(whys, g.built(v, makers)...)
 	v.settings = slices.Compact(slices.Sorted(slices.Values(v.settings)))
 	if len(whys) > 0 && v.builds[ownPackage] == "" {
