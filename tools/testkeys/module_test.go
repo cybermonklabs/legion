@@ -149,7 +149,7 @@ func TestWhatADefinitionNamesElsewhereIsReadWithIt(t *testing.T) {
 	const lock, rule = "//bazel/deb:tar.lock.json", `deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")`
 	const proxy, sdk, zig = "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod", `go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")`, `    "@zig_sdk//toolchain:linux_arm64_gnu.2.28",`
 	const line = ". What decides that, MODULE.bazel:"
-	tar, modules, toolchain := `"@tar//:tar"`, `"@go_module_proxy//:proxy"`, `"@rules_go//go:toolchain"`
+	tar, modules, toolchain := `"@tar//:files"`, `"@go_module_proxy//:proxy"`, `"@rules_go//go:toolchain"`
 	for name, c := range map[string]struct{ kind, old, with, want string }{
 		"@tar from another lock":            {"extract_go_module_proxy", lock, "//bazel/deb:next.lock.json", tar + line},
 		"@tar by another rule":              {"extract_go_module_proxy", rule, strings.Replace(rule, "repositories.bzl", "next.bzl", 1), tar + line},

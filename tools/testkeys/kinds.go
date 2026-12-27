@@ -56,9 +56,9 @@ var kinds = map[string]kind{
 		defined: []definition{{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"}},
 		takes:   []string{"bazel/tools/go-module-pinned.sh"},
 	},
-	// Its tar is @tar, which MODULE.bazel makes with the second file, from the first.
+	// It runs the tar of @tar's files, which MODULE.bazel makes with the second file, from the first.
 	"extract_go_module_proxy": {
-		defined: []definition{{"bazel/go/module_proxy.bzl", "extract_go_module_proxy", "8dfc1243557ead64"}},
+		defined: []definition{{"bazel/go/module_proxy.bzl", "extract_go_module_proxy", "5a963d0025521f41"}},
 		takes:   []string{"bazel/deb/tar.lock.json", "bazel/deb/repositories.bzl"},
 	},
 	"_clickhouse_state": {defined: []definition{{"bazel/clickhouse/state.bzl", "_clickhouse_state", "d9b77e55c7712091"}}},
@@ -72,7 +72,7 @@ var elsewhere = map[string]struct {
 	digest string
 }{
 	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
-	`"@tar//:tar"`: {[]string{`"tar"`}, "1c711b4f9c4ce282"},
+	`"@tar//:files"`: {[]string{`"tar"`}, "1c711b4f9c4ce282"},
 	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
 	`"@go_module_proxy//:proxy"`: {[]string{`"go_module_proxy"`}, "8f58157d9e956872"},
 	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.

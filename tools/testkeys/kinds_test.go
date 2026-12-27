@@ -256,29 +256,29 @@ func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
 // A rule whose definition is not the one that was read leaves no key: it can take another file. Nor does one
 // that takes a part of itself from another place, where an edit would leave the definition as it is.
 func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
-	const tar = `"_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),`
+	const tar = `"_tar_files": attr.label(default = Label("@tar//:files"), cfg = "exec"),`
 	const srcs, proxy, archive, state = "bazel/go/srcs.bzl", "bazel/go/module_proxy.bzl", "bazel/go/inner_archive.bzl", "bazel/clickhouse/state.bzl"
 	const loadsAspect, begins = `load(":inner_archive.bzl", "go_archive", "inner_archive")`, "def _clickhouse_state_impl("
 	outside := func(name string) string {
 		return "takes a part of itself from " + name + ", which is given outside that statement"
 	}
 	for name, c := range map[string]struct{ kind, file, old, with, want string }{
-		"another tar":                          {"extract_go_module_proxy", proxy, `"@tar//:tar"`, `"@tar//:other"`, "is not the one that was read"},
+		"another tar":                          {"extract_go_module_proxy", proxy, `"@tar//:files"`, `"@tar//:other"`, "is not the one that was read"},
 		"one more tool":                        {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"_more": attr.label(default = "//x:y"),`, "is not the one that was read"},
 		"its attributes from a name":           {"extract_go_module_proxy", proxy, tar, tar + "\n        **_COMMON", outside("_COMMON")},
-		"one attribute from a name":            {"extract_go_module_proxy", proxy, tar, `"_tar": _TAR,`, outside("_TAR")},
-		"a default from a name":                {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = TAR`, outside("TAR")},
-		"a default in a call of another kind":  {"extract_go_module_proxy", proxy, `attr.label(default = "@tar//:tar"`, `attr.implementation(TAR`, outside("TAR")},
-		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = {True: "@tar//:tar", False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
+		"one attribute from a name":            {"extract_go_module_proxy", proxy, tar, `"_tar_files": _TAR,`, outside("_TAR")},
+		"a default from a name":                {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = TAR`, outside("TAR")},
+		"a default in a call of another kind":  {"extract_go_module_proxy", proxy, `attr.label(default = Label("@tar//:files")`, `attr.implementation(TAR`, outside("TAR")},
+		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = {True: Label("@tar//:files"), False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
 		"attributes that a call makes":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
 		"a plain attribute from names":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string(default = _X, values = sorted(_MODES.keys())),`, "is not the one that was read"},
-		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X), _Y]), "_tar": attr.label(default = TAR),`, outside("TAR")},
+		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X), _Y]), "_tar_files": attr.label(default = TAR),`, outside("TAR")},
 		"labels in a dictionary from a name":   {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string_keyed_label_dict(default = _TOOLS),`, outside("_TOOLS")},
 		"a plain attribute that is not called": {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr.string, _TAR][1],`, outside("_TAR")},
 		"a function beside attr":               {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr, int(_TAR)][1],`, outside("_TAR")},
 		"a plain call of another name":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool.string(default = "//x:y"),`, outside("tool")},
-		"a function of Starlark":               {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = sorted(["@tar//:tar"])[0]`, "is not the one that was read"},
-		"a function of Starlark over a name":   {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = sorted(_TARS)[0]`, outside("_TARS")},
+		"a function of Starlark":               {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted([Label("@tar//:files")])[0]`, "is not the one that was read"},
+		"a function of Starlark over a name":   {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted(_TARS)[0]`, outside("_TARS")},
 		"another function of that name":        {"extract_go_module_proxy", proxy, "extract_go_module_proxy = rule(", "def sorted(x):\n    return x\n\nextract_go_module_proxy = rule(\n    toolchains = sorted([]),", outside("sorted")},
 		"an aspect with another default":       {"go_srcs", archive, `    implementation = _inner_archive_impl,`, `    implementation = _inner_archive_impl,` + "\n" + `    attrs = {"_x": attr.label(default = "//x:y")},`, "the definition of inner_archive in " + archive + " is not the one that was read"},
 		"an aspect that nobody read":           {"go_srcs", srcs, `aspects = [inner_archive],`, `aspects = [inner_archive, other],`, outside("other")},
