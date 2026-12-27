@@ -63,22 +63,30 @@ type sentCreate struct {
 	prior          bus.SessionConsumerStart
 }
 
-const openCreatesKept = 4
+const (
+	openCreatesKept  = 4
+	relayCreatesKept = 256
+)
 
-func keepCreate(creates []sentCreate, create sentCreate) []sentCreate {
+func addCreate(creates []sentCreate, create sentCreate) []sentCreate {
 	creates = slices.DeleteFunc(creates, func(held sentCreate) bool { return !held.Open() && held.MadeAt().IsZero() })
-	creates = append(creates, create)
+	return append(creates, create)
+}
+
+func lastOpenCreates(creates []sentCreate, kept int) []sentCreate {
 	open := 0
 	for _, held := range creates {
 		if held.Open() {
 			open++
 		}
 	}
-	if open > openCreatesKept {
-		oldest := slices.IndexFunc(creates, sentCreate.Open)
-		creates = slices.Delete(creates, oldest, oldest+1)
-	}
-	return creates
+	return slices.DeleteFunc(creates, func(held sentCreate) bool {
+		if open <= kept || !held.Open() {
+			return false
+		}
+		open--
+		return true
+	})
 }
 
 type consumerSeen struct {
@@ -112,7 +120,7 @@ func (s *consumerSeen) step(look consumerLook, step bus.SessionConsumerStep) {
 			s.began.reason = consumerRestartRedeliver
 		}
 	case bus.ConsumerCreateSent:
-		s.creates = keepCreate(s.creates, sentCreate{SentCreate: step.Create, by: look.by, relayID: look.relayID(), runID: look.runID, finishes: s.began})
+		s.creates = lastOpenCreates(addCreate(s.creates, sentCreate{SentCreate: step.Create, by: look.by, relayID: look.relayID(), runID: look.runID, finishes: s.began}), openCreatesKept)
 	}
 }
 
@@ -194,7 +202,7 @@ func (r *relayLooks) step(step bus.SessionConsumerStep) {
 	case bus.ConsumerReplaced:
 		r.prior = step.Prior
 	case bus.ConsumerCreateSent:
-		r.creates = keepCreate(r.creates, sentCreate{SentCreate: step.Create, prior: r.prior})
+		r.creates = lastOpenCreates(addCreate(r.creates, sentCreate{SentCreate: step.Create, prior: r.prior}), relayCreatesKept)
 	}
 }
 
@@ -281,8 +289,12 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	if !relay.running() {
 		relay = l.latest[sessionID]
 	}
+	missing := false
 	find := func(name string, created time.Time) {
-		if !finds || created.IsZero() {
+		if created.IsZero() {
+			return
+		}
+		if missing = false; !finds {
 			return
 		}
 		if relay.running() {
@@ -305,6 +317,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 			find(step.Name, step.CreatedAt)
 			continue
 		}
+		missing = missing || step.Kind == bus.ConsumerMissing
 		if seen != nil {
 			seen.step(look, step)
 		}
@@ -313,8 +326,12 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 		}
 	}
 	find(look.start.Name, look.start.CreatedAt)
-	if finds && look.pauses {
+	switch {
+	case !finds:
+	case look.pauses:
 		seen.none, seen.began = true, nil
+	case missing && look.by == lookRestart:
+		seen.none = true
 	}
 }
 

@@ -7,7 +7,7 @@ They run in process, with no server, timer or wait.
   `restart_walk_world_test.go` is the world: it knows who made each consumer and what each call read.
   `restart_walk_oracle_test.go` says from the world alone what is right.
   `restart_walk_product_test.go` hands each answer of the bus to the listener's own code.
-  `restart_walk_rows_test.go` keeps each order that the listener once got wrong.
+  `restart_walk_rows_test.go` holds named orders, some of them longer than the walk plays.
 
 - **The names' walk** (`consumernames/names_found_none_walk_test.go`) plays one call of the fresh names and one other process that acts between any two of its requests.
   It judges what the call tells of each consumer that it reads, and of a missing one.
@@ -51,6 +51,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | A stream that is made again | `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestALandedCreateKeepsItsFactsForTheRelaysNextStart`, `TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream` |
 | A session bucket that is made again | Where the new bucket does not hold the session, the registry reports its record as gone, so it is "the session ends". Where it does, the registry reports the new record in place of the old one, and the relay runs on. Each change has its place among the registry's own (`session.Change.Order`, `TestChangesKeepTheirOrderInABucketMadeAgain`). `TestTheRestartCountInEachOrderOfTheLooks` makes one again |
 | The time that an ended session is kept | The walk's timed drop always comes late enough. `TestTheRestartCountInEachOrderOfTheLooks` plays both sides of it |
+| A process that stands still past the create's bound once its reservation is written | To the listener it is "its delete never comes, since the reservation got no answer", whichever call finishes the replacement. The docs list it as `unknown-begin` |
 
 ### Limits of size
 
@@ -59,7 +60,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Three choices in an order. A choice is a call, a fault, a move or an act of another process | Every known fault fails at three choices or fewer, or is a named order. `WALK_DEPTH=4` plays one more |
 | Two creates in one call | The names send a third one at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
 | An order that goes wrong ends there | A repair makes the walk go on from there, so run it again after each |
-| The four creates with no answer that the listener keeps | An order of three choices sends at most six. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` |
+| The four creates with no answer that the listener keeps for a session, and the 256 for a relay | An order of three choices sends at most six, and none of them needs an older create than the last four. Longer orders can need one: their counts, causes, boundaries and gaps are right, and the oracle allows the record the `last_seq` of the start that writes it, as "Consumers and restarts" says. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps`, `TestARelayKeepsABoundedNumberOfCreatesThatNothingAnswers` |
 | One session whose calls are played | A second session looks once and keeps a relay, and every event must leave it as it was |
 | Two states that differ only in what the walk's key leaves out are one | `TestTheWalksStatesWithFixedNamesGoOnAlike` and its fresh twin compare what can follow two orders that meet in one state |
 

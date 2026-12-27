@@ -345,8 +345,8 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
-			if reply := readyReply(replies); reply != nil {
-				return reply, nil
+			if reply, answer := readyReply(replies); reply != nil || answer != nil {
+				return reply, answer
 			}
 		}
 		return nil, err
@@ -368,7 +368,10 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if !named {
 			return nil, waitErr
 		}
-		if reply = readyReply(replies); reply == nil {
+		if reply, waitErr = readyReply(replies); waitErr != nil {
+			return nil, waitErr
+		}
+		if reply == nil {
 			return nil, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost)
 		}
 	}
@@ -376,11 +379,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	return reply, nil
 }
 
-func readyReply(replies *nats.Subscription) *nats.Msg {
-	if reply, err := replies.NextMsg(0); err == nil {
-		return reply
+func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
+	reply, err := replies.NextMsg(0)
+	if err != nil && !errors.Is(err, nats.ErrNoResponders) {
+		return nil, nil
 	}
-	return nil
+	return reply, err
 }
 
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {

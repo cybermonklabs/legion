@@ -242,6 +242,23 @@ func TestARequestTellsWhetherItsPublishWasTaken(t *testing.T) {
 			client.marker.Store(&markerGate{})
 			return held(t, client, nil)
 		}},
+		{name: "nobody serves its subject, and its connection goes with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			conn := client.Connection()
+			life := watchUnowned(conn).life
+			drops := func() {
+				if err := conn.Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				proxy.Cut()
+				testwait.Until(t, "the request's connection to end", func() (bool, bool) {
+					ended := !lifeCurrent(life)
+					return ended, ended
+				})
+			}
+			client.replyWaitBegins.Store(&drops)
+			_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
 		{name: "its window ends with no answer", ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
 			ctx, cancel := context.WithTimeout(testwait.Context(t), 500*time.Millisecond)
 			defer cancel()

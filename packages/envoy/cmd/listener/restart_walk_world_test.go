@@ -78,6 +78,16 @@ type walkAnswer struct {
 func (a *walkAnswer) found(c *walkConsumer) {
 	a.steps = append(a.steps, walkStep{kind: walkFound, consumer: c})
 }
+func (a *walkAnswer) readNoneLast() bool {
+	last := walkFound
+	for _, step := range a.steps {
+		if step.kind == walkFound || step.kind == walkNone {
+			last = step.kind
+		}
+	}
+	return last == walkNone
+}
+
 func (a *walkAnswer) none(open bool) {
 	a.steps = append(a.steps, walkStep{kind: walkNone, open: open})
 }
@@ -198,6 +208,7 @@ const (
 	endLimitAnswered   walkEnd = "refused at the consumer limit, and answered once the old consumer is deleted"
 	endLimitAbsent     walkEnd = "refused at the consumer limit, and not landed once the old consumer is deleted"
 	endUnread          walkEnd = "never sent, since the read before it failed"
+	endReserved        walkEnd = "stays reserved"
 	endGone            walkEnd = "goes before its next read"
 	endReplaced        walkEnd = "another process replaces before its next read"
 	endMadeAgain       walkEnd = "goes before its next read, as another process makes one before the read after it"
@@ -520,10 +531,14 @@ func (w *walkWorld) deletes(lands bool, end walkEnd) (a walkAnswer) {
 	if a.given = lands; lands {
 		w.current, w.recorded, w.adrift, w.undead = nil, "", nil, nil
 	}
+	if end == endReserved {
+		w.open = &walkOperation{deletes: true}
+	}
 	return a
 }
 
 func (w *walkWorld) keepsListed(listed *walkConsumer) (a walkAnswer, kept bool) {
+	w.finishesDelete(&a)
 	if w.pending || w.open != nil && w.open.landed != nil || w.recorded != listed.name {
 		return a, false
 	}

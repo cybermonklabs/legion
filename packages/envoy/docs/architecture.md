@@ -1127,6 +1127,9 @@ A create is one object that holds the consumer's name, the stream's last sequenc
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
 A create that was refused, or that no server took, made nothing.
 The listener keeps each create that was answered, and the last four that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends one more at each retry.
+Where an older one than those made the consumer, the restart still counts once and under its cause, but its record has the `last_seq` of the start that writes it.
+A relay also keeps its own creates, whose boundary and gap its next start takes: the last 256 that got no answer (`relayCreatesKept`), until a look finds a consumer.
+After more than 256 creates with no answer, and no look that finds a consumer, a start on the consumer of an older one leaves its boundary too low and does not tell its gap.
 With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
 It does the same where the server answered the create with that consumer: the server answers two creates of the same settings alike and names no maker.
 
@@ -1136,7 +1139,7 @@ It does not explain the consumer that it set out to replace: the replacement bef
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
 A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
 Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.
-The first consumer it finds counts nothing, unless its relay had looked before and found none, and a consumer found again after the relay found none is the same one and counts nothing.
+The first consumer it finds counts nothing, unless its relay had looked before and found none, also in a pass that then failed to make one, and a consumer found again after the relay found none is the same one and counts nothing.
 
 It forgets what it last found:
 
@@ -1147,7 +1150,7 @@ It forgets what it last found:
 
 - when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest at the consumer sweep's first instant two intervals after that end (`consumerLooks.prune`), which comes also where this listener makes no delete.
 
-Each relay keeps its own creates, whose boundary and gap its next start takes, and the `consumer_recreated` records that it owes (`relayLooks`).
+Each relay keeps its own creates and the `consumer_recreated` records that it owes (`relayLooks`).
 It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
 A relay that ends before it started writes them with the ids and the boundary of the run that started last before it, also where that run started only after the relay began.
 A count made while no relay runs is owed by the next relay that begins, and where none does, whatever makes the listener forget the session writes its record, the listener's stop included ("Relay log records", below).
@@ -1182,6 +1185,8 @@ It is wrong in these cases:
 - `same-binding`: a replacement counts twice where the process loses the binding, another process replaces the consumer and counts it, and the first binds again and finds no other holder.
 
 - `first-consumer`: a session's first consumer counts one where the relay looked before that consumer was made, as after a first registration whose create failed once it had been answered.
+
+- `unknown-begin`: a replacement that a restart of the relay reserved counts `other` instead of `redeliver`, and its record names a later run, where the relay did not learn that it began and another call finished it: the reservation's answer was lost, or the process stood still past the create's bound (ten seconds) before it sent the create.
 
 <!-- restart-count-windows:end -->
 

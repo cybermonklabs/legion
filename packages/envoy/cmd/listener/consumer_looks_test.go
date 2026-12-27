@@ -39,6 +39,9 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 	if kept := len(looks.seen[sessionID].creates); kept != openCreatesKept+1 {
 		t.Errorf("the listener keeps %d creates, want the answered one and the last %d open ones", kept, openCreatesKept)
 	}
+	if kept := len(relay.creates); kept != 2*openCreatesKept+1 {
+		t.Errorf("the relay keeps %d creates, want each of the %d that it sent", kept, 2*openCreatesKept+1)
+	}
 	looks.look(sessionID, consumerLook{by: lookRepair, start: bus.SessionConsumerStart{Name: "s-kept", CreatedAt: at(2)}})
 	if want := []string{consumerRestartRedeliver}; !slices.Equal(counted, want) {
 		t.Errorf("counted %v, want %v", counted, want)
@@ -49,6 +52,19 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 	}
 	if len(owed) != 1 || owed[0].lastSeq != 10 {
 		t.Errorf("the relay owes %+v, want one record with the answered create's reading 10", owed)
+	}
+}
+
+func TestARelayKeepsABoundedNumberOfCreatesThatNothingAnswers(t *testing.T) {
+	t.Parallel()
+	relay := &relayLooks{id: "relay-1"}
+	for sent := range uint64(2 * relayCreatesKept) {
+		create := &bus.SentCreate{Plan: bus.SessionConsumerStart{Name: "s-kept", StreamID: "stream-1", LastSeq: sent}}
+		create.Sends()
+		relay.step(bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Create: create})
+	}
+	if kept := len(relay.creates); kept != relayCreatesKept || relay.creates[0].Plan.LastSeq != relayCreatesKept {
+		t.Errorf("the relay keeps %d creates, the oldest of reading %d, want the last %d", kept, relay.creates[0].Plan.LastSeq, relayCreatesKept)
 	}
 }
 

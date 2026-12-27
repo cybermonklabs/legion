@@ -14,6 +14,7 @@ const (
 
 	walkAlikeChoices = 2
 	walkAlikeOrders  = 4000
+	walkCreatesKept  = 4
 )
 
 var walkFloors = map[walkMode]int{walkFixed: 100_000, walkFresh: 180_000}
@@ -199,6 +200,8 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 	}
 	if a.notFound {
 		w.o.relayFoundNone(at)
+	} else if relay != nil && a.ends == nil && a.readNoneLast() {
+		w.o.passEndsOnNone(at)
 	}
 	w.o.begun, w.o.seen = true, w.order
 	return right
@@ -537,6 +540,9 @@ func (w *walk) lockedEvents(add, follows func(string, func(*walk) []string), cre
 	}
 	follows("the delete lands", (*walk).deletesAfterEnd)
 	add("the delete fails", func(w *walk) []string { return w.deleteLooks(false, "") })
+	if w.mode == walkFresh && w.current != nil {
+		add("the delete is reserved and fails", func(w *walk) []string { return w.deleteLooks(false, endReserved) })
+	}
 	add("the delete cannot read the consumer", func(w *walk) []string { return w.deleteLooks(false, endUnread) })
 	if w.mode == walkFresh && w.current != nil {
 		for _, end := range []walkEnd{endGone, endReplaced, endMadeAgain} {

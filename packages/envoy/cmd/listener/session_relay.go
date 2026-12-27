@@ -1171,11 +1171,11 @@ func (m *sessionRelays) relaysEntry(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && entry.MachineID == m.machineID
 }
 
-func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
+func (m *sessionRelays) wanted(sessionID string) (ours bool, why relayCancelReason, revision uint64) {
 	return m.wantedBy(sessionID, m.sessions.GetRevision)
 }
 
-func (m *sessionRelays) wantedInOrder(sessionID string) (bool, relayCancelReason, uint64) {
+func (m *sessionRelays) wantedInOrder(sessionID string) (ours bool, why relayCancelReason, order uint64) {
 	return m.wantedBy(sessionID, m.sessions.GetOrdered)
 }
 

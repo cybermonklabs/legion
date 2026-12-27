@@ -31,6 +31,7 @@ const (
 	windowTwoListeners     = "two-listeners"
 	windowSameBinding      = "same-binding"
 	windowFirstConsumer    = "first-consumer"
+	windowUnknownBegin     = "unknown-begin"
 )
 
 const (
@@ -270,6 +271,16 @@ func (r *restartRig) findsNone(t *testing.T) {
 	}
 }
 
+func (r *restartRig) failsAtItsCreate(t *testing.T) {
+	t.Helper()
+	consumers, refused := r.deps.consumers.consumers, 0
+	consumers.SetCreateFault(func(string) error { refused++; return errCreateRefused })
+	defer consumers.SetCreateFault(nil)
+	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() || refused == 0 {
+		t.Fatalf("the plant did not take: the relay's start = %+v after %d refused creates, want it to fail at one", failed, refused)
+	}
+}
+
 func (r *restartRig) takesOver() {
 	r.relays.runExited(r.run, relayCancelNotOurs)
 	r.relays.looks.forget(landedCreateSession)
@@ -441,6 +452,31 @@ func restartRows() []restartRow {
 		}},
 		{name: "a registration makes the consumer that vanished", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.registers(t) }},
 		{name: "the relay finds none, and a registration makes one", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.findsNone(t); r.registers(t) }},
+		{name: "the relay takes the session over, finds none and fails, and makes the consumer later", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			before := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+			if start, err := other.Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, 0); err == nil {
+				t.Fatalf("the plant did not take: the other process's create = %+v", start)
+			}
+			r.takesOver()
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
+		{name: "the relay takes the session over with its restart's start kept, fails, and makes the consumer later", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.failsAtItsCreate(t)
+			r.takesOver()
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
+		{name: "the relay's replacement is refused twice, and made by its third pass", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.failsAtItsCreate(t)
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
 		{name: "the relay's first look finds none, and a registration makes one", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.takesOver()
 			r.vanishes(t)
@@ -750,6 +786,9 @@ func restartRows() []restartRow {
 				t.Fatalf("the plant did not take: the other process's delete = %v, and the server's answer for the consumer = %v", err, held)
 			}
 			r.registers(t)
+			if r.info(t).Created.Equal(before.Created) {
+				t.Fatal("the plant did not take: the registration kept the consumer whose delete was reserved")
+			}
 		}},
 		{name: "the session ends and comes back through another process of the machine", play: func(t *testing.T, r *restartRig) {
 			entry := r.recordNow(t)
@@ -786,6 +825,25 @@ func restartRows() []restartRow {
 			r.replacedElsewhere(t)
 			r.returnsElsewhere(t, entry)
 			r.starts(t)
+		}},
+		{name: "a registration finishes a replacement whose reservation got no answer", only: consumernames.ModeFresh, window: windowUnknownBegin, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			held, restarted := r.hold.Hold("$KV."+consumernames.SessionBucket+"."), make(chan landedRestart, 1)
+			go func() {
+				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+			}()
+			testwait.Receive(t, "the relay's reservation to go unanswered", held.Withheld())
+			r.hold.Cut()
+			if failed := testwait.Receive(t, "the relay's restart to end", restarted); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
+				t.Fatalf("the plant did not take: the restart whose reservation got no answer = %+v", failed)
+			}
+			r.hold.Restore()
+			testwait.Until(t, "the listener's connection to answer again", func() (error, bool) {
+				_, _, _, err := r.deps.consumers.consumers.StreamIDAndSequences(testwait.Context(t))
+				return err, err == nil
+			})
+			r.registers(t)
 		}},
 		{name: "a session's first consumer counts where the relay looked before it was made", window: windowFirstConsumer, want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			entry := r.recordNow(t)
