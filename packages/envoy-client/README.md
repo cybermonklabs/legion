@@ -161,7 +161,7 @@ A session actor's `origin` keeps only its `session_title`, and an event on no is
 document, as a direct message is, prints no `owner`. A payload whose shape disagrees with its
 event type's schema keeps its raw parsed fields under `dispatch.payload`, under the same rules, but a `subscription.removed` or follower event with such a payload is skipped. A frame from which `readDispatchPayload` reads no event shows no `dispatch` block, and marks `unrecognised: payload`. A dispatch envelope with no payload at
 all falls back to the same `summary` field every other source gets and marks `unrecognised:
-payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
+payload`. On a `notifications.dispatch.*` topic the
 renderer skips the events Dispatch marks `quiet` before a host can steer or record them in its inbox, as well as, on any topic, events whose actor is the reader's own session
 and `subscription.removed` and follower events that name another session. A Legion controller's renderer skips none of
 them. It does not skip on `notify`,
