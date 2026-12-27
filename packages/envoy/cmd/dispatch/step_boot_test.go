@@ -355,9 +355,9 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it orders its counter read behind a ten-second sleep for the Dispatch backends' idle statistics flush (waitForPostgresStats), which load could delay past the read, and holds /readyz to requireReadyz's one second.
-func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
+func zzStep(t *testing.T) {
 	db := storetest.Open(t)
+	zzLogStatements(t, db)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
@@ -373,6 +373,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	before := readReleaseWrites(t, db, false)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	zzHoldFor(t, "dashboard_builds", 12*time.Second)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
 	waitForPostgresStats(t)
 	requireReadyz(t, p.url(""), time.Second)

@@ -3,14 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -665,9 +672,17 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
+//nolint:paralleltest // scratch
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	for round := range 2 {
+		t.Run(fmt.Sprintf("ready %d", round), zzReady)
+		t.Run(fmt.Sprintf("step %d", round), zzStep)
+	}
+}
+
+func zzReady(t *testing.T) {
 	db := storetest.Open(t)
+	zzLogStatements(t, db)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
@@ -675,6 +690,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	zzHoldFor(t, "dashboard_build_assets where build", 12*time.Second)
 
 	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
@@ -703,4 +719,52 @@ func requireServedAsset(t *testing.T, p *dispatchProcess) {
 	if body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusOK); string(body) != "console.log('release');" {
 		t.Fatalf("served asset = %q", body)
 	}
+}
+
+func zzLogStatements(t *testing.T, db *store.Store) {
+	t.Helper()
+	if _, err := db.Pool.Exec(t.Context(), "do $$ begin execute format('alter database %I set log_statement = %L', current_database(), 'all'); end $$"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func zzHoldFor(t *testing.T, used string, hold time.Duration) {
+	t.Helper()
+	logs, err := filepath.Glob(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "postgres-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("PostgreSQL's logs = %v, %v, want one", logs, err)
+	}
+	text, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(text), "\n")
+	process := regexp.MustCompile(`UTC \[(\d+)\]`)
+	pid := 0
+	for n := len(lines) - 1; n >= 0 && pid == 0; n-- {
+		if !strings.Contains(lines[n], used) {
+			continue
+		}
+		for ; n >= 0; n-- {
+			if found := process.FindStringSubmatch(lines[n]); found != nil {
+				pid, _ = strconv.Atoi(found[1])
+				t.Logf("the last use of %s: %s", used, lines[n])
+				break
+			}
+		}
+	}
+	if pid == 0 {
+		t.Fatalf("PostgreSQL's log holds no use of %s", used)
+	}
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("hold process %d: %v", pid, err)
+	}
+	t.Logf("held process %d for %v", pid, hold)
+	resume := sync.OnceFunc(func() {
+		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+			t.Errorf("release process %d: %v", pid, err)
+		}
+	})
+	t.Cleanup(resume)
+	time.AfterFunc(hold, resume)
 }
