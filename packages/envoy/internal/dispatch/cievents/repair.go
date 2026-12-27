@@ -108,7 +108,11 @@ func (s *RepairStep) log() *slog.Logger {
 // installation and window whose answers are not in it yet, counted before the window is read. A
 // request counts as answered once the process took from its answer a used count of that window
 // above the one its check saw; one that went out with no such answer stays counted, in this pass
-// and the later ones of the same RepairStep, until its window resets. Once that leaves the kept
+// and the later ones of the same RepairStep, until its window resets. Each pass first forgets the
+// windows that have reset, with no request of the repair in flight, that the repair has neither
+// sent for nor read in a whole window, as of an installation GitHub replaced: every request such a
+// window counts went out before any window still open began. Once the window less the repair's
+// requests counted against it leaves the kept
 // share or less, the pass sends nothing more for the installation; the requests of other callers
 // GitHub has not answered are not in it. A read GitHub refuses with a rate
 // limit, its body read or not, stops the installation's reads for the pass; a status query GitHub
@@ -136,6 +140,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		return
 	}
 	start := time.Now()
+	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	pass := newRepairPass(start, deadline.Sub(start))

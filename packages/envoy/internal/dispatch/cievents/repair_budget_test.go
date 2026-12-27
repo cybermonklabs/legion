@@ -1290,6 +1290,113 @@ func TestAWindowThatResetOwesNothingForTheRequestsBeforeIt(t *testing.T) {
 	}
 }
 
+// The ledger forgets the windows of installations the repair no longer uses, and only those. GitHub
+// replaces acme's installation 50 times, an hour and a half apart, and each window holds one lost
+// request at 12,000 used; after each replacement the ledger holds the window of the installation in
+// use alone. One installation read across 50 resets holds one window. A window stays while its
+// request is in flight, though another reading shows the window reset meanwhile; while its reset
+// is to come; and for a whole window after the repair last sent or read for it, though its reset
+// has passed, as a request it counts may be of the window after; and repeated readings of one reset
+// keep what it owes. The controls: a ledger that retires nothing holds all 50 replaced windows; one
+// that retires a window with a request in flight, before its reset, or within a window of its last
+// use, drops what that window owes.
+func TestTheLedgerForgetsTheWindowsOfAReplacedInstallation(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	ledger := &unsettledRequests{}
+	for i := range 50 {
+		now := start.Add(time.Duration(i) * 90 * time.Minute)
+		ledger.retire(now)
+		key := unsettledKey{int64(1000 + i), githubrate.Core}
+		ledger.seen(key, 12000, now.Add(30*time.Minute))
+		ledger.add(key)
+		if n := len(ledger.open); n != 1 {
+			t.Fatalf("after replacement %d the ledger holds %d windows, want the one in use", i+1, n)
+		}
+	}
+	same, key := &unsettledRequests{}, unsettledKey{101, githubrate.Core}
+	for i := range 50 {
+		reset := start.Add(time.Duration(i) * gitHubRateWindow)
+		same.seen(key, 12000, reset)
+		same.reconcile(key, 11000, reset.Add(gitHubRateWindow))
+	}
+	if n := len(same.open); n != 1 {
+		t.Errorf("one installation read across 50 resets holds %d windows, want 1", n)
+	}
+
+	line := gitHubLimit - int(keptShare(gitHubLimit))
+	flying := &unsettledRequests{}
+	reset := start.Add(30 * time.Minute)
+	r := &installationReads{installation: 101, deadline: start.Add(time.Minute), unsettled: flying,
+		rateWindow: func(int64, string) (githubrate.Window, bool) {
+			return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: line - 10,
+				Remaining: gitHubLimit - line + 10, Reset: reset}, true
+		}}
+	done, err := r.permit(t.Context(), githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}, func() error { return nil })
+	if err != nil {
+		t.Fatalf("the request with 4,510 left was refused: %v", err)
+	}
+	flying.seen(key, 1, reset.Add(gitHubRateWindow))
+	flying.retire(start.Add(3 * time.Hour))
+	if flying.open[key] == nil {
+		t.Errorf("the ledger forgot a window whose request is in flight")
+	}
+	done(true, githubrate.WindowSample{})
+	if owed := flying.count(key); owed != 1 {
+		t.Errorf("the request whose answer was lost left %d requests unsettled, want 1", owed)
+	}
+	flying.retire(start.Add(3 * time.Hour))
+	if flying.open[key] != nil {
+		t.Errorf("the ledger kept a window two hours past its reset and its last use, with no request in flight")
+	}
+
+	held := &unsettledRequests{}
+	held.seen(key, line-1, reset)
+	held.add(key)
+	held.retire(start.Add(20 * time.Minute))
+	if owed := held.seen(key, line-200, reset); owed != 1 {
+		t.Errorf("a repeated reading of the reset to come leaves %d requests unsettled, want the 1 it owes", owed)
+	}
+	held.retire(start.Add(45 * time.Minute))
+	if owed := held.count(key); owed != 1 {
+		t.Errorf("a window past its reset, used minutes ago, holds %d requests, want the 1 it may owe the window after", owed)
+	}
+	held.retire(start.Add(90 * time.Minute))
+	if held.open[key] != nil {
+		t.Errorf("the ledger kept a window past its reset and unused for a whole window")
+	}
+
+	late, other := &unsettledRequests{}, unsettledKey{202, githubrate.Core}
+	late.seen(other, line-1, start.Add(3*time.Hour))
+	late.add(other)
+	late.retire(start.Add(2 * time.Hour))
+	if owed := late.seen(other, line-200, start.Add(3*time.Hour)); owed != 1 {
+		t.Errorf("a window whose reset is to come, unused for two hours, holds %d requests after a repeated reading, want 1", owed)
+	}
+}
+
+// A pass forgets, before its reads, a window of an installation the repair no longer uses: the
+// ledger holds a window of installation 999, reset two hours ago and unused since, with one lost
+// request, and after acme's pass it holds no window of 999. The control: a pass that does not
+// retire windows keeps it.
+func TestAPassForgetsTheWindowOfAnInstallationItNoLongerUses(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 2, used: 1000, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	gone := unsettledKey{999, githubrate.Core}
+	ago := time.Now().Add(-2 * time.Hour)
+	rig.step.unsettled.open = map[unsettledKey]*unsettledEntry{gone: {count: 1, taken: 12000, reset: ago, touched: ago}}
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
+		t.Errorf("the pass read %d of acme's %d objects, want all", got, acme.objects)
+	}
+	if rig.step.unsettled.open[gone] != nil {
+		t.Errorf("after the pass the ledger holds the window of installation 999, reset two hours ago and unused since")
+	}
+}
+
 // A repository whose installation the pass learns is at the kept share costs its lookup and no
 // token: another caller's answer put the installation's window at the kept share, the lookup names
 // that installation, the pass takes its allowance, and the kept share leaves it none, so the pass

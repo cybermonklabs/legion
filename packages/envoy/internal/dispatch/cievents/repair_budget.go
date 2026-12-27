@@ -57,9 +57,15 @@ type unsettledKey struct {
 // the reset that count came with. A used count below that one, from a window that resets later, is
 // GitHub's count of a later window, which owes nothing.
 type unsettledEntry struct {
-	count int64
-	taken int
-	reset time.Time
+	count   int64
+	taken   int
+	reset   time.Time
+	pending int
+	touched time.Time
+}
+
+func (e *unsettledEntry) empty() bool {
+	return e.count == 0 && e.taken == 0 && e.reset.IsZero() && e.pending == 0
 }
 
 // unsettledRequests counts, for each window, the requests the repair sent whose cost the window's
@@ -79,7 +85,21 @@ func (u *unsettledRequests) entry(key unsettledKey) *unsettledEntry {
 		e = &unsettledEntry{}
 		u.open[key] = e
 	}
+	e.touched = time.Now()
 	return e
+}
+
+func (u *unsettledRequests) retire(now time.Time) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for key, e := range u.open {
+		if e.pending == 0 && !e.reset.After(now) && now.Sub(e.touched) >= gitHubRateWindow {
+			delete(u.open, key)
+		}
+	}
 }
 
 // count answers the requests of key's window the repair holds unsettled.
@@ -107,9 +127,9 @@ func (u *unsettledRequests) reconcile(key unsettledKey, used int, reset time.Tim
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	if used < e.taken && reset.After(e.reset) {
-		*e = unsettledEntry{reset: reset}
+		*e = unsettledEntry{reset: reset, pending: e.pending, touched: e.touched}
 	}
-	if e.count == 0 && e.taken == 0 && e.reset.IsZero() {
+	if e.empty() {
 		delete(u.open, key)
 	}
 	return e.count
@@ -128,13 +148,13 @@ func (u *unsettledRequests) seen(key unsettledKey, used int, reset time.Time) in
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	if used < e.taken && reset.After(e.reset) {
-		*e = unsettledEntry{}
+		*e = unsettledEntry{pending: e.pending, touched: e.touched}
 	}
 	if reset.After(e.reset) {
 		e.reset = reset
 	}
 	e.taken = max(e.taken, used)
-	if e.count == 0 && e.taken == 0 && e.reset.IsZero() {
+	if e.empty() {
 		delete(u.open, key)
 	}
 	return e.count
@@ -151,7 +171,7 @@ func (u *unsettledRequests) claim(key unsettledKey, used int) bool {
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	if used <= e.taken {
-		if e.count == 0 && e.taken == 0 && e.reset.IsZero() {
+		if e.empty() {
 			delete(u.open, key)
 		}
 		return false
@@ -168,6 +188,28 @@ func (u *unsettledRequests) add(key unsettledKey) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.entry(key).count++
+}
+
+func (u *unsettledRequests) begin(key unsettledKey) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.entry(key).pending++
+}
+
+func (u *unsettledRequests) end(key unsettledKey) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e := u.entry(key)
+	e.pending = max(e.pending-1, 0)
+	if e.empty() {
+		delete(u.open, key)
+	}
 }
 
 type installationReads struct {
@@ -302,12 +344,14 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		return func(bool, githubrate.WindowSample) {}, nil
 	}
 	r.inFlight(key, 1)
+	r.unsettled.begin(key)
 	return func(sent bool, sample githubrate.WindowSample) {
 		// The charge moves from in flight to the ledger before the request leaves the count of those
 		// in flight, so a check that runs between the two counts the request once, never not at all.
 		if sent && !(r.settles(key, sample) && r.unsettled.claim(key, sample.Used)) {
 			r.unsettled.add(key)
 		}
+		r.unsettled.end(key)
 		r.inFlight(key, -1)
 	}, nil
 }
