@@ -58,7 +58,7 @@ func requireAmbiguousReferenceScope(t *testing.T, handler http.Handler, address,
 	}
 }
 
-func TestAmbiguousReferenceScopesSkipProjectDeniedDocuments(t *testing.T) {
+func TestAmbiguousReferenceScopesNameNoProjectDeniedDocument(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
 	key := strings.TrimPrefix(f.items["OPEN"][0], "issue ")
@@ -85,7 +85,7 @@ func TestAmbiguousReferenceScopesSkipProjectDeniedDocuments(t *testing.T) {
 			}
 		}
 		address := "dispatch://" + key + "/" + source.kind + "/"
-		requireAmbiguousReferenceScope(t, f.handler, address, source.prefix, source.kind, "bob", spec)
+		requireAmbiguousReferenceScope(t, f.handler, address, source.prefix, source.kind, "bob", "")
 		requireAmbiguousReferenceScope(t, f.handler, address, source.prefix, source.kind, "alice", document)
 	}
 	seedExec(t, f.database, "the issue spec moved to VAULT", `update artifacts set project_key = 'VAULT' where id = $1`, spec)
@@ -103,6 +103,7 @@ func checkAmbiguousReferenceAuthorScope(t *testing.T, private bool) {
 	t.Helper()
 	f := seedProjectAccess(t, private)
 	key := strings.TrimPrefix(f.items["OPEN"][0], "issue ")
+	spec := strings.TrimPrefix(f.items["OPEN"][1], "document ")
 	ask := strings.TrimPrefix(f.items["OPEN"][2], "ask ")
 	var document, direct string
 	for _, target := range []struct {
@@ -140,7 +141,7 @@ func checkAmbiguousReferenceAuthorScope(t *testing.T, private bool) {
 				values ($1, $2, '{"kind":"user","id":"alice"}', 'A readable ambiguity source.',
 					case when $3::text is null then null else jsonb_build_object('artifact_id', $3::text) end, $4::uuid)`, chosenID(source.prefix, nth), key, source.anchor, ask)
 		}
-		bobScope, aliceScope := "", document
+		bobScope, aliceScope := spec, document
 		if source.anchor != nil {
 			bobScope, aliceScope = direct, direct
 		}
@@ -150,12 +151,12 @@ func checkAmbiguousReferenceAuthorScope(t *testing.T, private bool) {
 	}
 }
 
-func TestAmbiguousReferenceScopesStopAtAuthorReservedAsksWithHeldProjects(t *testing.T) {
+func TestAmbiguousReferenceScopesPassAuthorReservedAsksWithHeldProjects(t *testing.T) {
 	t.Parallel()
 	checkAmbiguousReferenceAuthorScope(t, true)
 }
 
-func TestAmbiguousReferenceScopesStopAtAuthorReservedAsksForEveryProjectReader(t *testing.T) {
+func TestAmbiguousReferenceScopesPassAuthorReservedAsksForEveryProjectReader(t *testing.T) {
 	t.Parallel()
 	checkAmbiguousReferenceAuthorScope(t, false)
 }
@@ -209,7 +210,7 @@ func TestAmbiguousReferenceScopesMatchHiddenDocumentRemoval(t *testing.T) {
 			}
 		}
 	}
-	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "bob", readableDocument)
+	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "bob", "")
 	requireAmbiguousReferenceScope(t, without.handler, address, "c9882300", "comment", "bob", readableDocument)
 	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "alice", hiddenDocument)
 	requireAmbiguousReferenceScope(t, without.handler, address, "c9882300", "comment", "alice", readableDocument)
@@ -285,11 +286,10 @@ func TestAmbiguousReferenceScopesOmitOnlyTheHiddenDocumentRow(t *testing.T) {
 	requireAmbiguousReferenceScope(t, full.handler, address, "c9882400", "comment", "alice", hidden)
 }
 
-func TestAnOrdinaryPrefixAmbiguityKeepsItsGenericScope(t *testing.T) {
+func TestAnOrdinaryPrefixAmbiguityNamesNoProjectDeniedDocument(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
 	key := strings.TrimPrefix(f.items["OPEN"][0], "issue ")
-	spec := strings.TrimPrefix(f.items["OPEN"][1], "document ")
 	vaultKey := strings.TrimPrefix(f.items["VAULT"][0], "issue ")
 	var document string
 	if err := f.database.Pool.QueryRow(t.Context(), `
@@ -305,18 +305,19 @@ func TestAnOrdinaryPrefixAmbiguityKeepsItsGenericScope(t *testing.T) {
 			values ($1, $2, '{"kind":"user","id":"alice"}', 'A readable ambiguity source.', jsonb_build_object('artifact_id', $3::text))`,
 			chosenID("c9882500", nth), key, document)
 	}
-	ordinary := wantStatus(t, "the comment route's ambiguous prefix",
-		dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/comments/c9882500", nil, "bob"), http.StatusConflict)
-	candidates := decodeBody[ambiguousIDError](t, ordinary).Candidates
-	if len(candidates) != 2 {
-		t.Fatalf("the comment route answers %+v, want both readable comments", candidates)
-	}
-	generic := model.TextScope{Named: true, Document: document}
-	for _, candidate := range candidates {
-		if candidate.QuestionDocument != generic {
-			t.Errorf("the comment route answers %s scope %+v, want the generic scope %+v this repair leaves to its ordinary consumers",
-				candidate.ID, candidate.QuestionDocument, generic)
+	for login, named := range map[string]string{"bob": "", "alice": document} {
+		ordinary := wantStatus(t, "the comment route's ambiguous prefix as "+login,
+			dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/comments/c9882500", nil, login), http.StatusConflict)
+		candidates := decodeBody[ambiguousIDError](t, ordinary).Candidates
+		if len(candidates) != 2 {
+			t.Fatalf("the comment route answers %s %+v, want both readable comments", login, candidates)
 		}
+		want := model.TextScope{Named: true, Document: named}
+		for _, candidate := range candidates {
+			if candidate.QuestionDocument != want {
+				t.Errorf("the comment route answers %s for %s scope %+v, want %+v", login, candidate.ID, candidate.QuestionDocument, want)
+			}
+		}
+		requireAmbiguousReferenceScope(t, f.handler, "dispatch://"+key+"/comment/", "c9882500", "comment", login, named)
 	}
-	requireAmbiguousReferenceScope(t, f.handler, "dispatch://"+key+"/comment/", "c9882500", "comment", "bob", spec)
 }

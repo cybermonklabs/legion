@@ -602,13 +602,13 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 
 	run := startCommandBarRun(t, handler, "alice")
 	sources := []struct {
-		kind, id, author string
-		readers          map[string]bool
+		kind, id string
+		readers  map[string]bool
 	}{
-		{graphstore.KindPerson, dave, "", map[string]bool{"alice": true, "bob": true}},
-		{graphstore.KindSession, "session-in-priv", "", map[string]bool{"alice": true}},
-		{graphstore.KindRole, "legion-priv-planner", "", map[string]bool{"alice": true}},
-		{graphstore.KindInteraction, run, "alice", map[string]bool{"alice": true}},
+		{graphstore.KindPerson, dave, map[string]bool{"alice": true, "bob": true}},
+		{graphstore.KindSession, "session-in-priv", map[string]bool{"alice": true}},
+		{graphstore.KindRole, "legion-priv-planner", map[string]bool{"alice": true}},
+		{graphstore.KindInteraction, run, map[string]bool{"alice": true}},
 	}
 	for index, source := range sources {
 		if source.kind != graphstore.KindInteraction {
@@ -641,7 +641,7 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 				return false
 			}
 			for _, source := range sources {
-				if listed, want := slices.ContainsFunc(whole, cites(source.kind, source.id)), source.author == "" || source.author == wholeAs; listed != want {
+				if listed, want := slices.ContainsFunc(whole, cites(source.kind, source.id)), source.readers[wholeAs]; listed != want {
 					t.Fatalf("the whole read as %s lists a row of the %s %s: %v, want %v", wholeAs, source.kind, source.id, listed, want)
 				}
 			}
