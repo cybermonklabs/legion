@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_BROKER_TOKEN_GIVE_UP` ends both waits of a test process's broker-token check, the broker's introspection and the spend of the token's DPoP proof in its database, at an RFC 3339 moment, or at none of their own with `none` (PostgreSQL's 30-second role statement timeout still ends the spend), instead of 5 and 2 seconds after each starts. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment's checks keep both bounds and still answer `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE` when the broker or the proof store does not answer in time."
+time: 2026-12-27T15:15:10Z
+custom:
+    Issue: INFRA-8087

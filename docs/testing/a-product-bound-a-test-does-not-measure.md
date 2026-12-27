@@ -43,6 +43,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
+- Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `bootConfig.BrokerTokenGiveUp`.
+  Give a Dispatch process that a test starts `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, with `DISPATCH_TEST_HOOKS=1`, when the process checks broker tokens against the test's own stub broker and database, as the `with-hooks` leg of `TestOpenAPIDocumentLive` does.
+  An in-process test that builds the verifier from a `bootConfig` sets `BrokerTokenGiveUp` instead, as `TestDispatchReadsItsProofOrigins` does.
+  A process with no test hooks, or a released build older than the setting, keeps both bounds.
+
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
   The arm bounds, each in place of its own span: every attempt of a refresh (`mintAttemptTimeout`, 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the source's lock (PostgreSQL's `lock_timeout`, 20 s, which an armed wait drops for the arm's context), the settle of a refresh that ended without a pair (5 s), each try of a background store (10 s), the record of a refreshed pair's team and user (5 s), and each auth.test check (5 s, and `mintAttemptTimeout` for its one attempt).

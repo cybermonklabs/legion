@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -172,7 +175,12 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			if mount.hooks || base != "" {
 				dispatchSlots.reserve(t, 2)
 			}
-			process, database := startOpenAPILive(t, settings, mount.hooks)
+			leg := settings
+			if mount.hooks {
+				leg = maps.Clone(settings)
+				leg["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+			}
+			process, database := startOpenAPILive(t, leg, mount.hooks)
 			host := strings.TrimPrefix(devSignInOrigin, "http://")
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
 			index.requireLink(t)
@@ -193,7 +201,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					t.Fatal(err)
 				}
 				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				again, _ := startOpenAPILive(t, settings, true)
+				again, _ := startOpenAPILive(t, leg, true)
 				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
 					answer.require(t, http.StatusOK, "")
