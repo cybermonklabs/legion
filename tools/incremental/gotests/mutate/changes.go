@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
@@ -53,30 +52,20 @@ const (
 )
 
 // changes lists every change to a declaration that at least one test can reach by mention and that the
-// marks of at least one such test do not hold.
-func changes(b *analysis.Binary, processes []marks.Process) (map[string][]change, error) {
+// record of at least one such test does not hold. ran gives the tests of which each declaration is in the record.
+func changes(b *analysis.Binary, ran map[string]map[string]bool) (map[string][]change, error) {
 	at := map[string]int32{}
 	for i, u := range b.Uses {
 		at[u.ID] = int32(i)
 	}
-	reached, ran := map[int32]int{}, map[int32]int{}
-	var tests []marks.Test
-	for _, p := range processes {
-		tests = append(tests, p.Tests...)
-	}
-	for _, t := range tests {
-		if strings.Contains(t.Name, "/") {
-			continue
-		}
+	reached := map[int32]int{}
+	for _, test := range b.Tests {
 		for _, path := range []string{b.Path, b.Path + "_test"} {
-			if root, ok := at[path+"."+t.Name]; ok {
+			if root, ok := at[path+"."+test]; ok {
 				for _, i := range analysis.Closure(b.Uses, root) {
 					reached[i]++
 				}
 			}
-		}
-		for _, d := range t.Decls {
-			ran[at[d]]++
 		}
 	}
 	out := map[string][]change{}
@@ -109,7 +98,7 @@ func changes(b *analysis.Binary, processes []marks.Process) (map[string][]change
 			for _, c := range f.find(file) {
 				i, ok := at[c.decl]
 				// A function shows most where some tests ran it and others only could have.
-				if !ok || reached[i] == 0 || c.kind == panics && (ran[i] == 0 || ran[i] >= reached[i]) {
+				if n := len(ran[c.decl]); !ok || reached[i] == 0 || c.kind == panics && (n == 0 || n >= reached[i]) {
 					continue
 				}
 				out[c.kind] = append(out[c.kind], c)

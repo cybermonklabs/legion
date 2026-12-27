@@ -8,11 +8,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/mutate",
     visibility = ["//visibility:private"],
-    deps = [
-        "//tools/incremental/gotests/marks",
-        "//tools/incremental/gotests/uses",
-        "//tools/testkeys/analysis",
-    ],
+    deps = ["//tools/testkeys/analysis"],
 )
 
 go_binary(
