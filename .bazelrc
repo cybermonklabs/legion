@@ -26,6 +26,8 @@ build:ci --rewind_lost_inputs
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
+build:ci --experimental_output_paths=strip
+build:ci --modify_execution_info=^(?!(RunNogo|ValidateNogo)$).+=-supports-path-mapping
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200

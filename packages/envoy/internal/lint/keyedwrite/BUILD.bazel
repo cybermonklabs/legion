@@ -9,7 +9,6 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",

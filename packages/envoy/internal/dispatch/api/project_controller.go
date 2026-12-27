@@ -109,6 +109,17 @@ func queryProjectControllerMatch(ctx context.Context, q queryer, statement, proj
 	return true, nil
 }
 
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.viewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return errProjectNotFound()
+	}
+	return nil
+}
+
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {

@@ -824,11 +824,11 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(ctx, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.log().Warn(message, logged(err)...)
@@ -841,12 +841,24 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(store.WithFenceStep(s.lifetime, store.FenceStepOf(request)), relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)
 		}
 	})
+}
+
+func (s *server) execRecord(ctx context.Context, statement string, args ...any) error {
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
@@ -901,12 +913,17 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
 		)
 	}
-	results := s.deps.Store.Pool.SendBatch(ctx, batch)
-	for range rows {
-		if _, err := results.Exec(); err != nil {
-			slog.Warn("dispatch: write suggestion not recorded", "error", err)
-			break
-		}
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
 	}
-	_ = results.Close()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+	}
 }

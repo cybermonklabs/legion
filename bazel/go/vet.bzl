@@ -7,8 +7,8 @@ a finding fails that target's build, and Bazel keeps each package's result until
 files its build constraints leave out among them, or the facts and export data of its imports
 change, so a change re-vets the packages it changes and those whose imports' export data changed,
 nothing else. Every other Go package is analyzed only for the facts those packages import, as go
-vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config.bzl).
+vet does a package's dependencies. A code rule reports only in packages/envoy's own files,
+a control's patched copy of them included (nogo_config.bzl).
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
@@ -341,6 +341,15 @@ go_vet_suite_test = rule(
 
 nogo_test_findings = go_test_nogo_rule()
 
+def _patched_impl(_settings, attr):
+    return {"//bazel/control:patch": attr.patch or "//bazel/control:no_patch"}
+
+_patched = transition(
+    implementation = _patched_impl,
+    inputs = [],
+    outputs = ["//bazel/control:patch"],
+)
+
 def _nogo_findings_impl(ctx):
     go = go_context(ctx, importpath = ctx.attr.importpath)
     findings = go.archive(go, new_go_info(go, ctx.attr)).data._nogo_diagnostics
@@ -351,10 +360,13 @@ def _nogo_findings_impl(ctx):
 nogo_findings = go_rule(
     _nogo_findings_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
+        "srcs": attr.label_list(allow_files = [".c", ".go"], cfg = _patched, doc = "The package's files, whatever their build constraints."),
+        "cgo": attr.bool(),
         "importpath": attr.string(mandatory = True),
+        "patch": attr.label(allow_single_file = [".patch"], doc = "The patch that a control_sources target among srcs applies."),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },
     doc = "What //bazel/go:nogo reports on a package, for a test of nogo itself.",
 )

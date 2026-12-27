@@ -1,19 +1,74 @@
+load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/go:vet.bzl", "nogo_findings")
 load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
+_MODULE_RULE_SRCS = glob(["testdata/internal/dispatch/nogotest/*.go"])
+
 nogo_findings(
     name = "fixture_findings",
-    srcs = glob(["testdata/internal/dispatch/nogotest/*.go"]),
+    srcs = _MODULE_RULE_SRCS,
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
+)
+
+control_sources(
+    name = "module_rule_control_sources",
+    srcs = _MODULE_RULE_SRCS,
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "module_rule_copy",
+    srcs = [":module_rule_control_sources"],
+    output_group = "srcs",
+    tags = ["manual"],
+)
+
+nogo_findings(
+    name = "module_rule_copy_findings",
+    srcs = [":module_rule_copy"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
+    patch = "testdata/module-rule.patch",
+)
+
+control_sources(
+    name = "cgo_control_sources",
+    srcs = [
+        "testdata/cgo/copied.c",
+        "testdata/cgo/copied.go",
+    ],
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "cgo_copy",
+    srcs = [":cgo_control_sources"],
+    output_group = "srcs",
+    tags = ["manual"],
+)
+
+nogo_findings(
+    name = "cgo_copy_findings",
+    srcs = [":cgo_copy"],
+    cgo = True,
+    importpath = "github.com/sjawhar/envoy/internal/lint/nogocheck/testdata/cgo",
+    patch = "testdata/cgo.patch",
 )
 
 harness_test(
     name = "nogocheck_test",
     size = "small",
     src = "nogocheck.test.sh",
-    args = ["$(rootpath :fixture_findings)"],
-    data = [":fixture_findings"],
+    args = [
+        "$(rootpath :fixture_findings)",
+        "$(rootpath :module_rule_copy_findings)",
+        "$(rootpath :cgo_copy_findings)",
+    ],
+    data = [
+        ":cgo_copy_findings",
+        ":fixture_findings",
+        ":module_rule_copy_findings",
+    ],
 )

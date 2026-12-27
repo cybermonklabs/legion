@@ -7,6 +7,7 @@ load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":nogo_config.bzl", "nogo_config")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":unpatched.bzl", "unpatched_tool")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
 all_files()
@@ -81,11 +82,31 @@ test_suite(
 alias(
     name = "nogo",
     actual = select({
+        ":no_control": ":nogo_of_mode",
+        "//conditions:default": ":nogo_unpatched",
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "no_control",
+    flag_values = {"//bazel/control:library": ""},
+)
+
+unpatched_tool(
+    name = "nogo_unpatched",
+    tags = ["manual"],
+    tool = ":nogo_of_mode",
+)
+
+alias(
+    name = "nogo_of_mode",
+    actual = select({
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
-    visibility = ["//visibility:public"],
 )
 
 config_setting(
@@ -113,6 +134,7 @@ nogo(
 nogo_config(
     name = "nogo_settings",
     envoy = CODE_RULES,
+    visibility = ["//bazel/go/internal/nogofilter:__pkg__"],
 )
 
 go_vet_suite_test(
@@ -222,10 +244,12 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
