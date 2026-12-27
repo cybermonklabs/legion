@@ -340,11 +340,6 @@ func (s *Service) logProgressMerges(sid, cid, pred string, sends *predecessorSen
 	}
 }
 
-// predecessorSends is what an inherited read sent N of one predecessor's mailboxes: through, its
-// last frame, a copy or a gap item in a copy's place; sent, ascending, each copy it sent; unsent,
-// ascending, each copy it read and did not send that N could still inherit (inheritLater), whether
-// passed over at selection, withheld at its send or stood in for by a gap item; and merges, whether
-// the read sent a frame that the progress it read had room for only with stored ranges merged.
 type predecessorSends struct {
 	through uint64
 	sent    []uint64
@@ -352,10 +347,8 @@ type predecessorSends struct {
 	merges  bool
 }
 
-// framed records the read's frame of seq, a gap item where item holds. The read sends its frames in
-// stream order, so sent stays ascending.
-func (p *predecessorSends) framed(seq uint64, item bool) {
-	if !item {
+func (p *predecessorSends) framed(seq uint64, bare bool) {
+	if !bare {
 		p.sent = append(p.sent, seq)
 	}
 	p.through = seq
@@ -448,12 +441,7 @@ func newUnsentWalk(value listenerwire.CatchupPredecessorProgress) unsentWalk {
 	return unsentWalk{value: value, open: value.SentThrough}
 }
 
-// follow takes the walk to the page's next frame, of seq, a gap item where item holds. A frame above
-// sent_through raises it, and the copies of unsent between them, the frame's own included, join the
-// ranges as one range, which starts right after open and may hold sequences of other records too, or
-// as more of the last range where that one reaches open. So the ranges of two pages with no copy sent
-// between them join. A copy sent leaves the range that holds it.
-func (w *unsentWalk) follow(seq uint64, item bool, unsent []uint64) {
+func (w *unsentWalk) follow(seq uint64, bare bool, unsent []uint64) {
 	if seq > w.value.SentThrough {
 		first, _ := slices.BinarySearch(unsent, w.value.SentThrough+1)
 		end, _ := slices.BinarySearch(unsent, seq+1)
@@ -466,7 +454,7 @@ func (w *unsentWalk) follow(seq uint64, item bool, unsent []uint64) {
 			}
 		}
 	}
-	if item {
+	if bare {
 		return
 	}
 	w.open = max(w.open, seq)
@@ -509,6 +497,7 @@ type inheritance struct {
 	scope        contextScope
 	conn         *bus.Client
 	visibilities visibilities
+	observing    bool
 }
 
 // predecessor is one gone or unresponsive predecessor of an inherited read's walk: its chain row,
@@ -580,9 +569,12 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecess
 		if err != nil {
 			return inheritNever, err
 		}
-		verdict, err := s.githubCopyVerdict(ctx, in.conn, view, in.scope, frame, msg.Data)
+		verdict, reason, err := s.judgeGitHubCopy(ctx, in.conn, view, in.scope, frame, msg.Data)
 		if err != nil {
 			return inheritNever, err
+		}
+		if !in.observing {
+			s.countGitHubWithhold(reason)
 		}
 		taken = verdict == copySend
 	} else if taken, err = s.permitted(ctx, in.conn, &visibilities{view: applied}, in.scope, item.OriginProject, item.OriginSubject); err != nil {
@@ -762,14 +754,8 @@ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.Sub
 	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)
 }
 
-// predecessorMail reports whether a predecessor of chain holds a record the successor inherits
-// after its progress, at or below the captured tail. A record in that range that the frame builder
-// refuses (inheritedCopy) counts as such mail, so the inherited read is asked for and stops at it,
-// which counts and alerts, and so does a copy not for the successor before which the predecessor
-// check told a retention gap, so the inherited read tells the gap with an item in its place, until
-// the successor's progress names that copy. A gap told before a marker counts once the next copy
-// of the marker's mailbox is stored.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
+	in.observing = true
 	for _, row := range chain {
 		if row.State == PredecessorLive {
 			continue
@@ -789,10 +775,7 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 			}
 			for _, record := range records {
 				if record.wait != nil {
-					if owed.due(record) {
-						return true, nil
-					}
-					return false, record.wait
+					return true, nil
 				}
 				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
 					return true, nil
@@ -828,17 +811,13 @@ func (o owedGaps) missing(record inheritedRecord) uint64 {
 	return owed
 }
 
-func (o owedGaps) due(record inheritedRecord) bool {
-	return o.missing(record) != 0
-}
-
 // carry is the missing sequence of the gap record's frame tells, 0 for none, and whether a gap item
 // goes in record's place; a gap that record cannot carry stays owed by its subject.
 func (o owedGaps) carry(in *inheritance, record inheritedRecord) (missing uint64, item bool) {
 	if missing = o.missing(record); missing == 0 {
 		return 0, false
 	}
-	item = record.inherit != inheritNow && record.inherit != inheritGap && copyRecord(in, record.msg)
+	item = record.inherit != inheritNow && copyRecord(in, record.msg)
 	if record.inherit == inheritNow || item {
 		delete(o, record.msg.Subject)
 		return missing, item

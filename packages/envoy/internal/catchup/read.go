@@ -677,6 +677,9 @@ pass:
 			if msg.Sequence > through || tells && len(items) > 0 {
 				break pass
 			}
+			if record.refused != nil {
+				return nil, 0, false, s.refusedItem(msg, record.refused)
+			}
 			if beforeSince {
 				gap = gap || tells
 				passed = msg.Sequence

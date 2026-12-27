@@ -85,9 +85,6 @@ cluster {
 `, memberName(i), imageMonitorPort.Int(), strings.Join(routes, ", ")) + authorization
 }
 
-// imagePublishing is how an image member publishes its ports: on loopback ports of the test's host
-// where the Docker daemon is local, and on the address the test reaches a remote daemon at, each
-// port of Docker's choosing (publishingFor).
 func imagePublishing(ctx context.Context) (func(n int) (string, []int, error), error) {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
@@ -121,7 +118,10 @@ func publishingFor(daemonHost string) (func(n int) (string, []int, error), error
 		return nil, fmt.Errorf("the Docker daemon's host %s names every interface, not one address to publish on", daemonHost)
 	}
 	address := ip.String()
-	return func(n int) (string, []int, error) { return address, make([]int, n), nil }, nil
+	return func(n int) (string, []int, error) {
+		_, ports, err := testport.LoopbackPorts(n)
+		return address, ports, err
+	}, nil
 }
 
 func declaredImage(t testing.TB, image string) string {
@@ -161,11 +161,7 @@ func startCatchupImageMember(t testing.TB, image, config string, nw *testcontain
 				hostConfig.Memory = 512 << 20
 				hostConfig.PortBindings = nat.PortMap{}
 				for j, port := range catchupImagePorts {
-					hostPort := ""
-					if ports[j] != 0 {
-						hostPort = strconv.Itoa(ports[j])
-					}
-					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: hostPort}}
+					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(ports[j])}}
 				}
 			}),
 			testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),

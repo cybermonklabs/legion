@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -100,6 +102,9 @@ func testReceiptAdmissionAge(t *testing.T, verb listenerwire.CatchupVerb) {
 					testwait.ReceiveInCleanup(t, "the held endpoint registration", registered)
 				})
 				testwait.Receive(t, "the replacement endpoints' flushed subscriptions", entered)
+				for _, c := range []*client{old, fresh} {
+					r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, must(native.SessionServiceSubject(string(verb), c.sid, c.ctx)))
+				}
 				frame = ".(*Service).servingAfterRegistration("
 				releaseWait = release
 			}

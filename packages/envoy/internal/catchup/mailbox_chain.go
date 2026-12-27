@@ -65,21 +65,18 @@ type chainRecord struct {
 	msg     bus.SubjectMessage
 	missing mailboxLink
 	expired bool
+	refused error
 }
 
-// chainOutcome is what the check of one record the read returned gives the read: the records a
-// re-read found that the read passed over, which it delivers first, in sequence order, and the
-// predecessor the record itself names, with whether a rule explains it as expired.
 type chainOutcome struct {
 	healed  []chainRecord
 	missing mailboxLink
 	expired bool
+	refusal error
 }
 
-// deliveries is each record o delivers, in sequence order: the healed ones, then msg, the record
-// whose check gave o.
 func (o chainOutcome) deliveries(msg bus.SubjectMessage) []chainRecord {
-	return append(o.healed, chainRecord{msg: msg, missing: o.missing, expired: o.expired})
+	return append(o.healed, chainRecord{msg: msg, missing: o.missing, expired: o.expired, refused: o.refusal})
 }
 
 // mailboxLink is a predecessor a mailbox record names: its sequence, 0 for a record that starts
@@ -96,25 +93,33 @@ type mailboxLink struct {
 // that sequence up to msg (reread), and delivers each record the re-read returns before msg first,
 // in sequence order, each once its own predecessor is checked (settleLink). The predecessor among
 // them heals the skip, counted mailbox healed. One the re-read lacks is gone only where a rule
-// explains it (explainMissing). A malformed predecessor answers errMalformedPredecessor.
+// explains it (explainMissing).
 func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxChain, msg bus.SubjectMessage) (chainOutcome, error) {
 	predecessor, err := chainPredecessor(msg)
+	var out chainOutcome
 	if err != nil {
-		return chainOutcome{}, err
-	}
-	if predecessor.seq <= c.lastOn(msg.Subject) {
+		if refusal := (*native.FrameError)(nil); !errors.As(err, &refusal) {
+			return chainOutcome{}, err
+		}
+		out.refusal = err
+	} else if predecessor.seq <= c.lastOn(msg.Subject) {
 		c.deliver(msg)
-		return chainOutcome{}, nil
+		return out, nil
 	}
 	found, err := s.reread(ctx, conn, msg.Subject, c.lastOn(msg.Subject), msg.Sequence)
 	if err != nil {
 		return chainOutcome{}, err
 	}
-	var out chainOutcome
 	healed := false
 	for _, record := range found {
 		link, err := chainPredecessor(record)
 		if err != nil {
+			if refusal := (*native.FrameError)(nil); errors.As(err, &refusal) {
+				c.deliver(record)
+				out.healed = append(out.healed, chainRecord{msg: record, refused: err})
+				healed = healed || record.Sequence == predecessor.seq
+				continue
+			}
 			return chainOutcome{}, err
 		}
 		expired, err := s.settleLink(ctx, conn, c, record, link)
@@ -124,10 +129,15 @@ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxCha
 		out.healed = append(out.healed, chainRecord{msg: record, missing: link, expired: expired})
 		healed = healed || record.Sequence == predecessor.seq
 	}
-	if out.expired, err = s.settleLink(ctx, conn, c, msg, predecessor); err != nil {
-		return chainOutcome{}, err
+	if out.refusal != nil {
+		c.deliver(msg)
+		healed = healed || len(found) > 0
+	} else {
+		if out.expired, err = s.settleLink(ctx, conn, c, msg, predecessor); err != nil {
+			return chainOutcome{}, err
+		}
+		out.missing = predecessor
 	}
-	out.missing = predecessor
 	if healed {
 		s.countReadMiss(ReadMissMailbox, ReadMissHealed)
 	}
@@ -173,6 +183,9 @@ func chainPredecessor(msg bus.SubjectMessage) (mailboxLink, error) {
 	values, named := msg.Header[native.HeaderMailboxPredecessor]
 	if !named {
 		return mailboxLink{}, nil
+	}
+	if len(values) > 1 {
+		return mailboxLink{}, fmt.Errorf("%w: %w", malformed(native.HeaderMailboxPredecessor), &native.FrameError{Reason: native.RefusalDuplicateHeader, Header: native.HeaderMailboxPredecessor})
 	}
 	if len(values) != 1 {
 		return mailboxLink{}, malformed(native.HeaderMailboxPredecessor)

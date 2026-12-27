@@ -878,3 +878,118 @@ func TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds(t *testing.T) {
 		})
 	}
 }
+
+func newWithholdingCase(t *testing.T, config replicaConfig) *viewCase {
+	t.Helper()
+	v := newViewCase(t, config)
+	v.r.writer.AuthorityRecord("acme", "site", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site", Projects: []string{unseenProject}}}})
+	v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(unseenProject, native.ProjectVisibilityPrivate, 1)}})
+	requireApplied(t, v.a, v.r.writer.ControlIdentity(), v.r.writer.LastCopy())
+	return v
+}
+
+func (v *viewCase) withhold(copied catchuptest.SessionCopy) uint64 {
+	v.t.Helper()
+	var last uint64
+	for _, payload := range []string{`{"repo":"acme/site"}`, `{"repo":"acme/site","Repo":"acme/other"}`, `{"repo":"acme/site","__proto__":{}}`} {
+		copied.Data = githubEvent(v.t, copied.OriginSubject, payload)
+		last = v.r.writer.SessionCopy(copied)
+	}
+	return last
+}
+
+func (v *viewCase) withheldCounts() [3]int64 {
+	v.t.Helper()
+	return [3]int64{
+		githubWithheld(v.t, v.a.service, "not_in_project"),
+		githubWithheld(v.t, v.a.service, "ambiguous_key"),
+		githubWithheld(v.t, v.a.service, "prototype_key"),
+	}
+}
+
+func (v *viewCase) requireWithholdsCounted(read string, before [3]int64) {
+	v.t.Helper()
+	after := v.withheldCounts()
+	for i := range after {
+		if after[i] <= before[i] {
+			v.t.Fatalf("%s moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want each reason counted", read, before, after)
+		}
+	}
+}
+
+func TestATailCheckCountsNoWithheldGitHubCopy(t *testing.T) {
+	clock := &fixedClock{}
+	v := newWithholdingCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	withhold := func(ctx string, contexts ...string) {
+		t.Helper()
+		var last uint64
+		for _, subject := range []string{contracts.GithubSubject("acme", "site", "push.branch.main"), must(native.MergeStateSubject("acme", "site", "7", rigSession))} {
+			last = v.withhold(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx, OriginSubject: subject, SessionContexts: contexts})
+		}
+		r.apart(last)
+	}
+
+	before := v.withheldCounts()
+	withhold(v.x, v.x, v.n)
+	afterSibling := v.own()
+	v.read(0)
+	v.requireWithholdsCounted("the merged read of the sibling's copies", before)
+
+	before = v.withheldCounts()
+	withhold(v.n, v.n)
+	afterOwn := v.own()
+	r.idle(v.n)
+	id := newRequestID()
+	v.c.send(own(id, afterSibling))
+	answer, _ := v.c.answerOf(id)
+	resultOf(t, "the own-mailbox read", id, answer)
+	v.requireWithholdsCounted("the own-mailbox read", before)
+	r.idle(v.n)
+
+	for i, check := range []struct {
+		name     string
+		position native.NativePosition
+		owed     uint64
+	}{
+		{"sibling mailbox before activation", native.NativePosition{}, afterSibling},
+		{"own mailbox before activation", native.NativePosition{ReadSeq: afterSibling}, afterOwn},
+		{"own mailbox after activation", native.NativePosition{MailboxSeq: afterSibling, ReadSeq: afterSibling, Activated: true}, afterOwn},
+	} {
+		check.position.MailboxStreamID, check.position.RegistrationSeq, check.position.RegistrationStream = v.identity, v.cut, r.writer.RegistrationStream()
+		r.writer.Position(rigSession, v.n, check.position)
+		held := v.withheldCounts()
+		at := r.storedAt(check.owed).Add(time.Hour + time.Duration(i)*time.Minute)
+		clock.set(at)
+		v.c.tail()
+		if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(check.owed)); got != want {
+			t.Errorf("%s: the oldest-owed age is %d s, want %d s, that of the first copy N may read, %d", check.name, got, want, check.owed)
+		}
+		if got := v.withheldCounts(); got != held {
+			t.Errorf("%s: the tail check moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want no change", check.name, held, got)
+		}
+	}
+}
+
+func TestATailCheckCountsNoWithheldPredecessorCopy(t *testing.T) {
+	const pred = "ses_catchup_withheld_pred"
+	chains := catchuptest.NewChains()
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+	v := newWithholdingCase(t, replicaConfig{chain: chains})
+	mailbox := newContext()
+	v.withhold(catchuptest.SessionCopy{SessionID: pred, ContextID: mailbox, OriginSubject: must(native.MergeStateSubject("acme", "site", "7", pred))})
+	inherited := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: mailbox})
+
+	before := v.withheldCounts()
+	answer, frames := v.c.inherit("", nil)
+	requireInherited(t, answer, frames, inherited)
+	v.requireWithholdsCounted("the inherited read", before)
+
+	held := v.withheldCounts()
+	if result := v.c.tail(); !bool(result.PredecessorMail) {
+		t.Errorf("the tail check answered %+v, want predecessor_mail true for the copy %d after the withheld ones", result, inherited)
+	}
+	if got := v.withheldCounts(); got != held {
+		t.Errorf("the tail check moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want no change", held, got)
+	}
+}

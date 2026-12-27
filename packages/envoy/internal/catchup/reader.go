@@ -300,11 +300,6 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		case replaced:
 			result.Gap = &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: cmp.Or(sent.first, taken.tail+1)}
 		case (f.retentionAbove != nil && sent.retentionFirst == 0 || len(sent.owed) > 0) && !result.BoundEnded:
-			// The read reached its tail and returned no copy above accounted_seq, or none after a
-			// record whose missing predecessor it told as gone, whose frame would carry the gap, so
-			// its answer does. A read that ended at its bound, or on its page's byte budget, first
-			// reports nothing here: the read the library asks for next carries the gap on its own
-			// first such copy, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
 			for range sent.owed {
 				s.countReadMiss(ReadMissMailbox, ReadMissTold)
@@ -709,7 +704,8 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	}
 	var size int64
 	var gap, stopped bool
-	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+	data := frameBody(msg)
+	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
 		stopped = false
 		withheld := false
 		if f.view != nil {
@@ -745,7 +741,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		if err != nil {
 			return bus.SubjectWrite{}, copyWait, err
 		}
-		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: msg.Data}
+		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: data}
 		if withheld {
 			write.Data = nil
 		}
@@ -865,7 +861,14 @@ func pageSize(f framing, msg bus.SubjectMessage) int64 {
 	if err != nil {
 		return 0
 	}
-	return frameBytes(headers, msg.Data)
+	return frameBytes(headers, frameBody(msg))
+}
+
+func frameBody(msg bus.SubjectMessage) []byte {
+	if headerValue(msg.Header, native.HeaderMarker) == native.MarkerGap {
+		return nil
+	}
+	return msg.Data
 }
 
 // storedFrame is msg, an item ENVOY_MAILBOXES holds as a leader-routed read answered it, as a

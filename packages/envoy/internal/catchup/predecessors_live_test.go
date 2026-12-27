@@ -1431,42 +1431,88 @@ func TestAPredecessorsLanesAreInheritedAsDirectMail(t *testing.T) {
 			requireInherited(t, answer, frames, want...)
 		})
 	}
-	t.Run("gap_before_wait", func(t *testing.T) {
+	for _, row := range []struct {
+		name              string
+		gapBefore, marker bool
+	}{
+		{name: "gap_before_wait", gapBefore: true},
+		{name: "no_gap_before_wait"},
+		{name: "marker_after_wait", marker: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			chains := catchuptest.NewChains()
+			const pred = "ses_gap_wait"
+			chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+			ahead := func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+				status.ServerTime = time.Now().Add(80 * time.Hour)
+				return status, nil
+			}
+			run := catchuptest.NewRunClock()
+			r := newRig(t, rigConfig{})
+			a := r.start("a", 0, replicaConfig{chain: chains, hooks: catchup.Hooks{EvidenceStatus: ahead, WaitClock: run}})
+			n := r.publicContext(rigSession, closingListed)
+			c := r.client(1, n)
+			x := newContext()
+			var predecessor *native.MailboxPredecessor
+			if row.gapBefore {
+				missing := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: x})
+				predecessor = r.named(missing)
+				claimDelete(r, native.MailboxStream, missing)
+			}
+			subject := must(native.MergeStateSubject("acme", "wonly", "9", pred))
+			seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: x, OriginSubject: subject, Data: repositoryEvent(t, subject, "acme/wonly"), Predecessor: predecessor})
+			want := []uint64{seq}
+			if row.marker {
+				want = append(want, r.writer.ContextUnknownMarker(pred, x, newContext(), newContext()))
+			}
+			r.writer.AuthorityRecord("acme", "wonly", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "wonly", Projects: []string{"PROJW"}}}})
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{{Project: "PROJW", Outcome: listenerwire.CatchupPassFailed}}})
+			requireApplied(t, a, r.writer.ControlIdentity(), r.writer.LastCopy())
+			for retry := range 2 {
+				requirePredecessorMail(t, c.tailProgress(nil), true)
+				answer, frames := c.inherit("", nil)
+				if answer.Result != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || len(frames) != 0 {
+					t.Fatalf("undecided predecessor copy sent %d frames and answered %+v, want unavailable before the copy and any later marker", len(frames), answer)
+				}
+				requireWaitGauge(t, a, "inherited", "no_line", int64(retry*30))
+				if retry == 0 {
+					run.Step(t, 30*time.Second)
+				}
+			}
+			if progress := r.predecessorProgress(rigSession, n, pred); progress.Progress >= seq || progress.SentThrough >= seq {
+				t.Fatalf("undecided predecessor copy advanced progress: %+v", progress)
+			}
+			if letters := r.messagesOn(must(native.DeadLetterSubject(rigSession, n))); len(letters) != 0 {
+				t.Fatalf("undecided predecessor copy stored %d dead letters", len(letters))
+			}
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line("PROJW", native.ProjectVisibilityPublic, 10)}})
+			requireApplied(t, a, r.writer.ControlIdentity(), r.writer.LastCopy())
+			requirePredecessorMail(t, c.tailProgress(nil), true)
+			answer, frames := c.inherit("", nil)
+			requireInherited(t, answer, frames, want...)
+			if got := frames[0].frame.GapBefore; row.gapBefore && (got == nil || got.Kind != native.GapKindRetention) || !row.gapBefore && got != nil {
+				t.Fatalf("decided merge-state copy has retention gap %+v, want present=%t", got, row.gapBefore)
+			}
+			requireNoWaitGauge(t, a, "inherited", "no_line")
+			if !row.gapBefore && !row.marker {
+				r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line("PROJW", native.ProjectVisibilityPrivate, 11)}})
+				requireApplied(t, a, r.writer.ControlIdentity(), r.writer.LastCopy())
+				requirePredecessorMail(t, c.tailProgress(nil), false)
+			}
+		})
+	}
+	t.Run("unknown_gap_kind_first", func(t *testing.T) {
 		chains := catchuptest.NewChains()
-		const pred = "ses_gap_wait"
+		const pred = "ses_unknown_gap_first"
 		chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
-		ahead := func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
-			status.ServerTime = time.Now().Add(80 * time.Hour)
-			return status, nil
-		}
 		r := newRig(t, rigConfig{})
-		a := r.start("a", 0, replicaConfig{chain: chains, hooks: catchup.Hooks{EvidenceStatus: ahead}})
-		n := r.publicContext(rigSession, closingListed)
-		c := r.client(1, n)
-		x := newContext()
-		missing := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: x})
-		subject := must(native.MergeStateSubject("acme", "wonly", "9", pred))
-		seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: x, OriginSubject: subject, Data: repositoryEvent(t, subject, "acme/wonly"), Predecessor: r.named(missing)})
-		claimDelete(r, native.MailboxStream, missing)
-		r.writer.AuthorityRecord("acme", "wonly", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "wonly", Projects: []string{"PROJW"}}}})
-		r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{{Project: "PROJW", Outcome: listenerwire.CatchupPassFailed}}})
+		r.start("a", 0, replicaConfig{chain: chains})
+		c := r.client(1, r.publicContext(rigSession, closingListed))
+		r.writer.Marker(pred, newContext(), native.MarkerGap, unknownMarker, "")
 		requirePredecessorMail(t, c.tailProgress(nil), true)
 		answer, frames := c.inherit("", nil)
-		if answer.Result != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || len(frames) != 0 {
-			t.Fatalf("gap before undecided merge-state copy sent %d frames and answered %+v, want unavailable and neither item", len(frames), answer)
-		}
-		if progress := r.predecessorProgress(rigSession, n, pred); progress.Progress >= seq || progress.SentThrough >= seq {
-			t.Fatalf("undecided predecessor copy advanced progress: %+v", progress)
-		}
-		if letters := r.messagesOn(must(native.DeadLetterSubject(rigSession, n))); len(letters) != 0 {
-			t.Fatalf("undecided predecessor copy stored %d dead letters", len(letters))
-		}
-		r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line("PROJW", native.ProjectVisibilityPublic, 10)}})
-		requireApplied(t, a, r.writer.ControlIdentity(), r.writer.LastCopy())
-		answer, frames = c.inherit("", nil)
-		requireInherited(t, answer, frames, seq)
-		if frames[0].frame.GapBefore == nil || frames[0].frame.GapBefore.Kind != native.GapKindRetention {
-			t.Fatalf("decided merge-state copy lost its retention gap: %+v", frames[0].frame)
+		if answer.Result != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || len(frames) != 0 {
+			t.Fatalf("a predecessor's first record of an unknown gap kind sent %d frames and answered %+v, want none and unavailable", len(frames), answer)
 		}
 	})
 }

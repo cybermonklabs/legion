@@ -256,7 +256,7 @@ func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading
 				continue
 			}
 			if frame.Subject == r.mailbox {
-				verdict, err := s.ownCopyVerdict(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
+				verdict, _, err := s.judgeOwnCopy(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
 				if err != nil && !errors.Is(err, errVisibilityWait) {
 					return nil, err
 				}

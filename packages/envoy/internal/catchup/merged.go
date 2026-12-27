@@ -79,52 +79,60 @@ func viewOf(sid, cid, identity string, reg registration, conn *bus.Client) (*mer
 }
 
 func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame, data []byte) (bool, error) {
-	return s.admitsAt(ctx, v, frame, data, nil)
+	admitted, _, err := s.judgeMergedCopy(ctx, v, frame, data, nil)
+	return admitted, err
 }
 
 func (s *Service) admitsAt(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, error) {
+	admitted, reason, err := s.judgeMergedCopy(ctx, v, frame, data, applied)
+	s.countGitHubWithhold(reason)
+	return admitted, err
+}
+
+func (s *Service) judgeMergedCopy(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, string, error) {
 	owner, ok := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
 	if !ok {
-		return false, fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
+		return false, "", fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
 	}
 	if owner == v.ctx {
 		if frame.Item.Type != native.ItemTypeCopy {
-			return true, nil
+			return true, "", nil
 		}
 		view, err := s.decisionView(ctx, v.conn, applied)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		verdict, err := s.ownCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
-		return verdict == copySend, err
+		verdict, reason, err := s.judgeOwnCopy(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, reason, err
 	}
 	item, gap := frame.Item.Copy, frame.Item.Gap
 	if item == nil && gap == nil {
-		return false, nil
+		return false, "", nil
 	}
 	floor, err := s.floor(ctx, v, owner)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if frame.Sequence <= floor {
-		return false, nil
+		return false, "", nil
 	}
 	if gap != nil {
-		return true, nil
+		return true, "", nil
 	}
 	eligible, err := s.eligible(ctx, v, item)
 	if err != nil || !eligible {
-		return false, err
+		return false, "", err
 	}
 	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
 		view, err := s.decisionView(ctx, v.conn, applied)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		verdict, err := s.githubCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
-		return verdict == copySend, err
+		verdict, reason, err := s.judgeGitHubCopy(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, reason, err
 	}
-	return s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
+	admitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
+	return admitted, "", err
 }
 
 func (s *Service) eligible(ctx context.Context, v *mergedView, item *native.FrameCopy) (bool, error) {

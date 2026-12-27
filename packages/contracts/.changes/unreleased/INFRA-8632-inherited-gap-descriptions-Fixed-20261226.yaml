@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-  Describes stored predecessor gap markers in inherited-read discovery and
-  progress alongside data copies and replacement gap items.
+  Describes predecessor mail above the successor's progress and the mailbox
+  owner's floor, including stored gap markers, undecided copies and refused
+  items that require an inherited read.
 time: 2026-12-26T23:48:00Z
 custom:
     Issue: INFRA-8632

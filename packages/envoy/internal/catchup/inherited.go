@@ -246,15 +246,10 @@ func (e *inheritedEntry) owes(seq uint64) bool {
 	return false
 }
 
-// place is the walk after the entry's next frame, of seq, a gap item where item holds, whether the
-// raise merges stored ranges for the read's frames once it goes out, and whether it goes out: the
-// page ends before a frame that the progress has no room for, but for the predecessor's first frame
-// and for one before which the page cannot end (owes) it merges ranges, and those go out where
-// merges make room.
-func (e *inheritedEntry) place(seq uint64, item bool) (walk unsentWalk, merges, ok bool) {
+func (e *inheritedEntry) place(seq uint64, bare bool) (walk unsentWalk, merges, ok bool) {
 	walk = newUnsentWalk(e.walk.value)
 	walk.open = e.walk.open
-	walk.follow(seq, item, e.sends.unsent)
+	walk.follow(seq, bare, e.sends.unsent)
 	if len(walk.value.Unsent) <= listenerwire.CatchupPredecessorProgressUnsentMax {
 		return walk, e.sends.merges, true
 	}
@@ -262,7 +257,7 @@ func (e *inheritedEntry) place(seq uint64, item bool) (walk unsentWalk, merges, 
 		return walk, e.sends.merges, false
 	}
 	sends := predecessorSends{through: seq, sent: e.sends.sent, unsent: e.sends.unsent, merges: true}
-	if !item {
+	if !bare {
 		sends.sent = append(slices.Clip(e.sends.sent), seq)
 	}
 	return walk, true, sends.fit(e.progress)

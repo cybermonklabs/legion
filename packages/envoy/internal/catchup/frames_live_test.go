@@ -20,7 +20,9 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -244,8 +246,8 @@ func sequenceOrNone(seq *uint64) string {
 
 // Every frame of a catch-up read decodes with the contracts' frame decoder as a catch-up frame of
 // the request: a data copy as a copy with its own digest, origin and source, fan-out's registration
-// and rebuild markers as markers, and a stream_replaced gap marker as a gap, each with the stored
-// body.
+// and rebuild markers as markers, and a stream_replaced gap marker as a gap, each copy with its
+// stored body and each marker with none.
 func TestEveryCatchupFrameDecodesWithTheContractsDecoder(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -428,4 +430,95 @@ func TestAMergedReadStopsBeforeASiblingCopyOrGapTheBuilderRefuses(t *testing.T) 
 			requireRefusals(next, 2)
 		})
 	}
+}
+
+func (lr *linkRig) gapMarkerWithBody(sid, ctx, kind string, body []byte) (uint64, native.FrameGap) {
+	lr.t.Helper()
+	mailbox, identity := must(native.SessionMailboxSubject(sid, ctx)), lr.r.writer.MailboxIdentity()
+	marker := native.FanoutMarker{Kind: kind, MailboxSubject: mailbox, MailboxStreamID: identity}
+	if kind == native.GapKindContextUnknown {
+		marker.GapContext, marker.GapLoss = newContext(), newContext()
+	} else {
+		marker.GapStreamID, marker.GapFirstSeq = identity, lr.r.writer.MailboxTail()+1
+	}
+	header := natsgo.Header(must(native.BuildFanoutMarkerHeader(marker)).Map())
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	ack, err := lr.r.js.PublishMsg(testnats.Context(lr.t), &natsgo.Msg{Subject: mailbox, Header: header, Data: body})
+	if err != nil {
+		lr.t.Fatalf("store a %s marker with a body of %d bytes on %s: %v", kind, len(body), mailbox, err)
+	}
+	return ack.Sequence, native.FrameGap{Kind: kind, Context: marker.GapContext, Loss: marker.GapLoss}
+}
+
+func TestAGapMarkersStoredBodyIsNeitherSentNorChargedToThePage(t *testing.T) {
+	const mergedSession = "ses_merged_gap_bodies"
+	base := newLinkRig(t, replicaConfig{}, mergedSession)
+	requireBodies := func(t *testing.T, lr *linkRig, frames []delivery, body []byte, gaps map[uint64]native.FrameGap) {
+		t.Helper()
+		operator := &bus.Client{Conn: lr.r.operator}
+		for _, d := range frames {
+			frame := d.frame
+			stored := must(operator.MessageAt(testnats.Context(t), native.MailboxStream, frame.Sequence))
+			if !bytes.Equal(stored.Data, body) {
+				t.Fatalf("the stored item %d holds %d body bytes, want the %d the test wrote", frame.Sequence, len(stored.Data), len(body))
+			}
+			if frame.Subject != stored.Subject || !frame.StoredAt().Equal(stored.Time) {
+				t.Errorf("the frame of %d names %s at %s, want the stored %s at %s", frame.Sequence, frame.Subject, frame.StoredAt(), stored.Subject, stored.Time)
+			}
+			gap, marker := gaps[frame.Sequence]
+			if !marker {
+				if frame.Item.Type != native.ItemTypeCopy || !bytes.Equal(d.msg.Data, body) {
+					t.Errorf("the frame of the copy %d carries the item %+v and %d body bytes, want a copy with its %d stored bytes", frame.Sequence, frame.Item, len(d.msg.Data), len(body))
+				}
+				continue
+			}
+			if frame.Item.Type != native.ItemTypeGap || frame.Item.Gap == nil || *frame.Item.Gap != gap {
+				t.Errorf("the frame of the %s marker %d carries the item %+v, want the stored gap %+v", gap.Kind, frame.Sequence, frame.Item, gap)
+			}
+			if len(d.msg.Data) != 0 {
+				t.Errorf("the frame of the %s marker %d carries %d body bytes, want none", gap.Kind, frame.Sequence, len(d.msg.Data))
+			}
+		}
+	}
+	t.Run("own_mailbox", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.context(rigSession)
+		body := []byte("a stored body")
+		stored := func() uint64 {
+			return lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: lc.sid, ContextID: lc.n, Data: body})
+		}
+		first := stored()
+		marker, gap := lr.gapMarkerWithBody(lc.sid, lc.n, native.GapKindRetention, body)
+		last := stored()
+		read := lc.own(0)
+		read.delivered(t, "the own-mailbox read of a gap marker with a stored body", []uint64{first, marker, last})
+		requireBodies(t, lr, lc.c.framesOf(read.id, -1), body, map[uint64]native.FrameGap{marker: gap})
+	})
+	t.Run("merged_view", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.scopedContext(mergedSession)
+		sibling := newContext()
+		budget := must(native.StoredReadPageBudgetBytes(lr.r.operator.MaxPayload()))
+		body := bytes.Repeat([]byte("b"), int(budget*2/5))
+		stored := func(ctx string) uint64 {
+			return lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: lc.sid, ContextID: ctx, Data: body})
+		}
+		want := []uint64{stored(lc.n)}
+		gaps := map[uint64]native.FrameGap{}
+		for _, kind := range []string{native.GapKindRetention, native.GapKindRepositoryWithheld, native.GapKindStreamReplaced, native.GapKindContextUnknown} {
+			marker, gap := lr.gapMarkerWithBody(lc.sid, sibling, kind, body)
+			gaps[marker] = gap
+			want = append(want, marker)
+		}
+		last := stored(sibling)
+		want = append(want, last)
+		what := fmt.Sprintf("the merged read of two copies and a sibling's four gap markers, each with a stored body of two fifths of the page's %d bytes", budget)
+		read := lc.merged(0)
+		result := read.delivered(t, what, want)
+		if result.BoundEnded || result.LastFrameSeq != last || result.TailSeq != last {
+			t.Errorf("%s answered %+v, want one page that reaches its tail %d: the two copies fit it and the markers' bodies are not sent", what, result, last)
+		}
+		requireBodies(t, lr, lc.c.framesOf(read.id, -1), body, gaps)
+	})
 }

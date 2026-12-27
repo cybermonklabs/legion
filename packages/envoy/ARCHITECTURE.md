@@ -326,8 +326,11 @@ The four share one module, which pins their dependency versions, and one image; 
   An unread sibling copy or gap marker that cannot be framed ends the read before the item and raises the same refusal signal as an own-mailbox item; other unreadable sibling markers stay out.
   A structurally eligible data copy whose authority is undecided still counts as owed when the tail check measures its age.
   An inherited read also sends every unhandled gap marker of a non-live predecessor above its mailbox owner's floor, even when the marker was stored after the link's effective end.
-  It sends the stored marker unchanged, counts its sequence as sent for progress, and reports it at a tail check even when no data copy follows.
+  It preserves the stored marker fields, emits no body, counts its sequence as sent for progress, and reports it at a tail check even when no data copy follows.
   An unread gap marker that cannot be framed ends the inherited read with the same refusal signal, including past the effective end; that end still limits other refused items.
+  A tail check also asks for an inherited read when a predecessor's next copy awaits a visibility decision.
+  Otherwise the library would start no read, and no visibility-wait gauge or alert would expose the stalled copy.
+  Tail checks judge which copies are owed without counting them as withheld; that count belongs to content reads.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
