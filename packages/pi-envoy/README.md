@@ -543,6 +543,9 @@ Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for 
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
+Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh My Pi's unpacked
+natives and its parse of the plugin's sources, which a first start would otherwise make inside the
+test's time.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:

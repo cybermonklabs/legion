@@ -157,6 +157,10 @@ test.skipIf(skipped)(
     const hung = session.stepOf(2);
     expect(hung.turns.map(isReminder)).toEqual([false]);
     expect(hung.after).toHaveLength(1);
+    await until(
+      "the stand-in to see the held read's connection close",
+      () => hung.after[0]?.aborted
+    );
     expect(hung.after[0]?.aborted).toBe(true);
 
     session.state.asOf = at(2 * HOUR);
