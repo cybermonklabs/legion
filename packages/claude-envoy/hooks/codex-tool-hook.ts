@@ -15,6 +15,7 @@ import {
   releaseCodexHookTake,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { INBOX_VARIABLE } from "../src/legion-inbox"
 import { CodexRoleBinding, codexRoleBindingPath, readCodexThreadMarker, readPrivateRoleState } from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
@@ -66,6 +67,7 @@ async function postToolUse(text: string): Promise<void> {
   const parent = await managedParent(sessionId)
   const markerFile = process.env["LEGION_CODEX_THREAD_FILE"]
   if (parent !== undefined && markerFile !== undefined) await recordGivenCommand(markerFile, input)
+  if (process.env[INBOX_VARIABLE]) return
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
   const taken = await takeInbox(

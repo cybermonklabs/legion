@@ -81,3 +81,19 @@ test("a message still reaches the model when its command cannot be recorded", as
   expect(output).toContain("card text")
   expect(errors).toContain("could not record the command that the model was given")
 })
+
+test("where the bridge delivers the messages, the hook adds none and still records the command", async () => {
+  const { env, given, home } = await launch()
+  await putInbox(codexInboxDirectory(home, root), { content: "card text" })
+  const bridged = await afterTool(
+    { ...env, LEGION_CLAUDE_INBOX: join(home, "inbox.sock") },
+    root,
+    "exec-1",
+  )
+  expect(bridged).toEqual({ output: "", errors: "" })
+  expect(await readFile(given, "utf8")).toBe("exec-1\n")
+  expect(
+    (await afterTool(env, root, "exec-2")).output,
+    "the message waits for its other way",
+  ).toContain("card text")
+})

@@ -52,6 +52,7 @@ type subagentCall struct {
 type liveCommand struct {
 	name  string
 	ended bool
+	codex []int
 }
 
 type endedItem struct {
@@ -228,7 +229,8 @@ func (w *Wakes) commandSpawned(u Update) {
 				"asyncTaskId", task.AsyncTaskID, "name", task.Name)
 			return
 		}
-		w.commands[task.AsyncTaskID] = &liveCommand{name: task.Name}
+		codex, _ := w.codex()
+		w.commands[task.AsyncTaskID] = &liveCommand{name: task.Name, codex: codex}
 	}
 }
 
@@ -262,6 +264,9 @@ func (w *Wakes) commandEnded(task asyncTask) {
 			"asyncTaskId", task.AsyncTaskID, "state", task.State)
 	default:
 		command.ended = true
+		if codex, known := w.codex(); known && died(command.codex, codex) {
+			task.State = lostWithCodex
+		}
 		w.ended = append(w.ended, endedItem{id: task.AsyncTaskID, kind: runningAsyncJob, name: command.name, state: task.State})
 	}
 }
@@ -296,14 +301,14 @@ func (w *Wakes) toolCall(u Update) {
 		if at < 0 {
 			w.children = append(w.children, &liveChild{
 				thread: input.AgentThreadID, path: input.AgentPath, after: input.AgentThreadID,
-				turn: childStarting, ended: map[string]bool{}, codex: codex,
+				turn: childStarting, ended: map[string]bool{}, codex: codex, since: time.Now(),
 			})
 		}
 	case "interacted":
 		if at < 0 {
 			at = len(w.children)
 			w.children = append(w.children, &liveChild{
-				thread: input.AgentThreadID, path: input.AgentPath, after: w.since, ended: map[string]bool{},
+				thread: input.AgentThreadID, path: input.AgentPath, after: w.since, ended: map[string]bool{}, since: time.Now(),
 			})
 		}
 		w.children[at].mailed, w.children[at].codex = time.Now(), codex
@@ -349,10 +354,10 @@ func wakeText(ended []endedItem) string {
 	for _, item := range ended {
 		switch item.kind {
 		case runningSubagent:
-			children = children || item.state != childLost
+			children = children || item.state != lostWithCodex
 			fmt.Fprintf(&text, "\n- the subagent %s ended: %s", item.name, item.state)
 		case runningAsyncJob:
-			commands = true
+			commands = commands || item.state != lostWithCodex
 			fmt.Fprintf(&text, "\n- the command %q ended: %s", item.name, item.state)
 		}
 	}

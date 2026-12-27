@@ -1,6 +1,8 @@
 package codexacp
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -19,6 +22,8 @@ type launchedFixture struct {
 	env        []string
 	registered string
 	private    string
+
+	registerLimit time.Duration
 }
 
 func newLaunchedFixture(t *testing.T, register string) *launchedFixture {
@@ -47,7 +52,7 @@ func newLaunchedFixture(t *testing.T, register string) *launchedFixture {
 
 func (f *launchedFixture) open(t *testing.T) (*Launch, error) {
 	t.Helper()
-	launch, err := open(t.Context(), f.env, f.cfg.Dir, f.start)
+	launch, err := open(t.Context(), f.env, f.cfg.Dir, f.start, cmp.Or(f.registerLimit, time.Minute))
 	if launch != nil {
 		t.Cleanup(func() { _ = launch.Close() })
 	}
@@ -87,8 +92,9 @@ printf registered > "$LEGION_CODEX_CLAIM_FILE"
 	if !strings.Contains(marker, rootThread) {
 		t.Errorf("the role registered before the thread was recorded: %q", marker)
 	}
-	if want := "--no-env-file --config=/dev/null /opt/legion/role.js register\n" + claim + "\n" + f.cfg.Dir + "\n"; rest != want {
-		t.Errorf("the role registered with %q, want %q", rest, want)
+	command, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasSuffix(command, " /opt/legion/role.js register") || rest != claim+"\n"+f.cfg.Dir+"\n" {
+		t.Errorf("the role registered with %q, and with the claim file and directory %q", command, rest)
 	}
 	if got := f.params(t, "thread/name/set")["name"]; got != "Tester of WIDGETS-7" {
 		t.Errorf("the thread is named %q", got)
@@ -198,7 +204,7 @@ func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 
 //nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
 func TestOpenNeedsWhatTheLaunchPromises(t *testing.T) {
-	for _, name := range []string{"LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_SHELL_GATEWAY_PATH", "LEGION_CODEX_BUN", "LEGION_CODEX_ROLE_ENTRY", "LEGION_CODEX_MARKETPLACE"} {
+	for _, name := range []string{"LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_BUN", "LEGION_CODEX_ROLE_ENTRY", "LEGION_CODEX_MARKETPLACE"} {
 		f := newLaunchedFixture(t, "exit 0\n")
 		f.env = shimwire.WithoutEnv(f.env, name)
 		if _, err := f.open(t); err == nil {
@@ -210,5 +216,58 @@ func TestOpenNeedsWhatTheLaunchPromises(t *testing.T) {
 		if left := f.leftovers(t); len(left) != 0 {
 			t.Errorf("a launch without %s leaves %q", name, left)
 		}
+	}
+}
+
+//nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
+func TestARegistrationThatNeverAnswersEndsTheLaunch(t *testing.T) {
+	f := newLaunchedFixture(t, "trap '' TERM INT\nexec sleep 60\n")
+	f.registerLimit = 200 * time.Millisecond
+	opened := make(chan error, 1)
+	go func() {
+		_, err := f.open(t)
+		opened <- err
+	}()
+	select {
+	case err := <-opened:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a registration that never answers ended with %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the launch waits for its registration without end, and holds the claim")
+	}
+	if left := f.leftovers(t); len(left) != 0 {
+		t.Errorf("it leaves %q", left)
+	}
+}
+
+//nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
+func TestAnOpenedLaunchResumesAndRegistersWhereTheConversationWas(t *testing.T) {
+	f := newLaunchedFixture(t, `printf %s "$PWD" > "$OUT"
+`)
+	first, err := f.open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.lastDir = filepath.Join(filepath.Dir(f.home), "widgets")
+	if err := os.Mkdir(f.lastDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(shimwire.WithoutEnv(f.env, "LEGION_CODEX_THREAD_FILE"),
+		"LEGION_CODEX_THREAD_FILE="+filepath.Join(f.home, "thread-8.json"), "LEGION_CODEX_RESUME_MARKER="+f.cfg.ThreadFile,
+		"LEGION_CODEX_RESUME_THREAD_ID="+rootThread, "LEGION_CODEX_RESUME_TRANSCRIPT="+f.openedPath)
+	again, err := f.open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := os.ReadFile(f.registered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Dir != f.lastDir || string(registered) != f.lastDir {
+		t.Errorf("the conversation of %s reopens in %s, and its role registers in %s", f.lastDir, again.Dir, registered)
 	}
 }

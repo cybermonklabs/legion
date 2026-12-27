@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -33,10 +34,10 @@ type Launch struct {
 // Open readies the launch that env describes, as runtime.CodexInstall's start script leaves it. It keeps the claim's
 // secret in a private directory that the agent's shell cannot read, prepares the thread, and registers the role.
 func Open(ctx context.Context, env []string, dir string) (*Launch, error) {
-	return open(ctx, env, dir, nil)
+	return open(ctx, env, dir, nil, prepareTimeout)
 }
 
-func open(ctx context.Context, env []string, dir string, start func(context.Context) (io.ReadWriteCloser, error)) (launch *Launch, err error) {
+func open(ctx context.Context, env []string, dir string, start func(context.Context) (io.ReadWriteCloser, error), registerLimit time.Duration) (launch *Launch, err error) {
 	bun, entry := shimwire.EnvValue(env, runtime.CodexBunVariable), shimwire.EnvValue(env, runtime.CodexRoleEntryVariable)
 	marketplace := shimwire.EnvValue(env, runtime.CodexMarketplaceVariable)
 	for _, path := range []string{bun, entry, marketplace} {
@@ -73,10 +74,13 @@ func open(ctx context.Context, env []string, dir string, start func(context.Cont
 		return nil, err
 	}
 	env = shimwire.WithoutEnv(env, launchLockFDEnv)
-	register := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "register")...)
+	registering, cancel := context.WithTimeout(ctx, registerLimit)
+	defer cancel()
+	register := exec.CommandContext(registering, bun, runtime.CodexRoleArgs(entry, "register")...)
+	register.WaitDelay = nativeStopGrace
 	register.Env, register.Dir, register.Stderr = env, prepared.Dir, os.Stderr
 	if err := register.Run(); err != nil {
-		return nil, errors.Join(fmt.Errorf("register the Codex role: %w", err), prepared.Close())
+		return nil, errors.Join(fmt.Errorf("register the Codex role: %w", err), context.Cause(registering), prepared.Close())
 	}
 	return &Launch{
 		Env: AdapterEnv(env, cfg.Codex), Dir: prepared.Dir, SessionID: prepared.ThreadID,

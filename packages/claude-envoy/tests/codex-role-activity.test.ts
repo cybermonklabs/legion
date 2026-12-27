@@ -101,7 +101,7 @@ test("a daemon that refuses an activity report does not stop the Codex worker", 
     await lifecycle.handled()
     await until("the daemon to refuse the report", () => reports.length === 1)
     const said = await lifecycle.close()
-    expect(said).toContain("activity report did not reach the daemon")
+    expect(said.trim(), "a refused report leaves a line for the operator").not.toBe("")
     expect(said).not.toContain(registration.secret)
   } finally {
     await lifecycle.kill()

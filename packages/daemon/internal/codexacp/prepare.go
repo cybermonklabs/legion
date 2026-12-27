@@ -134,10 +134,16 @@ func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath strin
 			return threadMarker{}, "", err
 		}
 		marker = opened
-	} else if last := n.lastDirectory(marker.ThreadID); last != "" && last != dir {
-		dir = last
-		if err := enterCheckout(home, dir); err != nil {
+	} else {
+		last, err := n.lastDirectory(marker.ThreadID)
+		if err != nil {
 			return threadMarker{}, "", err
+		}
+		if info, err := os.Stat(last); err == nil && info.IsDir() && last != dir {
+			dir = last
+			if err := enterCheckout(home, dir); err != nil {
+				return threadMarker{}, "", err
+			}
 		}
 	}
 	if err := bindThread(cfg, root, home, markerPath, marker); err != nil {
@@ -151,23 +157,20 @@ func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath strin
 	return marker, dir, nil
 }
 
-func (n *nativeServer) lastDirectory(thread string) string {
+func (n *nativeServer) lastDirectory(thread string) (string, error) {
 	data, err := n.call("thread/read", map[string]any{"threadId": thread, "includeTurns": false})
 	if err != nil {
-		return ""
+		return "", err
 	}
 	var read struct {
 		Thread struct {
 			Cwd string `json:"cwd"`
 		} `json:"thread"`
 	}
-	if json.Unmarshal(data, &read) != nil || !filepath.IsAbs(read.Thread.Cwd) {
-		return ""
+	if err := json.Unmarshal(data, &read); err != nil || !filepath.IsAbs(read.Thread.Cwd) {
+		return "", errors.New("the answer to Codex thread/read names no directory of the conversation")
 	}
-	if info, err := os.Stat(read.Thread.Cwd); err != nil || !info.IsDir() {
-		return ""
-	}
-	return read.Thread.Cwd
+	return read.Thread.Cwd, nil
 }
 
 type nativeServer struct {

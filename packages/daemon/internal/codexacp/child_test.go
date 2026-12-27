@@ -192,6 +192,11 @@ func TestAnUnreadableChildThreadIsReportedOnceAndItsUpdatesStillCount(t *testing
 	c.wakes.Update(c.Updates[1])
 	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
 	c.requireRunning(t, false)
+	if err := os.Remove(c.thread); err != nil {
+		t.Fatal(err)
+	}
+	c.writes(t, c.Thread...)
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
 }
 
 func TestUptakeTakesOrdinaryMailOfAChildForNoAnswer(t *testing.T) {
@@ -261,21 +266,49 @@ func TestAChildOfADeadCodexEndsWithIt(t *testing.T) {
 	}
 	c.wakes.Watch(adapter.Process.Pid)
 	c.wakes.Update(c.Updates[0])
+	c.wakes.Update(recordedUpdate(t, "command-spawned"))
 	c.writes(t, c.Thread[0])
-	requireNothingDue(t, c.wakes)
+	done := childOf(t, "model-error")
+	done.wakes = c.wakes
+	c.wakes.sessions = filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(c.thread))))
+	done.thread = filepath.Join(filepath.Dir(c.thread), filepath.Base(done.thread))
+	done.wakes.Update(editedUpdate(t, done.Updates[0], func(update map[string]any) { rawInputOf(t, update)["agentPath"] = "/root/done" }))
+	done.writes(t, done.Thread...)
+	requireSays(t, requireDue(t, c.wakes), "/root/done ended: no answer")
 	c.requireRunning(t, true)
 	if err := syscall.Kill(codex, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); len(c.wakes.Running()) != 0; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); slices.Contains(c.wakes.Running(), "subagent"); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("a subagent of a Codex that is gone runs for ever")
 		}
 	}
+	c.wakes.Update(editedUpdate(t, recordedUpdate(t, "command-completed"), func(update map[string]any) { update["state"] = "failed" }))
 	text := requireDue(t, c.wakes)
-	requireSays(t, text, "/root/one ended: "+childLost)
-	requireSaysNothingOf(t, text, "wait_agent")
+	requireSays(t, text, "/root/one ended: "+lostWithCodex, "echo finished-6\" ended: "+lostWithCodex)
+	requireSaysNothingOf(t, text, "wait_agent", "write_stdin", "/root/done")
 	requireNothingDue(t, c.wakes)
+}
+
+func TestASubagentWithoutAFileIsReportedOnceAndFoundLater(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := childOf(t, "model-error")
+		c.wakes.Update(c.Updates[0])
+		requireNothingDue(t, c.wakes)
+		if found := wakeLogLines(t, c.lines, "WARN"); len(found) != 0 {
+			t.Errorf("a subagent that just started is reported: %q", found)
+		}
+		time.Sleep(childFileGrace + time.Second)
+		requireNothingDue(t, c.wakes)
+		requireNothingDue(t, c.wakes)
+		if found := wakeLogLines(t, c.lines, "WARN", "/root/one"); len(found) != 1 {
+			t.Errorf("the missing file is reported %d times", len(found))
+		}
+		c.writes(t, c.Thread...)
+		requireSays(t, requireDue(t, c.wakes), "/root/one ended: no answer")
+	})
 }
 
 func TestAChildIsNotLostWhereItsCodexCannotBeRead(t *testing.T) {

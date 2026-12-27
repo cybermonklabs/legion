@@ -3,6 +3,7 @@ package codexacp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -11,9 +12,10 @@ import (
 
 const (
 	childStartGrace    = 2 * time.Second
+	childFileGrace     = 30 * time.Second
 	childCompletedCall = "subagent-completed-"
 	childStarting      = "starting"
-	childLost          = "lost with the Codex process that ran it"
+	lostWithCodex      = "lost with the Codex process that ran it"
 )
 
 type liveChild struct {
@@ -25,8 +27,9 @@ type liveChild struct {
 	ended  map[string]bool
 	owed   []string
 	codex  []int
+	since  time.Time
 	file   *tail
-	unread bool
+	warned bool
 }
 
 func turnsSince(at time.Time) string {
@@ -56,11 +59,12 @@ func (w *Wakes) readChildren() {
 		}
 	}
 	for _, child := range w.children {
-		if child.unread {
-			continue
+		err := w.readChild(child)
+		if err == nil && child.file == nil && time.Since(child.since) > childFileGrace {
+			err = errors.New("Codex has written no file for it")
 		}
-		if err := w.readChild(child); err != nil {
-			child.unread = true
+		if err != nil && !child.warned {
+			child.warned = true
 			w.log.Warn("codex: a subagent's own thread cannot be read, so only Codex's updates tell its ends",
 				"agentPath", child.path, "agentThreadId", child.thread, "error", err)
 		}
@@ -133,11 +137,14 @@ func (w *Wakes) answered(path string) string {
 
 func (w *Wakes) loseChildren(codex []int) {
 	for _, child := range w.children {
-		if len(child.codex) == 0 || !child.running() ||
-			slices.ContainsFunc(child.codex, func(pid int) bool { return slices.Contains(codex, pid) }) {
+		if !child.running() || !died(child.codex, codex) {
 			continue
 		}
 		child.turn, child.mailed, child.owed = "", time.Time{}, nil
-		w.ended = append(w.ended, endedItem{id: child.path, turn: childLost, kind: runningSubagent, name: child.path, state: childLost})
+		w.ended = append(w.ended, endedItem{id: child.path, turn: lostWithCodex, kind: runningSubagent, name: child.path, state: lostWithCodex})
 	}
+}
+
+func died(started, running []int) bool {
+	return len(started) != 0 && !slices.ContainsFunc(started, func(pid int) bool { return slices.Contains(running, pid) })
 }

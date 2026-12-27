@@ -2,6 +2,7 @@ package codexacp
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -117,7 +119,7 @@ func (f *codexFixture) serve(conn net.Conn) {
 func (f *codexFixture) answer(r request) any {
 	switch r.Method {
 	case "thread/read":
-		return map[string]any{"thread": map[string]string{"id": rootThread, "cwd": f.lastDir}}
+		return map[string]any{"thread": map[string]string{"id": rootThread, "cwd": cmp.Or(f.lastDir, f.cfg.Dir)}}
 	case "thread/start":
 		return map[string]any{"thread": map[string]string{"id": f.openedID, "path": f.openedPath}}
 	case "thread/name/set":
@@ -435,6 +437,60 @@ func TestPrepareEndsWithItsContextAlthoughCodexIgnoresTheInterrupt(t *testing.T)
 	f.cfg.start, f.cfg.ThreadFile = f.start, filepath.Join(f.home, "thread-8.json")
 	if _, err := f.prepare(t); err != nil {
 		t.Fatalf("the next launch of the claim: %v", err)
+	}
+}
+
+type countedStream struct {
+	io.ReadWriteCloser
+	closes atomic.Int32
+}
+
+func (s *countedStream) Close() error {
+	s.closes.Add(1)
+	return s.ReadWriteCloser.Close()
+}
+
+func TestPrepareEndsItsCodexOnceAlthoughTwoAskForIt(t *testing.T) {
+	t.Parallel()
+	f := newCodexFixture(t)
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = server.Close() })
+	stream := &countedStream{ReadWriteCloser: client}
+	f.cfg.start = func(context.Context) (io.ReadWriteCloser, error) { return stream, nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	native, err := startNative(ctx, f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	for deadline := time.Now().Add(10 * time.Second); stream.closes.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the end of the context does not end Codex")
+		}
+	}
+	if err := native.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if closes := stream.closes.Load(); closes != 1 {
+		t.Fatalf("Codex was ended %d times, and a second wait for one process never returns", closes)
+	}
+}
+
+func TestPrepareFailsWhereCodexCannotReadTheConversation(t *testing.T) {
+	t.Parallel()
+	f := newCodexFixture(t)
+	first, err := f.prepare(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.ThreadFile, f.cfg.ResumeMarker = filepath.Join(f.home, "thread-8.json"), f.cfg.ThreadFile
+	f.cfg.ResumeThreadID, f.cfg.ResumeTranscript = rootThread, f.openedPath
+	f.refuse = "thread/read"
+	if again, err := f.prepare(t); err == nil {
+		t.Fatalf("a conversation that Codex cannot read reopens in %s", again.Dir)
 	}
 }
 

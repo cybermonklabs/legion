@@ -25,10 +25,11 @@ type TurnFailure struct {
 // data member, which may be empty. It answers nil where no turn ended: the adapter refused the request, or Codex died,
 // which AgentLost tells.
 //
-// codex-acp puts Codex's own error kind in data.codexErrorInfo, with the model's HTTP status where Codex names one. A
-// failed turn is an error also where neither is known. Two refusals come with a code of their own and no kind. An
-// authentication refusal (-32000) stands for an HTTP 401 and for Codex's kind "unauthorized" alike, and an exhausted
-// quota or spend limit (-32003) carries at most the quota it exhausted, so neither has a status to keep.
+// codex-acp puts Codex's own error kind in data.codexErrorInfo, with the model's HTTP status where Codex names one. It
+// answers -32603 for a turn that Codex failed, and for a few faults of its own beside a turn. Those have no kind, and
+// each counts as a failed turn: nothing else says that the turn went wrong. Two refusals come with a code of their own
+// and no kind. An authentication refusal (-32000) stands for an HTTP 401 and for Codex's kind "unauthorized" alike, and
+// an exhausted quota or spend limit (-32003) carries at most the quota it exhausted, so neither has a status to keep.
 func TurnError(code int, message string, data json.RawMessage) *TurnFailure {
 	switch code {
 	case codeAuthRequired, codeQuotaExceeded:
