@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -236,11 +237,12 @@ func TestTextsAdmitsFourPagesAndRefillsOneEveryTenSeconds(t *testing.T) {
 	}
 }
 
-// An unavailable classification still refuses a texts read, unavailable: here the read of the
-// context's head fails. A lost head and a context with no head are refused bad_request.
+// An unavailable classification still refuses a texts read, unavailable, and logs its cause: here the
+// read of the context's head fails. A lost head and a context with no head are refused bad_request.
 func TestTextsRefusesAnUnavailableClassificationAndALostOrAbsentHead(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	logs := &logLines{}
+	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	digests := topicDigests(t, []string{alphaTopic})
 	failing := r.contextOf(1, rigSession, 0)
 	failing.registered(alphaTopic)
@@ -257,6 +259,9 @@ func TestTextsRefusesAnUnavailableClassificationAndALostOrAbsentHead(t *testing.
 	})
 	if answer := textsOf(t, failing, digests...); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil {
 		t.Errorf("the context whose head read fails answered %+v, want unavailable with a retry interval", answer)
+	}
+	if lines := logs.naming("WARN", failing.sid); len(lines) != 1 || lines[0]["context"] != failing.ctx || !strings.Contains(fmt.Sprint(lines[0]["error"]), "the head read failed") {
+		t.Errorf("the refused texts read logged %v, want one warning that names its context and the failed read", lines)
 	}
 	for _, row := range []struct {
 		name string

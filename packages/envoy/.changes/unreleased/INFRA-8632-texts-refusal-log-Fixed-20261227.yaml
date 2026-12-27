@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Logs why catch-up answers a texts read unavailable when it could not classify
+  the context, as it does for the other reads.
+time: 2026-12-27T15:30:00Z
+custom:
+  Issue: INFRA-8632

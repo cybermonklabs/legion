@@ -47,6 +47,8 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 		if c.class.Kind == ClassUnavailable {
+			s.logger.Warn("catch-up answers a texts read unavailable: it could not classify the context",
+				"session", sid, "context", cid, "request_id", request.RequestID, "cause", c.class.Resolution.Cause, "error", c.failure)
 			return refuse(unavailableRefusal())
 		}
 		if c.head.value == nil || c.head.value.Lost != "" || !servesTexts(c) {
