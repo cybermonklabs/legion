@@ -90,6 +90,7 @@ func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, 
 }
 
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
+	t.Parallel()
 	publish, subscribe := Grant()
 	stream := "KV_" + bus.SessionBucket
 	chunks := "$JS.SNAPSHOT.RESTORE." + stream + ".*"
@@ -102,6 +103,7 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 		{"control without " + chunks, slices.DeleteFunc(slices.Clone(publish), func(subject string) bool { return subject == chunks }), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			adminSeed, admin := testnats.User(t)
 			bucketsSeed, buckets := testnats.User(t)
 			_, uri := testnats.StartConfig(t, grantConfig(t, buckets, c.publish, subscribe, admin), []string{"-js"}, false)
@@ -110,7 +112,7 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 				t.Fatalf("connect as the operator: %v", err)
 			}
 			defer operator.Close()
-			js, err := operator.JetStream()
+			js, err := operator.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}

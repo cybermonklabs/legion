@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -52,9 +51,14 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 
 func runCreate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
+	return runCreateWithEnv(t, operatorEnvironment, args...)
+}
+
+func runCreateWithEnv(t *testing.T, env func(string) (string, bool), args ...string) (int, string, string) {
+	t.Helper()
 	run, client := noProof(t)
 	var stdout, stderr strings.Builder
-	code := command(t.Context(), clock.Real(), args, &stdout, &stderr, run, client)
+	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, run, client)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -109,8 +113,7 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
+	t.Parallel()
 	const bucket = bus.KnownSessionBucket
 	for _, row := range []struct {
 		name   string
@@ -121,6 +124,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 		{"single server", 1, "created " + bucket + " (1 copies)" + uncertainCreateSuffix},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var uri string
 			if row.copies == 3 {
 				uri = testnats.StartCluster(t, 3).Servers[0].URL()
@@ -134,7 +138,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, err := js.CreateKeyValue(&config)
 				return err
 			})
-			code, stdout, stderr := runCreate(t, "create", "--nats", relay.url, "--bucket", bucket,
+			code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", relay.url, "--bucket", bucket,
 				"--replicas", fmt.Sprint(row.copies))
 			<-r.done
 			if r.err != nil {
@@ -146,7 +150,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 			assertUnchanged(t, js, bucket, r.made)
 
 			if row.copies == 3 {
-				code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--replicas", "3")
+				code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--replicas", "3")
 				want := "created " + bus.RoleClaimBucket + " (3 copies)\n"
 				if code != 0 || stdout != want || stderr != "" {
 					t.Fatalf("create without a racer = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr", code, stdout, stderr, want)
@@ -158,8 +162,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
+	t.Parallel()
 	const bucket = bus.KnownSessionBucket
 	const stream = "KV_" + bucket
 	uri := testnats.StartCluster(t, 3).Servers[0].URL()
@@ -175,7 +178,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		defer close(done)
-		done <- command(ctx, clock.Real(), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
+		done <- command(ctx, clock.Real(), testEnv(), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
 	}()
 	t.Cleanup(func() { <-done })
 	select {
@@ -184,12 +187,12 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 		relay.Drop()
 	case code := <-done:
 		t.Fatalf("create ended before its first reply was withheld: %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
-	case <-time.After(30 * time.Second):
-		t.Fatal("the cluster did not answer the first create")
+	case <-testwait.Context(t).Done():
+		t.Fatal("the cluster did not answer the first create before the test gave up")
 	}
 
 	const want = bucket + " present at 3 copies with its own configuration after this run sent a create whose answer was lost: left as it is\n"
-	if code := <-done; code != 0 || stdout.String() != want || stderr.Len() != 0 {
+	if code := testwait.Receive(t, "the create whose first reply was lost to finish", done); code != 0 || stdout.String() != want || stderr.Len() != 0 {
 		t.Fatalf("create = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr; stream reads after the drop was armed: %d",
 			code, stdout.String(), stderr.String(), want, reads.Sent())
 	}
@@ -259,7 +262,7 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 }
 
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		bucket string
@@ -339,6 +342,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, uri := testnats.Start(t)
 			conn, js := jetStream(t, uri)
 			config, _ := bus.CopiedBucketConfig(c.bucket, 1)
@@ -360,7 +364,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 				}
 			}
 			before := streamOf(t, js, c.bucket)
-			code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", c.bucket)
+			code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", uri, "--bucket", c.bucket)
 			if code != c.code {
 				t.Fatalf("create = %d, want %d\nstdout: %s\nstderr: %s", code, c.code, stdout, stderr)
 			}
@@ -475,7 +479,7 @@ func otherValue(t *testing.T, v reflect.Value) reflect.Value {
 
 type syncBuffer = logtest.Buffer
 
-func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, stdout, stderr *syncBuffer, args ...string) <-chan int {
+func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, env func(string) (string, bool), stdout, stderr *syncBuffer, args ...string) <-chan int {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	run, client := noProof(t)
@@ -487,7 +491,7 @@ func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, stdout, std
 	})
 	go func() {
 		defer close(exited)
-		done <- command(ctx, clk, args, stdout, stderr, run, client)
+		done <- command(ctx, clk, env, args, stdout, stderr, run, client)
 	}()
 	return done
 }
@@ -499,7 +503,7 @@ func runCreateWithRefusedInbox(t *testing.T, args ...string) (int, string, strin
 	defer restore()
 	fake := clocktest.New(time.Time{})
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, stdout, stderr, args...)
+	done := startCreate(t, t.Context(), fake, operatorEnvironment, stdout, stderr, args...)
 	testwait.Next(t, "the broker to refuse the command's reply subscription", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, `Permissions Violation for Subscription to \"`+InboxPrefix+`.`)
 	})
@@ -541,17 +545,16 @@ func advanceRefusalWait(t *testing.T, fake *clocktest.Fake) {
 }
 
 func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	fake := clocktest.New(time.Time{})
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	_, js := jetStream(t, uri)
-	t.Setenv("NATS_NKEY_SEED", seed)
 
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	fake.AwaitArmedAt(t, "the retry after the broker refuses the bucket read", fake.Now().Add(refusalRetry))
 	if err := server.Reload(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream)); err != nil {
 		t.Fatalf("reload with the read granted: %v", err)
@@ -578,16 +581,15 @@ func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T
 }
 
 func TestACreateRefusedPastItsWaitFails(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	fake := clocktest.New(time.Time{})
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	_, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	_, js := jetStream(t, uri)
-	t.Setenv("NATS_NKEY_SEED", seed)
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	advanceRefusalWait(t, fake)
 	code := testwait.Receive(t, "the create denied through its retry window to fail", done)
 	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: read "+bus.KnownSessionBucket+": ") || !strings.Contains(stderr.String(), `Permissions Violation for Publish to "$JS.API.STREAM.INFO.`+stream+`"`) || stdout.Len() != 0 {
@@ -724,20 +726,19 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 }
 
 func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream), []string{"-js"}, true)
 	conn, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, server, conn)
-	t.Setenv("NATS_NKEY_SEED", seed)
 
 	ctx, interrupt := context.WithCancelCause(t.Context())
 	defer interrupt(nil)
 	fake := clocktest.New(time.Time{})
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, ctx, fake, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, ctx, fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	fake.AwaitArmedAt(t, "the retry after the broker refuses the create", fake.Now().Add(refusalRetry))
 	interrupt(errors.New("interrupt signal received"))
 	if err := server.Reload(t, gkeUsers(t, public, watcher)); err != nil {
@@ -824,8 +825,8 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	}()
 	select {
 	case <-run.held.reached:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the create sent no %s in 30 s\nstdout: %s\nstderr: %s", holds, run.stdout, run.stderr)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the create sent no %s before the test gave up\nstdout: %s\nstderr: %s", holds, run.stdout, run.stderr)
 	}
 	return run
 }
@@ -836,11 +837,9 @@ func createGoroutines() []uint64 { return goroutinetest.Running(createInBus) }
 
 func awaitCreatesEnded(t *testing.T, ids []uint64) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); slices.ContainsFunc(ids, goroutinetest.Live); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("a bucket's create (goroutines %v) still ran 30 s after its held request was let go", ids)
-		}
-	}
+	testwait.Until(t, fmt.Sprintf("bucket create goroutines %v to exit", ids), func() (string, bool) {
+		return fmt.Sprintf("%v", ids), !slices.ContainsFunc(ids, goroutinetest.Live)
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -890,12 +889,7 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 	run := startHeldCreate(t, "INFO")
 	creates := createGoroutines()
 	run.held.let()
-	var code int
-	select {
-	case code = <-run.done:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the run had not ended 30 s after its held account info was let go\nstdout: %s\nstderr: %s", run.stdout, run.stderr)
-	}
+	code := testwait.Receive(t, "the run to end after its held account info was let go", run.done)
 	awaitCreatesEnded(t, creates)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || run.stdout.String() != want || run.stderr.String() != "" {
 		t.Fatalf("the run = %d, want 0 and %q\nstdout: %q\nstderr: %q", code, want, run.stdout, run.stderr)
@@ -1032,7 +1026,7 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 	}
 	t.Cleanup(conn.Close)
 	t.Cleanup(func() { dial.held.Store(false) })
-	connJS, err := conn.JetStream()
+	connJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -1153,7 +1147,7 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	}
 
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, operatorEnvironment, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	advanceRefusalWait(t, fake)
 	code := testwait.Receive(t, "the create denied through its retry window to fail", done)
 	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: read "+bus.KnownSessionBucket+": ") || !strings.Contains(stderr.String(), refusal) || stdout.Len() != 0 {

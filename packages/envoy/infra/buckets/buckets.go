@@ -41,7 +41,7 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 }
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return command(ctx, clock.Real(), args, stdout, stderr, execRunner, http.DefaultClient)
+	return command(ctx, clock.Real(), operatorEnvironment, args, stdout, stderr, execRunner, http.DefaultClient)
 }
 
 func operatorEnvironment(name string) (string, bool) {
@@ -132,7 +132,7 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr io.Writer, run Runner, client *http.Client) int {
+func command(ctx context.Context, clk clock.Clock, env func(string) (string, bool), args []string, stdout, stderr io.Writer, run Runner, client *http.Client) int {
 	if len(args) > 0 && args[0] == "recreate" {
 		stderrf(stderr, "%s", recreateRefusal)
 		return 1
@@ -238,12 +238,15 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 			stderrf(stderr, "envoy-infra buckets: --replicas %d is no replica count: want a whole number of copies from 1 to %d\n", replicas, bus.MaxReplicas)
 			return 2
 		}
-	} else if replicas, err = bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar)); err != nil {
-		stderrf(stderr, "envoy-infra buckets: %v\n", err)
-		return 2
+	} else {
+		replicasText, _ := env(bus.ReplicasEnvVar)
+		if replicas, err = bus.ParseNATSReplicas(replicasText); err != nil {
+			stderrf(stderr, "envoy-infra buckets: %v\n", err)
+			return 2
+		}
 	}
 	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
+		return createCommand(ctx, clk, env, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
 	}
 	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
@@ -252,7 +255,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk)}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(env), bus.WithDialClock(clk)}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
@@ -327,12 +330,12 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
+func createCommand(ctx context.Context, clk clock.Clock, env func(string) (string, bool), stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(env), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
 	}

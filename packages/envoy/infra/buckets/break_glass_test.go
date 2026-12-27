@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -88,7 +87,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		var stderr bytes.Buffer
 		buckets := []string{bus.RoleClaimBucket, bus.KnownSessionBucket}
 		args := append([]string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri}, bucketFlags(buckets...)...)
-		code := command(context.Background(), clock.Real(), args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
+		code := command(context.Background(), clock.Real(), operatorEnvironment, args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
 		if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 			t.Fatalf("break-glass create with stdout refusing its report = %d, want 1 naming the write failure:\n%s", code, stderr.String())
 		}
@@ -301,7 +300,7 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 		t.Fatalf("connect the racer: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("the racer's jetstream: %v", err)
 	}
@@ -314,17 +313,18 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the racer's watch: %v", err)
 	}
+	ctx := testwait.Context(t)
 	r := &racer{done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
 		defer relay.end()
 		select {
 		case <-relay.held:
-		case <-time.After(30 * time.Second):
-			r.err = fmt.Errorf("the run sent nothing on %s within 30 s", relay.trigger)
+		case <-ctx.Done():
+			r.err = fmt.Errorf("the run sent nothing on %s before the test gave up: %w", relay.trigger, ctx.Err())
 			return
 		}
-		if r.answer, r.err = answerTo(replies, relay.reply); r.err != nil {
+		if r.answer, r.err = answerTo(ctx, replies, relay.reply); r.err != nil {
 			return
 		}
 		if r.err = makeBucket(js); r.err != nil {
@@ -339,16 +339,15 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	return r
 }
 
-func answerTo(replies <-chan *natsgo.Msg, reply string) (string, error) {
-	deadline := time.After(10 * time.Second)
+func answerTo(ctx context.Context, replies <-chan *natsgo.Msg, reply string) (string, error) {
 	for {
 		select {
 		case msg := <-replies:
 			if msg.Subject == reply {
 				return string(msg.Data), nil
 			}
-		case <-deadline:
-			return "", fmt.Errorf("no answer to %s in 10 s", reply)
+		case <-ctx.Done():
+			return "", fmt.Errorf("no answer to %s before the test gave up: %w", reply, ctx.Err())
 		}
 	}
 }
