@@ -39,6 +39,25 @@ test("a PDF draws both pages and allows text selection @firefox @webkit", async 
       .getByText("second page marker", { exact: true });
     await expect(firstText).toBeVisible();
     await expect(secondText).toBeVisible();
+    const canvases = pages.locator("canvas");
+    await expect(canvases).toHaveCount(2);
+    for (const canvas of await canvases.all()) {
+      await expect
+        .poll(() =>
+          canvas.evaluate((element) => {
+            if (!(element instanceof HTMLCanvasElement)) return false;
+            const pixels = element
+              .getContext("2d")
+              ?.getImageData(0, 0, element.width, element.height).data;
+            if (pixels === undefined) return false;
+            for (let color = 0; color < pixels.length; color += 4) {
+              if (pixels[color + 3] !== 0 && (pixels[color] ?? 255) < 128) return true;
+            }
+            return false;
+          })
+        )
+        .toBe(true);
+    }
     await firstText.click({ clickCount: 3 });
     await expect
       .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
@@ -73,13 +92,18 @@ test("a PDF whose reader cannot start shows the read error @firefox @webkit", as
   const issue = await createIssue({ project: "CORE", title: "PDF reader start" });
   const file = await uploadFixture(issue.key, "report.pdf");
   await withAlice(browser, async (page) => {
-    await page.route(/pdf[.-]?worker|pdf-reader/u, (route) => route.abort());
+    let blockedReader = false;
+    await page.route(/pdf-reader\.worker-/u, (route) => {
+      blockedReader = true;
+      return route.abort();
+    });
     await page.goto(filePage(issue.key, file.slug));
     const view = page.getByRole("region", { name: "report.pdf version 1" });
     await expect(
       view.getByText("Dispatch could not read this PDF.", { exact: true })
     ).toBeVisible();
     await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+    expect(blockedReader).toBe(true);
   });
 });
 
@@ -99,11 +123,38 @@ test("PDF pages follow the surface and selected version @firefox @webkit", async
     bytes: new Uint8Array(bytes),
   });
   await withAlice(browser, async (page) => {
+    await page.addInitScript(() => {
+      const BrowserWorker = window.Worker;
+      const readers = { started: 0, stopped: 0 };
+      Reflect.set(window, "testPdfReaders", readers);
+      window.Worker = class extends BrowserWorker {
+        readonly pdfReader: boolean;
+
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options);
+          this.pdfReader = String(url).includes("pdf-reader.worker-");
+          if (this.pdfReader) readers.started += 1;
+        }
+
+        override terminate(): void {
+          if (this.pdfReader) readers.stopped += 1;
+          super.terminate();
+        }
+      };
+    });
+    const readers = () => page.evaluate(() => Reflect.get(window, "testPdfReaders"));
     await page.goto(filePage(issue.key, file.slug));
     await expect(page.getByText("Dispatch could not read this PDF.", { exact: true })).toBeVisible();
+    await expect.poll(readers).toEqual({ started: 1, stopped: 1 });
     await page.getByLabel("Version", { exact: true }).click();
     await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
     await expect(page.locator(".textLayer").getByText("first page marker", { exact: true })).toBeVisible();
+    await expect.poll(readers).toEqual({ started: 2, stopped: 1 });
+    await page.getByLabel("Version", { exact: true }).click();
+    await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
+    await expect(page.getByText("Dispatch could not read this PDF.", { exact: true })).toBeVisible();
+    await expect(page.locator("[data-pdf-page]")).toHaveCount(0);
+    await expect.poll(readers).toEqual({ started: 3, stopped: 3 });
     const project = await page.request.post("/api/v1/projects/CORE/artifacts", {
       headers: { Origin: dashboardOrigin },
       multipart: {

@@ -16,11 +16,17 @@ import { loading, unreadablePdf } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 import "./pdf-text-layer.css";
 
-const readerUrl = new URL("./pdf-reader.worker.ts", import.meta.url);
-
 export function PdfView({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const bytes = useFileBytes(artifact, version, { enabled: true });
   const blob = bytes.data?.blob;
+  if (bytes.isError) return <FileLine failed words={readFailedLine(bytes.error)} />;
+  if (blob === undefined) return <FileLine words={loading(artifact.name)} />;
+  return <PdfDocument blob={blob} name={artifact.name} />;
+}
+
+function PdfDocument({ blob, name }: { blob: Blob; name: string }): ReactNode {
+  // A refetch can return a new Blob for the same immutable file version.
+  const [documentBytes] = useState(blob);
   const [document, setDocument] = useState<PDFDocumentProxy>();
   const [failed, setFailed] = useState(false);
   const [drawn, setDrawn] = useState(false);
@@ -30,20 +36,40 @@ export function PdfView({ artifact, version }: { artifact: Artifact; version: Ve
   const onFailed = useCallback(() => setFailed(true), []);
 
   useEffect(() => {
-    if (blob === undefined) return;
     let active = true;
-    const fail = () => {
-      if (active) setFailed(true);
-    };
-    const port = new Worker(readerUrl, { type: "module" });
-    port.addEventListener("error", fail);
-    port.addEventListener("messageerror", fail);
-    const worker = PDFWorker.create({ port });
-    let task: PDFDocumentLoadingTask | undefined;
-    void blob
+    let release = () => {};
+    void documentBytes
       .arrayBuffer()
       .then((buffer) => {
         if (!active) return;
+        const port = new Worker(new URL("./pdf-reader.worker.ts", import.meta.url), {
+          type: "module",
+        });
+        let worker: PDFWorker | undefined;
+        let task: PDFDocumentLoadingTask | undefined;
+        let closed = false;
+        let releasing = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          port.removeEventListener("error", workerFailed);
+          port.removeEventListener("messageerror", workerFailed);
+          worker?.destroy();
+          port.terminate();
+        };
+        const workerFailed = () => {
+          close();
+          if (active) setFailed(true);
+        };
+        release = () => {
+          if (closed || releasing) return;
+          releasing = true;
+          if (task === undefined) close();
+          else void task.destroy().then(close, close);
+        };
+        port.addEventListener("error", workerFailed);
+        port.addEventListener("messageerror", workerFailed);
+        worker = PDFWorker.create({ port });
         task = getDocument({
           data: new Uint8Array(buffer),
           useSystemFonts: true,
@@ -51,32 +77,32 @@ export function PdfView({ artifact, version }: { artifact: Artifact; version: Ve
           worker,
         });
         return task.promise.then((value) => {
-          if (active) setDocument(value);
+          if (active && !closed) setDocument(value);
         });
       })
-      .catch(fail);
+      .catch(() => {
+        release();
+        if (active) setFailed(true);
+      });
     return () => {
       active = false;
-      if (task !== undefined) void task.destroy();
-      worker.destroy();
-      port.terminate();
+      release();
     };
-  }, [blob]);
+  }, [documentBytes]);
 
   useEffect(() => {
     const element = box.current;
-    if (element === null) return;
+    if (failed || element === null) return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry !== undefined) setWidth(entry.contentRect.width);
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [document]);
+  }, [document, failed]);
 
-  if (bytes.isError) return <FileLine failed words={readFailedLine(bytes.error)} />;
   if (failed) return <FileLine failed words={unreadablePdf} />;
-  if (document === undefined) return <FileLine words={loading(artifact.name)} />;
+  if (document === undefined) return <FileLine words={loading(name)} />;
   return (
     <div ref={box} data-pdf-pages="" data-file-view-drawn={drawn ? "" : undefined}>
       {Array.from({ length: document.numPages }, (_, index) => (
