@@ -906,6 +906,110 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
 		})
 	}
+	for _, name := range []string{
+		"approved_landing_shared_cookie_expires",
+		"approved_landing_shared_cookie_expires_after_statement_error",
+		"finish_shared_cookie_expires",
+		"plan_changed_with_live_authority",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original dock name")
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: e4PlanWords}, ""))
+			client := workerTLSClientFor(t, w.server)
+			run := s7Claim(t, client, id, name)
+			workerTLSProposeRename(t, client, run, issue, "Approved dock name")
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := claimCommandRows(t, client, id, []int{0})
+			row := run.Rows[0]
+			request := agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			before := w.issues(t)
+
+			var sameCookie bool
+			if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(g.kind = 'sign_in' and p.approver_kind = g.kind
+				and p.approver_generation = g.generation and p.approver_expires_at = g.expires_at, false)
+				from going_run_grants g join going_plans p using (run_id) where g.run_id = $1 and p.plan = $2`,
+				id, plan.Number).Scan(&sameCookie); err != nil || !sameCookie {
+				t.Fatalf("run and approval do not share a cookie: %v", err)
+			}
+			planChanged := name == "plan_changed_with_live_authority"
+			change := `perform pg_sleep_until((select expires_at from going_run_grants where run_id = new.run_id));`
+			if planChanged {
+				change = `update going_plan_rows set state = 'waiting'
+					where run_id = new.run_id and plan = new.plan and row = new.row;`
+			} else if name == "approved_landing_shared_cookie_expires_after_statement_error" {
+				change += ` raise exception 'cannot record the plan landing';`
+			}
+			s7Exec(t, w.db, `create sequence landing_attempted`)
+			s7Exec(t, w.db, `create function interrupt_plan_landing() returns trigger language plpgsql as $$
+				begin
+					perform nextval('landing_attempted');
+					`+change+`
+					return new;
+				end $$`)
+			s7Exec(t, w.db, `create trigger interrupt_plan_landing before insert on going_plan_landings
+				for each row execute function interrupt_plan_landing()`)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			if !planChanged {
+				s7Exec(t, w.db, `with grant_expiry as (
+					update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds'
+					where run_id = $1 returning expires_at
+				), approval_expiry as (
+					update going_plans set approver_expires_at = (select expires_at from grant_expiry)
+					where run_id = $1 and plan = $2
+				)
+				update going_runs set lease_ends_at = (select expires_at from grant_expiry) where id = $1`, id, plan.Number)
+			}
+			var callErr error
+			if strings.HasPrefix(name, "approved_landing_") {
+				_, callErr = client.Call(ctx, request)
+			} else {
+				listener := &AgentListener{s: w.server, private: &privateWorker{}}
+				callErr = listener.finishGoingCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: 0, Step: step, Call: 1}, "failed")
+			}
+			var attempted bool
+			if err := w.db.Pool.QueryRow(t.Context(), `select is_called from landing_attempted`).Scan(&attempted); err != nil || !attempted {
+				t.Fatalf("call did not attempt to record the landing: %v (call error: %v)", err, callErr)
+			}
+			w.unchanged(t, before)
+			var rowState string
+			var landings int
+			if err := w.db.Pool.QueryRow(t.Context(), `select state,
+				(select count(*) from going_plan_landings where run_id = r.run_id)
+				from going_plan_rows r where run_id = $1 and plan = $2 and row = 0`,
+				id, plan.Number).Scan(&rowState, &landings); err != nil {
+				t.Fatal(err)
+			}
+			if rowState != "approved" || landings != 0 {
+				t.Errorf("refused landing left row state %q and %d landings, want approved and zero", rowState, landings)
+			}
+			if !planChanged {
+				workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateStopped, goingGrantSignInExpired)
+				workerTLSRequireCode(t, callErr, agentwire.CodeGrantEnded)
+				return
+			}
+			refusal := goingWorkerError(agentwire.CallCall, id, callErr)
+			workerTLSRequireCode(t, refusal, agentwire.CodeCallFailed)
+			if !strings.Contains(refusal.Message, "the plan row is no longer approved") {
+				t.Errorf("changed plan returned %q, want the plan row refusal", refusal.Message)
+			}
+			if got := workerTLSReadRun(t, w.db, id); got.state != "working" || got.ends != 0 {
+				t.Errorf("changed plan left run %+v, want working with no end", got)
+			}
+			const reason = "Worker finished after the plan changed"
+			if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: run.LeaseToken, State: agentwire.StateDone, Reason: reason}); err != nil {
+				t.Fatalf("worker could not end the run after the plan changed: %v", err)
+			}
+			if got := workerTLSReadRun(t, w.db, id); got.state != agentwire.StateDone || got.endState != agentwire.StateDone || got.ends != 1 || got.reason != reason {
+				t.Errorf("worker End left run %+v, want one done end with reason %q", got, reason)
+			}
+		})
+	}
 	w := newCommandWitness(t)
 	const original, revised = "Original private ferry label", "Approved private ferry label"
 	issue := createTestIssue(t, w.bob, commandWitnessProject, original)

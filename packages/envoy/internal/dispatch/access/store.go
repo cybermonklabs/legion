@@ -273,6 +273,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		access, err := readProjectWritten(ctx, tx, key)
 		return access, model.Event{}, err
 	}
+	if err := accessrule.LockSessionOwners(ctx, tx, []string{previous, login}); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	if err := updateProject(ctx, tx, key, `update projects set owner = $2 where key = $1`, login); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -538,6 +541,14 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 	}
 	by = by.Recorded()
 	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if kind == PrincipalGroup {
+		err = accessrule.LockGroupChanges(ctx, tx, name, nil)
+	} else {
+		err = accessrule.LockSessionOwners(ctx, tx, []string{name})
+	}
+	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	// One statement, after the project's lock, reads the project, the group and the list's size,
@@ -916,6 +927,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		returning xmax = 0
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
+	}
+	if err := accessrule.LockGroupChanges(ctx, tx, name, people); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	// The members the write takes out of the group, each a full member it admitted to every
 	// project whose list names it, and those projects, which accessrule.RecordReachedProjects keeps on

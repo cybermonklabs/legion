@@ -295,12 +295,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
-	if publication != nil && publication.CommitError() != nil {
+	if publication != nil && publication.Err() != nil {
+		err := publication.Err()
 		var refused *agentwire.Error
-		if errors.As(publication.CommitError(), &refused) {
+		if errors.As(err, &refused) {
 			return none, refused
 		}
-		if errors.Is(publication.CommitError(), pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return none, goingStaleLease(request.Run)
 		}
 	}

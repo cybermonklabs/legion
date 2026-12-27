@@ -31,11 +31,25 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 
 const SessionOwnerLock = "dispatch-session-owner"
 
+// LockSessionOwners orders grant changes with both session ties and command publications.
+func LockSessionOwners(ctx context.Context, tx pgx.Tx, people []string) error {
+	return store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people)
+}
+
+// LockGroupChanges locks exactly the members whose grants change. A nil replacement
+// means a new project grant for all current members of the group.
+func LockGroupChanges(ctx context.Context, tx pgx.Tx, group string, replacement []string) error {
+	return store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from (
+		select person from access_group_members where group_name = $1
+		union all select unnest($2::text[])
+	) as tied(login) group by tied.login having count(*) = 1`), group, replacement)
+}
+
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := LockSessionOwners(ctx, tx, people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -54,9 +68,9 @@ func lostProjectSQL(join, who, projectAlias string) string {
 }
 
 func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
+	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), lost.key))
+	from (select distinct hashtext(tied.login) as key ` + people + `
+		order by 1 offset 0) as lost`
 }
 
 func insertReachedSQL(key, lost string) string {
