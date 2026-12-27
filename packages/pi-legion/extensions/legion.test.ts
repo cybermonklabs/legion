@@ -73,9 +73,13 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
+import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
+import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -86,6 +90,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -94,6 +99,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -188,10 +194,7 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
   } as unknown as NatsConnection;
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
 const isTestCyberPolicyRefusal = (message: unknown): boolean =>
@@ -220,6 +223,7 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
+  "LEGION_VENDOR_BASE_TRIAL",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
   "LEGION_STALL_ARCHITECT_AFTER",
@@ -1509,6 +1513,12 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
   requests.filter((request) => request.path.startsWith("/legion/"));
 
+const saying = (text: string) => ({
+  role: "assistant",
+  content: [{ type: "text", text }],
+  stopReason: "stop",
+});
+
 function registeredClientInstance(requests: readonly DaemonRequest[], sessionID: string): string {
   const registration = requests.findLast(
     (request) =>
@@ -2262,11 +2272,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: "envoy:\n  notice: CI finished",
       },
     };
-    const saying = (text: string) => ({
-      role: "assistant",
-      content: [{ type: "text", text }],
-      stopReason: "stop",
-    });
     const settlingOn = (text: string, signal = new AbortController().signal) => ({
       messages: [],
       turn_id: 0,
@@ -9123,6 +9128,300 @@ describe("the stall watch the plugin's entry arms", () => {
   });
 });
 
+describe("the Legion plugin's inventory", () => {
+  temporaryTmpdir("legion-inventory");
+
+  let skills: readonly string[] = [];
+  beforeAll(() => {
+    skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
+  });
+
+  const recordingHost = (host: PiApi, calls: Registrations): PiApi => ({
+    ...host,
+    registerTool: (tool) => {
+      calls.tools.push(tool.name);
+      host.registerTool(tool);
+    },
+    registerCommand: (name, command) => {
+      calls.commands.push(name);
+      host.registerCommand(name, command);
+    },
+    registerMessageRenderer: (customType, renderer) => {
+      calls.renderers.push(customType);
+      host.registerMessageRenderer(customType, renderer);
+    },
+    on: (event, handler) => {
+      calls.events.push(event);
+      host.on(event, handler);
+    },
+  });
+
+  const recordedPane = async <T>(
+    make: () => Promise<T>
+  ): Promise<{ readonly pane: T; readonly calls: Registrations }> => {
+    const calls: Registrations = { tools: [], commands: [], renderers: [], events: [] };
+    const entry = legionExtension;
+    legionExtension = (pi) => entry(recordingHost(pi, calls));
+    try {
+      return { pane: await make(), calls };
+    } finally {
+      legionExtension = entry;
+    }
+  };
+
+  const LEGION_INVENTORY = {
+    tools: ["legion"],
+    commands: ["legion-claim-controller", "legion-controller-start"],
+    renderers: [],
+    events: {
+      agent_end: 5,
+      agent_start: 1,
+      assistant_message: 1,
+      before_agent_start: 3,
+      before_provider_request: 2,
+      context: 1,
+      input: 1,
+      message_end: 1,
+      message_start: 1,
+      resources_discover: 1,
+      session_branch: 1,
+      session_shutdown: 1,
+      session_start: 1,
+      session_stop: 1,
+      session_switch: 1,
+      session_tree: 1,
+      tool_call: 1,
+      tool_execution_end: 1,
+      tool_execution_start: 1,
+      tool_result: 1,
+      turn_end: 1,
+    },
+    skills: [
+      "legion-fast-feedback",
+      "legion-goal-check",
+      "legion-plan-review",
+      "legion-retro",
+      "legion-stalled-work",
+    ],
+  };
+
+  test("a phase worker's pane whose claim booted registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const { pane, calls } = await recordedPane(() =>
+      claimPane({ role: "implementer", sessionId: "ses_inventory_worker" })
+    );
+    await pane.start();
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
+  });
+
+  test("the operator's controller, started and claimed by /legion-controller-start, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const sessionId = "ses_inventory_controller";
+    const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
+    await startOperatorController(controller, controller.context(sessionId));
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
+  });
+
+  test("a controller pane claimed by /legion-claim-controller registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const sessionId = "ses_inventory_claimed_controller";
+    const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
+    delete process.env.LEGION_CONTROLLER;
+    delete process.env.LEGION_ROLE;
+    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
+    const context = controller.context(sessionId);
+    await controller.handlers.get("session_start")?.({}, context);
+    expect(calls.tools).not.toContain("legion");
+    const claimCommand = controller.commands.find(
+      (command) => command.name === "legion-claim-controller"
+    );
+    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
+    await claimCommand.handler("", commandContext(context));
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
+  });
+});
+
+describe("the lazy schemas a Legion pane's start uses", () => {
+  test("importing the entry builds no lazy schema", async () => {
+    const built = await builtByImporting(path.join(import.meta.dir, "legion.ts"));
+    expect(built).toEqual([]);
+  });
+
+  const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
+    const sessionId = `ses_lazy_start_${role}`;
+    const { used } = await usedBy(async () => {
+      const pane = await claimPane({
+        role,
+        issue,
+        sessionId,
+        agentsExposed: true,
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/activity") {
+            return new Response(null, { status: 204 });
+          }
+          if (url.pathname === "/legion/v1/claims/owed") {
+            return Response.json({ owes: true, work: `the implement phase of ${issue}` });
+          }
+          return undefined;
+        },
+      });
+      pane.activeTools.push("web_search", ...ENVOY_TOOL_NAMES);
+      await pane.start();
+      expect(pane.tools.map((tool) => tool.name)).toContain("legion");
+
+      for (
+        let tick = 0;
+        tick <= CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf(role);
+        tick += 1
+      ) {
+        for (const callback of pane.intervals) await callback();
+      }
+      const reported = () =>
+        pane.requests.some(
+          (request) =>
+            request.path === "/legion/v1/claims/ready" &&
+            typeof request.body === "object" &&
+            request.body !== null &&
+            "capabilities" in request.body
+        );
+      await until("the claim's capability report", reported);
+
+      const prompt = { role: "user", content: [{ type: "text", text: `Work ${issue}.` }] };
+      const reply = saying("Worked.");
+      await hook(pane.handlers, "input")({ text: `Work ${issue}.`, source: "rpc" }, pane.context);
+      await hook(pane.handlers, "before_agent_start")({ prompt: `Work ${issue}.` }, pane.context);
+      await hook(pane.handlers, "agent_start")({}, pane.context);
+      await until("the session's first turn to claim its Envoy role", () =>
+        pane.requests.some(
+          (request) =>
+            request.path === "/v1/roles/set" &&
+            typeof request.body === "object" &&
+            request.body !== null &&
+            "role" in request.body &&
+            request.body.role === pane.claimToken
+        )
+      );
+      await hook(pane.handlers, "message_start")({ message: prompt }, pane.context);
+      await hook(pane.handlers, "message_end")({ message: prompt }, pane.context);
+      await hook(pane.handlers, "context")({ messages: [prompt] }, pane.context);
+      await hook(pane.handlers, "before_provider_request")({ payload: {} }, pane.context);
+      await hook(pane.handlers, "message_start")({ message: reply }, pane.context);
+      await hook(pane.handlers, "assistant_message")({ message: reply }, pane.context);
+      await hook(pane.handlers, "message_end")({ message: reply }, pane.context);
+      await hook(pane.handlers, "turn_end")({ message: reply, toolResults: [] }, pane.context);
+      await hook(pane.handlers, "session_stop")(
+        {
+          messages: [prompt, reply],
+          turn_id: 0,
+          last_assistant_message: reply,
+          session_id: sessionId,
+          stop_hook_active: false,
+          signal: new AbortController().signal,
+        },
+        pane.context
+      );
+      await hook(pane.handlers, "agent_end")({ messages: [prompt, reply] }, pane.context);
+
+      const paths = daemonRequests(pane.requests).map((request) => request.path);
+      expect(paths).toContain("/legion/v1/claims/register");
+      expect(paths).toContain("/legion/v1/claims/turn-outcome");
+      if (role !== "architect") expect(paths).toContain("/legion/v1/claims/owed");
+    });
+    return used;
+  };
+
+  test("a phase worker's claim boot and its first turn, to the turn's end, use no lazy schema", async () => {
+    expect(await usedByStart("implementer", "REPO-43")).toEqual([]);
+  });
+
+  test("an architect's claim boot and its first turn, to the turn's end, use no lazy schema", async () => {
+    expect(await usedByStart("architect", "REPO-42")).toEqual([]);
+  });
+});
+
+describe("the register requests an architect's call builds at its first use", () => {
+  const firstCall = async (
+    operation: "register_gate" | "register_plan",
+    parameters: Record<string, unknown>,
+    route: string,
+    golden: string
+  ) => {
+    const answer = JSON.parse(
+      await readFile(
+        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", golden),
+        "utf8"
+      )
+    ) as Record<string, unknown>;
+    const { value: pane, used: atStart } = await usedBy(() =>
+      bootPane({
+        role: "architect",
+        issue: "REPO-42",
+        sessionId: `ses_first_use_${operation}`,
+        extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
+      })
+    );
+    const legion = pane.tools.find((tool) => tool.name === "legion");
+    if (legion === undefined) throw new Error("the legion tool was not registered");
+    const { value: result, used: atCall } = await usedBy(() =>
+      legion.execute(
+        operation,
+        { op: operation, ...parameters },
+        undefined,
+        undefined,
+        pane.context
+      )
+    );
+    const sent = pane.requests
+      .filter((request) => request.path === route)
+      .map((request) => request.body);
+    return { answer, atStart, atCall, result, sent };
+  };
+
+  test("register_gate uses its request at its first call, which the architect's start never used, and registers the document", async () => {
+    const artifactId = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
+    const { answer, atStart, atCall, result, sent } = await firstCall(
+      "register_gate",
+      { issue: "REPO-42", artifactId, version: 2 },
+      "/legion/v1/gates/register",
+      "gate-register.json"
+    );
+
+    expect(atStart).not.toContain("LegionGateRegisterRequest");
+    expect(atStart).not.toContain("LegionPlanRegisterRequest");
+    expect(atCall).toContain("LegionGateRegisterRequest");
+    expect(atCall).not.toContain("LegionPlanRegisterRequest");
+    expect(sent).toEqual([
+      { grantId: expect.any(String), issue: "REPO-42", artifactId, version: 2 },
+    ]);
+    expect(result).toEqual({
+      content: [{ type: "text", text: JSON.stringify(answer) }],
+      details: answer,
+    });
+  });
+
+  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
+    const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+    const { answer, atStart, atCall, result, sent } = await firstCall(
+      "register_plan",
+      { issue: "REPO-43", artifactId, version: 4 },
+      "/legion/v1/plans/register",
+      "plan-register.json"
+    );
+
+    expect(atStart).not.toContain("LegionGateRegisterRequest");
+    expect(atStart).not.toContain("LegionPlanRegisterRequest");
+    expect(atCall).toContain("LegionPlanRegisterRequest");
+    expect(atCall).not.toContain("LegionGateRegisterRequest");
+    expect(sent).toEqual([
+      { grantId: expect.any(String), issue: "REPO-43", artifactId, version: 4 },
+    ]);
+    expect(result).toEqual({
+      content: [{ type: "text", text: JSON.stringify(answer) }],
+      details: answer,
+    });
+  });
+});
+
 describe("the skills of the session's row", () => {
   const entries = (directory: unknown): string[] => {
     if (typeof directory !== "string") throw new Error(`no collection directory: ${directory}`);
@@ -9181,5 +9480,136 @@ describe("the skills of the session's row", () => {
   // If this test fails because it is brittle, delete it.
   test("a person's own session discovers Legion's own skills and no community skill", async () => {
     expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
+  });
+});
+
+describe("the vendor base trial", () => {
+  test("a Task child of a claimed root takes the root's issue key and vendor arm in both hooks", async () => {
+    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-"));
+    temporaryPaths.push(dir);
+    await writeFile(
+      path.join(dir, "vendor-base.ts"),
+      'export const VERSION = "v-test";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
+    );
+    await writeFile(
+      path.join(dir, "trial.json"),
+      JSON.stringify({
+        experiment: "vendor-base-hook-4",
+        startsAt: "2026-01-01T00:00:00Z",
+        endsAt: "2099-01-01T00:00:00Z",
+        arms: [
+          { name: "current", weight: 1 },
+          { name: "vendor", weight: 1 },
+        ],
+        vendorArm: "vendor",
+        assignee: "person@example.com",
+        module: "vendor-base.ts",
+      })
+    );
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_root");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_vendor_root",
+    });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const issueReads: string[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.trial.test") {
+        issueReads.push(url.pathname);
+        return url.pathname === "/api/v1/issues/REPO-43"
+          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
+          : new Response(null, { status: 404 });
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childBase = sessionContext("ses_vendor_child", path.join(worker.stateDir, "child.jsonl"));
+    const childContext: SessionContext = {
+      ...childBase,
+      sessionManager: { ...childBase.sessionManager, getBranch: () => child.entries },
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      { id: "worker", kind: "main", session: worker.context, sessionFile: null },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: "worker",
+        session: childContext,
+        sessionFile: null,
+      }
+    );
+    await worker.start();
+    const rootStart = await hook(worker.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base", "context"] },
+      worker.context
+    );
+    await hook(child.handlers, "session_start")({}, childContext);
+    const childStart = await hook(child.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base", "context"] },
+      childContext
+    );
+    const childRequest = await hook(child.handlers, "before_provider_request")(
+      { payload: { system: "base", messages: [] } },
+      childContext
+    );
+    const vendorRecords = (entries: readonly AppendedEntry[]) =>
+      entries
+        .filter((entry) => entry.customType === "experiments")
+        .map((entry) => Reflect.get(Object(entry.data), "live"))
+        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
+    for (const entries of [worker.entries, child.entries]) {
+      expect(vendorRecords(entries)).toEqual([
+        expect.objectContaining({
+          experiment: "vendor-base-hook-4",
+          arm: "vendor",
+          issueKey: "REPO-43",
+          status: "applied",
+          version: "v-test",
+        }),
+      ]);
+    }
+    expect(Reflect.get(Object(rootStart), "systemPrompt")).toContain("VENDOR");
+    expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
+    expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
+    expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
+    expect(
+      await trialLineageFor(hostAgentRegistryMock.AgentRegistry.global()).assigneeOf("REPO-43")
+    ).toBe("person@example.com");
+
+    const [record] = child.entries.filter((entry) => entry.customType === "experiments");
+    const data = record?.data;
+    let reads = 0;
+    Object.defineProperty(record, "data", {
+      get: () => {
+        reads += 1;
+        return data;
+      },
+    });
+    for (let turn = 0; turn < 3; turn++) {
+      await hook(child.handlers, "before_agent_start")(
+        { prompt: "Again.", systemPrompt: ["base", "context"] },
+        childContext
+      );
+    }
+    expect(reads).toBe(1);
+    expect(vendorRecords(child.entries)).toHaveLength(1);
   });
 });
