@@ -45,7 +45,7 @@ func (e *Executor) reaperPath() (string, error) {
 // startReaper starts this generation's reaper, or reattaches to one already listening on its
 // socket, and binds the cgroup instance to it. The reaper is a separate process, so the tools it
 // forks have it as their parent and it survives this executor's death.
-func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uint64) (*exec.Cmd, *reaper.Client, error) {
+func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uint64, cgroup string) (*exec.Cmd, *reaper.Client, error) {
 	dir := reaperDir(e.cfg.Dir, session)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("executor: %w", err)
@@ -61,7 +61,7 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 	// A reaper of this generation may already be listening: this executor restarted and its
 	// children outlived it. Reattaching is the whole point of the reaper being its own program.
 	if client, err := reaper.Dial(socket, generation); err == nil {
-		if err := client.Bind(instance); err != nil {
+		if err := client.Bind(instance, cgroup); err != nil {
 			_ = client.Close()
 			return nil, nil, err
 		}
@@ -89,7 +89,7 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 		_, _ = cmd.Process.Wait()
 		return nil, nil, err
 	}
-	if err := client.Bind(instance); err != nil {
+	if err := client.Bind(instance, cgroup); err != nil {
 		_ = client.Close()
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()

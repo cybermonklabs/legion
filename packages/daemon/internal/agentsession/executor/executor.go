@@ -77,6 +77,13 @@ type Log interface {
 	// executor's, which is the process that consumed the reaper's right before the reaper
 	// existed.
 	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
+	// StopStatus reads the session's pending stop and what still owes evidence for it.
+	StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error)
+	// ConfirmDrained issues the challenge a trusted observer must hold before it reads
+	// emptiness, and refuses while any outside right of the sealed instance can still fork.
+	ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, req sessionlog.DrainRequest) (sessionlog.Drain, error)
+	// AppendEvidence writes authenticated evidence about an incarnation's processes.
+	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error)
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -274,6 +281,22 @@ func New(cfg Config) (*Executor, error) {
 }
 
 func newOnOS(cfg *Config, goos string) (*Executor, error) {
+	settled, err := settleConfig(cfg, goos)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	return newWithLocks(cfg, locks)
+}
+
+// settleConfig checks what an executor cannot run without and fills in what it may default, then
+// settles its directories. Every constructor calls it before anything is locked or registered,
+// so a second way of building an executor cannot start one with, say, a zero poll interval that
+// panics the first time a call is followed.
+func settleConfig(cfg *Config, goos string) ([]string, error) {
 	if goos != "linux" {
 		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", goos)
 	}
@@ -303,15 +326,7 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
-	settled, err := settleDirs(cfg)
-	if err != nil {
-		return nil, err
-	}
-	locks, err := lockDirs(settled...)
-	if err != nil {
-		return nil, err
-	}
-	return newWithLocks(cfg, locks)
+	return settleDirs(cfg)
 }
 
 // settleDirs makes the record and output directories absolute and present, and answers the paths
@@ -1125,15 +1140,13 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 }
 
 // EndProcesses ends every process of a session's incarnation(s) for the given stop request. It
-// validates that requestSeq names an exact pending stop, pins each covered instance by fd and
-// kernel identity, retires and reports evidence through the log, and answers the outcome per
-// incarnation.
+// validates that requestSeq names an exact pending stop, takes the log's drain challenge, kills
+// the generation's group, reads emptiness through the pinned descriptor under that challenge,
+// and appends the authenticated evidence for each owed incarnation.
 //
-// The outcomes are a progress report, never evidence: a stop settles only on the authenticated
-// durable evidence this executor appends for each owed incarnation. Until the reaper and cgroup
-// lifecycle is built, this executor cannot collect that evidence, so it refuses with
-// ErrNoEvidence rather than answer an empty list, which would read as "no incarnation owes
-// evidence" and settle a stop whose processes were never examined.
+// The outcomes are a progress report, never evidence: a stop settles only on the durable
+// evidence appended here, so an incarnation whose processes could not be examined is reported as
+// still owing evidence rather than as ended.
 func (e *Executor) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
@@ -1145,10 +1158,7 @@ func (e *Executor) EndProcesses(ctx context.Context, r EndProcesses) ([]Incarnat
 		}
 		return nil, err
 	}
-	if e.cfg.Logf != nil {
-		e.cfg.Logf("executor: EndProcesses for session %s request %d: the process evidence lifecycle is not built", r.Session, r.RequestSeq)
-	}
-	return nil, ErrNoEvidence
+	return e.endProcesses(ctx, r)
 }
 
 func (e *Executor) dropStarting(rec *toolwrap.Record) {

@@ -21,17 +21,25 @@ var ErrNoInstance = errors.New("reaper: this generation names no cgroup instance
 type generationRecord struct {
 	Generation int64  `json:"generation"`
 	InstanceID uint64 `json:"instance_id"`
-	Started    bool   `json:"started"`
+	// Path is where that instance was pinned, so a restarted reaper can pin it again and keep
+	// answering for the same cgroup rather than losing it.
+	Path string `json:"path,omitempty"`
+	// Started says this generation has forked at least once, written before the fork.
+	Started bool `json:"started,omitempty"`
 }
 
 func generationPath(socket string) string {
 	return filepath.Join(filepath.Dir(socket), generationName)
 }
 
-// Bind records the cgroup instance this generation's children belong to. It must be called before
-// any fork. Binding the same instance again is accepted; a different one is refused, so a record
-// can never be moved to a cgroup the generation's children were never in.
-func (s *Supervisor) Bind(instance uint64) error {
+// Bind records the cgroup instance this generation's children belong to, and pins it, so the
+// reaper itself holds the descriptor every later reading and kill goes through. It must be
+// called before any fork. Binding the same instance again is accepted; a different one is
+// refused, so a record can never be moved to a cgroup the generation's children were never in.
+//
+// The path is pinned and its kernel identity must equal the instance named, so a path that no
+// longer names that instance is refused here rather than read later as if it did.
+func (s *Supervisor) Bind(instance uint64, path string) error {
 	if instance == 0 {
 		return fmt.Errorf("%w: an instance identity cannot be zero", ErrNoInstance)
 	}
@@ -43,7 +51,17 @@ func (s *Supervisor) Bind(instance uint64) error {
 		}
 		return nil
 	}
-	record := generationRecord{Generation: s.generation, InstanceID: instance}
+	if path != "" {
+		pinned, err := Pin(path)
+		if err != nil {
+			return err
+		}
+		if pinned.KernelID != instance {
+			return errors.Join(fmt.Errorf("%w: %s is instance %d, not the %d named", ErrInstanceChanged, path, pinned.KernelID, instance), pinned.Close())
+		}
+		s.instance = pinned
+	}
+	record := generationRecord{Generation: s.generation, InstanceID: instance, Path: path}
 	if err := writeGeneration(s.generationPath, record); err != nil {
 		return err
 	}
