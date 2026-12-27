@@ -2888,7 +2888,8 @@ tells nothing: that completion decides the issue.
   `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
   `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
   lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
-  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
+  was only slow, and may still delete it. The daemon starts either way. Give the user that delete,
+  with the denies that a hub does not add to such a user
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
   deletes the consumer. A daemon that connects with a service token through the NATS auth service
   gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
@@ -3249,14 +3250,15 @@ tells nothing: that completion decides the issue.
     a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
     and that connection was not admitted. The connection presents the daemon's own credential and
     takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
+    Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
     `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
     fixed name did not land, so the replace is still open and the stream still holds the fixed
     consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
-    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
-    and the next boot closes the replace.
+    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
+    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
+    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
 
   A name the daemon retired after a create nobody answered stays on the server, since the daemon's
   grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes

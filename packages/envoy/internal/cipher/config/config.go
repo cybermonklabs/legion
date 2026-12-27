@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Config struct {
@@ -1052,8 +1053,8 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
-	// auth service the broker
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS: the NATS auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1065,7 +1066,20 @@ type Config struct {
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
-	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
+	// value.
+	// BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS are required while the auth
+	// service runs and read only then: distinct project keys and listener machine ids, whose
+	// protected consumers every issued grant denies unless its owner keeps the call.
+	// Project keys are separated by whitespace or commas.
+	// Machine ids use that form for service ids, or `json=` followed by a JSON array of strings for
+	// static ids with interior spaces or characters a service entry cannot carry.
+	// Only json= selects JSON; a bare [ remains a legacy id.
+	// Every listener, webhook-listener, dispatch and edge-listener entry's machine id must occur
+	// in the machine-id list, and every proof-frontier entry's project in the project list.
+	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
+	// refused. An invalid entry is refused by its list and position, and a seed split across
+	// entries by its list, never with its text.
+	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
@@ -1115,7 +1129,9 @@ type Config struct {
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
-	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// entry is read once at load (ParseNATSServices), which first refuses an entry that holds an
+	// nkey seed by its position, and a seed split across entries, never with its text. An edge
+	// listener's entry,
 	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
 	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
 	// answers that account about, whether or not the broker runs the auth service:
@@ -1398,6 +1414,7 @@ var ignoredVars = []struct{ name, reason string }{
 type NATSCallout struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
+	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
