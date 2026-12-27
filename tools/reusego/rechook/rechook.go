@@ -66,6 +66,9 @@ type Pkg struct {
 	path   string
 	decls  []string
 	hashes []string
+	// unseen[i] is the comma-separated kinds of operation declaration i makes that Go's test
+	// logger does not report, and is empty where it makes none (tools/reusego/rewrite/unseen.go).
+	unseen []string
 
 	skipped int
 
@@ -77,11 +80,13 @@ type Pkg struct {
 
 // Package registers the declaration table of one rewritten package and returns the handle its
 // marks go through, or nil where the process does not record. Index i of the table is the
-// declaration decls[i], whose answer is hashes[i]. skipped is how many declarations of the
+// declaration decls[i], whose answer is hashes[i] and whose unseen operations, those Go's test
+// logger does not report, are the comma-separated kinds of unseen[i] (empty where it makes none:
+// a shared set-up span must claim each declaration with a kind that ran in it). skipped is how many declarations of the
 // package the rewriter left without a mark: they run without a trace, so a reader holds every
 // record of a file that names such a package to be incomplete. The slices are held, not copied, and
 // must not change afterwards.
-func Package(importPath string, decls, hashes []string, skipped int) *Pkg {
+func Package(importPath string, decls, hashes, unseen []string, skipped int) *Pkg {
 	if !Recording() {
 		return nil
 	}
@@ -89,6 +94,7 @@ func Package(importPath string, decls, hashes []string, skipped int) *Pkg {
 		path:     importPath,
 		decls:    decls,
 		hashes:   hashes,
+		unseen:   unseen,
 		skipped:  skipped,
 		unheld:   newBitmap(len(decls)),
 		reported: make([]uint64, words(len(decls))),

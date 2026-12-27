@@ -74,3 +74,44 @@ recorded_as_test = analysistest.make(
     attrs = {"want": attr.string_dict(mandatory = True)},
     config_settings = {str(Label(RECORD_FLAG)): True},
 )
+
+def _nogo_choice_impl(ctx):
+    # What the build itself asks of a nogo: rules_go runs it where it has an executable
+    # (go/private/actions/archive.bzl, "nogo != None and nogo.executable != None"), and
+    # @rules_go//:default_nogo is an empty filegroup, which has none. The second line compares it
+    # with the nogo whose analysers vet_suite_test holds to this repository's lists.
+    chosen = ctx.attr.nogo[DefaultInfo].files_to_run
+    ours = ctx.attr.ours[DefaultInfo].files_to_run
+    out = ctx.actions.declare_file(ctx.label.name + ".choice")
+    ctx.actions.write(out, "%s\n%s\n" % (
+        "runs" if chosen.executable else "checks nothing",
+        "the project's own analysers" if chosen.executable == ours.executable else "another nogo",
+    ))
+    return [DefaultInfo(files = depset([out]))]
+
+nogo_choice = rule(
+    implementation = _nogo_choice_impl,
+    attrs = {
+        "nogo": attr.label(default = "//bazel/go:nogo"),
+        "ours": attr.label(default = "//bazel/go:nogo_full_actual"),
+    },
+    doc = "Whether the nogo of this configuration runs, and whether it is the project's own.",
+)
+
+def _nogo_impl(ctx):
+    env = analysistest.begin(ctx)
+    written = [action.content for action in analysistest.target_actions(env) if action.mnemonic == "FileWrite"]
+    asserts.equals(env, 1, len(written), "nogo_choice writes one file")
+    if written:
+        asserts.equals(env, ctx.attr.want + "\n", written[0], "the nogo of this configuration")
+    return analysistest.end(env)
+
+_NOGO_ATTRS = {"want": attr.string(mandatory = True)}
+
+nogo_choice_test = analysistest.make(_nogo_impl, attrs = _NOGO_ATTRS)
+
+nogo_choice_under_the_setting_test = analysistest.make(
+    _nogo_impl,
+    attrs = _NOGO_ATTRS,
+    config_settings = {str(Label(RECORD_FLAG)): True},
+)
