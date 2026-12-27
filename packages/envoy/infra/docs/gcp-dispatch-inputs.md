@@ -1135,6 +1135,7 @@ duration of at least `1s`, such as `45s`, after which the endpoint's host, with 
 process for that long, gets one short query embedding, or `0` for no keep-warm. The component
 refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
 above 0 and below `1s`), one with whitespace at either end, and an empty one.
+The component's floor of `1s` (`dispatchKeepWarmIntervalMin`) is a copy of Dispatch's own (`keepWarmIntervalMin` in `packages/envoy/cmd/dispatch/embedder.go`) that no test compares with it, so a change of one changes both.
 `azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
 the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
 `azureEmbedDeployment` is unset), which is also what unset means, or

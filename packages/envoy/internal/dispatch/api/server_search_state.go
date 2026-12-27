@@ -38,9 +38,7 @@ type serverSearchState struct {
 	beforeMeaningItem           func(ctx context.Context, item meaningItemSeen) []string
 	meaningFilteredTuning       func(graph string, budget meaningFilteredBudget) meaningFilteredBudget
 	meaningFilteredSeen         func(event meaningFilteredEvent)
-	meaningQueueLockLeaves      []string
 	meaningItemRewrite          func(sql string) string
-	meaningTimeoutsToConn0      bool
 	meaningColdUnderTimeLeft    bool
 	meaningMissingLeftOut       bool
 	meaningSlots                meaningSlots

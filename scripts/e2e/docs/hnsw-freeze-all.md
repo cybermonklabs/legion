@@ -22,7 +22,9 @@ The cases check:
   The case runs the server with an hourly interval, so its first tick, at startup, is its one pass.
 
 - b: the fixture ages the database, then freezes a table's heap alone with `VACUUM (FREEZE, PROCESS_TOAST FALSE)`, so the table's own age is below the threshold and its TOAST table's is past it; the case refuses a fixture that does not straddle the threshold.
+  The fixture repeats that freeze until the table's own age is below the threshold, since a session that began before the database was aged can hold the removable cutoff back and leave the age where it was.
   The first pass freezes the table, its run line judges it at its TOAST table's age, and the TOAST table's `relfrozenxid` moves below the threshold.
+  The case does not require the pass to report a new `relfrozenxid` for the heap, since the fixture froze it just before and a new value depends on the transaction IDs the server took meanwhile.
 
 - c: the server passes every ten seconds, and the database is aged past the threshold before each of three passes, so each pass vacuums every relation.
   After each pass the harness takes the freeze's work lock, so no later pass vacuums while it reads `pg_class`, and gives the lock back only after it has aged the database again.

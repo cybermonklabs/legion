@@ -1319,6 +1319,7 @@ A completed line also has `age_after`, read after the VACUUM as `age_before` was
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
+PostgreSQL 18 sends one notice for each relation, the heap's and then its TOAST table's, and writes a double quote inside a relation's name unescaped, so `vacuumreport` reads the name up to the last `": index scans` of its line, not up to the next double quote.
 When the server's shutdown cuts a pass short, each remaining qualifying relation still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the lines below still follow them.
 
 After its last VACUUM, each pass that read the catalog logs one INFO `dispatch: freeze oldest relation`: `relation`, the relation with the greatest age that the job may freeze, its `age`, and `read_at`, when that age was read.
@@ -1419,6 +1420,7 @@ On a production-shaped copy of `embeddings`, at 44 GiB with 4 workers, its large
 That copy still held `embeddings_cosine`, the graph of every kind's vectors, which the retired-index list now names: a server drops it once it serves, and the cycle of `embeddings` rebuilds the three per-kind graphs alone.
 
 While the worker count is above 0, a build memory above 44 GiB refuses startup.
+Where the worker count itself is refused, startup judges the build memory at 0 workers (`indexUpkeepSettings`), so it refuses a memory only where no correction of the worker count would make it valid.
 A parallel build asks for one shared-memory segment the size of the build memory, whatever the index's size.
 On the production tier, `db-custom-32-212992`, Cloud SQL allocated a segment of 47 GiB at 2 and at 4 workers, and refused one of 47.25 GiB with SQLSTATE 53100, before any worker started and with no restart.
 44 GiB keeps about 3 GiB for the instance's other users of shared memory at the same time.
@@ -1429,6 +1431,7 @@ The rebuild line's `duration` and the overdue warning show a slow build.
 
 A rebuild's session names itself `dispatch-maintenance:reindex`, waits at most one hour for each lock, and has no statement or transaction timeout.
 Once sent, a rebuild outlives its server: a stop neither cancels it nor closes its connection under it, and a later pass decides how it ended.
+Its session sets `client_connection_check_interval` to 0 whatever a role or database default says (`rebuildSessionSettings`), since with that check PostgreSQL ends a rebuild whose client has gone.
 The cycle's cleanup runs on a session named `dispatch-maintenance:cleanup`, waits at most 30 seconds for the table's lock, has no statement or transaction timeout, and runs without `VERBOSE` at `client_min_messages` `error`, so it also outlives a roll of the servers.
 Its process samples `pg_stat_progress_vacuum` every 5 seconds, and its index scans come from those samples.
 

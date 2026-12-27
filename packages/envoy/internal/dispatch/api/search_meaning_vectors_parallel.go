@@ -506,8 +506,7 @@ func (q *meaningQueue) lockRelations() []string {
 		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
-	relations = slices.Compact(relations)
-	return slices.DeleteFunc(relations, func(relation string) bool { return slices.Contains(q.s.meaningQueueLockLeaves, relation) })
+	return slices.Compact(relations)
 }
 
 func (q *meaningQueue) readReach(ctx context.Context, conn meaningConn, role meaningRole) ([]meaningSlice, error) {
@@ -1040,10 +1039,6 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 		return false
 	case state.Is(pgerrcode.QueryCanceled):
 		q.fatal = cmp.Or(q.fatal, err)
-		return true
-	case state.Is(pgerrcode.LockNotAvailable) && role != meaningConn0 && q.s.meaningTimeoutsToConn0:
-		q.ending = true
-		q.conn0Own = append(q.conn0Own, item)
 		return true
 	case state.Is(pgerrcode.LockNotAvailable) && role != meaningFirstHelper && q.firstHeld && !q.ending:
 		q.firstOwn = append(q.firstOwn, item)
