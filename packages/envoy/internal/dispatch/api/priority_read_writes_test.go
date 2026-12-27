@@ -36,7 +36,7 @@ import (
 //
 // The row event-pair-behind appends an event in SQL as a process of the release before
 // 20261125143901 appends one during a roll or after a rollback
-// (prioritytest.AppendLeavingThePairBehind): it advances last_seq and leaves the issue's
+// (appendLeavingThePairBehind): it advances last_seq and leaves the issue's
 // newest-event pair, and its rows', naming the event before. The stored read then dates each
 // priority the issue advances by its probe of the event of last_seq, as the walk does from the
 // issues row. Negative control: a stored read that takes each row's last_event_at wherever
@@ -176,7 +176,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+target.Member+"/comments", map[string]any{"body": "The revision is ready."}, http.StatusCreated)
 		}},
 		{"event-pair-behind", func(t *testing.T) {
-			behind := prioritytest.AppendLeavingThePairBehind(t, database.Pool, target.Member, "the fixture")
+			behind := appendLeavingThePairBehind(t, database.Pool, target.Member, "the fixture")
 			t.Logf("%d rows of priority_members of %s hold their newest-event pair behind their last_seq", behind, target.Member)
 		}},
 		{"priority-gone", func(t *testing.T) {
@@ -235,4 +235,33 @@ func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, w
 	if countsMatch {
 		t.Log("all four forms: counts match the Go computation")
 	}
+}
+
+func appendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what string) int {
+	t.Helper()
+	ctx := t.Context()
+	var seq int
+	if err := q.QueryRow(ctx, `
+		with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+			select i.key, i.last_seq + 1, 'comment.created', i.created_by, '{}'::jsonb, false, clock_timestamp(), clock_timestamp()
+			from issues i
+			where i.key = $1
+			returning issue_key, seq
+		)
+		update issues i set last_seq = appended.seq
+		from appended
+		where i.key = appended.issue_key
+		returning i.last_seq`, issue).Scan(&seq); err != nil {
+		t.Fatalf("append an event to %s in %s that leaves its newest-event pair behind: %v", issue, what, err)
+	}
+	var behind int
+	if err := q.QueryRow(ctx, `select count(*) from priority_members
+		where issue_key = $1 and last_seq > 0 and last_event_at_seq is distinct from last_seq`, issue).Scan(&behind); err != nil {
+		t.Fatalf("count the rows of %s in %s whose newest-event pair is behind their last_seq: %v", issue, what, err)
+	}
+	if behind == 0 {
+		t.Fatalf("no row of priority_members of %s in %s holds its newest-event pair behind its last_seq after the append of seq %d, so a read probes no event", issue, what, seq)
+	}
+	return behind
 }
