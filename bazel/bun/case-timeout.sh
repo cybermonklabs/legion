@@ -2,8 +2,9 @@
 # The Bazel launcher sources this; a direct CI step reads its NUL-separated argv.
 # Nothing here resolves a package script. Every capped run names a case timeout: the
 # call's own --timeout, held to 60 s, or, where the call names none, the 60 s cap held
-# to what is left of the target's deadline. The post-run checker does not inherit the
-# native timer.
+# to what is left of the target's budget (LEGION_DEADLINE_END, which bazel/sh/deadline.sh
+# or else bazel/bun/runner.sh exports). The post-run checker does not inherit the native
+# timer.
 bun_case_timeout_args() {
   local arg left timeout=60000 explicit=false
   capped_args=()
@@ -38,9 +39,11 @@ bun_case_timeout_args() {
     # budget now, read as bazel/go/wrapper.sh:153-155 reads it for a Go binary's
     # -test.timeout: the remainder already counts what the runner spent copying the
     # runfiles and placing node_modules, so no fixed room is taken off it. date reads
-    # whole seconds, so this can be up to a second more than is left, which still ends a
-    # case at least 4 s before deadline.sh's TERM. A target with no deadline.sh in its
-    # path keeps the 60 s cap.
+    # whole seconds, so this can be up to a second more than is left. --timeout bounds
+    # each case from that case's own start, not the run, so Bun's kill of a case comes
+    # after the end by however long after this reading the case started; it is the shared
+    # wait, which reads the same end and holds each row to it, that names what a late row
+    # waited for before the TERM. A run with no end, outside Bazel, keeps the 60 s cap.
     left=$(((LEGION_DEADLINE_END - $(date +%s)) * 1000))
     if ((left < timeout)); then timeout=$((left > 0 ? left : 1)); fi
   fi

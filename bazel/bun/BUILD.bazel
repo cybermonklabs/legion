@@ -38,6 +38,7 @@ tool_harness_test(
         "case-timeout.sh",
         "runner.sh",
         "//bazel/casecap:check",
+        "//packages/test-fixtures:srcs",
         "@bun",
     ],
     env = {

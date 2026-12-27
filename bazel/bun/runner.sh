@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The end of the target's budget, for bazel/bun/case-timeout.sh and the shared wait of
+# packages/test-fixtures (src/deadline.ts). bazel/sh/deadline.sh exports it where the target has
+# a deadline. Where nothing has, it is Bazel's own TEST_TIMEOUT from now, less deadline.sh's 5 s
+# lead with its floor of 1 s (bazel/sh/deadline.sh:15-19), read first, so the copy, the install
+# and the before script below count against it. Bazel's clock starts with the test action, so the
+# wrappers that ran before this script (bazel/sh/test-path.sh and bazel/tools/with-tools.sh;
+# svcinit takes its own start-up off TEST_TIMEOUT) bring this end that much closer to the TERM.
+if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+  [[ $TEST_TIMEOUT =~ ^[0-9]+$ ]] ||
+    { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
+  LEGION_DEADLINE_END=$(($(date +%s) + (TEST_TIMEOUT > 5 ? TEST_TIMEOUT - 5 : 1)))
+  export LEGION_DEADLINE_END
+fi
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
