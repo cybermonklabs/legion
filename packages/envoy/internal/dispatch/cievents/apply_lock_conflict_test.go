@@ -582,8 +582,6 @@ func TestACurrentConflictBesideARecoveredIntegrityErrorIsHandedBack(t *testing.T
 	}
 }
 
-// asPgError answers a PostgreSQL error through an As method of its own and wraps nothing, as an
-// error of a library that carries a cause without unwrapping to it does.
 type asPgError struct{ err *pgconn.PgError }
 
 func (e asPgError) Error() string { return "a handler's own error: " + e.err.Error() }
