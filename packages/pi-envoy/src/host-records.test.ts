@@ -473,7 +473,8 @@ describe("a handled message stays handled while its conversation lasts", () => {
         }),
         personMail({ event: "dispatch-command", body: "!echo run >> runs" }),
       ];
-      const journal = new ConfirmedJournal();
+      const earliest = sessionMail("from-the-release-before");
+      const journal = new ConfirmedJournal(shownByEarlierBuild(earliest, Date.now() - 2 * HOUR));
       const older = await bootRecordedHost("unconfirmed-before", journal, { confirms: false, cwd });
       await older.follow(topic);
       for (const [index, raw] of mail.entries()) {
@@ -489,11 +490,12 @@ describe("a handled message stays handled while its conversation lasts", () => {
       setSystemTime(new Date(Date.now() + 73 * HOUR));
       const confirming = await bootRecordedHost("confirming-after", kept, { cwd, dispatch });
       expect(confirming.registrations.at(-1)?.topics).toContain(topic);
-      for (const [index, raw] of mail.entries()) {
+      for (const [index, raw] of [earliest, ...mail].entries()) {
         const inbox = confirming.relay(index + 11, raw);
         await settlement(confirming, inbox);
         expect(confirming.settled(inbox)).toEqual(["done"]);
       }
+      expect(confirming.shown("words from-the-release-before")).toEqual([]);
       expect(confirming.shown("words before-the-upgrade")).toEqual([]);
       expect(confirming.shown("Where is the log?")).toEqual([]);
       expect(typedRows(kept)).toHaveLength(1);
