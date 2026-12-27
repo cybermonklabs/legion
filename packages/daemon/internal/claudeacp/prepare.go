@@ -22,10 +22,14 @@
 //     not, and the seed refused it as in use as well. The file alone does not say which, so
 //     Prepare never removes one. Only Clear does, and only the adapter's own -32002 may call it.
 //
-// The seed starts none of Legion's plugin: the command passes no --plugin-dir, so the plugin's
-// own hooks, among them its SessionStart hooks (packages/claude-envoy/hooks/hooks.json), are not
-// loaded at all. Claude Code does run a SessionStart hook that a settings file configures, which
-// is why the seed must stay free of one.
+// The seed starts none of Legion's plugin. Claude Code does run SessionStart hooks during a
+// /rename, so this is not free: it holds because the seed passes no --plugin-dir and no plugin
+// options, and Legion's hooks live in the plugin (packages/claude-envoy/hooks/hooks.json, which
+// registers SessionStart, SubagentStart, UserPromptSubmit and Stop). Measured on 2026-12-27 with
+// a plugin directory of that shape whose SessionStart hook writes a marker: the seed left no
+// marker, and the control, the same program and the same command with --plugin-dir, left one. A
+// hook a settings file configures would still run, so the settings file the seed reads must have
+// none.
 package claudeacp
 
 import (
