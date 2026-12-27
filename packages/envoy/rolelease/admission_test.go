@@ -197,6 +197,8 @@ func sendForms() []sendForm {
 	answered.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
 	selected := canonicalSend()
 	selected.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recLeaseHolder()}
+	importedHolder := selected
+	importedHolder.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recImportedHolder()}
 	unheld, large := refused, refused
 	unheld.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped}
 	large.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}
@@ -232,6 +234,7 @@ func sendForms() []sendForm {
 		{"legacy-keep-bound-copy", bound},
 		{"canonical-stored-with-answer", answered},
 		{"canonical-accepting-with-answer", selected},
+		{"canonical-accepting-for-an-imported-holder", importedHolder},
 		{"refusal-with-no-holder", unheld},
 		{"refusal-too-large", large},
 		{"legacy-forward-delivered", forwarded},

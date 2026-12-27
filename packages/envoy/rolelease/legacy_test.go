@@ -566,9 +566,12 @@ func s3SendNotHeld(impl s3Impl) error {
 	}
 	live := s3HolderIn(rolelease.HolderLive)
 	delivered := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeDelivered, Holder: live}
+	imported := s3HolderIn(rolelease.HolderLive)
+	imported.Pair.Count = 0
 	runs := []notHeld{
 		{"ordinary", rolelease.CallerSession, rolelease.ModeOrdinary, nil, s3StoredAnswer()},
 		{"connected-only-live", rolelease.CallerSession, rolelease.ModeConnectedOnly, live, delivered},
+		{"connected-only-imported", rolelease.CallerSession, rolelease.ModeConnectedOnly, imported, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeDelivered, Holder: imported}},
 		{"connected-only-stopped", rolelease.CallerSession, rolelease.ModeConnectedOnly, s3HolderIn(rolelease.HolderStopped), rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped), Holder: s3HolderIn(rolelease.HolderStopped)}},
 		{"connected-only-vacant", rolelease.CallerSession, rolelease.ModeConnectedOnly, nil, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped)}},
 		{"daemon-connected-only-live", rolelease.CallerDaemon, rolelease.ModeConnectedOnly, live, delivered},
