@@ -81,6 +81,9 @@ var callerIssueChanges = []struct {
 
 func (mount callerMount) outcomeOf(reply callerReply, outcome callerOutcome) callerReply {
 	reply.status, reply.code = outcome.status, ""
+	if outcome.status >= http.StatusBadRequest {
+		reply.cacheControl = ""
+	}
 	if !outcome.code.IsZero() {
 		reply.code = mount.codeName(outcome.code)
 	}
