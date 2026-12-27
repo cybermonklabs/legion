@@ -11,6 +11,7 @@ build:linux --@rules_go//go/config:gc_linkopts=-extldflags,-nostdlib++
 
 build --@rules_itest//:allow_configuring_tmpdir
 
+# CI runs `bazel build` and then `bazel test` with the same flags (.github/workflows/ci.yaml).
 test --test_env=PATH
 test:ci --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 build:ci --incompatible_strict_action_env
