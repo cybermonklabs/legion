@@ -37,6 +37,7 @@ type walkRelayState struct {
 	may      bool
 	ended    bool
 	last     walkWriter
+	before   []walkWriter
 }
 
 type walkDebt struct {
@@ -70,7 +71,7 @@ type walkOracle struct {
 }
 
 func (o *walkOracle) begins(relay string) *walkRelayState {
-	o.relay = &walkRelayState{id: relay, raises: []uint64{0}}
+	o.relay = &walkRelayState{id: relay, raises: []uint64{0}, before: o.writers(nil)}
 	o.relays = append(slices.Clone(o.relays), o.relay)
 	o.owed = slices.Clone(o.owed)
 	for i := range o.owed {
@@ -305,6 +306,8 @@ func (o *walkOracle) writers(relay *walkRelayState) []walkWriter {
 	switch {
 	case relay != nil && relay.started:
 		return []walkWriter{relay.last}
+	case relay != nil:
+		return relay.before
 	case o.ran != (walkWriter{}):
 		return []walkWriter{o.ran}
 	}

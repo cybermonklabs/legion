@@ -51,3 +51,29 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 		t.Errorf("the relay owes %+v, want one record with the answered create's reading 10", owed)
 	}
 }
+
+func TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_empty_stream"
+	looks := &consumerLooks{
+		relays:    func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 1 },
+		restarted: func(string) {},
+	}
+	relay := looks.relayBegins(sessionID, "relay-1")
+	looks.look(sessionID, consumerLook{by: lookRepair, start: bus.SessionConsumerStart{Name: "s-empty", CreatedAt: time.Unix(1, 0)}})
+	looks.relayRan(sessionID, relay, relayRan{relayID: "relay-1", runID: "run-1", lastSeq: 7, boundary: 3})
+	for made, want := range map[int64]uint64{2: 0, 3: 7} {
+		start := bus.SessionConsumerStart{Name: "s-empty", CreatedAt: time.Unix(made, 0)}
+		look := consumerLook{by: lookRegistration, start: start}
+		if want == 0 {
+			create := &bus.SentCreate{Plan: bus.SessionConsumerStart{Name: "s-empty", StreamID: "stream-2"}}
+			create.Sends()
+			create.Answers(&jetstream.ConsumerInfo{Created: start.CreatedAt}, nil)
+			look.steps = []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent, Create: create}}
+		}
+		looks.look(sessionID, look)
+		if got := relay.ran.writes([]relayRecreation{relay.owed[len(relay.owed)-1]})[0].lastSeq; got != want {
+			t.Errorf("the record of the consumer made at %d s says last_seq %d, want %d", made, got, want)
+		}
+	}
+}

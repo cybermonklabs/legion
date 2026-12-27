@@ -1125,13 +1125,13 @@ Each call answers what it read and did, in order (`bus.SessionConsumerStep`), an
 A registration that fails, or that does not write the session's entry, and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
 A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
-A create that was refused, or that was certainly never sent, made nothing.
+A create that was refused, or that no server took, made nothing.
 The listener keeps each create that was answered, and the last four that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends one more at each retry.
 With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
 It does the same where the server answered the create with that consumer: the server answers two creates of the same settings alike and names no maker.
 
 A replacement that a pass of the relay began explains one consumer (`begunReplacement`).
-It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that was certainly never sent began nothing.
+It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that no server took began nothing.
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
 A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
 Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.

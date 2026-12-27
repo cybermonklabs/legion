@@ -393,8 +393,8 @@ func walksAlike(t *testing.T, mode walkMode) {
 	if len(s.again) < walkAlikeOrders {
 		t.Fatalf("%d orders met a state again, want at least %d", len(s.again), walkAlikeOrders)
 	}
-	s.each(len(s.again)/walkAlikeEvery, func(i int) {
-		first, order := s.again[i*walkAlikeEvery].first, s.again[i*walkAlikeEvery].order
+	s.each(len(s.again), func(i int) {
+		first, order := s.again[i].first, s.again[i].order
 		if want, got := s.goesOnFrom(first), s.goesOnFrom(order); !slices.Equal(want, got) {
 			at := 0
 			for at < min(len(want), len(got))-1 && want[at] == got[at] {
@@ -413,12 +413,15 @@ func walkRestarts(t *testing.T, mode walkMode) {
 	choices := walkChoices
 	if text := os.Getenv("WALK_DEPTH"); text != "" {
 		var err error
-		if choices, err = strconv.Atoi(text); err != nil {
-			t.Fatalf("WALK_DEPTH: %v", err)
+		if choices, err = strconv.Atoi(text); err != nil || choices < 0 {
+			t.Fatalf("WALK_DEPTH is %q, want a number of choices", text)
 		}
 	}
 	s := searchWalk(mode, choices)
-	if floor := walkFloors[mode]; choices >= walkChoices && len(s.states) < floor {
+	switch floor := walkFloors[mode]; {
+	case choices < walkChoices:
+		t.Logf("%d choices are fewer than the test's %d, so no floor holds the number of states", choices, walkChoices)
+	case len(s.states) < floor:
 		t.Errorf("the walk reached %d states, want at least %d", len(s.states), floor)
 	}
 	t.Logf("%d states, %d events played, at most %d choices and %d events in an order", len(s.states), s.played, choices, s.longest)

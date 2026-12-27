@@ -141,6 +141,11 @@ var walkRows = []walkRow{
 		thePassReplaces + "answered", "a new run takes the relay over", theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears,
 		theOldPassLooks, "the stopped run's pass cannot settle the filter, and starts nothing", theOldRunEnds, thePassKeeps, thePassLooks, thePassStarts,
 	}},
+	{name: "a relay that never started ends after the next one started", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		theBindingIsLost, theLoopHears, theOldRunEnds, theBindingReturns, theLoopHears, thePassReplaces + "answered", thePassLooks,
+		theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears, "the stopped run's pass cannot settle the filter, and starts nothing",
+		thePassKeeps, thePassLooks, thePassStarts, theOldRunEnds,
+	}},
 	{name: "a count that no relay owes outlasts the session's end", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		theBindingIsLost, theLoopHears, theOldRunEnds, theOtherReplaces, theBindingReturns, "a registration finds the consumer",
 		"the session ends", theChangeIsHeard, "another process of the machine brings the session back", "a registration finds the consumer", theLoopHears, thePassKeeps, thePassLooks, thePassStarts,

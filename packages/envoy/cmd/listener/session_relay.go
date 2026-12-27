@@ -996,7 +996,6 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	m.looks.forgetAll()
 	if !m.lines.wait(ctx) {
 		m.logger.Warn("session relay lines, acknowledgements or role receipts still out at shutdown")
 	}

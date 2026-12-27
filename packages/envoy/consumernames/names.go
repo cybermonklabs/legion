@@ -665,11 +665,17 @@ type Deletion struct {
 // this call's Step 0 finishes (settleDelete) is answered as this call's own: the floor that delete
 // recorded, the server's delete Step 0 sent, and the info Step 0 read before it. A round the
 // record's conflict sends back after the server deleted the current finds no current to delete, so
-// the call answers the round that deleted it.
+// the call answers the round that deleted it. One that the conflict sends back before that answers
+// the info that the last round to read one read.
 func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
 	var deleted Deletion
+	var read *jetstream.ConsumerInfo
 	for conflicts := 0; ; {
 		round, err := n.deleteOnce(ctx, logical, listed)
+		if round.Info == nil {
+			round.Info = read
+		}
+		read = round.Info
 		if round.Deleted {
 			deleted = round
 		}

@@ -459,7 +459,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		}
 		s.setPendingStart(name, startSeq)
 		_, err := s.delete(ctx, name)
-		if err == nil || errors.Is(err, errDeleteUnanswered) && !RequestUnsent(err) {
+		if err == nil || errors.Is(err, errDeleteUnanswered) && !neverServed(err) {
 			stepReplaced(ctx, prior)
 		}
 		if err != nil {

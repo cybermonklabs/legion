@@ -225,8 +225,9 @@ revision:
   call starts over. It then says that it found none where the record names no current, the same
   current or an open create, or lists the candidate as abandoned. It says nothing where the record
   holds an open replacement, which at the server's consumer limit deletes the old consumer before
-  its own is made, or names another current: that one may have replaced the old, or may have been
-  made after the old was gone. A replacement is open until its candidate is the current.
+  its own is made, nor, unless it lists the candidate as abandoned, where it names another current:
+  that one may have replaced the old, or may have been made after the old was gone. A replacement
+  is open until its candidate is the current.
   `Config.FoundNone` is told each time a call finds none, before the call does anything about it.
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its

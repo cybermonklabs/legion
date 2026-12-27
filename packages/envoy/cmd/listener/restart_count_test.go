@@ -468,31 +468,6 @@ func restartRows() []restartRow {
 				t.Fatalf("the plant did not take: the restart whose create was refused = %+v", second)
 			}
 		}},
-		{name: "the relay's restart cannot send its delete, and the consumer goes before the next pass", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
-			r.holdsMessage(t)
-			unsent := requestUnsent(t, r.url)
-			r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return unsent })
-			if first := r.restart(t); first.pull != nil {
-				t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v", first)
-			}
-			r.deps.consumers.consumers.SetDeleteSendFault(nil)
-			r.vanishes(t)
-			r.starts(t)
-		}},
-		{name: "the relay's restart cannot send its create, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
-			r.holdsMessage(t)
-			before, unsent := r.info(t), requestUnsent(t, r.url)
-			r.deps.consumers.consumers.SetCreateFault(func(string) error { return unsent })
-			if first := r.restart(t); first.pull != nil {
-				t.Fatalf("the plant did not take: the restart whose create was not sent = %+v", first)
-			}
-			r.deps.consumers.consumers.SetCreateFault(nil)
-			storeAs(t, r.relayRig, landedCreateSession, "between-")
-			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
-				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
-			}
-			r.starts(t)
-		}},
 		{name: "the relay's first look finds its own create after another process read that consumer", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
 			before := r.stopsElsewhere(t, false)
 			r.takesOver()
@@ -796,10 +771,50 @@ func restartRows() []restartRow {
 	}
 }
 
+func neverServedRows() (rows []restartRow) {
+	for _, cause := range []struct {
+		name string
+		err  func(*testing.T, *restartRig) error
+	}{
+		{"the connection is down", func(t *testing.T, r *restartRig) error { return requestUnsent(t, r.url) }},
+		{"the cutover marker is not read on the connection", func(*testing.T, *restartRig) error { return bus.ErrMarkerUnread }},
+		{"the call's window ended", func(*testing.T, *restartRig) error { return bus.ErrWindowEndedBeforePublish }},
+		{"no server answers for the stream", func(*testing.T, *restartRig) error { return natsgo.ErrNoResponders }},
+	} {
+		rows = append(rows, restartRow{name: "the relay's restart cannot send its delete, since " + cause.name + ", and the consumer goes before the next pass", only: consumernames.ModeFixed,
+			want: []countedRestart{{reason: consumerRestartLost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+				r.holdsMessage(t)
+				unsent := cause.err(t, r)
+				r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return unsent })
+				if first := r.restart(t); first.pull != nil {
+					t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v", first)
+				}
+				r.deps.consumers.consumers.SetDeleteSendFault(nil)
+				r.vanishes(t)
+				r.starts(t)
+			}}, restartRow{name: "the relay's restart cannot send its create, since " + cause.name + ", and another process makes the consumer", only: consumernames.ModeFixed,
+			want: []countedRestart{{reason: consumerRestartRedeliver}}, play: func(t *testing.T, r *restartRig) {
+				r.holdsMessage(t)
+				before, unsent := r.info(t), cause.err(t, r)
+				r.deps.consumers.consumers.SetCreateFault(func(string) error { return unsent })
+				if first := r.restart(t); first.pull != nil {
+					t.Fatalf("the plant did not take: the restart whose create was not sent = %+v", first)
+				}
+				r.deps.consumers.consumers.SetCreateFault(nil)
+				storeAs(t, r.relayRig, landedCreateSession, "between-")
+				if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
+					t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+				}
+				r.starts(t)
+			}})
+	}
+	return rows
+}
+
 func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		for _, row := range restartRows() {
+		for _, row := range append(restartRows(), neverServedRows()...) {
 			if row.only != "" && row.only != mode {
 				continue
 			}
@@ -930,6 +945,7 @@ func TestTheListenersStopWritesTheRecordOfACountThatNoRelayOwes(t *testing.T) {
 				t.Fatalf("the plant did not take: the relay log holds %v before the listener's stop", wrote)
 			}
 			r.relays.stop(testwait.Context(t))
+			r.deps.consumers.drain(testwait.Context(t))
 			r.read[byRegistration] = r.read[beforeRow]
 			r.requireCounted(t, "after the listener's stop", want, r.readings(want))
 		})

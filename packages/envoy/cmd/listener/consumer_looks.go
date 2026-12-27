@@ -124,7 +124,7 @@ func (s *consumerSeen) recreated(name string, created time.Time) (string, relayR
 	recreation, began := relayRecreation{created: created}, s.began
 	made := s.maker(name, created)
 	if made != nil {
-		recreation.streamID, recreation.lastSeq = made.Plan.StreamID, made.Plan.LastSeq
+		recreation.streamID, recreation.lastSeq, recreation.read = made.Plan.StreamID, made.Plan.LastSeq, true
 		recreation.relayID, recreation.runID = made.relayID, made.runID
 		if !made.MadeAt().IsZero() {
 			began = made.finishes
@@ -153,6 +153,7 @@ type relayRan struct {
 type relayRecreation struct {
 	sessionID, relayID, runID, streamID string
 	created                             time.Time
+	read                                bool
 	lastSeq, boundary                   uint64
 }
 
@@ -160,7 +161,9 @@ func (r relayRan) writes(owed []relayRecreation) []relayRecreation {
 	for i := range owed {
 		recreation := &owed[i]
 		recreation.relayID, recreation.runID = cmp.Or(recreation.relayID, r.relayID), cmp.Or(recreation.runID, r.runID)
-		recreation.lastSeq, recreation.boundary = cmp.Or(recreation.lastSeq, r.lastSeq), r.boundary
+		if recreation.boundary = r.boundary; !recreation.read {
+			recreation.lastSeq = r.lastSeq
+		}
 	}
 	return owed
 }
@@ -382,6 +385,9 @@ func (l *consumerLooks) forgetWhere(drops func(*consumerSeen) bool) {
 }
 
 func (l *consumerLooks) forgetAll() {
+	if l == nil {
+		return
+	}
 	l.forgetWhere(func(*consumerSeen) bool { return true })
 }
 
@@ -415,7 +421,7 @@ func (l *consumerLooks) remembers(sessionID string) bool {
 func (l *consumerLooks) relayBegins(sessionID, relayID string) *relayLooks {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	relay := &relayLooks{id: relayID}
+	relay := &relayLooks{id: relayID, ran: l.ran[sessionID]}
 	if seen := l.seen[sessionID]; seen != nil {
 		relay.owed, seen.owed = seen.owed, nil
 	}
@@ -427,7 +433,7 @@ func (l *consumerLooks) relayBegins(sessionID, relayID string) *relayLooks {
 }
 
 func (l *consumerLooks) relayStarts(relay *relayLooks, start bus.SessionConsumerStart) (made []bus.SessionConsumerStart, owed []relayRecreation) {
-	if relay == nil || start.StreamID == "" {
+	if start.StreamID == "" {
 		return nil, nil
 	}
 	l.mu.Lock()
@@ -439,9 +445,6 @@ func (l *consumerLooks) relayStarts(relay *relayLooks, start bus.SessionConsumer
 }
 
 func (l *consumerLooks) relayRan(sessionID string, relay *relayLooks, ran relayRan) {
-	if relay == nil {
-		return
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	relay.ran = ran
@@ -452,18 +455,14 @@ func (l *consumerLooks) relayRan(sessionID string, relay *relayLooks, ran relayR
 }
 
 func (l *consumerLooks) relayEnds(sessionID string, relay *relayLooks) []relayRecreation {
-	if relay == nil {
-		return nil
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	relay.ended = true
 	if l.running[sessionID] == relay {
 		delete(l.running, sessionID)
 	}
-	ran := cmp.Or(relay.ran, l.ran[sessionID])
 	l.leavesLocked(sessionID)
-	return ran.writes(relay.owed)
+	return relay.ran.writes(relay.owed)
 }
 
 func (l *consumerLooks) holdCalls() (release func()) {

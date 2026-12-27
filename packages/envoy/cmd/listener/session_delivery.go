@@ -591,6 +591,7 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 	if m == nil || m.consumers == nil {
 		return
 	}
+	defer m.looks.forgetAll()
 	timeout := sessionConsumerDrain
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, deadline.Sub(m.clk().Now()))

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -54,8 +55,8 @@ func (c *SentCreate) Sends() {
 	c.unanswered++
 }
 
-// Answers records how the create sent last ended: with the consumer, with a refusal, or before it
-// was sent. Any other error is no answer.
+// Answers records how the create sent last ended: with the consumer, with a refusal, or before a
+// server took it. Any other error is no answer.
 func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -64,7 +65,7 @@ func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
 	case err == nil:
 		c.unanswered--
 		c.made = info.Created
-	case RequestUnsent(err), errors.Is(err, ErrConsumerNotGranted), errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
+	case neverServed(err), errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
 		c.unanswered--
 	}
 }
@@ -109,6 +110,11 @@ func (c *SessionConsumerCreate) SentStep() SessionConsumerStep {
 
 // Disown is SentCreate.Disown of the create.
 func (c *SessionConsumerCreate) Disown() { c.sent.Disown() }
+
+func neverServed(err error) bool {
+	return RequestUnsent(err) || errors.Is(err, ErrMarkerUnread) || errors.Is(err, ErrWindowEndedBeforePublish) ||
+		errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders)
+}
 
 type consumerSteps struct{ steps []SessionConsumerStep }
 

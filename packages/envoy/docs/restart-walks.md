@@ -25,7 +25,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | An event "follows" where nothing has to go wrong for it, such as a pass's look, the end of a stopped run or the hearing of a change | It costs no choice, so each order plays it at every later moment |
 | A call waits while another call holds the session's lock | The lock is the listener's own, and one mutex orders the looks. `TestARestartLooksBeforeItLetsTheSessionsLockGo` |
 | Only the newest run of a relay begins a pass, once the run before it returned | `sessionRelays.start` waits for that run. A run of another relay does not wait, and the walk plays both at once |
-| A pass, a registration's own create and a repair after a registration do not start while a create is in flight | The code skips each (`inFlight`). A registration that joins the create, a delete, the repair after it and a start on the gain's list are played |
+| A pass, a registration's own create and a repair after a registration do not start while a create is in flight | The code skips each (`inFlight`). A registration that joins the create, a delete, the repair after it and a start on the gain's list are played. A repair made again after its connection was lost does not ask: with fixed names either create can then be the maker, and the oracle allows both |
 | Only a registration with fixed names answers before its create ends | With fresh names the call holds the names' reservation until its create ends |
 | A create with no answer can land late only while the session has no consumer | Where it has one, the server refuses the create or answers with that consumer. Once a look found a later consumer, the listener has let the create go, and its consumer is another process's to it: "another process makes the consumer" |
 | A delete with no answer can land late only on the consumer it was sent for | On a later consumer of the same name it is "the consumer vanishes" |
@@ -37,17 +37,17 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 
 | Left out | Why, or what holds it |
 |---|---|
-| When the bus says that a replacement began, that a create was sent, and how it ended | The walk writes these steps itself. Each call that a test on a real server makes must also occur in an order of two choices or in a named order (`playsWhatTheWalkPlays`), and `TestTheRestartCountInEachOrderOfTheLooks` holds a delete and a create that were never sent |
+| When the bus says that a replacement began, that a create was sent, and how it ended | The walk writes these steps itself. Each call that the tests on `landedCreateRig` make on a real server must also occur in an order of two choices or in a named order (`playsWhatTheWalkPlays`), and `TestTheRestartCountInEachOrderOfTheLooks` holds a delete and a create that no server took |
 | The order in which a registration, a slow create, its landing, a repair and a delete call the count | The walk calls the count in that order itself. `TestARegistrationWhoseEntryWriteFailsMakesNoLook`, `TestARegistrationsSlowCreateIsKnownBeforeItLands`, `TestARefusedSlowCreateLeavesNoReadingBehind`, `TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo`, `TestADeleteReportsTheRecreationItFinds` |
 | A registration, a repair and a delete are one event each | A move, a change of the binding or an act of another process in the middle of such a call changes nothing that the call reads after it, so it is the same as one before or after the call. A relay's pass is told to end in the middle, so it is three events |
-| An unsubscribe's filter write | It changes the filter alone. A start on the gain's list compares the filter (`KeepListed`) and also hears of the call |
+| An unsubscribe's filter write | With fixed names it changes the filter alone. With fresh names it first settles an open operation, which to the count is "another process finishes the open operation" or "gives it up". A start on the gain's list compares the filter (`KeepListed`) and also hears of the call |
 | `RestartAtFloorDroppingRequests` | It is the same call with one more reason to replace, so its steps are those of a replacement |
 | A replacement with nothing awaiting is played with an answered create alone | Whether messages await sets the cause when the replacement begins, and nothing reads it later |
 | Another process's delete that it began and left open, and its replacement that deleted the old consumer | To the listener each is "the consumer vanishes", before or after "another process begins an operation and stops". The names' walk plays the difference |
 | Two calls of this listener at the same time | The lock orders them. The race build runs every test on a real server |
-| The cache of the session's records and the bucket always agree | The listener acts on its cache, and each call that reads the bucket updates the cache, or forgets, before its look. So a move that the cache has not seen is one that comes later. A read that a new watch has made obsolete is answered and not cached, which can only leave out a look at a move or an end, and the list of wrong cases names those |
+| The cache of the session's records and the bucket always agree | The listener acts on its cache, and a move that the cache has not seen is one that comes later. Two reads of the bucket leave the cache as it was: one that a new watch has made obsolete, and one that finds no record at all. After either, a delete can count nothing for a consumer that it reads, which the list of wrong cases allows at a move or an end |
 | A second listener that counts | It counts from its own looks. `TestARecreationIsReportedByOneProcess`, and the cases `between-listeners` and `two-listeners` |
-| A stream that is made again | `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestAConsumerOnNoNamedStreamTakesNoFloor` |
+| A stream that is made again | `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestALandedCreateKeepsItsFactsForTheRelaysNextStart`, `TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream` |
 | The time that an ended session is kept | The walk's timed drop always comes late enough. `TestTheRestartCountInEachOrderOfTheLooks` plays both sides of it |
 
 ### Limits of size
@@ -55,7 +55,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Limit | Why, or what holds it |
 |---|---|
 | Three choices in an order. A choice is a call, a fault, a move or an act of another process | Every known fault fails at three choices or fewer, or is a named order. `WALK_DEPTH=4` plays one more |
-| Two creates in one call | The names send no third one but at the consumer limit, where the first ones are refused and make nothing |
+| Two creates in one call | The names send a third one at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
 | An order that goes wrong ends there | A repair makes the walk go on from there, so run it again after each |
 | The four creates with no answer that the listener keeps | An order of three choices sends at most six. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` |
 | One session whose calls are played | A second session looks once and keeps a relay, and every event must leave it as it was |
@@ -66,6 +66,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Fact | What holds it |
 |---|---|
 | The delivered position of the consumer that a create replaced (`PriorDelivered`, `PriorSent`, `PriorCreated`) | `TestALandedCreateKeepsItsFactsForTheRelaysNextStart` |
+| That a frame which carries the gap ends the relay's hold on it | `TestAStartsGapIsHeldUntilAFrameCarriesIt` |
 | The gauge of sessions without a consumer | `TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration`, `TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge` |
 | The records of a relay's start and end, and the move that a start judges | `TestTheRelayLogRecordsSplitByListenerRelayAndRun`, `TestAGainStartKeepsItsBindAfterTheProcessRebinds` |
 

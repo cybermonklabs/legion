@@ -233,7 +233,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
 	for i, recreation := range recreations {
 		if recreation.created.Equal(start.CreatedAt) && recreation.streamID != start.StreamID {
-			recreations[i].streamID, recreations[i].lastSeq = start.StreamID, start.LastSeq
+			recreations[i].streamID, recreations[i].lastSeq, recreations[i].read = start.StreamID, start.LastSeq, true
 		}
 	}
 	for i, recreation := range ran.writes(recreations) {

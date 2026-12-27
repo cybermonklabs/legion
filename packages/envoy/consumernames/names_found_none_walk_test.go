@@ -85,6 +85,8 @@ type foundNoneWalk struct {
 	ids     map[string]int
 	writes  map[uint64]int
 	said    bool
+	current string
+	read    bool
 	merged  bool
 	deleted bool
 	truly   bool
@@ -400,6 +402,7 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 		return Record{}, 0, errWalkFault
 	}
 	record, revision, err := c.store.Read(ctx, logical)
+	c.current = record.Current
 	c.observes(fmt.Appendf(recordText(c.ids, record), " at %d: %s", c.write(revision), kindOf(err)))
 	return record, revision, err
 }
@@ -423,6 +426,7 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 		return nil, errWalkFault
 	}
 	info, err := c.server.Info(ctx, name)
+	c.read = c.read || err == nil && name == c.current
 	c.observes(fmt.Appendf(nil, "consumer %d: %s", nameIn(c.ids, name), kindOf(err)))
 	return info, err
 }
@@ -492,8 +496,12 @@ var foundNoneCalls = map[string]foundNoneCall{
 		return true
 	},
 	"deletes": func(ctx context.Context, n *Names, c caller) bool {
-		if deleted, err := n.Delete(ctx, foundNoneLogical, nil); err == nil && !deleted.Deleted {
+		deleted, err := n.Delete(ctx, foundNoneLogical, nil)
+		if err == nil && !deleted.Deleted {
 			c.says()
+		}
+		if c.read && deleted.Info == nil && !c.merged {
+			c.t.Errorf("the delete read the session's consumer and answers none:\n\t%s", strings.Join(c.order, "\n\t"))
 		}
 		return false
 	},
