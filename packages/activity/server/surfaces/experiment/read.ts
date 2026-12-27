@@ -136,30 +136,40 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   const costs = new Map<string, { usd: number; unpriced: number }>();
   let unpriced = 0;
   const uncosted = new Set<string>();
+  // Each role's cost sums the same per-session cost as the total, with each session in the one
+  // role `ids` gives it, so the roles add up to the total; null where one of its sessions is.
+  const roleUsd = new Map<string, number | null>();
   if (toolsRead) {
     for (const row of db
-      .query<{ host: string; sessionId: string; usd: number; unpriced: number }, Bindings>(
-        `${ids} SELECT i.host, i.session_id AS sessionId, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
+      .query<
+        { host: string; sessionId: string; role: string; usd: number; unpriced: number },
+        Bindings
+      >(
+        `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
          FROM ids i JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
-         WHERE c.hour >= $toolFrom AND c.hour < $toolTo GROUP BY i.host, i.session_id`
+         WHERE c.hour >= $toolFrom AND c.hour < $toolTo GROUP BY i.host, i.session_id, i.role`
       )
       .all(hourBindings)) {
       costs.set(`${row.host}\u0000${row.sessionId}`, { usd: row.usd, unpriced: row.unpriced });
       unpriced += row.unpriced;
+      const prior = roleUsd.get(row.role);
+      roleUsd.set(row.role, prior === null || row.unpriced > 0 ? null : (prior ?? 0) + row.usd);
     }
     // A session that made tool calls in the hours but has no model call there or in the hour
     // before (a call's model turn can fall just before the window): the store lacks its model
     // calls, so its cost is unknown, not zero.
     for (const row of db
-      .query<{ host: string; sessionId: string }, Bindings>(
-        `${ids} SELECT i.host, i.session_id AS sessionId FROM ids i
+      .query<{ host: string; sessionId: string; role: string }, Bindings>(
+        `${ids} SELECT i.host, i.session_id AS sessionId, i.role FROM ids i
          WHERE EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
              AND t.session_id = i.session_id AND t.hour >= $toolFrom AND t.hour < $toolTo)
            AND NOT EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = i.host
              AND c.session_id = i.session_id AND c.hour >= $costFrom AND c.hour < $toolTo)`
       )
-      .all({ ...hourBindings, costFrom: toolFrom - hourMs }))
+      .all({ ...hourBindings, costFrom: toolFrom - hourMs })) {
       uncosted.add(`${row.host}\u0000${row.sessionId}`);
+      roleUsd.set(row.role, null);
+    }
   }
   const sessionUsd = (host: string, sessionId: string) => {
     if (!toolsRead) return null;
@@ -170,27 +180,21 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     return cost.unpriced > 0 ? null : cost.usd;
   };
 
-  const roles = new Map<
-    string,
-    { rows: typeof work; top: Experiment["roles"][number]["top"]; usd: number | null }
-  >();
+  const roles = new Map<string, { rows: typeof work; top: Experiment["roles"][number]["top"] }>();
   for (const { row, rows } of bySession.values()) {
-    const role = roles.get(row.role) ?? { rows: [], top: [], usd: 0 };
+    const role = roles.get(row.role) ?? { rows: [], top: [] };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
-    const usd = sessionUsd(row.host, row.sessionId);
-    role.usd = role.usd === null || usd === null ? null : role.usd + usd;
     role.top.push({
       ...row,
       workMs: Math.round(parts?.work ?? 0),
       parts: rounded(parts),
-      usd,
+      usd: sessionUsd(row.host, row.sessionId),
       tools: [],
     });
     roles.set(row.role, role);
   }
-  for (const role of counts.keys())
-    if (!roles.has(role)) roles.set(role, { rows: [], top: [], usd: 0 });
+  for (const role of counts.keys()) if (!roles.has(role)) roles.set(role, { rows: [], top: [] });
 
   const repositories = scope.ids.filter((id) => repositoryExperiment.test(id));
   const pulls = db
@@ -214,7 +218,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
 
   const totalParts = workTimeParts(work);
   const roleList = [...roles]
-    .map(([role, { rows, top, usd }]) => {
+    .map(([role, { rows, top }]) => {
       const states: Record<string, number> = {};
       for (const { state, ms } of rows) states[state] = Math.round((states[state] ?? 0) + ms);
       return {
@@ -223,7 +227,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         parts: rounded(workTimeParts(rows)),
         states,
         top: top.sort((a, b) => b.workMs - a.workMs).slice(0, topSessions),
-        usd: toolsRead ? usd : null,
+        usd: toolsRead ? (roleUsd.get(role) ?? (roleUsd.has(role) ? null : 0)) : null,
       };
     })
     .sort((a, b) => (b.parts?.work ?? 0) - (a.parts?.work ?? 0) || a.role.localeCompare(b.role));
