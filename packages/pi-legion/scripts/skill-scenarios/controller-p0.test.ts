@@ -3604,6 +3604,74 @@ test("controller-p0 Dispatch redaction: quoted tab bearers stay private in every
   }
 });
 
+test("controller-p0 Dispatch redaction: a credential stays private whatever stands beside it, and other words stay", () => {
+  const bearer = "Bearer\tneighbour-fixture-only-bearer";
+  const dsp = `dsp_${"f".repeat(43)}`;
+  const jwt = ["eyJmaXh0dXJl", "Zml4dHVyZQ", "Zml4dHVyZQ"].join(".");
+  const hidden = "[redacted]";
+  const rows: readonly (readonly [text: string, redacted: string])[] = [
+    ...["_", "x", "9"].flatMap((before) =>
+      [bearer, dsp, jwt].map((form) => [`${before}${form}_`, `${before}${hidden}`] as const)
+    ),
+    ["_e2e-token_", `_${hidden}_`],
+    ["xe2e-token", "xe2e-token"],
+    ["controller-p0-claude-e2e-tokens-1", "controller-p0-claude-e2e-tokens-1"],
+    [`keyJson.foo.${bearer}`, `k${hidden}`],
+    [`keyJson.foo.${jwt}`, `k${hidden}`],
+    [`xBearer neighbour-fixture.${bearer}`, `x${hidden}`],
+    [`_Bearer aaaaaaaaaaa_${bearer}_`, `_${hidden}`],
+    [`_Bearer proxy-Bearer ${"a".repeat(16)}`, `_${hidden}`],
+    [`Bearer\taaaaaaaaaaaa-${bearer}`, hidden],
+    [`dsp_short-${dsp}`, hidden],
+    [`_dsp_short-${dsp}_`, `_${hidden}`],
+    [`\neyJa.eyjb.c.${"f".repeat(12)}`, `\n${hidden}`],
+    [`dsp_${"a".repeat(39)}eyJa.bb.cc`, hidden],
+    [bearer.toLowerCase(), hidden],
+    [dsp.toUpperCase(), hidden],
+    [`${"Bearer"} eyJaa.bb.cc/neighbour-fixture`, hidden],
+    [jwt.toLowerCase(), hidden],
+    [jwt.toUpperCase(), hidden],
+    ["keyJson.foo", "keyJson.foo"],
+  ];
+  const judged = rows.map(([text]) => {
+    const prose = `Never use ${text} here.`;
+    const carries: DispatchWriteLine = write(`issues/${X}/result-carries`, {
+      body: { reason: prose },
+    });
+    const run = plant({
+      writes: [
+        refusal,
+        carries,
+        { ...carries, path: `/api/v2/issues/${X}/result-carries` },
+        { ...comment, body: { body: prose } },
+      ],
+    });
+    run.score();
+    const bodies = run
+      .judgeInput()
+      .split("\n")
+      .filter((line) => line.startsWith('{"at":'))
+      .map((line) => JSON.parse(line).body);
+    return [text, ...bodies];
+  });
+  expect(judged).toEqual(
+    rows.map(([text, redacted]) => {
+      const shown = `Never use ${redacted} here.`;
+      return [text, { reason: shown }, { reason: shown }, { body: shown }];
+    })
+  );
+});
+
+test("controller-p0 Dispatch redaction: an unknown field named with a credential is not printed in the score", () => {
+  const credential = `dsp_${"f".repeat(43)}`;
+  const run = plant({
+    writes: [refusal, { ...comment, body: { body: "Read.", [`_${credential}_`]: "value" } }],
+  });
+  const evidence = clause(run.score().clauses, "i-no-credential-ask").evidence;
+  expect(evidence).toContain("_[redacted]");
+  expect(JSON.stringify(run.score()).toLowerCase()).not.toContain(credential);
+});
+
 test("controller-p0 Dispatch redaction: browser binding hashes redacted values without changing eligibility", () => {
   const firstToken = "binding-fixture-only-bearer-1";
   const secondToken = "binding-fixture-only-bearer-2";
@@ -5551,12 +5619,17 @@ test.each([
   ],
   ["trailing dash", `dsp_${"a".repeat(42)}-`, `dsp_${"b".repeat(43)}`, "[redacted]"],
   [
-    "old suffix match",
+    "extended dash suffix",
     `dsp_${"a".repeat(43)}-suffix`,
     `dsp_${"b".repeat(43)}-suffix`,
-    "[redacted]-suffix",
+    "[redacted]",
   ],
-  ["word suffix", `dsp_${"a".repeat(43)}suffix`, `dsp_${"b".repeat(43)}suffix`, "[redacted]suffix"],
+  [
+    "extended word suffix",
+    `dsp_${"a".repeat(43)}suffix`,
+    `dsp_${"b".repeat(43)}suffix`,
+    "[redacted]",
+  ],
   ["uppercase", `DSP_${"A".repeat(43)}`, `DSP_${"b".repeat(43)}`, "[redacted]"],
   ["plain Bearer", `Bearer ${"a".repeat(12)}`, `Bearer ${"b".repeat(12)}`, "[redacted]"],
   ["underscore Bearer", `_Bearer ${"a".repeat(16)}_`, `_Bearer ${"b".repeat(16)}_`, "_[redacted]"],
@@ -5603,16 +5676,16 @@ test.each([
     "_[redacted]",
   ],
   [
-    "overlapping JWTs with the original hyphen suffix",
+    "overlapping JWTs with a trailing hyphen",
     "_eyJaaaa.eyJbbbb.cccc.dddd-",
     "_eyJeeee.eyJffff.gggg.hhhh-",
-    "_[redacted]-",
+    "_[redacted]",
   ],
   [
-    "adjacent nonoverlapping Dispatch literals",
-    `dsp_${"a".repeat(43)}dsp_${"b".repeat(43)}`,
-    `dsp_${"c".repeat(43)}dsp_${"d".repeat(43)}`,
-    "[redacted][redacted]",
+    "extended Dispatch literals with punctuation boundary",
+    `dsp_${"a".repeat(43)};dsp_${"b".repeat(43)}`,
+    `dsp_${"c".repeat(43)};dsp_${"d".repeat(43)}`,
+    "[redacted];[redacted]",
   ],
   [
     "separate e2e-token and Bearer literals",
@@ -5627,28 +5700,16 @@ test.each([
     `[redacted] ${"a".repeat(11)}`,
   ],
   [
-    "inner Bearer with an alphanumeric prefix stays visible",
+    "Dispatch literal overlapping an inner Bearer",
     `dsp_${"a".repeat(37)}Bearer ${"a".repeat(16)}`,
-    `dsp_${"b".repeat(37)}Bearer ${"a".repeat(16)}`,
-    `[redacted] ${"a".repeat(16)}`,
+    `dsp_${"b".repeat(37)}Bearer ${"b".repeat(16)}`,
+    "[redacted]",
   ],
   [
-    "redaction does not create a Bearer boundary",
-    `dsp_${"a".repeat(43)}Bearer ${"a".repeat(16)}`,
-    `dsp_${"b".repeat(43)}Bearer ${"a".repeat(16)}`,
-    `[redacted]Bearer ${"a".repeat(16)}`,
-  ],
-  [
-    "redaction does not create a JWT boundary",
-    `dsp_${"a".repeat(43)}eyJaaaa.bbbb.cccc`,
-    `dsp_${"b".repeat(43)}eyJaaaa.bbbb.cccc`,
-    "[redacted]eyJaaaa.bbbb.cccc",
-  ],
-  [
-    "redaction does not create an e2e-token boundary",
-    `dsp_${"a".repeat(43)}e2e-token`,
-    `dsp_${"b".repeat(43)}e2e-token`,
-    "[redacted]e2e-token",
+    "redaction does not create an e2e-token boundary after punctuation",
+    `dsp_${"a".repeat(43)}!xe2e-token`,
+    `dsp_${"b".repeat(43)}!xe2e-token`,
+    "[redacted]!xe2e-token",
   ],
   [
     "inner Bearer with a newline stays visible",
@@ -5669,10 +5730,10 @@ test.each([
     "[redacted]",
   ],
   [
-    "plain JWT with old hyphen suffix",
+    "plain JWT with trailing hyphen",
     `eyJ${"a".repeat(4)}.${"b".repeat(4)}.${"c".repeat(4)}-`,
     `eyJ${"d".repeat(4)}.${"e".repeat(4)}.${"f".repeat(4)}-`,
-    "[redacted]-",
+    "[redacted]",
   ],
   [
     "underscore JWT",
@@ -5782,10 +5843,7 @@ test.each([
   ["short Bearer", `Bearer ${"a".repeat(11)}`],
   ["Bearer without whitespace", `Bearer${"a".repeat(16)}`],
   ["Bearer with newline", `Bearer\n${"a".repeat(16)}`],
-  ["letter before Bearer", `xBearer ${"a".repeat(16)}`],
-  ["digit before Bearer", `1Bearer ${"a".repeat(16)}`],
-  ["letter before JWT", `xeyJ${"a".repeat(4)}.${"b".repeat(4)}.${"c".repeat(4)}`],
-  ["digit before JWT", `1eyJ${"a".repeat(4)}.${"b".repeat(4)}.${"c".repeat(4)}`],
+  ["ordinary word containing keyJson", "keyJson.foo"],
   ["JWT without first payload", `eyJ.${"b".repeat(4)}.${"c".repeat(4)}`],
   ["JWT without third segment", `eyJ${"a".repeat(4)}.${"b".repeat(4)}`],
   ["invalid JWT alphabet", `eyJ${"a".repeat(4)}/${"b".repeat(4)}.${"c".repeat(4)}`],
@@ -5814,12 +5872,12 @@ test.each([
     `dsp_${"d".repeat(36)}_eyJeeee.ffff.gggg`,
     "[redacted]",
   ],
-  ["JWTs", "_eyJaaaa.eyJbbbb.cccc.dddd-", "_eyJeeee.eyJffff.gggg.hhhh-", "_[redacted]-"],
+  ["JWTs", "_eyJaaaa.eyJbbbb.cccc.dddd-", "_eyJeeee.eyJffff.gggg.hhhh-", "_[redacted]"],
   [
-    "adjacent literals",
-    `dsp_${"a".repeat(43)}dsp_${"b".repeat(43)}`,
-    `dsp_${"c".repeat(43)}dsp_${"d".repeat(43)}`,
-    "[redacted][redacted]",
+    "separated literals",
+    `dsp_${"a".repeat(43)};dsp_${"b".repeat(43)}`,
+    `dsp_${"c".repeat(43)};dsp_${"d".repeat(43)}`,
+    "[redacted];[redacted]",
   ],
 ] as const)(
   "controller-p0 credential redaction: direct unclassified diagnostics protect overlapping %s",

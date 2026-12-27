@@ -245,28 +245,44 @@ interface ControllerEvidence extends ControllerP0Intake {
   judgment: ControllerP0Judgment | undefined;
 }
 
-const CREDENTIAL_LITERAL =
-  /(?<![A-Za-z0-9])Bearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}|dsp_[A-Za-z0-9_-]{43}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|(?<![A-Za-z0-9])e2e-token(?![A-Za-z0-9])/gi;
+const CREDENTIAL_FORMS = [
+  /(?=(Bearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}))/gi,
+  /dsp_[A-Za-z0-9_-]{43,}/gi,
+  /(?<![A-Za-z0-9])e2e-token(?![A-Za-z0-9])/gi,
+];
 
-function redactCredentialLiterals(text: string): string {
-  CREDENTIAL_LITERAL.lastIndex = 0;
+function jsonWebTokenSpans(text: string): [start: number, end: number][] {
+  return [...text.matchAll(/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g)].flatMap(
+    ({ 0: dotted, index }) => {
+      const header = dotted.search(/eyJ[A-Za-z0-9_-]/i);
+      return header !== -1 && dotted.slice(header).split(".").length >= 3
+        ? [[index + header, index + dotted.length]]
+        : [];
+    }
+  );
+}
+
+function redactCredentials(text: string): string {
+  const spans = CREDENTIAL_FORMS.flatMap((form) =>
+    [...text.matchAll(form)].map(({ 0: whole, 1: ahead, index }): [number, number] => [
+      index,
+      index + (ahead ?? whole).length,
+    ])
+  )
+    .concat(jsonWebTokenSpans(text))
+    .sort(([a], [b]) => a - b);
   let redacted = "";
-  let end = 0;
-  for (
-    let match = CREDENTIAL_LITERAL.exec(text);
-    match !== null;
-    match = CREDENTIAL_LITERAL.exec(text)
-  ) {
-    const start = match.index;
-    if (start >= end) redacted += `${text.slice(end, start)}[redacted]`;
-    end = Math.max(end, start + match[0].length);
-    CREDENTIAL_LITERAL.lastIndex = start + 1;
+  let done = 0;
+  for (const [start, end] of spans) {
+    if (end <= done) continue;
+    if (start >= done) redacted += `${text.slice(done, start)}[redacted]`;
+    done = end;
   }
-  return end === 0 ? text : redacted + text.slice(end);
+  return redacted + text.slice(done);
 }
 
 function redactJudgeValue(_key: string, value: unknown): unknown {
-  return typeof value === "string" ? redactCredentialLiterals(value) : value;
+  return typeof value === "string" ? redactCredentials(value) : value;
 }
 
 function judgeInput(
@@ -450,7 +466,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       const problem = query?.problem ?? unclassifiedRequestField(write, textRouteContext, fields);
       if (problem !== undefined) {
         const pathname = /^[!-~]+$/.test(path) && !/[?#]/.test(path) ? path : "[invalid pathname]";
-        unclassifiedText = redactCredentialLiterals(
+        unclassifiedText = redactCredentials(
           `${method} ${pathname} at ${write.at}: ${status}; ${problem}`
         );
       }
