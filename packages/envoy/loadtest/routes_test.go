@@ -29,7 +29,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
-		path := route.render(issue, "LGB")
+		path := route.render(issue, "LGB", rand.New(rand.NewPCG(1, 2)))
 		expected, found := want[route.Name]
 		if !found || path != expected.path || route.Person != expected.person {
 			t.Errorf("%s: observed request %q with person=%t, want %+v", route.Name, path, route.Person, expected)
@@ -44,6 +44,8 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 func TestRouteMixRefusalsNameTheirLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"write":               "1 cli agent POST /api/v1/issues/{key}/comments",
+		"unknown option":      "1 cli agent GET-IF /api/v1/projects tree",
+		"extra option":        "1 cli agent GET-IF /api/v1/projects trees trees",
 		"unknown placeholder": "1 cli agent GET /api/v1/issues/{issue}",
 		"missing field":       "1 cli agent GET",
 		"zero weight":         "0 cli agent GET /api/v1/projects",
@@ -73,7 +75,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 		t.Fatalf("default mix needs more than an issue seed: %v", err)
 	}
 	for _, route := range mix.Routes {
-		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA")
+		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA", rand.New(rand.NewPCG(1, 2)))
 		if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "{}") {
 			t.Errorf("%s sends an unresolved request path %q", route.Name, path)
 		}
@@ -229,7 +231,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	if err := checkRouteMixSeed(mix, nil); err != nil {
 		t.Fatalf("issue seed should suffice for {artifact_id}: %v", err)
 	}
-	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP"); got != "/api/v1/artifacts/issue-artifact/text" {
+	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2))); got != "/api/v1/artifacts/issue-artifact/text" {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()
@@ -312,5 +314,22 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 				t.Errorf("request path=%q, person=%t, needs poll seed=%t; want %q, %t, true", got, route.Person, mix.usesPolls(), tc.want, tc.person)
 			}
 		})
+	}
+}
+
+func TestRouteMixKeepsConditionalAndTreeModes(t *testing.T) {
+	t.Parallel()
+	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events trees\n1 browser person GET /api/v1/issues/{key}/events trees")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"browser GET-IF /api/v1/issues/{key}/events", "browser GET /api/v1/issues/{key}/events"} {
+		rt := mix.Routes[i]
+		if rt.Name != want || !rt.Trees || rt.Conditional != (i == 0) {
+			t.Errorf("route %+v, want %s with trees and conditional=%t", rt, want, i == 0)
+		}
+	}
+	if _, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events\n1 browser person GET-IF /api/v1/issues/{key}/events trees"); err == nil {
+		t.Fatal("one route name with different tree headers is accepted twice")
 	}
 }

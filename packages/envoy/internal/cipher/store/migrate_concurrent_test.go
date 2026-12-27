@@ -55,7 +55,7 @@ func migrateOneEmptySchemaAtOnce(t *testing.T, round int, isolation string) {
 		}); err != nil {
 			t.Fatalf("round %d: read process %d's default isolation: %v", round, i, err)
 		}
-		stores[i] = s
+		stores[i] = withTestDeadline(t, s)
 	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup
