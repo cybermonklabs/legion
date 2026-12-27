@@ -316,6 +316,14 @@ func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 			if test.joined {
 				apply(relationshipKeys)
 			}
+			if _, err := database.Pool.Exec(t.Context(), `do $$ begin
+				if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+				exception when duplicate_object or unique_violation then null; end $$`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.MigrateVersions(t.Context(), directory, []int{}); err != nil {
+				t.Fatalf("grant the read role the runner's table: %v", err)
+			}
 			before := readCheckMaintenanceAccess(t, database.Pool)
 			if before[workflow].private() != test.joined {
 				t.Fatalf("%s before the maintenance migration = %+v, want private=%t", workflow, before[workflow], test.joined)

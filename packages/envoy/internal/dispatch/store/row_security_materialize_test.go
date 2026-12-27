@@ -398,7 +398,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
 	ctx := t.Context()
-	changeRow(t, database, `create table public.retention_parent (id text);
+	changeRow(t, database, viewerFunctionTablesSQL+`create table public.retention_parent (id text);
 		create table public.required_content (id text)`)
 	classes := RowSecurityList{
 		"retention_parent": {Class: RowSecurityServer},
@@ -552,7 +552,7 @@ func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
 			defer cancel()
 			database := openEmptyTestStore(t)
 			seed := fstest.MapFS{"migrations/0001_comments.up.sql": {Data: []byte(
-				"create table public.comments (id text primary key); insert into comments values ('kept');")}}
+				viewerFunctionTablesSQL + "create table public.comments (id text primary key); insert into comments values ('kept');")}}
 			for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
 				body, err := migrationFiles.ReadFile("migrations/" + name)
 				if err != nil {

@@ -829,11 +829,16 @@ func TestRuntimeTextTreePartitionsKeepTheActivatedReaderBoundary(t *testing.T) {
 	readerDenied(t, tx, `select version from public.text_trees_v1000001`)
 }
 
+const viewerFunctionTablesSQL = `
+	create table public.projects (key text primary key, visibility text not null);
+	create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
+`
+
 func openTextTreeApplicationStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if _, err := store.Pool.Exec(ctx, `create table public.text_trees (
+	if _, err := store.Pool.Exec(ctx, viewerFunctionTablesSQL+`create table public.text_trees (
 		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null
 	) partition by range (version)`); err != nil {
 		t.Fatal(err)

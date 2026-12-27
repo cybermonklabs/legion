@@ -264,10 +264,10 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 	database := openMigratedTestStore(t, 20261225193641)
 	graphRelationshipExec(t, database.Pool, `
 		insert into people (email) values ('going-prefix@example.com') on conflict do nothing;
-		insert into projects (key, name, default_assignee) values
-			('GOINGA', 'Going A', 'going-prefix@example.com'),
-			('GOINGB', 'Going B', 'going-prefix@example.com'),
-			('GOINGC', 'Going C', 'going-prefix@example.com');
+		insert into projects (key, name, default_assignee, visibility) values
+			('GOINGA', 'Going A', 'going-prefix@example.com', 'private'),
+			('GOINGB', 'Going B', 'going-prefix@example.com', 'public'),
+			('GOINGC', 'Going C', 'going-prefix@example.com', 'public');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('GOINGA-1', 'GOINGA', 1, 'Recorded source', '{"kind":"user","id":"going-prefix@example.com"}', 'a')
 	`)
