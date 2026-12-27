@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -627,6 +628,9 @@ func fixtureProcess(role string) int {
 				<-signals
 			}
 		}
+		if _, err := fmt.Fprint(os.Stdout, "r"); err != nil {
+			return 93
+		}
 		<-signals
 		return 0
 	}
@@ -781,10 +785,36 @@ func fixtureProcess(role string) int {
 				cmd.Dir = root
 				cmd.Env = append(os.Environ(), "CI_RETIRE_FIXTURE_ROLE=server")
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-				if err := cmd.Start(); err != nil {
+				ready, publication, err := os.Pipe()
+				if err != nil {
 					return 93
 				}
-				os.WriteFile(pidfile, []byte(strconv.Itoa(cmd.Process.Pid)), 0600)
+				defer ready.Close()
+				cmd.Stdout = publication
+				startErr := cmd.Start()
+				publication.Close()
+				if startErr != nil {
+					return 93
+				}
+				published := false
+				defer func() {
+					if !published {
+						cmd.Process.Kill()
+						cmd.Wait()
+					}
+				}()
+				if err := ready.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+					return 93
+				}
+				var acknowledged [1]byte
+				if _, err := io.ReadFull(ready, acknowledged[:]); err != nil || acknowledged[0] != 'r' {
+					fmt.Fprintf(os.Stderr, "fixture server readiness = %q, want %q (%v)\n", acknowledged[:], "r", err)
+					return 93
+				}
+				if err := os.WriteFile(pidfile, []byte(strconv.Itoa(cmd.Process.Pid)), 0600); err != nil {
+					return 93
+				}
+				published = true
 				if mode == "dead-server" {
 					cmd.Process.Kill()
 					cmd.Wait()

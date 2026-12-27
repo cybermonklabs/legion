@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +144,15 @@ func TestAdoptedServerDiscoveryRejectsEmptyLiveArgv(t *testing.T) {
 			if empty {
 				cmd.Args = []string{""}
 			}
+			stdout, output, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				stdout.Close()
+				output.Close()
+			})
+			cmd.Stdout = output
 			stdin, err := cmd.StdinPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -151,11 +161,25 @@ func TestAdoptedServerDiscoveryRejectsEmptyLiveArgv(t *testing.T) {
 				stdin.Close()
 				t.Fatal(err)
 			}
+			output.Close()
 			t.Cleanup(func() {
 				stdin.Close()
 				cmd.Process.Kill()
 				cmd.Wait()
 			})
+			if err := stdout.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stdin.Write([]byte{'r'}); err != nil {
+				t.Fatal(err)
+			}
+			var acknowledged [1]byte
+			if _, err := io.ReadFull(stdout, acknowledged[:]); err != nil {
+				t.Fatalf("cat did not acknowledge readiness: %v", err)
+			}
+			if acknowledged[0] != 'r' {
+				t.Fatalf("cat readiness acknowledgment = %q, want %q", acknowledged[:], "r")
+			}
 			before, err := readProcess(cmd.Process.Pid)
 			if err != nil || before.exited() || before.Parent != os.Getpid() {
 				t.Fatalf("fixture is not a live direct child: %+v (%v)", before, err)
@@ -165,7 +189,7 @@ func TestAdoptedServerDiscoveryRejectsEmptyLiveArgv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if empty && !bytes.Equal(argv, []byte{0}) {
-				t.Fatalf("fixture has nonempty argv: %q", argv)
+				t.Fatalf("fixture argv = %q, want exactly one NUL byte", argv)
 			}
 			state := lifetime{Workspace: t.TempDir()}
 			discoveryErr := state.discoverAdoptedServer()
