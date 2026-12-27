@@ -1,0 +1,10 @@
+# Lines of a head step's dispatch.log in the shape Dispatch's text logger (slog.NewTextHandler,
+# cmd/dispatch/main.go) writes the search upkeep worker's line (internal/dispatch/upkeep/batch.go),
+# among lines of other kinds. Written by hand before a comparison ran; a head step's capture is
+# grep 'upkeep: applied' "$LOADTEST_ROOT/runs/<head step>/dispatch.log" | head -n 200
+time=2026-12-04T13:20:00.512Z level=INFO msg="dispatch upkeep: took the hold" holder=0b9f5f0c-3d7a-4f55-9a43-0c2b6f1a9e21
+time=2026-12-04T13:20:01.204Z level=INFO msg="dispatch: request" method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/LINUX-12 caller_kind=user caller=alice status=200 elapsed_ms=31 db_ms=12 db_calls=9
+time=2026-12-04T13:20:01.240Z level=INFO msg="dispatch upkeep: applied" first_id=101 last_id=164 numeric_marks=41 issues=9 queued=7 satisfied=1 repairs=0 issue_text_marks=14 superseded_marks=5 superseded_markdown_bytes=61322 committed_at=2026-12-04T13:20:01.239Z
+time=2026-12-04T13:20:01.410Z level=INFO msg="dispatch upkeep: applied" first_id=165 last_id=171 numeric_marks=4 issues=2 queued=2 satisfied=0 repairs=0 issue_text_marks=2 superseded_marks=0 superseded_markdown_bytes=0 committed_at=2026-12-04T13:20:01.409Z
+time=2026-12-04T13:20:02.002Z level=WARN msg="dispatch upkeep: work did not commit" error="timeout: context deadline exceeded"
+time=2026-12-04T13:20:02.631Z level=INFO msg="dispatch upkeep: applied" first_id=172 last_id=655 numeric_marks=310 issues=48 queued=40 satisfied=3 repairs=1 issue_text_marks=96 superseded_marks=44 superseded_markdown_bytes=1048576 committed_at=2026-12-04T13:20:02.630Z

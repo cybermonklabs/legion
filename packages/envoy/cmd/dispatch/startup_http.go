@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -105,7 +106,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
+	waitIntakes, waitCancel := state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
@@ -146,7 +147,8 @@ func (state *startupState) prepareServer() {
 			if err := textversions.Run(ctx, textversions.Config{
 				Leases:         textVersionsLeases,
 				Horizon:        background.EventHorizon(),
-				Latency:        answersLatency,
+				LoadSignal:     textversions.NewLoadSignal(textVersionsLeases),
+				PauseBackends:  boot.TextFillPauseBackends,
 				Serving:        serving,
 				Events:         textVersionsEventsWake,
 				Released:       textVersionsReleasedWake,
@@ -176,7 +178,15 @@ func (state *startupState) prepareServer() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
-	waitCounts := func() { <-countsStopped }
+	upkeepRecountStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepRecountStopped)
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	}()
+	waitCounts := func() {
+		<-countsStopped
+		<-upkeepRecountStopped
+	}
 	waitPush := state.startPush()
 	sharesStopped := make(chan struct{})
 	go func() {
@@ -211,6 +221,7 @@ func (state *startupState) serve() {
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
+	upkeepLeases, upkeepWake := leases.upkeep, state.wakes.upkeep
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -266,7 +277,7 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
-	state.startEmbeddingQueue()
+	embeddingStopped := state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
 	if !boot.MigrateStep {
 		state.startAnnouncer()
@@ -274,6 +285,8 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
+			cancel()
+			<-embeddingStopped
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -295,6 +308,11 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
+	upkeepStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepStopped)
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
+	}()
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
@@ -318,6 +336,8 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		<-upkeepStopped
+		<-embeddingStopped
 		state.waitPush()
 		<-deferredIndexesDone
 	}
@@ -335,11 +355,19 @@ func (state *startupState) serve() {
 	}
 }
 
-func (state *startupState) startEmbeddingQueue() {
+func (state *startupState) startEmbeddingQueue() <-chan struct{} {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embedqueue.Run(state.ctx, embedqueue.Deps{
+			Store: state.database, Embedder: state.embedder, Leases: state.leases.embeddingQueue,
+			Wake: state.wakes.embeddings, ReleaseTimeout: state.boot.SearchFillReleaseTimeout,
+		}.Paced())
+	}()
+	return stopped
 }
 
 const (

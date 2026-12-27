@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAStandbyTakesAFreeHoldWithNoNotification",
@@ -13,6 +12,7 @@ go_library(
         "bodies.go",
         "entries.go",
         "fill.go",
+        "loadsignal.go",
         "pause.go",
         "reread.go",
         "restore.go",
@@ -30,7 +30,6 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
@@ -51,6 +50,7 @@ go_test(
         "fill_test.go",
         "hold_test.go",
         "inventory_test.go",
+        "loadsignal_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "pause_test.go",
@@ -73,7 +73,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":textversions"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock",
@@ -88,7 +87,6 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
@@ -117,7 +115,6 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/textversions/textversions_alone_test.tsv",
     deadline = 600,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server textversions_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",

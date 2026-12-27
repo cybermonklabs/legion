@@ -13,9 +13,11 @@ import (
 
 const perPod = gcp.DispatchConnectionsPerPod
 
+const exampleMaxConnections = 900
+
 func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnectionBudgetArgs {
 	return &gcp.DispatchConnectionBudgetArgs{
-		MaxConnections: 800,
+		MaxConnections: exampleMaxConnections,
 		OtherDatabases: otherDatabases,
 		Roles:          map[string]int{"server": server},
 		OtherProcesses: []gcp.DispatchProcessArgs{
@@ -61,7 +63,7 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			server := row.processes * perPod
-			budget := exampleConnectionBudget(server, 800-3-(server+1+2))
+			budget := exampleConnectionBudget(server, exampleMaxConnections-3-(server+1+2))
 			settings, err := gcp.ResolveDispatch(connectionBudgetArgs(row.replicas, row.held, budget))
 			require.NoError(t, err)
 			require.Equal(t, server, settings.ConnectionBudget)
@@ -102,7 +104,7 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T) {
 	t.Parallel()
 	server := fmt.Sprintf("the server's new pods 2 × %[1]d + surge pods 1 × %[1]d + terminating pods 2 × %[1]d = %[2]d", perPod, 5*perPod)
-	fits := 800 - 3 - (5*perPod + 3)
+	fits := exampleMaxConnections - 3 - (5*perPod + 3)
 	for _, row := range []struct {
 		name, input string
 		budget      *gcp.DispatchConnectionBudgetArgs
@@ -110,11 +112,11 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 	}{
 		{"a server budget that holds the pods but the terminating ones", "connectionBudget.roles", exampleConnectionBudget(3*perPod, fits),
 			fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: %[3]s against roles.server %[1]d; "+
-				"on the instance, roles.server %[1]d + migration-lock-watch 1 × 1 + census 1 × 2 = %[4]d against maxConnections 800 − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[6]d; "+
+				"on the instance, roles.server %[1]d + migration-lock-watch 1 × 1 + census 1 × 2 = %[4]d against maxConnections "+strconv.Itoa(exampleMaxConnections)+" − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[6]d; "+
 				"raise roles.server to at least %[2]d", 3*perPod, 5*perPod, server, 3*perPod+3, fits, 5*perPod+3)},
 		{"roles and other processes one connection over the instance's budget", "connectionBudget", exampleConnectionBudget(5*perPod, fits+1),
 			fmt.Sprintf("connectionBudget's roles and other processes can hold %[1]d connections, above the instance's budget of %[2]d: %[3]s against roles.server %[4]d; "+
-				"on the instance, roles.server %[4]d + migration-lock-watch 1 × 1 + census 1 × 2 = %[1]d against maxConnections 800 − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[2]d; "+
+				"on the instance, roles.server %[4]d + migration-lock-watch 1 × 1 + census 1 × 2 = %[1]d against maxConnections "+strconv.Itoa(exampleMaxConnections)+" − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[2]d; "+
 				"raise maxConnections, or lower a role's budget or another process's count or connections", 5*perPod+3, 5*perPod+2, server, 5*perPod, fits+1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

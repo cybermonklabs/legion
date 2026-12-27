@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows 1167 connections, up from 1087.
+  That is eight Dispatch processes at 143 connections each, 20 for the test suite and 3 reserved for superusers, so a pod's Dispatch tests keep production's pool sizes.
+  Each process holds four more lease connections for the search upkeep and embedding queue holds, four more for the CI holds, and two more for the merge window's readiness repair and sweep.
+time: 2026-12-24T07:00:00Z
+custom:
+  Issue: INFRA-7301

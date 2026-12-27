@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 const (
@@ -79,6 +80,7 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	upkeepWake := listenerHub.Wake(upkeep.Channel)
 	var pushEvents, pushReleased <-chan struct{}
 	if state.boot.Push.key != nil {
 		pushEvents = listenerHub.Wake(api.EventsChannel)
@@ -113,6 +115,7 @@ func (state *startupState) configureWakes() {
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
+		upkeep:                 upkeepWake,
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,

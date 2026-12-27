@@ -8,13 +8,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// whitespaceOnly is a text with nothing to embed (nothingToEmbed) that is not the empty string:
-// only spaces, tabs and line breaks.
 const whitespaceOnly = " \t\n  \r\n "
 
-// settledRow is what an embeddings row holds that settling a text with nothing to embed decides.
 type settledRow struct {
 	settled, hasVector, dead, hasDeadModel bool
 	model                                  string
@@ -25,17 +23,16 @@ func readSettledRow(t *testing.T, database *store.Store, kind, id string) settle
 	t.Helper()
 	var row settledRow
 	if err := database.Pool.QueryRow(context.Background(), `
-		select embedded_hash is not distinct from content_hash, embedding is not null, dead, dead_model is not null,
-		       coalesce(model, ''), attempt_count, confirmed_failures
-		from embeddings where kind = $1 and id = $2`, kind, id,
+		select e.embedded_hash is not distinct from e.content_hash and q.id is null, e.embedding is not null,
+		       coalesce(q.dead,false), q.dead_model is not null, coalesce(e.model, ''),
+		       coalesce(q.attempt_count,0), coalesce(q.confirmed_failures,0)
+		from embeddings e left join embedding_queue q using(kind,id) where e.kind = $1 and e.id = $2`, kind, id,
 	).Scan(&row.settled, &row.hasVector, &row.dead, &row.hasDeadModel, &row.model, &row.attempts, &row.confirmed); err != nil {
 		t.Fatalf("read %s/%s: %v", kind, id, err)
 	}
 	return row
 }
 
-// requireSettledWithNoVector fails unless the row is settled as a text with nothing to embed is:
-// embedded at its current text by identity, with no vector, alive and with fresh counters.
 func requireSettledWithNoVector(t *testing.T, database *store.Store, kind, id, identity string) {
 	t.Helper()
 	want := settledRow{settled: true, model: identity}
@@ -44,7 +41,6 @@ func requireSettledWithNoVector(t *testing.T, database *store.Store, kind, id, i
 	}
 }
 
-// requireNoBlankText fails if any call the embedder recorded carried a text with nothing to embed.
 func requireNoBlankText(t *testing.T, calls [][]string) {
 	t.Helper()
 	for _, call := range calls {
@@ -56,10 +52,6 @@ func requireNoBlankText(t *testing.T, calls [][]string) {
 	}
 }
 
-// seedNothingToEmbed writes, under project, one issue with a real title and three items whose
-// text has nothing to embed: a document whose markdown is empty, a comment whose body is empty
-// and a message whose body is only white space. It returns the document's, comment's and
-// message's ids.
 func seedNothingToEmbed(t *testing.T, q querier, project string) (documentID, commentID, messageID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -90,8 +82,6 @@ func seedNothingToEmbed(t *testing.T, q querier, project string) (documentID, co
 	return documentID, commentID, messageID
 }
 
-// requireOnlyTheIssueCounted fails unless Coverage counts the one real issue, current, and none
-// of the items whose text has nothing to embed, in any kind or in total.
 func requireOnlyTheIssueCounted(t *testing.T, database *store.Store, identity string) {
 	t.Helper()
 	report, err := Coverage(context.Background(), database, identity)
@@ -114,10 +104,6 @@ func requireOnlyTheIssueCounted(t *testing.T, database *store.Store, identity st
 	}
 }
 
-// A window with nothing to embed - an empty document's, an empty comment's, a whitespace-only
-// message's, each as its indexer wrote it with no context and no text to hold - never reaches
-// the embedder, never goes dead, and is settled with no vector; Coverage counts none of them,
-// and the coverage pass adds and changes nothing for them.
 func TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -155,8 +141,6 @@ func TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered(t *testing.T) {
 	requireOnlyTheIssueCounted(t, database, configuredIdentity)
 }
 
-// The coverage pass adds no row for an item no trigger saw whose text has nothing to embed, and
-// Coverage never counts it as lacking.
 func TestCoverAddsNoRowForAnItemWithNothingToEmbed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,20 +150,18 @@ func TestCoverAddsNoRowForAnItemWithNothingToEmbed(t *testing.T) {
 	deps := Deps{Store: database, Embedder: embedder}
 
 	cover(t, deps)
-	var rows []string
-	for key := range snapshotRows(t, database) {
-		rows = append(rows, key)
+	var waiting []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(kind||'/'||id order by kind,id) from embedding_queue`).Scan(&waiting); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(rows, []string{"issue/BLNO-1"}) {
-		t.Errorf("rows after the pass = %v, want the real issue's alone", rows)
+	if !slices.Equal(waiting, []string{"issue/BLNO-1"}) || len(snapshotRows(t, database)) != 0 {
+		t.Errorf("queue after the pass = %v; want the real issue alone and no vector row yet", waiting)
 	}
 	drain(t, deps)
 	requireNoBlankText(t, embedder.calls)
 	requireOnlyTheIssueCounted(t, database, configuredIdentity)
 }
 
-// One empty row among two real ones in a batch is settled, and the two real rows embed in exactly
-// one Embed call in the same ProcessBatch, which counts all three done.
 func TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -189,7 +171,7 @@ func TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	deps := Deps{Store: database, Embedder: embedder}
 
-	succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
+	succeeded, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 	if err != nil || succeeded != 3 || failed != 0 || blocked || throttled {
 		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want 3 done (two embedded, one settled), 0 failed", succeeded, failed, blocked, throttled, err)
 	}
@@ -211,8 +193,6 @@ func TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall(t *testing.T) {
 	}
 }
 
-// A text that changes from real to empty loses its vector with no model call, and one that then
-// changes back to real is embedded normally and counted current.
 func TestATextThatChangesBetweenEmptyAndRealIsSettledThenEmbedded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -246,9 +226,6 @@ func TestATextThatChangesBetweenEmptyAndRealIsSettledThenEmbedded(t *testing.T) 
 	}
 }
 
-// An item whose text becomes empty with the trigger off (a restore) is still repaired: its row
-// takes the empty text and is settled, so the vector of the text the item no longer holds goes
-// and search cannot rank the item by it.
 func TestCoverRepairsAnItemWhoseTextBecameEmptyWithTheTriggerOff(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -272,16 +249,13 @@ func TestCoverRepairsAnItemWhoseTextBecameEmptyWithTheTriggerOff(t *testing.T) {
 	}
 }
 
-// Settling never records a hash the text no longer has: a row whose empty text a write is
-// replacing, the write's transaction still open, is skipped, and once the write commits the row
-// is embedded at the new text.
-func TestSettlingSkipsARowAWriteIsChanging(t *testing.T) {
+func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "RACE", "RACE-1", "")
 	embedder := &fakeEmbedder{}
-	deps := Deps{Store: database, Embedder: embedder}
+	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -289,18 +263,24 @@ func TestSettlingSkipsARowAWriteIsChanging(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, `update issues set title = 'Written meanwhile' where key = 'RACE-1'`)
-	succeeded, failed, _, _, err := ProcessBatch(ctx, deps)
-	if err != nil || succeeded != 0 || failed != 0 || len(embedder.calls) != 0 {
-		t.Fatalf("ProcessBatch during the write = %d, %d, %v, calls %q; want the locked row skipped", succeeded, failed, err, embedder.calls)
+	type result struct {
+		stored, failed int
+		err            error
 	}
-	if row := readSettledRow(t, database, "issue", "RACE-1"); row.settled {
-		t.Fatalf("RACE-1 = %+v, settled while a write held it", row)
-	}
+	settled := make(chan result, 1)
+	go func() {
+		n, failed, _, _, err := ProcessBatch(ctx, deps)
+		settled <- result{n, failed, err}
+	}()
+	storetest.WaitForLockWaiters(t, tx, 1)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-
-	succeeded, failed, _, _, err = ProcessBatch(ctx, deps)
+	if got := testwait.Receive(t, "the old blank attempt to finish", settled); got != (result{}) || len(embedder.calls) != 0 {
+		t.Fatalf("the obsolete settlement returned %+v, with calls %q", got, embedder.calls)
+	}
+	enqueueLegacyFixtures(t, database)
+	succeeded, failed, _, _, err := ProcessBatch(ctx, deps)
 	if err != nil || succeeded != 1 || failed != 0 {
 		t.Fatalf("ProcessBatch after the write = %d, %d, %v; want 1, 0", succeeded, failed, err)
 	}
@@ -312,9 +292,6 @@ func TestSettlingSkipsARowAWriteIsChanging(t *testing.T) {
 	}
 }
 
-// A row that died with an empty text before the queue settled such rows - under the configured
-// identity, which readmitForeignDead leaves dead, or under none - is settled by the coverage pass
-// with no model call: not dead, and not counted as failed or at all.
 func TestCoverSettlesADeadRowWithNothingToEmbed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

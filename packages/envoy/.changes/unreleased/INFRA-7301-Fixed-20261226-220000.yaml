@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The draft stream tests hold the model's reply until a draft was sent, so a slow database read cannot hide it.
+  The two-process tests that stop a server retry the stop while a background job, such as the search upkeep, briefly holds the issue's lock.
+  The two-process editing test measures its one-second deliveries with no other test beside it.
+  The two-build tests that need the previous release skip before they set anything up when both builds are this one.
+  The two-build document test stops waiting for its requests and corpus file reads when the test gives up, and the hidden-document checks bound their visibility updates. When a server does not stop, the test logs its goroutines and its output.
+  The search tests at an earlier time run each reader as a test of its own, within the 60-second limit of one test.
+  The merge bot, timeline and environment-read tests match the current check records, load and test-support packages.
+time: 2026-12-26T22:00:00Z
+custom:
+  Issue: INFRA-7301
