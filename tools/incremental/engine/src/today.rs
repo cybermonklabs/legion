@@ -48,8 +48,10 @@ impl Found {
 pub struct Settled {
     /// How many decisions there had been by then. What a later one finds can rest on them.
     pub turn: u64,
-    /// The moment at which they were all in their places. Nothing but an edit changes them after it.
-    pub at: Moment,
+    /// The moment of the first decision after it was settled, once there is one. Nobody who reads its outputs started before
+    /// it, and what changes them after it has this time or a later one in the file system. The clock of the system can be
+    /// ahead of that of the file system, so the moment at which the unit was settled is no such time.
+    pub at: Option<Moment>,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
 }
@@ -684,8 +686,9 @@ impl Sources<'_> {
 
     /// Whether nobody changed this output since its unit was settled, not even for a while.
     fn is_as_made(&self, unit: &Settled, output: &Below, content: &str) -> bool {
+        let question = self.world.question(output, content);
         self.world.has(output, content)
-            && self.world.since(&self.world.question(output, content), unit.at, true) == Since::Same
+            && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
     }
 }
 

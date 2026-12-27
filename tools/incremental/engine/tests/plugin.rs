@@ -1096,10 +1096,15 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
     }
 }
 
-/// While `reads` runs, somebody edits what `makes` made, and puts it back. The answer for all is asked after that.
+/// While `reads` runs, somebody edits what `makes` made, and puts it back. The answer for all is asked after that. The edit
+/// comes right after `reads` was decided. A time of another clock than that of the file system can tell it from what `makes`
+/// wrote only where a tick of that clock came in between, which here was so in about 94 of 100 attempts. So it is done many
+/// times.
 #[test]
 fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
-    for rests_on in [Question::Output("makes".to_owned(), "text".to_owned()), file("made")] {
+    for (attempt, rests_on) in (0..250).flat_map(|attempt| {
+        [Question::Output("makes".to_owned(), "text".to_owned()), file("made")].map(|rests_on| (attempt, rests_on))
+    }) {
         let scratch = Scratch::new();
         let (sees, edits) = (own("sees", "makes"), Cell::new(true));
         let answer = |asker: Option<&str>, asked: &Question| match asked {
@@ -1130,8 +1135,8 @@ fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
         scratch.drive(&mut plugin);
         assert_eq!(scratch.read("seen"), "wrong");
         let ends = scratch.drive(&mut plugin);
-        assert_eq!(scratch.read("seen"), "right", "{rests_on:?}: {ends:?}");
-        assert_eq!(scratch.drive(&mut plugin)["reads"], KEPT);
+        assert_eq!(scratch.read("seen"), "right", "attempt {attempt}, {rests_on:?}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["reads"], KEPT, "attempt {attempt}, {rests_on:?}");
     }
 }
 

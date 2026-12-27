@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
@@ -492,6 +492,10 @@ impl<'a> Engine<'a> {
         loop {
             self.turn += 1;
             let at = self.store.tick().map(Moment::now)?;
+            // What was settled before this tick has its outputs in their places, and nobody who reads them started yet.
+            for one in self.settled.values_mut() {
+                one.at.get_or_insert(at);
+            }
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at, self.ended());
             for (asker, question, given) in &given {
@@ -920,10 +924,8 @@ impl<'a> Engine<'a> {
                 self.made.insert(at, unit.to_owned());
             }
         }
-        // A unit that can read them starts later than the next tick of the clock, so an edit that is put back after it read
-        // them has a later time than this.
-        let at = Moment::now(SystemTime::now());
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at, outputs });
+        // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs });
     }
 
     /// Why the result of this record may not be given to anybody.
