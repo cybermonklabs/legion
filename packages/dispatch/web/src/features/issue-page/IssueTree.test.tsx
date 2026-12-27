@@ -6271,9 +6271,11 @@ test("a main handoff dropped before the first row's frame ends the opening it wa
     await frames.run();
     expect(document.activeElement, "a blur taken back in the same task was missed").toBe(main);
 
+    act(() => main.blur());
     await tree.navigate("/");
     await tree.navigate(-1);
     act(() => focusPageMain(main, tree.arrival()));
+    expect(document.activeElement).toBe(main);
     await act(async () => {
       main.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
     });
@@ -6526,6 +6528,9 @@ for (const readerWatch of [false, true]) {
         focusedRow(container),
         "the later read left the focus off the question: the answer's unfolding ended the opening"
       ).toBe("ask-mine");
+      expect(tree.readerMoved(), "the page took its own unfolding for the reader's move").toBe(
+        readerWatch ? false : undefined
+      );
     } finally {
       sizes.restore();
       scrolled.mockRestore();
