@@ -171,7 +171,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 				return string(output), true
 			}
 			ranOut := time.Since(began) >= judgeDispatchTimeout &&
-				(bytes.Contains(output, []byte("status=0")) || bytes.Contains(output, []byte("context deadline exceeded")))
+				(bytes.Contains(output, []byte("status=0")) || bytes.Contains(output, []byte("Client.Timeout")) || bytes.Contains(output, []byte("context deadline exceeded")))
 			if !ranOut && ctx.Err() == nil {
 				t.Fatalf("the ordinary diagnostic returned %v, %s; want three statuses and no content", err, output)
 			}
