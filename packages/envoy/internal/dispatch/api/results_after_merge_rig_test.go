@@ -28,6 +28,7 @@ type afterMergeGitHub struct {
 	pulls      map[int]map[string]any
 	pullStatus map[int]int
 	compares   map[string]int
+	pullAsks   map[int]int
 }
 
 func (g *afterMergeGitHub) carry(branch string, commits ...string) {
@@ -63,6 +64,12 @@ func (g *afterMergeGitHub) comparesOf(base, head string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.compares[base+"..."+head]
+}
+
+func (g *afterMergeGitHub) pullAsksOf(number int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pullAsks[number]
 }
 
 func (g *afterMergeGitHub) branch(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +114,7 @@ func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
+	g.pullAsks[number]++
 	pull, held := g.pulls[number]
 	status := g.pullStatus[number]
 	g.mu.Unlock()
@@ -172,7 +180,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
-		compares: map[string]int{},
+		compares: map[string]int{}, pullAsks: map[int]int{},
 	}
 	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {

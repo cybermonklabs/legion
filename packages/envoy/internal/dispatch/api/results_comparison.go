@@ -429,7 +429,7 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	}
 	defaultBranch, _ := c.defaultBranchIn(ctx, repo)
 	if defaultBranch == noDefaultBranchNamed {
-		c.metUnproven(c.unprovenMerges(set.pulls))
+		c.namedUnproven(c.unprovenMerges(set.pulls))
 		return comparison{}
 	}
 	missed := ""

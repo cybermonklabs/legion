@@ -176,6 +176,16 @@ func (c *comparisonReader) metUnproven(pulls []delivery.MergedPullRequest) {
 	}
 }
 
+// namedUnproven names each unproven credit of pulls among the causes of a read whose answer no
+// answer of the credit could change. It lists no pull request among the facts the answer rests on,
+// so a writer settling the answer reads none.
+func (c *comparisonReader) namedUnproven(pulls []delivery.MergedPullRequest) {
+	for _, pull := range pulls {
+		key := causeKey{dependency: dependencyHistory, repo: pull.Repo, number: pull.Number}
+		c.met(*c.unlistedPullCause(key, pull.Incomplete, errStillUnproven))
+	}
+}
+
 func provenMerges(pulls []delivery.MergedPullRequest) []delivery.MergedPullRequest {
 	return slices.DeleteFunc(slices.Clone(pulls), func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
 }
@@ -223,7 +233,14 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	unproven := c.unprovenMerges(set.pulls)
 	branch, _ := c.defaultBranchIn(ctx, repo)
 	if branch == noDefaultBranchNamed {
-		c.metUnproven(unproven)
+		// With a proven merge beside them, no answer about an unproven credit changes this read:
+		// the branch decides it. Where every merge is unproven, a credit answered away empties the
+		// set, and the check reads not merged in place of this unread branch, so a writer reads it.
+		if len(provenMerges(set.pulls)) == 0 {
+			c.metUnproven(unproven)
+		} else {
+			c.namedUnproven(unproven)
+		}
 		return afterMergeSelection{merge: unknown, unread: c.branchReadReason(ctx, repo)}
 	}
 	merge, _ := c.newestAfterMerge(ctx, repo, branch, set.pulls)

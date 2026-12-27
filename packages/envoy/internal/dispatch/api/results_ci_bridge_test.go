@@ -332,8 +332,25 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		where repo = $1 and number = 70`, repo); err != nil {
 		t.Fatal(err)
 	}
+	refreshed := len(github.Requests())
+	if _, err := deps.Attributor.RefreshPullRequestHead(delivery.WithReadID(t.Context(), "the writer that read #70 again"),
+		deps.Store.Pool, deps.resultsGitHub(), deps.Events, nil, repo, 70, time.Now()); err != nil {
+		t.Fatalf("the writer's refresh of the unproven head: %v", err)
+	}
+	historyRead := false
+	for _, request := range github.Requests()[refreshed:] {
+		if request.Method == http.MethodGet && request.Path == "/repos/acme/widgets/pulls/70/commits" {
+			historyRead = true
+		}
+	}
+	if !historyRead {
+		t.Fatal("the writer did not refresh the unproven head through its failing commit history")
+	}
 	before := len(github.Requests())
 	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if asked := github.Requests()[before:]; len(asked) != 0 {
+		t.Errorf("the read of the unproven head asked GitHub %+v; want its stored facts alone", asked)
+	}
 	if check.PassStands.Answer != model.PassStandsUnknown || len(check.PassStands.Subjects) != 1 {
 		t.Fatalf("fallback at the unproven head: %+v; want one unknown subject", check.PassStands)
 	}
@@ -349,15 +366,6 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		check.Results[0].CommitStands == nil || check.Results[0].CommitStands.Answer != model.CommitUnknown ||
 		check.Results[0].CommitStands.Reason != model.ReasonReadFailed {
 		t.Errorf("stored fallback after the failed refresh: %+v; want the original result unknown for read_failed", check.Results)
-	}
-	historyRead := false
-	for _, request := range github.Requests()[before:] {
-		if request.Method == http.MethodGet && request.Path == "/repos/acme/widgets/pulls/70/commits" {
-			historyRead = true
-		}
-	}
-	if !historyRead {
-		t.Fatal("the unproven head was not refreshed through its failing commit history")
 	}
 	var credited, resultRepo string
 	var complete, whole, failed, ciAbsent bool

@@ -125,6 +125,7 @@ func TestAStoredIncompleteParentRowNamesItsOwnRepository(t *testing.T) {
 	recordDiagnosticKeyless(t, first, passAtUnheaded, "k1", unheadedCommit)
 	const writer = "the writer on the first Dispatch"
 	_, at := writeIncompleteParentHistory(t, first, false, writer)
+	settleAndQuiesce(t, first.stack.rig, first.stack.documentClock)
 	second := first.beside(t)
 	first.clock.advance(time.Minute)
 	read, id, lines := readLoggedWithoutGitHub(t, second, discoveryWriter, "the second Dispatch's read")

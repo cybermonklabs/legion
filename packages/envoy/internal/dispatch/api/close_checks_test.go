@@ -659,6 +659,8 @@ func TestAnAfterMergeCheckWithNoPassHoldsTheClose(t *testing.T) {
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an after-merge check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, "main", head)
+	writeResultsDefaultBranch(t, database, closeCheckRepo, "main")
+	writeResultsBranchMembership(t, database, closeCheckRepo, "main", head, []string{head}, nil)
 
 	stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands
 	if stands.Answer != "no" || stands.Reason != "no_result" || len(stands.Subjects) != 0 {
@@ -692,6 +694,8 @@ func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
 	pass := recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+	writeResultsDefaultBranch(t, database, closeCheckRepo, "main")
+	writeResultsBranchMembership(t, database, closeCheckRepo, "main", merge, []string{merge, descendant}, nil)
 
 	before := failedComparisons.Load()
 	answer := closeCheckPatch(t, handler, issue, "done")
@@ -706,42 +710,6 @@ func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
 	}
 	wantStands(t, "pass whose ancestry read failed", check.PassStands, "unknown", "not_placed", []string{pass}, descendant)
 	closeCheckStatus(t, database, issue, "triage", false)
-}
-
-func TestACloseCanLearnBranchMembershipAndFinish(t *testing.T) {
-	t.Parallel()
-	const merge = "1111111111111111111111111111111111111111"
-	const descendant = "2222222222222222222222222222222222222222"
-	var branchReads atomic.Int32
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(base, head string) (int, string) {
-			if base == "main" && head == descendant {
-				branchReads.Add(1)
-				return http.StatusOK, "behind"
-			}
-			if base == descendant && head == merge {
-				return http.StatusOK, "behind"
-			}
-			return http.StatusOK, "diverged"
-		})
-	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close can learn that the branch carries a pass").Key
-	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
-	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
-	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
-	if _, err := database.Pool.Exec(context.Background(),
-		`delete from branch_commits where repo = $1 and branch = 'main' and sha = $2`, closeCheckRepo, descendant); err != nil {
-		t.Fatal(err)
-	}
-	before := branchReads.Load()
-	requireTaken(t, "close learns a new branch answer", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
-	if got := branchReads.Load() - before; got != 1 {
-		t.Errorf("close read new branch membership %d times, want one", got)
-	}
-	if got := countRows(t, database, `select count(*) from branch_commits
-		where repo = $1 and branch = 'main' and sha = $2 and on_branch`, closeCheckRepo, descendant); got != 1 {
-		t.Errorf("close stored %d branch answers, want one positive answer", got)
-	}
-	closeCheckStatus(t, database, issue, "done", true)
 }
 
 func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
@@ -771,17 +739,20 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
 	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
 	recordAfterMerge(t, handler, issue, "k9", "tester", "fail", later)
+	writeResultsDefaultBranch(t, database, closeCheckRepo, "main")
+	writeResultsBranchMembership(t, database, closeCheckRepo, "main", merge, []string{merge, descendant}, []string{later})
 	if got := readAfterMerge(t, handler, issue)["k9"].PassStands.Answer; got != "yes" {
 		t.Fatalf("before changing branch membership the check stands %s, want yes", got)
 	}
 
 	settlement.after = func() {
-		tag, err := database.Pool.Exec(context.Background(), `
-			update branch_commits set on_branch = true, checked_at = now()
-			where repo = $1 and branch = 'main' and sha = $2 and not on_branch
-		`, closeCheckRepo, later)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("change branch membership: updated %d rows, error %v", tag.RowsAffected(), err)
+		if err := delivery.RecordCommitOnBranch(context.Background(), database.Pool,
+			closeCheckRepo, "main", later, true, "", time.Now()); err != nil {
+			t.Fatalf("change branch membership: %v", err)
+		}
+		stored, _, err := delivery.StoredOnBranch(context.Background(), database.Pool, closeCheckRepo, "main", later)
+		if err != nil || stored != delivery.OnBranchYes {
+			t.Fatalf("change branch membership: the store holds %v, error %v; want a yes", stored, err)
 		}
 	}
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k9")
@@ -898,6 +869,7 @@ func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
 	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
 	fake.answers(openPullAt(91, issue))
 	forgetCommitPullReads(t, served)
+	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
 	attempts := 0
 	settlement.before = func(key string) {
 		if key == issue {
@@ -918,43 +890,6 @@ func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
 	}
 	settlement.before = func(string) {}
 	requireTaken(t, "retry after the checks stop changing", close(key), http.StatusOK)
-	closeCheckStatus(t, database, issue, "done", true)
-}
-
-func TestAStatusChangeDryRunStoresNoHeadItDiscovers(t *testing.T) {
-	t.Parallel()
-	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
-	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close discovers a new head").Key
-	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
-	closeCheckStoredMerge(t, database, issue)
-	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
-	fake.answers(openPullAt(91, issue))
-	forgetCommitPullReads(t, served)
-	before := fake.asks(closeCheckRepo)
-	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, closeCheckRepo); got != 0 {
-		t.Fatalf("the new head was already stored before the close")
-	}
-	stored := parityStored(t, database)
-	preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
-		map[string]any{"status": "done", "dry_run": true}, "alice")
-	requireTaken(t, "dry run sees the new head without storing it", preview, http.StatusOK)
-	if got := fake.asks(closeCheckRepo) - before; got != 1 {
-		t.Errorf("dry run requested the commit's pull requests %d times, want one", got)
-	}
-	if got := parityStored(t, database); got != stored {
-		t.Fatalf("dry run stored discovery or appended an event:\n%s\nwant unchanged:\n%s", got, stored)
-	}
-	closeCheckStatus(t, database, issue, "triage", false)
-
-	before = fake.asks(closeCheckRepo)
-
-	requireTaken(t, "close after learning new pull request head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
-	if got := fake.asks(closeCheckRepo) - before; got != 1 {
-		t.Errorf("close requested the commit's pull requests %d times, want one", got)
-	}
-	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
-		t.Errorf("close stored %d new heads attributed to %s, want one", got, issue)
-	}
 	closeCheckStatus(t, database, issue, "done", true)
 }
 
@@ -1068,28 +1003,18 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 func TestACloseRevalidatesTheHeadProofItsComparisonUsed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		initiallyUnproven bool
-		loseProof         bool
+		name      string
+		loseProof bool
 	}{
-		{"stable proven head", false, false},
-		{"proven head loses only its proof", false, true},
-		{"comparison proves the initial unproven head before it loses proof", true, true},
+		{"stable proven head", false},
+		{"proven head loses only its proof", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var issue string
-			var prove atomic.Bool
 			github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" },
-				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
-					if r.PathValue("number") != "62" || !prove.Load() {
-						http.Error(w, "pull request detail unavailable", http.StatusBadGateway)
-						return
-					}
-					fmt.Fprintf(w, `{"number":62,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/62",
-						"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z","commits":1,
-						"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}`,
-						issue+" the work", headCommit)
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "pull request detail unavailable", http.StatusBadGateway)
 				}},
 				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, commitListAt(headCommit))
@@ -1135,19 +1060,14 @@ func TestACloseRevalidatesTheHeadProofItsComparisonUsed(t *testing.T) {
 					t.Fatalf("incomplete copy left credit %q, proven %t; want %q, false", credit, proven, issue)
 				}
 			}
-			if row.initiallyUnproven {
-				loseProof()
-				prove.Store(true)
-			}
 			settled := false
 			settlement.after = func() {
 				settled = true
 				if _, proven := storedCredit(t, database, 62); !proven {
-					t.Fatal("the passing comparison did not prove #62 before confirmation")
+					t.Fatal("the store did not hold the proof of #62 at the settlement boundary")
 				}
 				if row.loseProof {
 					loseProof()
-					prove.Store(false)
 				}
 			}
 			response := closeCheckPatch(t, handler, issue, "done")
@@ -1192,6 +1112,9 @@ func TestACloseConfirmsLinkedMergeProofsInTheirOriginalScope(t *testing.T) {
 			} else {
 				writeKnownMergeOnBase(t, database, strings.ToUpper(parityParentRepo), 5, linkedUnheadedCommit, "", "main", unprovenOlderMerge)
 			}
+			writeResultsDefaultBranch(t, database, closeCheckRepo, "main")
+			writeResultsBranchMembership(t, database, closeCheckRepo, "main", merge, []string{merge, descendant}, nil)
+			writeResultsDefaultBranch(t, database, parityParentRepo, "main")
 			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
 				t.Fatalf("the unchanged comparison stands %+v, want yes", stands)
 			}

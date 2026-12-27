@@ -148,15 +148,22 @@ func (c *comparisonReader) unattributedCauses(sha string, heads []delivery.Store
 }
 
 func (c *comparisonReader) pullCause(key causeKey, repo string, number int, stamp delivery.EarlierRead, err error) *readCause {
-	fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: repo, Number: number}
+	if c.keyed {
+		c.miss(delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: repo, Number: number}, stamp != (delivery.EarlierRead{}))
+	}
+	return c.unlistedPullCause(key, stamp, err)
+}
+
+// unlistedPullCause is pullCause's cause without listing the pull request among the facts the answer
+// rests on, for a pull request a read names though no answer of it could change the answer.
+func (c *comparisonReader) unlistedPullCause(key causeKey, stamp delivery.EarlierRead, err error) *readCause {
 	switch {
 	case !c.keyed:
 		return &readCause{key: key, err: earlierReadErr(err, stamp)}
 	case stamp != (delivery.EarlierRead{}):
-		c.miss(fact, true)
 		return &readCause{key: key, err: notKnownErr(model.ReasonReadFailed, earlierReadErr(err, stamp))}
 	}
-	return c.notRecorded(key, fact, err)
+	return notRecordedCause(key, err)
 }
 
 func earlierReadErr(err error, read delivery.EarlierRead) error {

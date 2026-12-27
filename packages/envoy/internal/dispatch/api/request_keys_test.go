@@ -1098,7 +1098,11 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			forgetCommitPullReads(t, served)
 			const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
 			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
-				t.Fatalf("the new head was already stored before the close")
+				t.Fatalf("the new head was already stored before the write that reads it")
+			}
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
+				t.Fatalf("the result write stored %d heads of #91, want one", got)
 			}
 
 			close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
@@ -1112,7 +1116,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
 			closeCheckStatus(t, database, issue, "triage", false)
 			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
-				t.Fatalf("refused close stored %d discovered heads, want one", got)
+				t.Fatalf("after the refused close the store holds %d heads of #91, want the one the write learned", got)
 			}
 			if !unavailable {
 				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
@@ -1120,7 +1124,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 				}
 			}
 			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
-				t.Fatalf("discovery marked %d close keys committed, want none", got)
+				t.Fatalf("the refused close marked %d close keys committed, want none", got)
 			}
 			if !unavailable {
 				seedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, closeCheckRepo)
@@ -1207,12 +1211,16 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 		closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
 		fake.answers(openPullAt(91, issue))
 		forgetCommitPullReads(t, served)
+		closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+		if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
+			t.Fatalf("the result write stored %d heads of #91, want one", got)
+		}
 		close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
 		const key = "retry-close-after-check-conflict"
 		closeCheckRefusal(t, close(key), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
 		closeCheckStatus(t, database, issue, "triage", false)
 		if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
-			t.Fatalf("conflict stored %d discovered heads, want one", got)
+			t.Fatalf("after the conflict the store holds %d heads of #91, want the one the write learned", got)
 		}
 		if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
 			t.Errorf("discovery marked %d request keys committed before the conflict, want none", got)

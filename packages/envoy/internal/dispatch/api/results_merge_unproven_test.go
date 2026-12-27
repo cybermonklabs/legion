@@ -3,8 +3,12 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestANoAppReadOfABranchCheckNamesTheStampOfAnUnprovenMerge: d1, a default_branch check, m1, an
@@ -84,25 +88,33 @@ func TestALinkedPassCannotHideAFailureAtAnIndependentlyValidMiddleMerge(t *testi
 	const own, linked = "acme/widgets", "acme/tools"
 	const linkedMerge = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 	const linkedHead = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
-	handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+	handler, database, deps := linkedRepositoriesGitHubWith(t, &linkedGitHub{
 		held:     map[string][]string{own: {afterMergeM}, linked: {linkedMerge, linkedHead}},
 		pulls:    map[string]string{linked + "#9": "merged"},
 		branches: map[string][]string{own + ":main": {afterMergeM}, linked + ":main": {linkedMerge}},
 		erroring: []string{own},
-	})
+	}, testServerOptions{})
 	issue := issueInRepository(t, handler, "MID", own, "The middle uncertain credit could select a failure").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k6", `when="default_branch"`))
 	linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 	writeKnownMergeOnBase(t, database, linked, 9, linkedHead, "", "main", linkedMerge)
-	for _, merged := range []issueMerge{
+	// The fixture serves no branch ref, so no writer could read what either main holds.
+	seedAfterMergeMain(t, database, own, afterMergeM)
+	seedAfterMergeMain(t, database, linked, linkedMerge)
+	// k6's answer rests on what the middle credit holds, so the results are written before the
+	// merges reach the store.
+	recordAfterMerge(t, handler, issue, "k6", "tester", "pass", linkedMerge)
+	fail := recordAfterMerge(t, handler, issue, "k6", "tester", "fail", afterMergeM)
+	merges := []issueMerge{
 		{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
 		{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
 		{71, unprovenSideHead, "work/71", "side-b", unprovenSideMerge, true, true, 11 * time.Hour},
-	} {
+	}
+	for _, merged := range merges {
 		storeIssueMerge(t, database, own, issue, merged)
 	}
-	recordAfterMerge(t, handler, issue, "k6", "tester", "pass", linkedMerge)
-	fail := recordAfterMerge(t, handler, issue, "k6", "tester", "fail", afterMergeM)
+	stampUnproven(t, database, own, merges, "GitHub answered 500")
+	settleResultsFacts(t, deps, issue)
 	read := readAfterMerge(t, handler, issue)["k6"]
 	if read.PassStands.Answer != "unknown" {
 		t.Errorf("k6 stands %+v, want unknown: the middle credit could make the newer failure relevant", read.PassStands)
@@ -115,6 +127,104 @@ func TestALinkedPassCannotHideAFailureAtAnIndependentlyValidMiddleMerge(t *testi
 		t.Fatalf("close answered %d %s, want a refusal while the middle credit is unresolved", response.Code, response.Body.String())
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+// wantWriteRefusedOnCredit writes k5's pass at commit and wants it refused for GitHub's failed read
+// of the unproven credit number: GitHub asked for it, a 502 GITHUB_UNREADABLE answer, and no result
+// stored.
+func wantWriteRefusedOnCredit(t *testing.T, rig *afterMergeRig, issue string, number int, commit string) {
+	t.Helper()
+	before := rig.github.pullAsksOf(number)
+	response := recordResult(t, rig.handler, issue, resultBody("k5", "pass", commit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), `"GITHUB_UNREADABLE"`) {
+		t.Errorf("k5's pass write answered %d %s, want 502 GITHUB_UNREADABLE: its answer rests on #%d, which GitHub answers 502",
+			response.Code, response.Body.String(), number)
+	}
+	if rig.github.pullAsksOf(number) == before {
+		t.Errorf("k5's pass write asked GitHub nothing about #%d, want its credit read: k5's answer rests on it", number)
+	}
+	if results := rig.read(t, issue)["k5"].Results; len(results) != 0 {
+		t.Errorf("k5 holds %+v after the refused write, want no result", results)
+	}
+}
+
+// TestAResultWriteReadsAnUnprovenCreditItsAnswerRestsOn: acme/widgets' default branch main, and the
+// commits of main below, are stored, and the issue's merges carry their commits, times and credits,
+// as in TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding. Where the
+// unproven merge #70 could be the newest, or is the issue's only merge, k5's answer rests on #70's
+// credit, so k5's pass write asks GitHub for #70, and where GitHub answers 502 the write is refused
+// with 502 GITHUB_UNREADABLE and stores no result. Control: a reader that lists no unproven credit
+// (the write asks GitHub nothing about #70 and stores the pass).
+func TestAResultWriteReadsAnUnprovenCreditItsAnswerRestsOn(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, row := range []struct {
+		name   string
+		merges []issueMerge
+	}{
+		{"an unproven merge newer than the proven one", []issueMerge{olderMainMerge(false), newerMainMerge(true)}},
+		{"an unproven merge alone", []issueMerge{newerMainMerge(true)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A write whose answer rests on an unproven credit", afterMergeChecks)
+			rig.github.carry("main", unprovenOlderMerge, afterMergeM, unprovenOnMain)
+			rig.github.hold(unprovenOlderMerge, afterMergeM, unprovenOnMain)
+			rig.github.hold(afterMergeM, unprovenOnMain)
+			seedAfterMergeMain(t, rig.database, repo, unprovenOlderMerge, afterMergeM, unprovenOnMain)
+			for _, merged := range row.merges {
+				storeIssueMerge(t, rig.database, repo, issue, merged)
+			}
+			rig.github.setPull(70, nil, http.StatusBadGateway)
+			wantWriteRefusedOnCredit(t, rig, issue, 70, unprovenOnMain)
+		})
+	}
+}
+
+// TestAnUnprovenMergeAloneIsReadWhileTheDefaultBranchIsUnread: k5, an after_merge check, holds no
+// result, and the issue's only merge, #70 into main, is credited by a commit trailer no whole read
+// proved. A writer stored that GitHub refused the read of acme/widgets, so no default branch is
+// named. Whether the issue merged at all then rests on #70's credit, so k5's pass write asks GitHub
+// for #70. Where GitHub answers 502, the write is refused with 502 GITHUB_UNREADABLE and stores no
+// result. Where #70's whole history credits no issue, the write stores the pass and k5 compares with
+// nothing for not_merged, not for the unread repository. Control: a reader that names #70 without
+// listing it while no default branch is named (the write asks GitHub nothing about #70 and stores
+// its pass, and k5 compares with nothing for repository_unreadable).
+func TestAnUnprovenMergeAloneIsReadWhileTheDefaultBranchIsUnread(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	setUp := func(t *testing.T) (*afterMergeRig, string) {
+		t.Helper()
+		rig := newAfterMergeRig(t)
+		issue := rig.issue(t, "An unproven merge alone beside an unread repository", ciCheckBlock("k5", `when="after_merge"`))
+		if err := delivery.RecordRepositoryRefused(t.Context(), rig.database.Pool, repo, "Not Found", "repository_read"); err != nil {
+			t.Fatal(err)
+		}
+		storeIssueMerge(t, rig.database, repo, issue, newerMainMerge(true))
+		return rig, issue
+	}
+	t.Run("GitHub answers 502", func(t *testing.T) {
+		t.Parallel()
+		rig, issue := setUp(t)
+		rig.github.setPull(70, nil, http.StatusBadGateway)
+		wantWriteRefusedOnCredit(t, rig, issue, 70, afterMergeC1)
+	})
+	t.Run("the whole history credits no issue", func(t *testing.T) {
+		t.Parallel()
+		rig, issue := setUp(t)
+		pull := afterMergePull("", 70, afterMergeH1, "work/70", "main", afterMergeM, afterMergeT)
+		pull["title"] = "Tidy the build"
+		rig.github.setPull(70, pull, 0)
+		rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
+		if rig.github.pullAsksOf(70) == 0 {
+			t.Errorf("k5's pass write asked GitHub nothing about #70, want its credit read: whether the issue merged rests on it")
+		}
+		k5 := rig.read(t, issue)["k5"]
+		if k5.ComparedNothing != model.ReasonNotMerged || len(k5.ComparedWith) != 0 {
+			t.Errorf("k5 compares with %+v (compared_nothing %q), want nothing for %s: #70's whole history credits no issue",
+				k5.ComparedWith, k5.ComparedNothing, model.ReasonNotMerged)
+		}
+	})
 }
 
 func TestAnUnlandedSideMergeCauseOnlyTiesToDefaultBranchChecks(t *testing.T) {

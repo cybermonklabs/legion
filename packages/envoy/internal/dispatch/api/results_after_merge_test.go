@@ -301,6 +301,58 @@ type unprovenMergeRow struct {
 	afterMerge, defaultBranch string
 }
 
+// restsOnAnUnprovenCredit is whether a check's answer in row rests on what an unproven credit
+// holds: a result write refuses where that read fails, so such a row's passes are written before
+// its merges reach the store.
+func (row unprovenMergeRow) restsOnAnUnprovenCredit() bool {
+	return slices.ContainsFunc([]string{row.afterMerge, row.defaultBranch}, func(want string) bool {
+		return want == comparedWithNothing || want == comparedWithMainAlone
+	})
+}
+
+// decidesWhetherMerged is whether an unproven credit among merges decides whether the issue merged
+// at all, so that a result write's answer rests on what the credit holds and its failed read
+// refuses the write.
+func decidesWhetherMerged(merges []issueMerge) bool {
+	return len(merges) > 0 && !slices.ContainsFunc(merges, func(merged issueMerge) bool { return !merged.unproven })
+}
+
+// stampUnproven stores, for each unproven credit of merges, the failed read again of a history
+// writer, so a read names a writer's stored failure where it once named a failure of its own read.
+func stampUnproven(t *testing.T, database *store.Store, repo string, merges []issueMerge, failure string) {
+	t.Helper()
+	at := time.Now().Truncate(time.Microsecond)
+	for _, merged := range merges {
+		if merged.unproven {
+			stampStoredHead(t, database, repo, merged.number, "the history writer", failure, at)
+		}
+	}
+}
+
+func settleResultsFacts(t *testing.T, deps Deps, issue string) {
+	t.Helper()
+	if _, err := NewResultsFacts(deps).Settle(t.Context(), issue,
+		delivery.SettlePolicy{FailedBy: t.Name(), Writer: "test"}, delivery.NewReadCap(0)); err != nil {
+		t.Fatalf("settle the results facts of %s: %v", issue, err)
+	}
+}
+
+// recordAskingNoCredit runs record, writes whose answers no unproven credit can change: while the
+// issue's default branch is not stored no answer about a credit changes a check's answer, and once
+// main is named a credit older than a proven merge cannot be the newest, so no write's settle may
+// ask GitHub for a credit. asks counts the reads of the credits so far; the count is checked even
+// where a refused write stops record.
+func recordAskingNoCredit(t *testing.T, asks func() int, record func()) {
+	t.Helper()
+	before := asks()
+	defer func() {
+		if asked := asks() - before; asked != 0 {
+			t.Errorf("the writes' settles asked GitHub for an unproven credit %d times, want none: no answer of the credit could change an answer", asked)
+		}
+	}()
+	record()
+}
+
 func readUnprovenMergeRows(t *testing.T, rows []unprovenMergeRow) {
 	t.Helper()
 	const repo = "acme/widgets"
@@ -313,15 +365,35 @@ func readUnprovenMergeRows(t *testing.T, rows []unprovenMergeRow) {
 			rig.github.hold(afterMergeM, unprovenOnMain)
 			rig.github.hold(unprovenSideMerge, unprovenLandingHead)
 			rig.github.hold(unprovenLanding, unprovenOnMain)
+			passes := map[string]string{}
+			recordPasses := func() {
+				for _, id := range []string{"k5", "k6", "k7", "k8"} {
+					passes[id] = rig.record(t, issue, id, "tester", "pass", unprovenOnMain)
+				}
+			}
+			rests := row.restsOnAnUnprovenCredit()
+			if rests {
+				recordPasses()
+			}
 			for _, merged := range row.merges {
 				storeIssueMerge(t, rig.database, repo, issue, merged)
 				if merged.unproven {
 					rig.github.setPull(merged.number, nil, http.StatusBadGateway)
 				}
 			}
-			passes := map[string]string{}
-			for _, id := range []string{"k5", "k6", "k7", "k8"} {
-				passes[id] = rig.record(t, issue, id, "tester", "pass", unprovenOnMain)
+			if rests {
+				stampUnproven(t, rig.database, repo, row.merges, "GitHub answered 502")
+				rig.settle(t, issue)
+			} else {
+				recordAskingNoCredit(t, func() int {
+					asked := 0
+					for _, merged := range row.merges {
+						if merged.unproven {
+							asked += rig.github.pullAsksOf(merged.number)
+						}
+					}
+					return asked
+				}, recordPasses)
 			}
 			read := rig.read(t, issue)
 			wants := map[string]string{"k5": row.afterMerge, "k6": row.defaultBranch, "k7": row.afterMerge, "k8": row.defaultBranch}
@@ -473,21 +545,37 @@ func TestALinkedPassStandsWhereOnlyAnOwnMergeIsUnproven(t *testing.T) {
 			[]afterMergeBasis{toolsMain}, []afterMergeBasis{branchBasis("main", ""), toolsMain}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+			github := &linkedGitHub{
 				held:     map[string][]string{linked: {toolsMerge, toolsHead}},
 				pulls:    map[string]string{linked + "#9": "merged"},
 				branches: map[string][]string{linked + ":main": {toolsMerge}},
 				erroring: []string{own},
-			})
+			}
+			handler, database, deps := linkedRepositoriesGitHubWith(t, github, testServerOptions{})
 			issue := issueInRepository(t, handler, "REL", own, "Work merged in its own repository and a linked one").Key
 			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeChecks)
 			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 			writeKnownMergeOnBase(t, database, linked, 9, toolsHead, "", "main", toolsMerge)
+			// The fixture serves no branch ref, so no writer could read what acme/tools' main holds.
+			seedAfterMergeMain(t, database, linked, toolsMerge)
+			var passK5, passK6 string
+			record := func() {
+				passK5 = recordAfterMerge(t, handler, issue, "k5", "tester", "pass", toolsMerge)
+				passK6 = recordAfterMerge(t, handler, issue, "k6", "tester", "pass", toolsMerge)
+			}
+			decides := decidesWhetherMerged(row.merges)
+			if decides {
+				record()
+			}
 			for _, merged := range row.merges {
 				storeIssueMerge(t, database, own, issue, merged)
 			}
-			passK5 := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", toolsMerge)
-			passK6 := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", toolsMerge)
+			if decides {
+				stampUnproven(t, database, own, row.merges, "GitHub answered 500")
+				settleResultsFacts(t, deps, issue)
+			} else {
+				recordAskingNoCredit(t, func() int { asked, _ := github.counts(own); return asked }, record)
+			}
 			read := readAfterMerge(t, handler, issue)
 			wantBases(t, row.name+": k5", read["k5"], row.k5...)
 			wantStands(t, row.name+": k5", read["k5"].PassStands, "yes", "", []string{passK5}, toolsMerge)
@@ -523,14 +611,28 @@ func readLinkedScopedRows(t *testing.T, rows []linkedScopedRow) {
 			if row.hidden {
 				github.hidden = []string{linked}
 			}
-			handler, database := linkedRepositoriesGitHub(t, github)
+			handler, database, deps := linkedRepositoriesGitHubWith(t, github, testServerOptions{})
 			issue := issueInRepository(t, handler, "REL", own, "Work checked on a linked repository's trunk").Key
 			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", scopedCheck)
 			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+			if !row.hidden {
+				// The fixture serves no branch ref, so no writer could read what acme/tools' main holds.
+				seedAfterMergeMain(t, database, linked, toolsOnMain)
+			}
+			var pass string
+			decides := decidesWhetherMerged(row.merges)
+			if decides {
+				pass = recordAfterMerge(t, handler, issue, "d1", "tester", "pass", toolsOnMain)
+			}
 			for _, merged := range row.merges {
 				storeIssueMerge(t, database, own, issue, merged)
 			}
-			pass := recordAfterMerge(t, handler, issue, "d1", "tester", "pass", toolsOnMain)
+			if decides {
+				stampUnproven(t, database, own, row.merges, "GitHub answered 500")
+				settleResultsFacts(t, deps, issue)
+			} else {
+				pass = recordAfterMerge(t, handler, issue, "d1", "tester", "pass", toolsOnMain)
+			}
 			d1 := readAfterMerge(t, handler, issue)["d1"]
 			switch row.answer {
 			case model.PassStandsYes:
@@ -952,19 +1054,31 @@ func TestAnUncertainOwnMergeStillRulesOutAFailureKnownOffTheDefaultBranch(t *tes
 			if onMain {
 				branches[own+":main"] = []string{afterMergeC1}
 			}
-			handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+			handler, database, deps := linkedRepositoriesGitHubWith(t, &linkedGitHub{
 				held:     map[string][]string{own: {afterMergeC1}, linked: {linkedMerge, linkedHead}},
 				pulls:    map[string]string{linked + "#9": "merged"},
 				branches: branches,
 				erroring: []string{own},
-			})
+			}, testServerOptions{})
 			issue := issueInRepository(t, handler, "RELEV", own, "A known off-main failure cannot hold a linked pass").Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
 			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 			writeKnownMergeOnBase(t, database, linked, 9, linkedHead, "", "main", linkedMerge)
-			storeIssueMerge(t, database, own, issue, newerMainMerge(true))
+			// The fixture serves no branch ref, so no writer could read what either main holds.
+			seedAfterMergeMain(t, database, linked, linkedMerge)
+			writeResultsDefaultBranch(t, database, own, "main")
+			if onMain {
+				writeResultsBranchMembership(t, database, own, "main", afterMergeM, []string{afterMergeC1}, nil)
+			} else {
+				writeResultsBranchMembership(t, database, own, "main", afterMergeM, nil, []string{afterMergeC1})
+			}
+			// Each answer's basis rests on what the unproven own credit holds, so the results are
+			// written before the merge reaches the store.
 			pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", linkedMerge)
 			fail := recordAfterMerge(t, handler, issue, "k5", "tester", "fail", afterMergeC1)
+			storeIssueMerge(t, database, own, issue, newerMainMerge(true))
+			stampUnproven(t, database, own, []issueMerge{newerMainMerge(true)}, "GitHub answered 500")
+			settleResultsFacts(t, deps, issue)
 			read := readAfterMerge(t, handler, issue)["k5"]
 			want := "yes"
 			standing := "other_commit"
@@ -998,15 +1112,28 @@ func TestAFailedDiscoveryKeepsAnOffMainResultUnknownBesideALinkedPass(t *testing
 		linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
 		writeKnownMergeOnBase(t, rig.stack.rig.database, parityLinkedRepo, 7, headCommit, "", "main", linkedUnheadedCommit)
 		storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, newerMainMerge(true))
+		// The fixture serves no branch ref, so no writer could read what acme/tools' main holds.
+		seedAfterMergeMain(t, rig.stack.rig.database, parityLinkedRepo, linkedUnheadedCommit)
 		rig.recordOfLinked(t, "the linked pass", "k5", linkedUnheadedCommit)
 		rig.record(t, "the off-main failure", "k5", "fail", unheadedCommit)
+		discovery := pullsKey(parityRepo, secondUnheadedCommit)
+		rig.github.answer(discovery, discoveryBadGateway)
+		before := rig.github.snapshot()
 		rig.record(t, "the discovery result", "k1", "pass", secondUnheadedCommit)
-		rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		if got := rig.github.since(before)[discovery]; got != pageAttempts {
+			t.Errorf("the result writer attempted %d reads of %s, want %d", got, discovery, pageAttempts)
+		}
+		// The failure is known off main, so only the failed discovery in its repository keeps it
+		// unknown: without that guard the read would rule it out.
+		const mainTip = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+		writeResultsBranchMembership(t, rig.stack.rig.database, parityRepo, "main", mainTip, nil, []string{unheadedCommit})
+		if stored, _, err := delivery.StoredOnBranch(t.Context(), rig.stack.rig.database.Pool, parityRepo, "main", unheadedCommit); err != nil || stored != delivery.OnBranchNo {
+			t.Fatalf("main of %s holds %.7s: %v (%v), want a stored no at its tip %.7s", parityRepo, unheadedCommit, stored, err, mainTip)
+		}
 		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
-		rig.github.answer(pullsKey(parityRepo, secondUnheadedCommit), discoveryBadGateway)
 
 		read, asked := rig.read(t, caller, "the branch read beside a failed discovery in its repository")
-		wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), pageAttempts)
+		wantAsked(t, asked, discovery, 0)
 		rig.wantStands(t, read, "k5", "the off-main failure", notKnownResult)
 		rig.wantStands(t, read, "k1", "the discovery result", notKnownResult)
 		check := checkOf(t, read, "k5")

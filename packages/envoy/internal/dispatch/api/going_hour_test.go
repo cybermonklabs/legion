@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const laterRunSource = "going_runs"
@@ -261,12 +262,36 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 }
 
+// seedSweptInteractionNodes gives the planner the shape the sweep meets in production: the gone
+// nodes of every run ever asked, which graph_nodes_interaction_live is partial against, and the few
+// live runs whose rows are gone that the sweep still has to state gone. On an all but empty table
+// the cost of the primary key and the cost of that index are tied, and which one the planner takes
+// is a coin flip.
+func seedSweptInteractionNodes(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select $1, gen_random_uuid()::text, $1, $2, case when n % 100 = 0 then $3 else $4 end,
+			jsonb_build_object($5::text, $6::text), now() - make_interval(secs => n),
+			jsonb_build_object('kind', 'system', 'id', 'going-sweep'), 0
+		from generate_series(3600, 8599) as n`,
+		graphstore.KindInteraction, graphstore.VisibilityAuthor, graphstore.StateLive, graphstore.StateGone,
+		graphstore.AttributeSource, graphstore.SourceGoingRequests); err != nil {
+		t.Fatalf("seed the interaction nodes of the runs the sweep has read: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+		t.Fatalf("vacuum public.graph_nodes: %v", err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	const index = "graph_nodes_interaction_live"
+	seedSweptInteractionNodes(t, rig.database)
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
