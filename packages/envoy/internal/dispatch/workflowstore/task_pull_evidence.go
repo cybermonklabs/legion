@@ -195,7 +195,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
 			&p.joinedMerge, &p.pendingJoiner,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
-			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
+			&readiness, &configured, &baseCurrent, &policyCurrent,
+			&p.repositoryID, &p.pullRequestID, &p.stateAt); err != nil {
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
@@ -357,7 +358,9 @@ const taskPullEvidenceQuery = `
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
 	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
-	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false)
+	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
+	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
+	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
@@ -397,7 +400,9 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		       array(select carried.receipt_id::text from workflow_task_carried_heads carried
 		             where carried.issue_key = h.issue_key and carried.repository = lower(h.repo) and carried.pull_request = h.number
 		               and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
-		               and (h.state = 'merged' or h.state = 'open' and `+store.RepositoryDefaultBranch+` = h.base_ref and carried.base_sha = r.base_sha))
+		               and (h.state = 'merged' or h.state = 'open' and `+store.RepositoryDefaultBranch+` = h.base_ref and carried.base_sha = r.base_sha)),
+		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
+		       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
 		from subjects s cross join lateral (
 			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
@@ -409,7 +414,8 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		var p TaskPull
 		var confirmed bool
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.joinedMerge, &p.pendingJoiner, &confirmed, &p.carriedReceipts); err != nil {
+			&p.joinedMerge, &p.pendingJoiner, &confirmed, &p.carriedReceipts,
+			&p.repositoryID, &p.pullRequestID, &p.stateAt); err != nil {
 			return err
 		}
 		if w.Plan != nil {

@@ -200,9 +200,11 @@ issue's work is done, or its architect calls `close_root`, the daemon asks Dispa
 close. Dispatch checks delivery, results and open children, defects and asks. If Dispatch refuses
 the close, the architect gets the reason.
 
-An authorized status change stands. Moving a running issue to `done`, `backlog`, `icebox` or
-`triage` stops its workflow. The controller can pause verification with `backlog` or `icebox`
-without discarding the agreed checks. Set the issue to `todo` to resume verification.
+An authorized status change stands, including while the issue is in `verifying`. Moving a running
+issue to `done`, `backlog`, `icebox` or `triage` stops its workflow. The controller can pause
+verification with `backlog` or `icebox` without discarding the agreed checks. Move the issue to
+`todo`, or to another status in the workflow, to resume the same verification with that Dispatch
+status.
 
 ## What each status means
 

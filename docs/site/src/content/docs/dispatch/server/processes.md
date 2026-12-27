@@ -552,6 +552,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The GitHub proxy, `/api/github/rest/`, is mounted for every method, so it answers every method but `GET` itself: once the caller passes sign-in and the restricted-member check, it answers `405 METHOD_NOT_ALLOWED` (`proxyREST`), which neither client retries as a no-route response.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
+- **Verified close.**
+  Dispatch can still verify delivery for a task report accepted by a build that did not record GitHub IDs on reports.
+  The report's repository and pull request number must match exactly one pull request attributed to its issue, and Dispatch must have observed both GitHub IDs for that pull request.
+  The background refresh revisits previously checked merged pull requests to collect the IDs.
+  Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
+  A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
+
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:

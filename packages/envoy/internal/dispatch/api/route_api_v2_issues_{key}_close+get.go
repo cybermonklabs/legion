@@ -25,9 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the close. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
-			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
-			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +
-			"reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
+			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), " +
+			"and null for an open one. Request is the record of the issue's newest close request, or null if it has none. A cancelled " +
+			"request records the parent's reason. A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
@@ -79,7 +79,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				answer.Disposition = &disposition
 			} else {
 				answer.State = "open"
-				blocks, err := s.verifiedCloseBlockers(ctx, tx, issue, read, sees)
+				blocks, err := s.verifiedCloseBlockers(ctx, tx, issue, read, sees, nil)
 				if err != nil {
 					return err
 				}

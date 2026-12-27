@@ -772,7 +772,10 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 When merged work awaits verification, the controller can pause verification with `backlog` or
-`icebox`. The pause keeps the agreed checks. Set the issue to `todo` to resume verification.
+`icebox`. The pause ends the issue's agent sessions and keeps the agreed checks. Set the issue to
+`todo`, or to another status in the workflow, to resume verification.
+A session with a claim in the tree can change the Dispatch status within the workflow while
+verification stays paused.
 The daemon asks Dispatch for verified close when the checks pass or when the architect calls
 `close_root` on a root or a child. Dispatch checks delivery, results and open children, defects
 and asks. The daemon leaves the workflow when it receives the close from Dispatch.

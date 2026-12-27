@@ -1258,6 +1258,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
+		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+			_, err := a.engine.Apply(ctx, tx, summary)
+			return err
+		}
 		if summary.Status != "todo" {
 			return nil
 		}
@@ -1288,7 +1292,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	moves := summary.Status != stored.Status
+	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)

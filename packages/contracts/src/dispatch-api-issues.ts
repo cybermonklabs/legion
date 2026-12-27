@@ -76,6 +76,7 @@ export const issueFields = {
   created_at: z.string(),
   updated_at: z.string(),
   closed_at: z.string().nullable(),
+  cancelled_close_seq: z.number().int().positive().optional(),
   primary_artifact_id: z.string(),
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),

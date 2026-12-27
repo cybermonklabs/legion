@@ -185,14 +185,45 @@ func InsertHistoricalRunReport(ctx context.Context, tx pgx.Tx, r report.Receipt,
 	return id, err
 }
 
-func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string) (string, error) {
+type ReportPullIdentity struct {
+	RepositoryID int64
+	PullID       int64
+	Attributed   bool
+}
+
+func (id ReportPullIdentity) Known() bool { return id.RepositoryID > 0 && id.PullID > 0 }
+
+func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
+	var id ReportPullIdentity
+	var count int
+	err := q.QueryRow(ctx, `
+		select count(*), coalesce(min(pull_repository_id), 0), coalesce(min(pull_request_id), 0),
+		       coalesce(bool_and(issue_key = $1 and attribution_complete), false)
+		from pull_request_heads where lower(pull_request_heads.repo) = lower($2) and number = $3
+	`, issue, repo, number).Scan(&count, &id.RepositoryID, &id.PullID, &id.Attributed)
+	if count != 1 {
+		return ReportPullIdentity{}, err
+	}
+	return id, err
+}
+
+func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string, identity ReportPullIdentity) (string, error) {
+	// Both IDs must come from one observation. With IDs but without attribution, the receipt
+	// waits for those IDs to be attributed to its issue.
+	checked := !identity.Known() || identity.Attributed
+	if !identity.Known() {
+		identity = ReportPullIdentity{}
+	}
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request, after_receipt, rating, rating_reason)
-		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10, nullif($11::text, '')::uuid, $12, $13)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id,
+			result_pull_request, after_receipt, rating, rating_reason, pull_repository_id, pull_request_id, pull_identity_checked)
+		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10,
+		        nullif($11::text, '')::uuid, $12, $13, nullif($14::bigint, 0), nullif($15::bigint, 0), $16)
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
-		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest, afterReceipt, receipt.Rating, receipt.RatingReason).Scan(&id)
+		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest, afterReceipt, receipt.Rating, receipt.RatingReason,
+		identity.RepositoryID, identity.PullID, checked).Scan(&id)
 	return id, err
 }
 

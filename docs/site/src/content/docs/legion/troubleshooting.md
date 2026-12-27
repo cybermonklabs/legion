@@ -2323,8 +2323,12 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-Dispatch commits the issue status. An authorized change on a running issue stands. A change
-to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The daemon requests
+Dispatch commits the issue status. An authorized change on a running issue stands, including a
+person's `in_progress` or `needs_review` on an issue in `verifying`. A change
+to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The controller can
+pause an issue in `verifying` with `backlog` or `icebox` and keep its checks. To resume
+verification, move the issue to `todo` or another status in the workflow.
+The daemon requests
 `in_progress` when it starts a `todo` issue and asks Dispatch for verified close when the work is ready to close;
 it writes no `testing`, `needs_review` or `retro` and sets no status back.
 Read the issue's task records for work in progress.

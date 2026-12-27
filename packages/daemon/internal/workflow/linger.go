@@ -29,6 +29,50 @@ func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
+// leaveCancelledChild ends a child whose managing parent cancelled its close. The cancellation is
+// Dispatch's word, not a close this daemon judged, so the child only retires what it holds here:
+// its queued status writes, its flow run, its slot, its open production checks, its tasks and the
+// claims of everything beneath it.
+func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	left, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, left.Key); err != nil {
+		return err
+	}
+	if err := e.store.EndFlowRun(ctx, tx, left, e.now(), "cancelled"); err != nil {
+		return err
+	}
+	if err := e.endSlotBinding(ctx, tx, &left); err != nil {
+		return err
+	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, left.Key)
+	if err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
+			return err
+		}
+	}
+	left.Status, left.NextChange = record.DoneStatus, 0
+	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
+		return err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
+	for _, member := range append(record.Beneath(issue, members), issue) {
+		if err := e.everyClaim(ctx, tx, member, "issue_close", true, reason); err != nil {
+			return err
+		}
+	}
+	return e.dropUnreadRows(ctx, tx, left.Key, left.Status)
+}
+
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool, nativeRetros []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
