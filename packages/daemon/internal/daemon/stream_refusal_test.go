@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,13 +52,6 @@ func settleFinalAnswer(t *testing.T, runner *outbox, logs *syncBuffer, row recor
 	}
 }
 
-// A role message whose forward the message bus stream refuses is answered 409 stream_refused, with
-// no Retry-After, by a listener that tells the stream's refusal apart, the only listener that
-// answers it: the stream refuses that message however often it is sent (a sealed stream, a message
-// past its maxima), until an operator changes the stream. So the row ends at the first answer,
-// with one ERROR line naming the row, its issue, its role and the stream's refusal, rather than
-// being retried for as long as the stream stands. The publisher is the daemon's own HTTPPublisher,
-// against a listener answering that 409's body, since the row's fate turns on how that body is read.
 func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	t.Parallel()
 	var publishes atomic.Int32
@@ -84,4 +79,97 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	}
 	settleFinalAnswer(t, runner, logs, row, err)
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "role": "implementer"})
+}
+
+func TestARoleMessageRetriesA401AndDeliversOnItsNextGoodAnswer(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	type publishObservation struct {
+		Request listenerwire.PublishRequest
+		Status  int
+	}
+	var sent []publishObservation
+	var delivered []string
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+			http.NotFound(w, req)
+			return
+		}
+		var message listenerwire.PublishRequest
+		if err := json.NewDecoder(req.Body).Decode(&message); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		status := http.StatusOK
+		if len(sent) == 0 {
+			status = http.StatusUnauthorized
+		}
+		sent = append(sent, publishObservation{Request: message, Status: status})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if status == http.StatusUnauthorized {
+			_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+			return
+		}
+		delivered = append(delivered, message.Message)
+		_, _ = io.WriteString(w, `{"holder":"ses-implementer","holder_state":"live"}`)
+	}))
+	t.Cleanup(listener.Close)
+	logs := &syncBuffer{}
+	rig, issue, payload := roleMessageFlowRig(t, notify.NewWithTransport(listener.URL, listener.Client().Transport), jsonLogger(logs))
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	id := enqueueRoleAnswerRow(t, rig, issue, payload, now)
+	key := rig.keyOf(t, id)
+	rig.runner.now = func() time.Time { return now }
+	firstErr := rig.runner.RunOnce(t.Context())
+	due := now.Add(2 * time.Minute)
+	var queuedAfterFirst, attempts int
+	queryErr := rig.pool.QueryRow(t.Context(), `select count(*),coalesce(max(next_at),$2),coalesce(max(attempts),0) from outbox where id=$1`,
+		id, now.Add(2*time.Minute)).Scan(&queuedAfterFirst, &due, &attempts)
+	rig.runner.now = func() time.Time { return due.Add(-time.Microsecond) }
+	beforeErr := rig.runner.RunOnce(t.Context())
+	mu.Lock()
+	before, deliveredBefore := len(sent), len(delivered)
+	mu.Unlock()
+	rig.runner.now = func() time.Time { return due }
+	retryErr := rig.runner.RunOnce(t.Context())
+	var queuedAfterRetry int
+	finalQueryErr := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where id=$1`, id).Scan(&queuedAfterRetry)
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("HTTP publishes = %+v; deliveries = %q; queued after first = %d; queued after retry = %d",
+		sent, delivered, queuedAfterFirst, queuedAfterRetry)
+	if len(delivered) != 1 {
+		t.Fatalf("the stored role message was not delivered: HTTP publishes = %+v, deliveries = %q, queued after first = %d; want same-key 401 then 200 and one delivery",
+			sent, delivered, queuedAfterFirst)
+	}
+	if firstErr != nil || queryErr != nil || beforeErr != nil || retryErr != nil || finalQueryErr != nil {
+		t.Fatalf("collect recovery observations: first=%v query=%v before=%v retry=%v final query=%v",
+			firstErr, queryErr, beforeErr, retryErr, finalQueryErr)
+	}
+	if queuedAfterFirst != 1 || attempts != 1 || !due.After(now) {
+		t.Errorf("after the 401: queued=%d attempts=%d due=%s, want one stored row with one attempt and its backoff after %s",
+			queuedAfterFirst, attempts, due, now)
+	}
+	if before != 1 || deliveredBefore != 0 {
+		t.Errorf("before the retry: %d sends and %d deliveries, want one refused send and no delivery", before, deliveredBefore)
+	}
+	if queuedAfterRetry != 0 {
+		t.Errorf("queued after the good answer = %d, want the delivered row finished", queuedAfterRetry)
+	}
+	if len(sent) != 2 || sent[0].Status != http.StatusUnauthorized || sent[1].Status != http.StatusOK || delivered[0] != "CI settled at head sha-1" {
+		t.Fatalf("HTTP publishes = %+v, deliveries = %q, want 401 then 200 and the role message delivered once", sent, delivered)
+	}
+	for _, published := range sent {
+		message := published.Request
+		if message.Topic != rig.topic || message.DedupeKey != key || message.Message != delivered[0] {
+			t.Errorf("published %+v, want the same role message on %s under its stored key %q", message, rig.topic, key)
+		}
+	}
+	lines := loggedLines(t, logs.String(), `"level":"ERROR"`)
+	if len(lines) != 1 || lines[0]["msg"] != "outbox row failed" {
+		t.Fatalf("ERROR lines = %v, want only the failed 401 attempt, not a terminal refusal", lines)
+	}
 }
