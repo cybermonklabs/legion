@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session cannot keep a failed message on its answers list by reporting the exact words that
+  Dispatch writes for an attempt a Retry in another mode replaced. The delivery callback refuses
+  them with 400 `INVALID_MESSAGE`. The outbox now also logs a role's subject that it leaves out of
+  `published_destinations` where a later batch publishes the event.
+time: 2026-12-27T20:13:41Z
+custom:
+  Issue: INFRA-7344
