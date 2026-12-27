@@ -535,6 +535,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
+			seedFailureRecipientIssue(t, raw)
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -573,6 +574,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
+	seedFailureRecipientIssue(t, raw)
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
