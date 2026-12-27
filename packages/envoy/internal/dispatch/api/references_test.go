@@ -364,19 +364,21 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 }
 
 func TestScopedIssueReferencesBudgetStartsWithTheLinks(t *testing.T) {
-	for _, phase := range []string{"begin", "links"} {
+	t.Parallel()
+	for _, phase := range []string{"lookup", "links"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			trace := &closureReadTrace{}
+			want := http.StatusServiceUnavailable
+			if phase == "lookup" {
+				trace.holdSQL = issueRowWithProgressStatement
+				want = http.StatusOK
+			}
 			fake := clocktest.New(time.Now())
-			handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+			handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 			createReferenceAPIProject(t, handler, "CORE")
 			issue := createReferenceAPIIssue(t, handler, "CORE")
-			hold := trace.holdRead
-			want := http.StatusServiceUnavailable
-			if phase == "begin" {
-				hold, want = trace.holdBegin, http.StatusOK
-			}
-			held, release := hold(t)
+			held, release := trace.holdRead(t)
 			answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references?graph=true")
 			awaitReadHeld(t, held, answered, phase)
 			fake.Advance(referencesClosureBound)
@@ -418,6 +420,7 @@ type closureReadTrace struct {
 	rolledBack      bool
 	err             error
 	hold, beginHold *readHold
+	holdSQL         string
 }
 
 type readHold struct {
@@ -463,7 +466,9 @@ func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		s.conn, s.budgets = conn, append(s.budgets, gave)
 	case reading && data.SQL == "rollback":
 		s.rolledBack = true
-	case reading && s.hold != nil && !s.hold.taken:
+	case s.holdSQL != "" && s.hold != nil && !s.hold.taken && data.SQL == s.holdSQL && ctx.Value(readOfTheTest{}) != nil:
+		hold, s.hold.taken = s.hold, true
+	case s.holdSQL == "" && reading && s.hold != nil && !s.hold.taken:
 		hold, s.hold.taken = s.hold, true
 	case s.beginHold != nil && !s.beginHold.taken && strings.HasPrefix(data.SQL, "begin") && ctx.Value(readOfTheTest{}) != nil:
 		hold, s.beginHold.taken = s.beginHold, true
