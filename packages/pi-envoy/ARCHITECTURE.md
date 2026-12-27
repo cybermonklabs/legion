@@ -39,6 +39,7 @@ claude-envoy is the same design for Claude Code.
   The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
   Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
+  The listener tells such a host of a loss without waiting for its word, so the notice of a named loss is kept under an id made from the loss, and a restart shows it no second time.
   Such a host gives a journal no id, so its records name the session in that place, and they stay the session's own once a later Oh My Pi has given the journal an id.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.

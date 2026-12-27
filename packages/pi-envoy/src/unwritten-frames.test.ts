@@ -123,7 +123,7 @@ function harness() {
       return saved.promise;
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
-    handNotice: (content) => {
+    handNotice: (_id, content) => {
       if (state.refuseHand) throw new Error("the host refused the notice");
       notices.push(content);
     },
@@ -559,19 +559,19 @@ describe("a replay notice", () => {
     expect(recordFailures).toHaveLength(1);
   });
 
-  test("requeued from the transcript by its id is handed once, however often it is requeued", () => {
+  test("restored from the transcript by its id is handed once, however often it is restored", () => {
     const { frames, state, notices, noticeRecords } = harness();
     state.settled = false;
     frames.sendNotice("stream recreated");
     const recordedHeld = noticeRecords.length;
     const held = [{ id: "notice-1", content: "retention gap" }];
 
-    frames.requeueNotices(held);
-    frames.requeueNotices(held);
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     expect(noticeRecords).toHaveLength(recordedHeld);
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.requeueNotices(held);
+    frames.restoreNotices({ held, handed: new Set() });
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["stream recreated", "retention gap"]);
@@ -581,7 +581,25 @@ describe("a replay notice", () => {
     ]);
   });
 
-  test("held for a session, then requeued from a fork's copy of its entry, is handed once in the fork", () => {
+  test("of one loss is handed once, whether the loss is named again while it is held or after it was handed", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", "gap:7");
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.sendNotice("retention gap", "gap:7");
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.sendNotice("another gap", "gap:8");
+    expect(notices).toEqual(["retention gap", "another gap"]);
+    expect(noticeRecords.filter((record) => "handed" in record)).toEqual([
+      { session: "s1", id: "gap:7", handed: true },
+      { session: "s1", id: "gap:8", handed: true },
+    ]);
+  });
+
+  test("held for a session, then restored from a fork's copy of its entry, is handed once in the fork", () => {
     const { frames, state, notices, noticeRecords } = harness();
     state.settled = false;
     frames.sendNotice("retention gap");
@@ -589,13 +607,13 @@ describe("a replay notice", () => {
     const held = [{ id, content: "retention gap" }];
 
     state.session = "s2";
-    frames.requeueNotices(held);
-    frames.requeueNotices(held);
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     frames.releaseOtherSessions("s2");
     state.settled = true;
     frames.handBackWithdrawn();
     expect(notices).toEqual(["retention gap"]);
-    frames.requeueNotices(held);
+    frames.restoreNotices({ held, handed: new Set() });
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["retention gap"]);

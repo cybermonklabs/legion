@@ -478,6 +478,51 @@ describe("a handled message stays handled while its conversation lasts", () => {
   );
 
   test(
+    "an Oh My Pi that confirms nothing tells one loss once, also when the listener names it again after a restart",
+    inRow(async () => {
+      const notice = "no longer holds some messages";
+      const loss = (sequence: number) => ({ gap: { stream_id: RECORDED_STREAM, sequence } });
+      const journal = new ConfirmedJournal();
+      const first = await bootRecordedHost("gap-unconfirmed", journal, { confirms: false });
+      await settlement(first, first.relay(8, sessionMail("after gap"), loss(7)));
+      await until(
+        "the notice of the loss",
+        rowProbe(() => first.shown(notice).length > 0)
+      );
+      await settle();
+      const kept = journal.reopened("all");
+      await first.kill();
+
+      const second = await bootRecordedHost("gap-told-again", kept, { confirms: false });
+      await settlement(second, second.relay(9, sessionMail("told again"), loss(7)));
+      await settle();
+      expect(second.shown(notice)).toEqual([]);
+
+      await settlement(second, second.relay(11, sessionMail("another loss"), loss(10)));
+      await until(
+        "the notice of the other loss",
+        rowProbe(() => second.shown(notice).length > 0)
+      );
+      expect(second.shown(notice)).toHaveLength(1);
+      expect(
+        [first, second].flatMap(({ registrations }) => registrations).map((row) => row.confirmedGap)
+      ).not.toContainEqual(expect.anything());
+      const told = kept.reopened("all");
+      const cards = told.cards(notice).length;
+      await second.kill();
+
+      const confirming = await bootRecordedHost("gap-confirming", told);
+      await settlement(confirming, confirming.relay(12, sessionMail("upgraded"), loss(7)));
+      await until(
+        "the confirmation of the loss that the older build told",
+        rowProbe(() => confirming.registrations.some((row) => row.confirmedGap !== undefined))
+      );
+      expect(confirming.shown(notice)).toEqual([]);
+      expect(told.cards(notice)).toHaveLength(cards);
+    })
+  );
+
+  test(
     "what a session handled on an Oh My Pi that confirms nothing stays handled once it starts on one that does",
     inRow(async () => {
       const cwd = workDirectory();

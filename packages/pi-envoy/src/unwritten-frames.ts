@@ -2,7 +2,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, identityKeys } from "@legion/envoy-client/host/identity";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
-import type { HeldReplayNotice } from "./missed-messages";
+import type { HeldReplayNotice, ReplayNotices } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
@@ -45,6 +45,7 @@ interface UnwrittenTurn extends HandedTurn {
 
 interface HeldNotice extends HeldReplayNotice {
   readonly sessionID: string;
+  readonly toldOnce: boolean;
   recorded: boolean;
 }
 
@@ -59,7 +60,7 @@ export interface UnwrittenFramesHost {
     dispatchMessageId: string | undefined
   ): Promise<HandledOutcome> | undefined;
   cardNotShown(sessionID: string, identity: HandledIdentity): void;
-  handNotice(content: string): void;
+  handNotice(id: string, content: string): void;
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
@@ -124,11 +125,14 @@ export class UnwrittenFrames {
     return identityKeys(identity).some((key) => this.#cards.has(key));
   }
 
-  sendNotice(content: string): void {
+  sendNotice(content: string, onceAs?: string): void {
+    const sessionID = this.#host.sessionID();
+    if (onceAs !== undefined && this.#knowsNotice(sessionID, onceAs)) return;
     const notice: HeldNotice = {
-      id: crypto.randomUUID(),
-      sessionID: this.#host.sessionID(),
+      id: onceAs ?? crypto.randomUUID(),
+      sessionID,
       content,
+      toldOnce: onceAs !== undefined,
       recorded: false,
     };
     this.#notices.push(notice);
@@ -142,17 +146,20 @@ export class UnwrittenFrames {
     }
   }
 
-  requeueNotices(notices: readonly HeldReplayNotice[]): void {
+  restoreNotices({ held, handed }: ReplayNotices): void {
     const sessionID = this.#host.sessionID();
-    for (const { id, content } of notices) {
-      if (
-        this.#handedNotices.has(JSON.stringify([sessionID, id])) ||
-        this.#notices.some((held) => held.sessionID === sessionID && held.id === id)
-      ) {
-        continue;
-      }
-      this.#notices.push({ id, sessionID, content, recorded: true });
+    for (const id of handed) this.#handedNotices.add(JSON.stringify([sessionID, id]));
+    for (const { id, content } of held) {
+      if (this.#knowsNotice(sessionID, id)) continue;
+      this.#notices.push({ id, sessionID, content, toldOnce: false, recorded: true });
     }
+  }
+
+  #knowsNotice(sessionID: string, id: string): boolean {
+    return (
+      this.#handedNotices.has(JSON.stringify([sessionID, id])) ||
+      this.#notices.some((held) => held.sessionID === sessionID && held.id === id)
+    );
   }
 
   awaitTurn(messageID: string, turn: HandedTurn): void {
@@ -288,13 +295,13 @@ export class UnwrittenFrames {
         continue;
       }
       try {
-        this.#host.handNotice(notice.content);
+        this.#host.handNotice(notice.id, notice.content);
       } catch (error) {
         this.#host.handNoticeFailed(error);
         return;
       }
       this.#notices.splice(index, 1);
-      if (!notice.recorded) continue;
+      if (!notice.recorded && !notice.toldOnce) continue;
       this.#handedNotices.add(JSON.stringify([notice.sessionID, notice.id]));
       try {
         this.#host.noticeHanded(notice.id);

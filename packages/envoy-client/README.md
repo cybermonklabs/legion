@@ -220,7 +220,8 @@ sequences. Failure leaves the loss unconfirmed and eligible on its next report.
 The next registration carries `confirmed_gap`, and repeats it until an answer no longer
 names that loss. The following `persist` callback can request that registration; requesting it
 inside `durableGap` is too early. Snapshots contain no gap-completion authority.
-A host without `durableGap` confirms no loss. Closing the consumer invalidates unfinished gap
+A host without `durableGap` confirms no loss. Its `gap` notice carries the `key` of a
+loss the listener names, so it can keep from telling that loss again. Closing the consumer invalidates unfinished gap
 callbacks, answers every unsettled frame `nak`, and answers every later frame `nak`.
 The delivery tells the listener why each frame is refused, and measures each refusal episode. A
 host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,

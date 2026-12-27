@@ -346,13 +346,13 @@ import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,
-  heldReplayNotices,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
+  replayNotices,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
-import { createRecordRuntime, type RecordRuntime } from "../src/record-runtime";
+import { createRecordRuntime, gapEvent, noticeDetails, type RecordRuntime } from "../src/record-runtime";
 import { type SavedFollows, savedFollows } from "../src/record-takeover";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -1725,7 +1725,7 @@ function installSessionRestore(
       entries,
     });
     later.ledger?.restore({ ledger: [] });
-    later.unwritten.requeueNotices(heldReplayNotices(entries));
+    later.unwritten.restoreNotices(replayNotices(entries));
     markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
     if (previousSessionID !== vars.sessionID) {
       forgetDispatchSession({
@@ -2177,9 +2177,14 @@ function installUnwrittenFrames(
     settled: hostSettled,
     handCard,
     cardNotShown,
-    handNotice: (content) => {
+    handNotice: (id, content) => {
       void pi.sendMessage(
-        { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
+        {
+          customType: "envoy-message",
+          content,
+          display: true,
+          details: noticeDetails(vars.sessionID, id, content),
+        },
         { deliverAs: "steer", triggerTurn: false }
       );
     },
@@ -2236,8 +2241,8 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string): void => {
-    if (!vars.shuttingDown) unwritten.sendNotice(content);
+  const sendNotice = (content: string, onceAs?: string): void => {
+    if (!vars.shuttingDown) unwritten.sendNotice(content, onceAs);
   };
 
   return { unwritten, sendNotice };
@@ -4991,7 +4996,10 @@ function installDelivery(
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    sendNotice(
+      gapNoticeText(notice),
+      notice.key === undefined ? undefined : gapEvent(notice.key)
+    );
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -5247,7 +5255,7 @@ function installDelivery(
     const durableGap: ConsumerDeliveryHost["durableGap"] = records.confirmed
       ? async (notice) => {
           logger.warn(`envoy: ${notice.message}`);
-          await records.gap(notice, JSON.stringify([notice.key.stream_id, notice.key.sequence]));
+          await records.gap(notice);
           gapRegistrationPending = true;
         }
       : undefined;

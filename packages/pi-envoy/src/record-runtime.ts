@@ -1,7 +1,7 @@
 import {
   type ConsumerDeliverySnapshot,
-  type ConsumerGapNotice,
   gapNoticeText,
+  type KeyedGapNotice,
 } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
@@ -49,6 +49,30 @@ export type CardOptions = Omit<Parameters<ConfirmedSend>[1], "binding">;
 
 export type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
+const GAP_EVENT = "gap:";
+
+const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
+  JSON.stringify([stream_id, sequence]);
+
+export const gapEvent = (key: KeyedGapNotice["key"]): string => `${GAP_EVENT}${gapIdOf(key)}`;
+
+const gapIdentity = (sessionId: string, eventId: string, content: string): HandledIdentity => ({
+  sessionId,
+  source: "envoy",
+  sessionMail: true,
+  sender: "envoy",
+  words: content,
+  eventId,
+});
+
+export const noticeDetails = (sessionId: string, eventId: string, content: string) =>
+  eventId.startsWith(GAP_EVENT)
+    ? {
+        ...LOCAL_ENVOY_NOTICE,
+        envoyIdentity: cardDetails(gapIdentity(sessionId, eventId, content), content),
+      }
+    : LOCAL_ENVOY_NOTICE;
+
 export class RecordsClosedError extends Error {
   override readonly name = "RecordsClosedError";
 
@@ -75,7 +99,7 @@ export interface RecordRuntime {
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
-  gap(notice: ConsumerGapNotice, gapId: string): Promise<void>;
+  gap(notice: KeyedGapNotice): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
@@ -342,17 +366,12 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       mode: delivery.mode,
       confirmedAt: Date.now(),
     }),
-    async gap(notice, gapId) {
+    async gap(notice) {
+      const gapId = gapIdOf(notice.key);
       if ((await view()).gaps.has(gapId)) return;
       const content = gapNoticeText(notice);
-      const identity: HandledIdentity = {
-        sessionId: binding.sessionId,
-        source: "envoy",
-        sessionMail: true,
-        sender: "envoy",
-        words: notice.message,
-        eventId: `gap:${gapId}`,
-      };
+      const eventId = gapEvent(notice.key);
+      const identity = gapIdentity(binding.sessionId, eventId, content);
       const outcome = await coordinator.deliver({
         binding,
         identity,
@@ -365,7 +384,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
               customType: ENVOY_MESSAGE,
               content,
               display: true,
-              details: { ...LOCAL_ENVOY_NOTICE, envoyIdentity: cardDetails(identity, content) },
+              details: noticeDetails(binding.sessionId, eventId, content),
             },
             { deliverAs: "nextTurn", triggerTurn: false }
           ),

@@ -49,7 +49,12 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
   return cardEvent === undefined ? undefined : { event_id: cardEvent };
 }
 
-export function heldReplayNotices(entries: readonly unknown[]): HeldReplayNotice[] {
+export interface ReplayNotices {
+  readonly held: readonly HeldReplayNotice[];
+  readonly handed: ReadonlySet<string>;
+}
+
+export function replayNotices(entries: readonly unknown[]): ReplayNotices {
   const held = new Map<string, string>();
   const handed = new Set<string>();
   for (const data of customEntries(entries, REPLAY_NOTICE_ENTRY)) {
@@ -67,7 +72,7 @@ export function heldReplayNotices(entries: readonly unknown[]): HeldReplayNotice
   for (const [id, content] of held) {
     if (!handed.has(id)) notices.push({ id, content });
   }
-  return notices;
+  return { held: notices, handed };
 }
 
 export function consumerSnapshot(

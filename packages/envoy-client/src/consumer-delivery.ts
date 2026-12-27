@@ -79,9 +79,12 @@ export interface ConsumerEpoch {
   readonly startedAt: number;
 }
 
+export type KeyedGapNotice = ConsumerGapNotice & { readonly key: EnvoyGapKey };
+
 export interface ConsumerGapNotice {
   readonly kind: "retention_gap" | "stream_recreated";
   readonly message: string;
+  readonly key?: EnvoyGapKey;
 }
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
@@ -103,7 +106,7 @@ export interface ConsumerFrame extends RelayFrame {
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
   gap(notice: ConsumerGapNotice): void;
-  durableGap?(notice: ConsumerGapNotice & { readonly key: EnvoyGapKey }): Promise<void>;
+  durableGap?(notice: KeyedGapNotice): Promise<void>;
   log(message: string, error?: unknown): void;
 }
 
@@ -277,9 +280,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     safely(body.startsWith("first:v1:") ? "first handling reply" : `reply ${body}`, () =>
       options.publish(reply, body)
     );
-  const tellGap = (kind: ConsumerGapNotice["kind"]) => {
+  const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
-    safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
+    safely("gap notice", () =>
+      host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) })
+    );
   };
   const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
     const key: EnvoyGapKey = { stream_id, sequence };
@@ -287,7 +292,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (keyedGaps.has(id)) return;
     keyedGaps.add(id);
     if (host.durableGap === undefined) {
-      tellGap("retention_gap");
+      tellGap("retention_gap", key);
       return;
     }
     try {
