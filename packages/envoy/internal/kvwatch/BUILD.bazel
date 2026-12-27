@@ -8,7 +8,6 @@ go_library(
         "entry.go",
         "kvwatch.go",
         "marks.go",
-        "observation.go",
         "options.go",
         "repair.go",
         "scan.go",
@@ -20,6 +19,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -69,6 +69,8 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/goroutinetest",

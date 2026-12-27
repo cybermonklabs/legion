@@ -345,8 +345,13 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 }
 
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
+	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
+		if sel.Deleted != nil {
+			settled = sel.Deleted
+		}
+		sel.Deleted = settled
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
@@ -673,15 +678,15 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	}
 	if listed != nil && listed.Name == current {
 		if err := n.Owns(logical, listed); err != nil {
-			return Deletion{}, err
+			return settled, err
 		}
 	} else if _, err := n.info(ctx, logical, current); err != nil && !errors.Is(err, ErrNotFound) {
-		return Deletion{}, err
+		return settled, err
 	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpDelete, Owner: n.cfg.Owner, Old: current, ReservedAt: n.cfg.Now()}
 	if sel, err = n.write(ctx, sel, record); err != nil {
-		return Deletion{}, err
+		return settled, err
 	}
 	var info *jetstream.ConsumerInfo
 	if listed != nil && listed.Name == current {
@@ -690,18 +695,25 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	before := sel.Record.Start
 	var deletion Deletion
 	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
-		return Deletion{}, err
+		return settled, err
 	}
 	if sel.Record.Start != before || deletion.Info != nil {
 		deletion.Floor = sel.Record.Start - 1
 	}
 	if deletion.Deleted, err = n.cfg.Server.Delete(ctx, current); err != nil {
-		return deletion, stepError(logical, OperationDelete, current, err)
+		return orSettled(deletion, settled), stepError(logical, OperationDelete, current, err)
 	}
 	if _, err := n.clearDeleted(ctx, sel); err != nil {
-		return deletion, err
+		return orSettled(deletion, settled), err
 	}
-	return deletion, nil
+	return orSettled(deletion, settled), nil
+}
+
+func orSettled(own, settled Deletion) Deletion {
+	if settled.Deleted && !own.Deleted {
+		return settled
+	}
+	return own
 }
 
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
@@ -732,10 +744,10 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 	}
 }
 
-func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
+func (n *Names) Cleanup(ctx context.Context, logical string) (int, *Deletion, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {
-		return 0, err
+		return 0, sel.Deleted, err
 	}
 	deleted, dropped := 0, false
 	now := n.cfg.Now()
@@ -757,19 +769,19 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 			record, gone = record.DropRetired(name, true, now)
 		case errors.Is(err, ErrMalformedRecord):
 			n.observe(OperationCleanup, OutcomeRefused)
-			return deleted, err
+			return deleted, sel.Deleted, err
 		case errors.Is(err, ErrNotFound):
 			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
 		}
 		dropped = dropped || gone
 	}
 	if !dropped {
-		return deleted, nil
+		return deleted, sel.Deleted, nil
 	}
 	if _, err := n.write(ctx, sel, record); err != nil && !errors.Is(err, ErrConflict) {
-		return deleted, err
+		return deleted, sel.Deleted, err
 	}
-	return deleted, nil
+	return deleted, sel.Deleted, nil
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

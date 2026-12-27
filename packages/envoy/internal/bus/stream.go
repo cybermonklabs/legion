@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
@@ -881,6 +882,7 @@ func subjectsCapture(subjects []string, topic string) bool {
 
 func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	info, err := js.StreamInfo(Stream)
+	eventline.APIError("readStreamSubjects", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
@@ -981,7 +983,9 @@ func streamCapturesRoleLanes(subjects []string) bool {
 
 func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	for _, subject := range roleLaneSubjects {
-		if err := js.PurgeStream(Stream, &nats.StreamPurgeRequest{Subject: subject}); err != nil {
+		err := js.PurgeStream(Stream, &nats.StreamPurgeRequest{Subject: subject})
+		eventline.APIError("purgeLegacyRoleMessages", "STREAM.PURGE", err)
+		if err != nil {
 			return err
 		}
 	}
@@ -1003,7 +1007,8 @@ func consumerFilterSubjects(subjects []string) []string {
 // ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
 // any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
 // legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
-// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables', its
+// listener's and the ClickHouse durable's info),
 // fails the migration with its error.
 func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
 	names, err := listConsumerNames(ctx, pages)
@@ -1012,6 +1017,7 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 	}
 	for _, name := range names {
 		info, err := js.ConsumerInfo(Stream, name)
+		eventline.APIError("migrateLegacyConsumerFilters", "CONSUMER.INFO", err)
 		if err != nil {
 			return err
 		}
@@ -1021,7 +1027,9 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 		config := info.Config
 		config.FilterSubject = ""
 		config.FilterSubjects = consumerFilterSubjects(subjects)
-		if _, err := js.UpdateConsumer(Stream, &config); err != nil {
+		_, err = js.UpdateConsumer(Stream, &config)
+		eventline.APIError("migrateLegacyConsumerFilters", "CONSUMER.CREATE", err)
+		if err != nil {
 			return err
 		}
 	}
@@ -1132,7 +1140,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
-	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	readStream := func() (*nats.StreamInfo, error) {
+		info, err := readAgain(ctx, logger, read, limits, streamInfo)
+		eventline.APIError("ensureStreamWithConfig", "STREAM.INFO", err)
+		return info, err
+	}
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
 			return nil
@@ -1152,6 +1164,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		created.Metadata[StreamIDMetadataKey] = id.New()
 		var made *nats.StreamInfo
 		made, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		eventline.APIError("ensureStreamWithConfig", "STREAM.CREATE", err)
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
@@ -1389,6 +1402,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		eventline.APIError("updateStream", "STREAM.UPDATE", err)
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
@@ -1400,6 +1414,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil

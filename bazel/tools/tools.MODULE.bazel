@@ -151,6 +151,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "duckdb_linux_amd64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "duckdb",
+    row = "duckdb",
+)
+
+ci_tools_archive(
+    name = "duckdb_linux_arm64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "duckdb",
+    row = "duckdb-aarch64",
+)
+
+ci_tools_archive(
     name = "gh_linux_amd64",
     build_file_content = 'exports_files(["gh"])',
     ci_tools = "//:.github/ci-tools.yaml",

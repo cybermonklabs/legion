@@ -3,6 +3,7 @@ package main
 import (
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -19,15 +20,15 @@ const (
 )
 
 const (
-	outcomeSent        = "sent"
-	outcomeReceived    = "received"
-	outcomeDone        = "done"
-	outcomeNak         = "nak"
-	outcomeRedelivered = "redelivered"
-	outcomeRefused     = "refused"
+	outcomeSent        = string(eventline.DeliverySent)
+	outcomeReceived    = string(eventline.DeliveryReceived)
+	outcomeDone        = string(eventline.DeliveryDone)
+	outcomeNak         = string(eventline.DeliveryNak)
+	outcomeRedelivered = string(eventline.DeliveryRedelivered)
+	outcomeRefused     = string(eventline.DeliveryRefused)
 	outcomeExpired     = "expired"
-	outcomeDeadLetter  = "dead_letter"
-	outcomeGap         = "gap"
+	outcomeDeadLetter  = string(eventline.DeliveryDeadLetter)
+	outcomeGap         = string(eventline.DeliveryGap)
 )
 
 var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, outcomeNak, outcomeRedelivered, outcomeRefused, outcomeExpired, outcomeDeadLetter, outcomeGap}
@@ -37,12 +38,12 @@ const refusalTooLarge = "too_large"
 var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread}
 
 const (
-	expiryKeptHour      = "kept_hour"
-	expiryStreamRemoved = "stream_removed"
-	expirySessionGone   = "session_gone"
+	expiryKeptHour      = eventline.ExpiredKeptHour
+	expiryStreamRemoved = eventline.ExpiredStreamRemoved
+	expirySessionGone   = eventline.ExpiredSessionGone
 )
 
-var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
+var deliveryExpiryReasons = []string{string(expiryKeptHour), string(expiryStreamRemoved), string(expirySessionGone)}
 
 const (
 	recipientLive         = "live"
@@ -100,48 +101,84 @@ func (o *deliveryOutcomes) follow(relays *sessionRelays) {
 	}
 }
 
-func (o *deliveryOutcomes) count(outcome string) {
-	if o != nil {
-		o.outcomes.Inc(outcome)
-	}
+type countedDelivery struct {
+	streamSeq     uint64
+	subject       string
+	role          string
+	session       string
+	deliveryCount uint64
 }
 
-func (o *deliveryOutcomes) sent(redelivered bool) {
+func (d countedDelivery) write(outcome eventline.DeliveryOutcome) {
+	kind, recipient := eventline.RecipientSession, d.session
+	if d.role != "" {
+		kind, recipient = eventline.RecipientRole, d.role
+	}
+	eventline.NewDelivery(d.streamSeq, d.subject, kind, recipient, outcome, d.deliveryCount).Write()
+}
+
+func (o *deliveryOutcomes) count(outcome eventline.DeliveryOutcome, n uint64) {
 	if o == nil {
 		return
 	}
-	o.outcomes.Inc(outcomeSent)
+	switch outcome := outcome.(type) {
+	case eventline.ExpiryReason:
+		o.outcomes.Add(int64(n), outcomeExpired)
+		o.expiries.Add(int64(n), string(outcome))
+	case eventline.DeliveryResult:
+		o.outcomes.Add(int64(n), string(outcome))
+	}
+}
+
+func (o *deliveryOutcomes) one(d countedDelivery, outcome eventline.DeliveryOutcome) {
+	d.write(outcome)
+	o.count(outcome, 1)
+}
+
+func (o *deliveryOutcomes) many(session string, n uint64, outcome eventline.DeliveryOutcome) {
+	eventline.NewDeliveries(session, n, outcome).Write()
+	o.count(outcome, n)
+}
+
+func (o *deliveryOutcomes) sent(d countedDelivery, redelivered bool) {
+	o.one(d, eventline.DeliverySent)
 	if redelivered {
-		o.outcomes.Inc(outcomeRedelivered)
+		o.one(d, eventline.DeliveryRedelivered)
 	}
 }
 
-func (o *deliveryOutcomes) received(handover bool) {
-	if o == nil {
-		return
-	}
-	if handover {
+func (o *deliveryOutcomes) received(d countedDelivery, handover bool) {
+	if !handover {
+		o.one(d, eventline.DeliveryReceived)
+	} else if o != nil {
 		o.handovers.Inc()
-		return
 	}
-	o.outcomes.Inc(outcomeReceived)
 }
 
-func (o *deliveryOutcomes) refused(reason string) {
-	if o == nil {
-		return
+func (o *deliveryOutcomes) done(d countedDelivery) { o.one(d, eventline.DeliveryDone) }
+
+func (o *deliveryOutcomes) nak(d countedDelivery) { o.one(d, eventline.DeliveryNak) }
+
+func (o *deliveryOutcomes) nakOf(session string) { o.many(session, 1, eventline.DeliveryNak) }
+
+func (o *deliveryOutcomes) refused(d countedDelivery, reason string) {
+	o.one(d, eventline.DeliveryRefused)
+	if o != nil {
+		o.refusals.Inc(reason)
 	}
-	o.outcomes.Inc(outcomeRefused)
-	o.refusals.Inc(reason)
 }
 
-func (o *deliveryOutcomes) expired(reason string, n uint64) {
-	if o == nil || n == 0 {
-		return
+func (o *deliveryOutcomes) expired(session string, reason eventline.ExpiryReason, n uint64) {
+	if n > 0 {
+		o.many(session, n, reason)
 	}
-	o.outcomes.Add(int64(n), outcomeExpired)
-	o.expiries.Add(int64(n), reason)
 }
+
+func (o *deliveryOutcomes) keptExpired(d countedDelivery) { o.one(d, expiryKeptHour) }
+
+func (o *deliveryOutcomes) deadLetter(d countedDelivery) { o.one(d, eventline.DeliveryDeadLetter) }
+
+func (o *deliveryOutcomes) gap(session string) { o.many(session, 1, eventline.DeliveryGap) }
 
 func (o *deliveryOutcomes) relayEnded(open int) {
 	if o != nil {

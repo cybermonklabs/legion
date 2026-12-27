@@ -164,8 +164,9 @@ type batchEvent struct {
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
 	// (planChains).
-	incomplete bool
-	sends      []*chainSend
+	incomplete     bool
+	leftToAMention string
+	sends          []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, one whose list is incomplete, or one whose own
 	// copy for that destination waits on a mention. A waiting copy of this event is none of them:

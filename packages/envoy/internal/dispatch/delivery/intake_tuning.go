@@ -2,6 +2,7 @@
 package delivery
 
 import (
+	"cmp"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -9,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -61,7 +63,9 @@ func newIntakeTuning() *intakeTuning {
 }
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	return js.AddConsumer(bus.Stream, config, opts...)
+	info, err := js.AddConsumer(bus.Stream, config, opts...)
+	eventline.APIError("addDurable", "CONSUMER.CREATE", err)
+	return info, err
 }
 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:
@@ -75,6 +79,24 @@ type IntakeOption func(*intakeTuning)
 // own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
+// (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
+// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
+// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
+// production's.
+type IntakeLimits struct {
+	HeadWriteMaxDeliveries  uint64
+	HeadWriteRedeliverAfter time.Duration
+}
+
+// WithIntakeLimits runs the intakes under limits.
+func WithIntakeLimits(limits IntakeLimits) IntakeOption {
+	return func(tuning *intakeTuning) {
+		tuning.headWriteMaxDeliveries = cmp.Or(limits.HeadWriteMaxDeliveries, tuning.headWriteMaxDeliveries)
+		tuning.headWriteRedeliverAfter = cmp.Or(limits.HeadWriteRedeliverAfter, tuning.headWriteRedeliverAfter)
+	}
 }
 
 // WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
@@ -108,6 +130,7 @@ func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
 	}
 	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
 }
+
 func tunedBy(options []IntakeOption) *intakeTuning {
 	tuning := newIntakeTuning()
 	for _, option := range options {

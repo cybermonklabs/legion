@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -117,12 +118,7 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return client.Subscribe(
-		"",
-		handler,
-		nats.Bind(bus.Stream, consumer),
-		nats.ManualAck(),
-	)
+	return client.Subscribe("", bus.Stream, consumer, handler, nats.ManualAck())
 }
 
 func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
@@ -154,6 +150,7 @@ func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string
 			return err
 		}
 		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+		eventline.APIError("ensureFixedDurable", "CONSUMER.CREATE", err)
 		return err
 	}
 	return correctListenerDurable(ctx, client, info, subjects)
@@ -178,6 +175,7 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 		return err
 	}
 	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
 	return err
 }
 

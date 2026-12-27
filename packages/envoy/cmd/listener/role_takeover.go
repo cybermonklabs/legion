@@ -808,15 +808,11 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
-	frame, err := readRoleFrame(msg.Data)
-	if err != nil || frame.role == "" {
-		return roleFrameResult{}
-	}
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, frame roleFrame, reserve func() bool) roleFrameResult {
 	role := frame.role
+	if role == "" || m.cfg.edge != nil {
+		return roleFrameResult{}
+	}
 	eventID, _ := fieldText("event_id", frame.eventID)
 	giveBack := func(why string, err error) roleFrameResult {
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)

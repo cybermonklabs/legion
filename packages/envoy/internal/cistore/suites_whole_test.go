@@ -105,7 +105,7 @@ func TestADroppedRunCountsInItsAttempt(t *testing.T) {
 		rerunOf(r, h, "54001", true)
 		r.record(actionsRun(h, "a", 200, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 		r.job(h, 200, 2)
-		if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")); err != nil {
+		if _, err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")); err != nil {
 			t.Fatalf("note the dropped run: %v", err)
 		}
 		if placed {

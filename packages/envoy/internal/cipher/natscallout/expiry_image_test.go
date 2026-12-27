@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,11 @@ func startHubImage(t *testing.T, config string) string {
 	const configPath = "/etc/nats/nats-server.conf"
 	ctx := testwait.Context(t)
 	ready := testwait.Remaining(t, testwait.Margin())
-	hub, err := tcnats.Run(ctx, testnats.HubImage,
+	image := testnats.HubImage
+	if given := os.Getenv("LEGION_TEST_NATS_IMAGE_2_15_4"); given != "" {
+		image = given
+	}
+	hub, err := tcnats.Run(ctx, image,
 		testcontainers.WithCmd("-c", configPath, "-js"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(config), ContainerFilePath: configPath, FileMode: 0o644}),
 		testcontainers.WithHostConfigModifier(func(host *container.HostConfig) {
@@ -55,7 +60,7 @@ func startHubImage(t *testing.T, config string) string {
 		testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),
 	)
 	testcontainers.CleanupContainer(t, hub)
-	require.NoError(t, err, "start NATS on %s", testnats.HubImage)
+	require.NoError(t, err, "start NATS on %s", image)
 	address, err := testbridge.Address(ctx, hub, testbridge.DefaultBridge)
 	require.NoError(t, err)
 	return "nats://" + net.JoinHostPort(address, "4222")

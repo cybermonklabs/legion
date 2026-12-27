@@ -29,7 +29,7 @@ func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 	if _, _, watched := revisions.Revisions([]string{key}); watched {
 		t.Fatal("the revisions read as watched before the watch ran")
 	}
-	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	runRevisions(t, revisions)
@@ -56,13 +56,13 @@ func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 		}
 	}
 	after("the version of the record the watch found")
-	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record a second run: %v", err)
 	}
 	after("the version to move with a write of the record")
 	other := suiteRun("test", 9, contracts.GithubActionsAppID, "100")
 	other.Owner, other.Repo = strings.ToUpper(recordRunsOwner), strings.ToUpper(recordRunsRepo)
-	if err := s.Record(ctx, other); err != nil {
+	if _, err := s.Record(ctx, other); err != nil {
 		t.Fatalf("record a run under %s/%s: %v", other.Owner, other.Repo, err)
 	}
 	after("the version to move with a write of the record under another spelling")
@@ -185,7 +185,7 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 		upper,
 		unrelated,
 	} {
-		if err := s.Record(ctx, run); err != nil {
+		if _, err := s.Record(ctx, run); err != nil {
 			t.Fatalf("record %s/%s#%s's run %s: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	newer.Owner, newer.Repo = strings.ToUpper(recordRunsOwner), strings.ToUpper(recordRunsRepo)
 	var puts []time.Time
 	for _, run := range []contracts.CIObservation{older, alone, newer} {
-		if err := s.Record(context.Background(), run); err != nil {
+		if _, err := s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s/%s#%s's run %s: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
 		}
 		_, put := bucketEntry(t, conn, Key(run.Owner, run.Repo, run.Number, run.SHA))

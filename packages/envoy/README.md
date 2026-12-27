@@ -95,6 +95,12 @@ go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
 
+The tests of `internal/linequery`, and the line tests of `cmd/listener` and `cmd/dispatch`, run the query files of `docs/queries` with the DuckDB command-line program that `.github/ci-tools.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
+Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
+
+`go run ./internal/headadds -test.v` compares what the head's four programs ask of NATS with the base commit's, by hand before a merge; it fails a run that lasts 75 minutes unless `-test.timeout` sets another bound, and its package doc gives its other flags and its pass rules.
+
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
 It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.

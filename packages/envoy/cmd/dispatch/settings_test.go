@@ -461,13 +461,13 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 
 type testPeople struct {
 	*peoplestore.PgPeopleStore
-	pool *store.Pool
+	database *store.Store
 }
 
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
-	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	database := storetest.Open(t)
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), database: database}
 }
 
 type currentSessions struct{}
@@ -506,18 +506,18 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	return pool
 }
 
-func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
+func signInRouter(t *testing.T, boot bootConfig, people testPeople) http.Handler {
 	t.Helper()
 	return signInRouterOn(t, boot, people, nil)
 }
 
-func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+func signInRouterOn(t *testing.T, boot bootConfig, people testPeople, cache *identity.Cache) http.Handler {
 	t.Helper()
 	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: people.database, IdentityCache: cache})
 }
 
 func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
@@ -582,7 +582,7 @@ func ageConfirmation(t *testing.T, people testPeople, email string) {
 	if err != nil || !found || membership.RefreshToken == "" {
 		t.Fatalf("the membership of %s: %+v, found %t, %v; want a refresh token", email, membership, found, err)
 	}
-	if _, err := people.pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
+	if _, err := people.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -611,14 +611,14 @@ const localNATS = "nats://127.0.0.1:1"
 
 var settingReaderCases = map[string]func(t *testing.T){}
 
-func declareSettingReaderCases(cases map[string]func(t *testing.T)) bool {
+func declareSettingReaderCases(cases map[string]func(t *testing.T)) map[string]func(t *testing.T) {
 	for name, test := range cases {
 		if _, found := settingReaderCases[name]; found {
 			panic("duplicate reader test for " + name)
 		}
 		settingReaderCases[name] = test
 	}
-	return true
+	return cases
 }
 
 func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, error) {
@@ -628,8 +628,24 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 //nolint:paralleltest
 func TestSettingsReachTheirReaders(t *testing.T) {
-	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
-		t.Run(name, settingReaderCases[name])
+	remaining := maps.Clone(settingReaderCases)
+	for _, cases := range []map[string]func(*testing.T){
+		authSettingReaderCases,
+		identitySettingReaderCases,
+		localSettingReaderCases,
+		projectSettingReaderCases,
+	} {
+		for name := range cases {
+			delete(remaining, name)
+		}
+	}
+	runSettingReaderCases(t, remaining)
+}
+
+func runSettingReaderCases(t *testing.T, cases map[string]func(*testing.T)) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		t.Run(name, cases[name])
 	}
 }
 

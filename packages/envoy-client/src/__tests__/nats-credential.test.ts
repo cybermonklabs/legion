@@ -306,7 +306,6 @@ let stackBin = "";
 interface CalloutHub {
   readonly natsUrl: string;
   refusals(): number;
-  serviceRefusals(): number;
   logs(): string;
   stop(): Promise<void>;
 }
@@ -369,11 +368,10 @@ async function startCalloutHub(
         .split("\n")
         .filter((line) => line.includes(text)).length;
     const refusals = () => count(natsLog, "authentication error");
-    const serviceRefusals = () => count(calloutLog, "refused a NATS connection");
     const tail = (file: string) => readFileSync(file, "utf8").split("\n").slice(-40).join("\n");
     const logs = () =>
       `calloutd.log, its last 40 lines:\n${tail(calloutLog)}\nnatsd.log, its last 40 lines:\n${tail(natsLog)}`;
-    return { natsUrl, refusals, serviceRefusals, logs, stop };
+    return { natsUrl, refusals, logs, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -433,7 +431,10 @@ describe.skipIf(!envoyStackEnabled)(
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        const broker = stubBroker(3);
+        const outage = Promise.withResolvers<void>();
+        const broker = stubBroker(3, async (trade) => {
+          if (trade > 1) await outage.promise;
+        });
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
         let connection: NatsConnection | undefined;
@@ -491,19 +492,35 @@ describe.skipIf(!envoyStackEnabled)(
           const failed = (what: string) =>
             new Error(
               [
-                `${what}; natsd refused ${hub.refusals()} connection(s) (the auth service logged ${hub.serviceRefusals()} refusal(s)), and the connection is ${opened.isClosed() ? "closed" : "open"}`,
+                `${what}; natsd refused ${hub.refusals()} connection(s), and the connection is ${opened.isClosed() ? "closed" : "open"}`,
                 "the client, by milliseconds since the row began:",
                 ...trace,
                 hub.logs(),
               ].join("\n")
             );
           const refusedBy = rowDeadline - reconnectMs - TRADE_DEADLINE_MS;
-          if (!(await until(() => hub.refusals() >= 2, refusedBy)))
-            throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
+          if (
+            !(await until(
+              () => hub.refusals() >= 2 && credential.expiresAt().getTime() <= Date.now(),
+              refusedBy
+            ))
+          )
+            throw failed(
+              `natsd had not refused 2 connections and the client had not expired or dropped its token by ${into(refusedBy)}`
+            );
           expect(opened.isClosed()).toBe(false);
+          outage.resolve();
           const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          if (
+            !(await until(
+              () =>
+                warnings.some(
+                  (text) => text.includes("could not be renewed") && text.includes("HTTP 503")
+                ),
+              warnedBy
+            ))
+          )
+            throw failed(`the keeper had not reported the renewal's HTTP 503 by ${into(warnedBy)}`);
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }
@@ -519,6 +536,7 @@ describe.skipIf(!envoyStackEnabled)(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
         } finally {
+          outage.resolve();
           stopKeeping();
           await closeWithin(connection);
           await hub.stop();

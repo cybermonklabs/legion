@@ -31,10 +31,21 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 	}
 }
 
+// BeforeDeadline is the end of a wait that must still report before go test's alarm: the test
+// binary's deadline less the second that Eventually keeps for its report, and the words that name
+// that end. With no deadline (-test.timeout 0), bounded is false and there is no end.
+func BeforeDeadline(t testing.TB) (end time.Time, description string, bounded bool) {
+	deadline, bounded := deadlineOf(t)
+	if !bounded {
+		return time.Time{}, "", false
+	}
+	return deadline.Add(-eventuallySpare), shared.DeadlineLess(eventuallySpare), true
+}
+
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
+	if last, lastDescription, bounded := BeforeDeadline(t); bounded && last.Before(end) {
+		end, when, description = last, aSecondBeforeTheDeadline, lastDescription
 	}
 	return end, when, description
 }
@@ -374,6 +385,15 @@ func MainGiveUpAt() (time.Time, bool) {
 		flag.Parse()
 	}
 	return lessMargin(flagDeadline())
+}
+
+// MainContext is a context that ends at MainGiveUpAt, and never where the test binary has no
+// deadline.
+func MainContext() (context.Context, context.CancelFunc) {
+	if end, bounded := MainGiveUpAt(); bounded {
+		return context.WithDeadline(context.Background(), end)
+	}
+	return context.Background(), func() {}
 }
 
 func MainDeadline() (time.Time, bool) {

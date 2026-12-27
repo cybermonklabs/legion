@@ -881,11 +881,25 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			release = true
 		}
 	}
-	switch {
-	case release:
+	for _, send := range event.sends {
+		if send.dest.role != "" && (send.state == reached || send.state == refused) {
+			writeRoleSend(event.event, send.dest.role)
+		}
+	}
+	if release {
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
+	}
+	for _, send := range event.sends {
+		if send.dest.role != "" && (send.state == failed || send.state == skipped) {
+			writeRoleSend(event.event, send.dest.role)
+		}
+	}
+	if event.leftToAMention != "" {
+		writeRoleSend(event.event, event.leftToAMention)
+	}
+	switch {
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
 			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
@@ -1271,6 +1285,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
+		event.leftToAMention = to.leftToAMention
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
@@ -1281,7 +1296,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
-// owned by the fallback pass.
+// owned by the fallback pass. leftToAMention is the role of the owner's route where a mention
+// leaves that route's copy to the mention (suppressesCurrentRoute), and empty otherwise.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
@@ -1289,6 +1305,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	leftToAMention string
 	directRefusals map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
@@ -1547,10 +1564,12 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		})
 	}
 	if event.Notify && !targeted {
-		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
-			if err := addRoute(d, routing.route); err != nil {
-				return d, err
+		if !d.hasIntents && suppressesCurrentRoute(event.Payload, routing.route, d) {
+			if parsed, err := model.ParseRoute(*routing.route); err == nil && parsed.Kind == "role" {
+				d.leftToAMention = parsed.ID
 			}
+		} else if err := addRoute(d, routing.route); err != nil {
+			return d, err
 		}
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
