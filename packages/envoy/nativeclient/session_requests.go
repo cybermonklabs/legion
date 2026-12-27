@@ -44,6 +44,10 @@ const (
 	requestLease
 )
 
+func (k requestKind) role() bool {
+	return k == requestRoleCatchup || k == requestReceipt || k == requestLease
+}
+
 // slot is the place of a request in flight among its context's: its kind, and the role mailbox
 // of a role read, a receipt or a lease read.
 type slot struct {

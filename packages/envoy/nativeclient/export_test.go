@@ -150,19 +150,24 @@ func CloneQuiet(m *Machine) *Machine {
 	n.contexts = make(map[string]*contextState, len(m.contexts))
 	for id, c := range m.contexts {
 		if len(c.roles)+len(c.released)+len(c.changes)+len(c.notices) > 0 || c.reg != nil || c.challenge != nil || c.retiring != nil ||
-			c.item != nil || c.overlap != nil || c.writing != nil || c.writeQueued || c.inherited.attempt != nil || c.successor != nil || c.predecessor != nil {
+			c.item != nil || c.overlap != nil || c.writing != nil || c.writeQueued || c.inherited.attempt != nil || c.successor != nil || c.predecessor != nil || c.returning != nil {
 			panic(fmt.Sprintf("nativeclient: context %s has work in progress that CloneQuiet does not copy", id))
 		}
 		d := *c
-		d.buf = make([]*entry, len(c.buf))
-		for i, e := range c.buf {
-			d.buf[i] = copied(e)
-		}
+		d.buf, d.kept.buf = copiedEntries(c.buf), copiedEntries(c.kept.buf)
 		d.unexpectedDeadLetters = maps.Clone(c.unexpectedDeadLetters)
 		d.pairMarker, d.tail, d.attempt = copied(c.pairMarker), copied(c.tail), copied(c.attempt)
 		n.contexts[id] = &d
 	}
 	return &n
+}
+
+func copiedEntries(entries []*entry) []*entry {
+	out := make([]*entry, len(entries))
+	for i, e := range entries {
+		out[i] = copied(e)
+	}
+	return out
 }
 
 func copied[T any](p *T) *T {
@@ -265,7 +270,7 @@ func HostLanes(m *Machine) []HostLane {
 			mailboxes = append(mailboxes, r.mailboxes...)
 		}
 		for _, mb := range mailboxes {
-			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: c.leaving(),
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: mb.role.left,
 				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting}
 			lane.Claimed = mb.receipt != nil && mb.receipt.state == receiptClaimed
 			if it := mb.item; it != nil {

@@ -66,7 +66,7 @@ func (c *contextState) inheritedFrame(f *native.Frame) bool {
 // beside a read of its own, so the host takes one read's copies at a time.
 func (m *Machine) sendInherited(c *contextState, now time.Time) {
 	i := &c.inherited
-	if !i.wanted || i.hold || i.attempt != nil || c.attempt != nil || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
+	if !i.wanted || i.hold || i.attempt != nil || c.attempt != nil || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {
@@ -109,8 +109,9 @@ func (m *Machine) reported(c *contextState, sent native.ProgressReport) {
 	})
 }
 
-// endInherited ends the inherited read in progress and drops the frames it took: the next attempt,
-// under a new request id, starts from the progress catch-up stores.
+// endInherited ends the inherited read in progress and drops the frames it took, but keeps the
+// copies of a validated one: the next attempt, under a new request id, starts from the progress
+// catch-up stores.
 func (m *Machine) endInherited(c *contextState) {
 	a := c.inherited.attempt
 	if a == nil {
@@ -119,6 +120,9 @@ func (m *Machine) endInherited(c *contextState) {
 	m.tellWithheld(c)
 	for i := 0; i < len(c.buf); {
 		if e := c.buf[i]; e.gap == nil && e.frame.CatchupRequestID == a.request.Request {
+			if m.accepted(c, e) {
+				m.keep(c, e)
+			}
 			c.remove(i)
 			continue
 		}
@@ -214,17 +218,18 @@ func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 		e := c.buf[i]
 		f := &e.frame
 		item := f.Item.Type == native.ItemTypeGap && f.Item.Gap.Kind == native.GapKindRetention
-		_, told := m.toldGaps[storedCopyKey{stream: f.MailboxStreamID, subject: f.Subject, seq: f.Sequence}]
-		untold := (item || f.GapBefore != nil) && !told
-		if item || !untold {
-			c.remove(i)
-		}
 		g := gapAt(f, native.GapKindRetention)
-		switch {
-		case untold && item:
-			m.reportGap(c, g, f)
-		case untold:
+		_, told := m.toldGaps[g.stored()]
+		untold := (item || f.GapBefore != nil) && !told
+		if untold && !item {
 			m.reportGap(c, g, nil)
+			return true
+		}
+		c.remove(i)
+		c.brought(f)
+		switch {
+		case untold:
+			m.reportGap(c, g, f)
 		case item:
 			m.passInherited(c, f)
 		default:

@@ -47,6 +47,9 @@ import (
 //   - no PositionFound is one the Session cannot send: the Session sends one only for a write of a
 //     context whose start read no record, until a write of that context is confirmed or meets a
 //     record (foundRecord).
+//   - a context that starts again under its id (ContextResumed) is checked from the position it
+//     starts from, as a new one is, and a write the machine stopped waiting for
+//     (StopPositionWrites) is owed no more.
 //
 // A host call is outstanding from its effect to the HostAnswer or ContextIsNewAnswer that names its
 // context and ticket: the host has returned once the input comes.
@@ -340,6 +343,12 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		v.hold(in.Context, in.Write)
 	case nativeclient.PositionFound:
 		v.foundRecord(in)
+	case nativeclient.ContextResumed:
+		delete(before, in.Context)
+		delete(v.confirmed, in.Context)
+		if in.Position != nil {
+			v.confirmed[in.Context] = startedFromARecord
+		}
 	case nativeclient.LiveMessage:
 		if f, ok := markerIn(in); ok {
 			v.markers[in.Context], v.given[in.Context] = append(v.markers[in.Context], f), append(v.given[in.Context], f)
@@ -579,6 +588,9 @@ func (v *invariants) effect(e nativeclient.Effect) {
 			v.writes[e.Context] = map[uint64]native.NativePosition{}
 		}
 		v.writes[e.Context][e.Write] = e.Position
+	case nativeclient.StopPositionWrites:
+		delete(v.writes, e.Context)
+		delete(v.held, e.Context)
 	case nativeclient.Close:
 		v.closes(e.Context)
 	}
