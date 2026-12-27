@@ -313,7 +313,7 @@ func (s *server) resumeStoppedDefinitions(ctx context.Context) error {
 	}
 	for _, row := range batch {
 		if err := s.resumeDefinition(ctx, row.ID, row.Person); err != nil {
-			slog.Warn("dispatch: resume a stopped Define", "definition", row.ID, "error", err)
+			slog.Warn("dispatch: resume a stopped Define", append([]any{"definition", row.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	return nil

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The logs that accompany refusals in sign-in, ask rewrites, document removal, Define resumes and
+  the parent status repair name an error's structured fields or a fixed reason instead of its
+  text. A pool sign-in refusal names the person's address as a field of its own.
+time: 2026-12-27T04:45:00Z
+custom:
+    Issue: INFRA-7350

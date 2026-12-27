@@ -557,7 +557,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
-		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
+		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", identity.RefusalReason(err))...)
 		writeSignInRefusedPage(w, email, pending.Next, err)
 		return
 	}
