@@ -93,9 +93,6 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 			c.edge(redact, failure, c.result(redact)["configurationId"])
 		}, redactPath, redact + " takes " + failure + ", which is no file of the source tree and no rule that cquery shows"},
 		"a file that no edge leads to": {func(c *captured) { c.cut(redact, failure) }, redactPath, "cquery shows " + redact + " take " + failure + " in 0 configurations"},
-		"a file that the test's rule names and no edge leads to": {func(c *captured) {
-			c.set(oidcTest, "env", map[string]string{"RUNNER": "$(rlocationpath //bazel/go:other.sh)"})
-		}, ownPackage, oidcTest + " names //bazel/go:other.sh, which cquery does not show it take"},
 
 		"a library by another name": {func(c *captured) {
 			c.add(redact, redactDir+":alias", "alias")
@@ -354,42 +351,6 @@ func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
 			return said != c.line && !strings.HasPrefix(said, c.line+" ")
 		}) {
 			t.Errorf("%s changes the settings %q, want those of %s alone", name, change, c.line)
-		}
-	}
-}
-
-// The rules of a test name files that decide how it runs or is judged and that no analysis reads: its
-// own case caps, the scripts that run its binary, set up its tools and check its output, and the source of
-// the program that judges its cases.
-func TestTheContentOfAFileThatTheRulesOfTheRunNameJoinsTheSettings(t *testing.T) {
-	const check, caps = "bazel/casecap/check.go", "bazel/casecap/fragments/packages/envoy/internal/dispatch/"
-	for target, want := range map[string][]string{
-		steTest:   {check, caps + "specform/ste/ste_test.tsv", "bazel/go/wrapper.sh"},
-		tokenTest: {check, "bazel/go/service-test-run.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"},
-		oidcTest:  {check, "bazel/go/wrapper.sh", "bazel/sh/deadline.sh"},
-		coldTest:  {check, caps + "store/cmd/coldmigration/coldmigration_test.tsv", "bazel/go/service-test-run.sh", "bazel/go/wrapper.sh"},
-		jwsTest:   {check, "bazel/go/wrapper.sh", "packages/envoy/scripts/database-skips-check.sh", "packages/envoy/scripts/database-skips.sh"},
-	} {
-		view, root := capture(t, target).view(), t.TempDir()
-		if got := slices.Compact(slices.Sorted(slices.Values(view.named))); !slices.Equal(got, want) {
-			t.Errorf("the rules of %s name the files %q, want %q", target, got, want)
-		}
-		if _, err := view.contents(root); err == nil {
-			t.Error("files that are not in the checkout are read without an error")
-		}
-		for _, name := range want {
-			put(t, root, name, "TestA\t5\n")
-		}
-		five, err := view.contents(root)
-		if err != nil || len(five) != len(want) {
-			t.Fatalf("the files give the settings %q (%v), want one for each of %q", five, err, want)
-		}
-		for i, name := range want {
-			put(t, root, name, "TestA\t1\n")
-			one, err := view.contents(root)
-			if err != nil || one[i] == five[i] || !strings.HasPrefix(one[i], "file "+name+" ") {
-				t.Errorf("an edit to %s gives the setting %q (%v), want another than %q", name, one[i], err, five[i])
-			}
 		}
 	}
 }

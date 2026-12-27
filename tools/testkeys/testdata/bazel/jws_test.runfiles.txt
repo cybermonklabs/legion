@@ -1,0 +1,14 @@
+target	@@//packages/envoy/internal/cipher/jws:jws_test
+made	file	@@//packages/envoy/internal/cipher/jws:jws_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cipher/jws/jws_test	
+made	file	@@//packages/envoy/internal/cipher/jws:jws_test_inner	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cipher/jws/jws_test_inner_/jws_test_inner	
+source	file	@@//packages/envoy/internal/cipher/jws:testdata/provenance.json	packages/envoy/internal/cipher/jws/testdata/provenance.json	
+source	file	@@//packages/envoy/internal/cipher/jws:jws.go	packages/envoy/internal/cipher/jws/jws.go	
+source	file	@@//packages/envoy/internal/cipher/jws:jws_test.go	packages/envoy/internal/cipher/jws/jws_test.go	
+source	file	@@//packages/envoy/internal/cipher/jws:recordproofs_test.go	packages/envoy/internal/cipher/jws/recordproofs_test.go	
+source	file	@@//packages/envoy/scripts:database-skips-check.sh	packages/envoy/scripts/database-skips-check.sh	
+made	file	@@//packages/envoy/scripts:database_skips_check	bazel-out/k8-fastbuild/bin/packages/envoy/scripts/database_skips_check	
+source	file	@@//packages/envoy/scripts:database-skips.sh	packages/envoy/scripts/database-skips.sh	
+made	file	@@//bazel/go:test2json	bazel-out/k8-fastbuild/bin/bazel/go/test2json	
+made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
+source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
+made	file	@@//packages/envoy/internal/cipher/jws:jws_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cipher/jws/jws_test	
