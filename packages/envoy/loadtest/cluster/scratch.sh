@@ -417,6 +417,16 @@ scratch_free() {
     die "$1: namespace $NS holds the lock of run $(jq -r '.data.run // "?"' <<<"$lock"), so no scratch instance was made; cluster.sh status --namespace $NS reads it"
 }
 
+scratch_up_check() {
+  [ -n "$IN_CLUSTER" ] || return 0
+  (
+    trap checker_tmp_remove EXIT
+    UP_CHECK_ONLY=1
+    OPT[database]=cloudsql OPT[db-host]=$SCRATCH_CHECK_ADDRESS OPT[db-instance]=${SCRATCH_PREFIX}check OPT[db-login-secret]=check
+    up_run
+  ) || die "$CMD: up does not take this run's flags (above), so no scratch instance was made"
+}
+
 scratch_up() {
   local file=$CLUSTER_ROOT/instances/instance-$1.json address secret
   address=$(jq -er .address "$file") && secret=$(jq -er .secret "$file") || die "$CMD: $file names no address or login Secret of $1"
@@ -574,6 +584,7 @@ cmd_prepare() {
   scratch_free prepare
   OPT[db-empty]=1
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; prepare replays no load, so each hub claim is the floor"
+  scratch_up_check
   RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the prepared copy at ten times"
   trap scratch_kept_exit EXIT
   exit_on_signal
@@ -1328,6 +1339,7 @@ cmd_derive() {
   search_index_rule derive
   scratch_free derive
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; derive replays no load, so each hub claim is the floor"
+  scratch_up_check
   RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the copy derived from $prepared"
   trap scratch_kept_exit EXIT
   exit_on_signal
@@ -1419,6 +1431,7 @@ cmd_calibrate() {
   scratch_free calibrate
   OPT[db-empty]=1
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; calibrate replays no load, so each hub claim is the floor"
+  scratch_up_check
   RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the instance" SCRATCH_DELETE_AFTER=$delete_after
   trap scratch_delete_exit EXIT
   exit_on_signal

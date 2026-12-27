@@ -118,6 +118,7 @@ const (
 	tableGraphBuildWorkersEnv = "DISPATCH_MEANING_GRAPH_BUILD_WORKERS"
 	tablePrewarmScopeEnv      = "DISPATCH_MEANING_PREWARM_SCOPE"
 	tablePrewarmSessionsEnv   = "DISPATCH_MEANING_PREWARM_SESSIONS"
+	tableVectorArmsEnv        = "DISPATCH_MEANING_VECTOR_ARMS"
 )
 
 var tableProductionEnv = []string{tableGaugeEnv, tableUpkeepTablesEnv, tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
@@ -331,6 +332,9 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		case slices.Contains(tableProductionEnv, name):
 			return s, fmt.Errorf("%s's dispatch_env sets %s, which the campaign sets for the shape as production's deployment does", who, name)
 		}
+	}
+	if s.DispatchEnv[tableVectorArmsEnv] != "on" {
+		return s, fmt.Errorf("%s's dispatch_env does not set %s to on, without which the server's searches read none of the meaning_vectors tables that the run measures", who, tableVectorArmsEnv)
 	}
 	seen := map[string]bool{}
 	for _, r := range s.Restarts {

@@ -151,6 +151,11 @@ body: |-
   real instances only in a dry run whose every dump is the seed's, launching each attempt as one
   cluster.sh process of the issue pod that it follows and, where it is lost, recovers from the
   attempt's claim; every other campaign that carries the check is refused.
+  Campaign Jobs carry their build's `--dispatch-commit`, which `up` requires, and a run with a name
+  of its own waits for its hub's claims under that name. In a Job, `prepare`, `derive`, `shape` and
+  `calibrate` check `up`'s flags before they make an instance. A shape table must turn the vector
+  arms on, a run whose files one ConfigMap cannot hold is refused at the campaign's start, and
+  `run-job` and the prepared recall check charge their pods to the caller's session.
   Campaigns refuse `-recall-command` without `-recall-launcher`; simulation fixtures use the
   prepared route with fake contract, staging, build and private collection boundaries.
   Campaign-side direct recall execution is removed; every version binds its ordered content

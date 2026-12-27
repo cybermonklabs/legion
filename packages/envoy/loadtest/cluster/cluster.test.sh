@@ -774,10 +774,15 @@ case $verb in
           end' "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
-      # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none), its pod's name
-      # carrying the run's prefix.
+      # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none), named as
+      # Kubernetes names it: the applied StatefulSet's claim template, then the pod's name, which
+      # carries the run's prefix.
       *" get pvc -l "*" -o name")
-        for p in ${FAKE_HUB_PVCS-nats-0 nats-1 nats-2}; do echo "persistentvolumeclaim/nats-js-$fake_p$p"; done
+        applied=$FAKE_DIR/applied.yaml
+        [ -z "$fake_p" ] || applied=$FAKE_DIR/named.yaml
+        claim=$(awk -v set="${fake_p}nats" '/^---/ { name = ""; claims = 0 } /^  name: / { name = $2 } /volumeClaimTemplates:/ { claims = 1 }
+          claims && name == set && $1 == "name:" { print $2; exit }' "$applied")
+        for p in ${FAKE_HUB_PVCS-nats-0 nats-1 nats-2}; do echo "persistentvolumeclaim/$claim-$fake_p$p"; done
         ;;
       # The drive's and the restore's pods while their Jobs last (the fake create below writes
       # each, its delete removes it).
@@ -6054,7 +6059,7 @@ reset_fake
 local image envimg
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
-run_cluster run-job --name lt-20261203t010101-ab12 --namespace dispatch-scratch --image "$image" \
+OMP_SESSION_ID=$session_id run_cluster run-job --name lt-20261203t010101-ab12 --namespace dispatch-scratch --image "$image" \
   --active-deadline-seconds 14400 -- up --database cloudsql --dispatch-image "$envimg" --db-login-secret scratch1
 ((RC == 0)) || fail "run-job exited $RC: $(cat "$tmp/out")"
 [ ! -s "$fake/kubectl.log" ] || fail "run-job made a kubectl call: $(cat "$fake/kubectl.log")"
@@ -6085,6 +6090,9 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_CLUS
   fail "run-job's container does not set LOADTEST_CLUSTER_IN_CLUSTER=1 (in-cluster mode): $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "POD_UID")][0].valueFrom.fieldRef.fieldPath == "metadata.uid"' <<<"$job" >/dev/null ||
   fail "run-job's container does not take POD_UID from the downward API metadata.uid: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
+jq -e --arg s "$session_id" '.spec.template.metadata.labels["theorem.dev/omp-session"] == $s
+  and [.spec.template.spec.containers[0].env[] | select(.name == "DISPATCH_SESSION_ID") | .value] == [$s]' <<<"$job" >/dev/null ||
+  fail "run-job's pod does not carry the caller's session as its label and to cluster.sh: $(jq -c '.spec.template | [.metadata.labels, .spec.containers[0].env]' <<<"$job")"
 jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select(.name == "LEGION_ISSUE")][0].value == $i' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.activeDeadlineSeconds as $d | [.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_JOB_DEADLINE_SECONDS")][0].value == ($d | tostring)' <<<"$job" >/dev/null ||
@@ -10680,6 +10688,9 @@ write_lock lt-20261201t000000-beef "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 { ((RC != 0)) && grep -qF 'holds the lock of run lt-20261201t000000-beef' "$tmp/out"; } || fail "calibrate created an instance while another run held the namespace: $(cat "$tmp/out")"
 rm -f -- "$fake/lock.json"
+LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster calibrate --namespace "$ns" --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" "${cal_args[@]}"
+{ ((RC != 0)) && grep -qF 'up: --storage-class is required' "$tmp/out" && grep -qF 'so no scratch instance was made' "$tmp/out"; } ||
+  fail "calibrate in a Job did not refuse flags up does not take before it made its instance (exit $RC): $(cat "$tmp/out")"
 no_create || fail "a refused calibrate created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused calibrate ran the tool: $(cat "$fake/scratch-sql-calls")"
 

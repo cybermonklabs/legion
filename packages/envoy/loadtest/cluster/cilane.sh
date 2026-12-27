@@ -443,7 +443,7 @@ ci_lane_setup() {
   isolated ci_lane_switch "$name" "$dir" "$why" "$copied"
   if ((ISOLATED_RC != 0)); then
     ci_lane_listener "$name" "${restore[@]}"
-    die "replay-mix $name: the CI lane's switch stopped the run before load (above), and deployment listener is back to ${restore[*]}, its settings before the switch"
+    die "replay-mix $name: the CI lane's switch stopped the run before load (above), and deployment ${P}listener is back to ${restore[*]}, its settings before the switch"
   fi
   CI_LANE_JSON=$(jq -ce . "$dir/$CI_LANE_FILE") || die "replay-mix $name: reading the CI lane's switch record $dir/$CI_LANE_FILE failed"
 }
@@ -523,22 +523,22 @@ ci_lane_switch() {
 
 ci_lane_listener_settings() {
   local name=$1 env
-  env=$(kube_read get deployment listener -o 'jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}') ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: reading deployment listener's settings before the switch failed"
+  env=$(kube_read get deployment "${P}listener" -o 'jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}') ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: reading deployment ${P}listener's settings before the switch failed"
   jq -r '(. // []) as $e | ("ENVOY_GITHUB_CI_COPIES", "ENVOY_CI_VERIFY") as $n | ([$e[] | select(.name == $n)][0]) as $v
     | if $v == null then "\($n)-" else "\($n)=\($v.value // "")" end' <<<"${env:-null}" 2>/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener's settings '$env' are not the list kubectl gives"
+    die "replay-mix $name: the CI lane's step stopped the run before load: deployment ${P}listener's settings '$env' are not the list kubectl gives"
 }
 
 ci_lane_listener() {
   local name=$1
   shift
-  copy_is_ours "deployment listener" ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run deployment listener to set $* on"
-  kube set env deployment/listener "$@" >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: kubectl could not set $* on deployment listener"
-  kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener did not finish rolling to $* within 900 s"
+  copy_is_ours "deployment ${P}listener" ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run deployment ${P}listener to set $* on"
+  kube set env "deployment/${P}listener" "$@" >/dev/null ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: kubectl could not set $* on deployment ${P}listener"
+  kube_for 960 rollout status "deployment/${P}listener" --timeout=900s >/dev/null ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: deployment ${P}listener did not finish rolling to $* within 900 s"
   note "replay-mix $name: the CI lane: the copy's listener rolled to $*"
 }
 

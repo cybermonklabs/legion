@@ -1267,6 +1267,9 @@ func (c *campaign) end(o campaignOutcome) error {
 }
 
 func (c *campaign) check(ctx context.Context) error {
+	if err := c.refuseUncarriedRunFiles(); err != nil {
+		return err
+	}
 	cfg := c.st.Config
 	checks := campaignChecks{At: c.now()}
 	if strings.HasPrefix(cfg.ProdInstance, cfg.InstancePrefix) {
@@ -2600,7 +2603,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 			"--delete-after", c.deleteAfter(), "--tier", first.Derive.Tier, "--storage-type", first.Derive.DiskType}
 		args = append(args, diskArgs(first.Derive.DiskType, first.Derive.IOPS, first.Derive.ThroughputMiBps)...)
 		args = append(args, c.toolArgs()...)
-		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-image", cfg.DispatchImage)
+		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage)
 		args = append(args, c.searchIndexArgs(d, prepared)...)
 		return append(args, cfg.UpArgs...), nil
 	}
@@ -2633,7 +2636,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	}) {
 		args = append(args, "--neighbour-profile", cfg.NeighbourProfile, "--neighbour-schema", c.st.NeighbourSchema)
 	}
-	args = append(args, "--dispatch-image", cfg.DispatchImage)
+	args = append(args, "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage)
 	args = append(args, cfg.UpArgs...)
 	return append(args, cfg.PrepareArgs...), nil
 }
@@ -5928,9 +5931,9 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, "--graph-kinds", kindsPath)
 	}
 	if r.Kind == shapeKindControl {
-		args = append(args, "--base-build", "--dispatch-image", c.st.Checks.BaseImage)
+		args = append(args, "--base-build", "--dispatch-commit", cfg.BaseCommit, "--dispatch-image", c.st.Checks.BaseImage)
 	} else {
-		args = append(args, "--dispatch-image", cfg.DispatchImage, "--after-hour-bound", clusterSeconds(cfg.AfterHourBound))
+		args = append(args, "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage, "--after-hour-bound", clusterSeconds(cfg.AfterHourBound))
 		for _, name := range slices.Sorted(maps.Keys(shape.DispatchEnv)) {
 			args = append(args, "--dispatch-env", name+"="+shape.DispatchEnv[name])
 		}

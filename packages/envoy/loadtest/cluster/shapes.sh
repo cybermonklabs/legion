@@ -154,6 +154,7 @@ cmd_shape() {
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
   fi
   scratch_free shape
+  scratch_up_check
   RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the clone" SCRATCH_DELETE_AFTER=$delete_after SHAPE_DELETE_AFTER=$delete_after
   trap scratch_delete_exit EXIT
   exit_on_signal
