@@ -281,3 +281,23 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		return value, err
 	})
 }
+
+func readDurable(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, name string) (*nats.ConsumerInfo, error) {
+	return readAgain(ctx, logger, name+" CONSUMER.INFO", readLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+		return js.ConsumerInfo(Stream, name, nats.Context(ctx))
+	})
+}
+
+func awaitDurableLeader(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.ConsumerInfo) error {
+	for info.Cluster != nil && info.Cluster.Leader == "" {
+		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+			return fmt.Errorf("the durable %s had no leader when the wait ended: %w", info.Name, ended)
+		}
+		read, err := readDurable(ctx, logger, js, info.Name)
+		if err != nil {
+			return err
+		}
+		info = read
+	}
+	return nil
+}

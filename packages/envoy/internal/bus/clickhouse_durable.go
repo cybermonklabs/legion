@@ -40,10 +40,10 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	ctx, cancel := context.WithTimeout(withReadLimit(withWaitClock(ctx, c.ownClock())), RequestTimeout)
 	defer cancel()
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
-	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+	info, err := readDurable(ctx, logger, js, ClickHouseDurable)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		err = c.createClickHouseDurable(ctx, want)
 		if err == nil {
@@ -51,7 +51,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 			return nil
 		}
 		if errors.Is(err, jetstream.ErrConsumerExists) {
-			info, err = js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+			info, err = readDurable(ctx, logger, js, ClickHouseDurable)
 		}
 	}
 	if err != nil {
