@@ -205,11 +205,11 @@ func TestAPassedProducersMergeGoesToNoCheckerWhenATaskAfterItMergesItsWork(t *te
 				{Task: "d", Needs: []string{"a"}, State: TaskRunning, Place: at},
 				{Task: "z", Needs: []string{"c", "d"}, State: TaskWaiting}},
 			map[string][]string{"a": impl, "b": impl, "c": check, "d": impl, "z": impl}, []string{"z"}},
-		{"a checker after the checker takes the merge when no producer comes after",
+		{"a checker after the checker takes the merge from it when no producer comes after",
 			[]PlanTask{{Task: "a", State: TaskPassed, Place: at},
 				{Task: "c", Needs: []string{"a"}, State: TaskRunning, Place: at},
 				{Task: "r", Needs: []string{"c"}, State: TaskWaiting}},
-			map[string][]string{"a": impl, "c": check, "r": {"reviewer"}}, []string{"c"}},
+			map[string][]string{"a": impl, "c": check, "r": {"reviewer"}}, []string{"r"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,7 +229,7 @@ func TestAPassedProducersMergeGoesToNoCheckerWhenATaskAfterItMergesItsWork(t *te
 func TestAHandedOnMergeGoesToTheCheckerThatComesLast(t *testing.T) {
 	t.Parallel()
 	at := TaskPlace{Kind: PlaceStep, Position: 1}
-	steps := map[string][]string{"a": {"implementer"}, "b": {"tester"}, "c": {"tester"}}
+	steps := map[string][]string{"a": {"implementer"}, "b": {"tester"}, "c": {"tester"}, "d": {"tester"}}
 	for _, tc := range []struct {
 		name  string
 		tasks []PlanTask
@@ -250,6 +250,12 @@ func TestAHandedOnMergeGoesToTheCheckerThatComesLast(t *testing.T) {
 				{Task: "b", Needs: []string{"a"}, State: TaskWaiting},
 				{Task: "c", Needs: []string{"a"}, State: TaskWaiting}},
 			[]string{"b", "c"}},
+		{"two checkers that a last checker needs leave the merge to the last one",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: at},
+				{Task: "b", Needs: []string{"a"}, State: TaskWaiting},
+				{Task: "c", Needs: []string{"a"}, State: TaskWaiting},
+				{Task: "d", Needs: []string{"b", "c"}, State: TaskWaiting}},
+			[]string{"d"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
