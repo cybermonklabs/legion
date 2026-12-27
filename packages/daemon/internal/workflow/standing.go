@@ -406,7 +406,9 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, error) {
 	issue, w := s.issue, s.walk
-	if place, _ := w.placeIn(w.workPhase(issue)); w.Stored && place.Kind == record.PlaceStep && rows == nil {
+	works := s.workPhase()
+	place, _ := w.placeIn(works)
+	if w.Stored && place.Kind == record.PlaceStep && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
 			return Standing{}, err
@@ -422,6 +424,9 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
 	told.hasOwnPull = pull.row != nil
+	if err := readDeliveredInspectionInput(ctx, tx, e.store, e.sameRepository, issue, s.plan, w, place, works, &told); err != nil {
+		return Standing{}, err
+	}
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -691,6 +696,38 @@ func taskStepText(w Walk, words []string, place record.TaskPlace) string {
 const readInputsOpening = "Use the issue's working copy for read-only inspection."
 const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
 
+// A separately delivered prerequisite is not a branch join. Read the exact
+// protected commit for its consumer's inspection without adding it to JoinedInputs.
+func readDeliveredInspectionInput(ctx context.Context, tx pgx.Tx, records record.Store, sameRepo func(string, string) bool,
+	issue record.Issue, stored *record.StoredPlan, w Walk, place record.TaskPlace, at phase.Phase, told *planTold) error {
+	if stored == nil || stored.Version.Generation != issue.Generation || !readsInputs(w, place, at, *told) || told.implements || len(w.Needs) != 1 {
+		return nil
+	}
+	id := w.Needs[0]
+	need, found := stored.TaskOf(id)
+	if !found || !stored.RequiresMergedNeed(w.Task, id) || !stored.TaskDelivered(need) {
+		return nil
+	}
+	pr, _, err := records.PullRequestRowOfLatestRun(ctx, tx, need.ID, need.Place)
+	if err != nil {
+		return err
+	}
+	if pr == nil || !pr.MergedIntoDefaultBranch(issue, sameRepo) {
+		return nil
+	}
+	inputs := make(map[string]string, len(told.inputs)+1)
+	maps.Copy(inputs, told.inputs)
+	inputs[id], told.inputs = pr.MergeSHA, inputs
+	return nil
+}
+
+func readsInputs(w Walk, place record.TaskPlace, at phase.Phase, told planTold) bool {
+	step, hasStep := record.StepAt(w.Steps, place)
+	singleInputCheck := !told.implements && !w.Merges && len(w.Needs) == 1 && at == phase.Step
+	return hasStep && step.Type != plan.TypeImplementation && (!told.hasOwnPull || at != phase.Step) &&
+		(place.Position < told.implementerAt || singleInputCheck)
+}
+
 func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
 	branch := w.Branch
 	if branch == "" {
@@ -703,8 +740,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	needs := w.Needs
 	step, hasStep := record.StepAt(w.Steps, place)
 	prepares := hasStep && step.Type == plan.TypeImplementation
-	singleInputCheck := !told.implements && !w.Merges && len(needs) == 1 && workPhase == phase.Step
-	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.implementerAt || singleInputCheck) {
+	if readsInputs(w, place, workPhase, told) {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)
 		if name == issue.Key && len(needs) == 0 {
 			return at, nil

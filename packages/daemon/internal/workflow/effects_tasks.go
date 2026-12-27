@@ -30,8 +30,9 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 }
 
 // UpgradeSavedBranchPreparation refreshes a queued start at the caller's resolved place.
-// It uses the plan and own pull request snapshots and does not read the repository.
-func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
+// It reads only stored plan and pull request evidence, not the repository.
+func UpgradeSavedBranchPreparation(ctx context.Context, tx pgx.Tx, records record.Store, sameRepo func(string, string) bool,
+	issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
 	if stored == nil || text == "" {
 		return text, nil
 	}
@@ -60,6 +61,9 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
 	told.hasOwnPull = own != nil
+	if err := readDeliveredInspectionInput(ctx, tx, records, sameRepo, issue, stored, w, place, workPhase, &told); err != nil {
+		return "", err
+	}
 	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
 	if err != nil {
 		return "", err

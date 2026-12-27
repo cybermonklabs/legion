@@ -107,14 +107,14 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 	const preparation = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
 	issue := record.Issue{Key: joinTextKey, Generation: 1, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"a": "implementer"}, textTask{id: "a"})
-	given, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), nil, copyLine+body)
+	given, err := UpgradeSavedBranchPreparation(t.Context(), nil, nil, strings.EqualFold, issue, stored, "a", stepPlace(1), nil, copyLine+body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hasPrefix(t, "implementer before own merge", given, copyLine+preparation)
 
 	merged := &record.PullRequest{Repo: "acme/widgets", Branch: "legion/LEGION-208", State: record.PullRequestMerged}
-	resumed, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, given)
+	resumed, err := UpgradeSavedBranchPreparation(t.Context(), nil, nil, strings.EqualFold, issue, stored, "a", stepPlace(1), merged, given)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 	}
 
 	issue.NextChange = issue.Generation
-	next, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, resumed)
+	next, err := UpgradeSavedBranchPreparation(t.Context(), nil, nil, strings.EqualFold, issue, stored, "a", stepPlace(1), merged, resumed)
 	if err != nil {
 		t.Fatal(err)
 	}

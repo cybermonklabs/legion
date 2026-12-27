@@ -381,7 +381,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
 			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
-			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			queued, err := UpgradeSavedBranchPreparation(t.Context(), nil, nil, strings.EqualFold, issue, stored, "b", tc.place, nil, saved)
 			if err != nil {
 				t.Fatal(err)
 			}

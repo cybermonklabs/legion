@@ -43,6 +43,10 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if phaseEntry || refreshCopy || legacyMerge {
 		target = &taskTextDelivery{claim: c.Token, role: cmp.Or(d.Role, c.Role), entry: entry,
 			phase: d.Phase, retro: retro, refreshCopy: refreshCopy, legacyMerge: legacyMerge}
+		target.sameRepository = strings.EqualFold
+		if w.engine != nil {
+			target.sameRepository = w.engine.RepositoryRenames().Same
+		}
 	}
 	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own, target)
 	if err != nil {
@@ -102,13 +106,14 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 }
 
 type taskTextDelivery struct {
-	claim       claim.Token
-	role        claim.Role
-	entry       int64
-	phase       phase.Phase
-	retro       bool
-	refreshCopy bool
-	legacyMerge bool
+	claim          claim.Token
+	role           claim.Role
+	entry          int64
+	phase          phase.Phase
+	retro          bool
+	refreshCopy    bool
+	legacyMerge    bool
+	sameRepository func(string, string) bool
 }
 
 func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
@@ -128,7 +133,8 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 		if taskID == "" {
 			return task, nil
 		}
-		return workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, record.TaskPlace{Kind: record.PlaceRetro}, nil, task)
+		return workflow.UpgradeSavedBranchPreparation(ctx, tx, records, target.sameRepository, *issue, stored,
+			taskID, record.TaskPlace{Kind: record.PlaceRetro}, nil, task)
 	}
 
 	active, ok := stored.TaskOf(taskID)
@@ -169,7 +175,7 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 					return "", err
 				}
 			}
-			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, own, task)
+			task, err = workflow.UpgradeSavedBranchPreparation(ctx, tx, records, target.sameRepository, *issue, stored, taskID, place, own, task)
 			if err != nil {
 				return "", err
 			}
