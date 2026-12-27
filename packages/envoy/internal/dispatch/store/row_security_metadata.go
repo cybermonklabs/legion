@@ -215,7 +215,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		},
 		Policies: []RowSecurityPolicy{
 			{Name: "dispatch_search_opened_hits_read", Command: "SELECT", Permissive: true, Roles: []string{"dispatch_app"}, Using: readPolicy},
-			{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{"dispatch_app"}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key is null and ` + fullMemberOfEveryProject + `)`},
+			{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{"dispatch_app"}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key = 'deployment' and (select public.dispatch_viewer_person()) is null or maker_key is null and ` + fullMemberOfEveryProject + `)`},
 			{Name: "dispatch_search_opened_hits_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())", WithCheck: "not (select public.dispatch_request_role())"},
 		},
 	}

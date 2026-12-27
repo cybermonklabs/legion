@@ -159,7 +159,7 @@ func TestEachStepOfTheBuildNamesTheRequestRole(t *testing.T) {
 	ctx := context.Background()
 	system, request := openRequestProbe(t)
 	for name, pool := range map[string]*Pool{"the owner": system.Pool, "the request role": request} {
-		for _, step := range []any{1, 0, -1, 999, nil} {
+		for _, step := range []any{2, 0, -1, 999, nil} {
 			var role *string
 			if err := pool.QueryRow(WithViewer(ctx, Viewer{}), `select public.dispatch_role_for_build($1)`, step).Scan(&role); err != nil {
 				t.Errorf("%s asks for step %v: %v", name, step, err)

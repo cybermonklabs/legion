@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type contentSurface struct {
@@ -219,7 +221,23 @@ func contentHeldMarkers(markers []string, route apiRoute, call sightCall, body s
 			}
 		}
 	}
+	if route.Caller.Kind == callerRoleHolderDaemon {
+		for _, key := range call.sent {
+			// The refusal takes the project from the key that the request sent, whether or not an issue has it.
+			body = strings.ReplaceAll(body, fmt.Sprintf("the daemon of project %s, as session %s", legionProjectOf(key), legionDaemonSessionOf(key)), "")
+		}
+	}
 	return heldMarkers(markers, call, body)
+}
+
+// refusedBeforeTarget: the rule for who may call a route refuses before the path is read. The rule for the followers of
+// an ask stands behind the decoder of a v2 body, which refuses a body that is no JSON.
+func refusedBeforeTarget(route apiRoute, response *httptest.ResponseRecorder) bool {
+	code, named := gateRefusalOf(response).Code, callerMount{route: route}.codeName
+	if refusal := route.Caller.refusalCode(); !refusal.IsZero() && response.Code == http.StatusForbidden && code == named(refusal) {
+		return true
+	}
+	return route.Caller.Kind == callerFollower && route.decoded() && code == named(apicode.InvalidJSON)
 }
 
 func contentCensusSameAnswer(t *testing.T, route apiRoute, held, absent sightCall, hidden, missing *httptest.ResponseRecorder) {
@@ -431,7 +449,7 @@ func walkContentAsTheOutsider(t *testing.T, owned []apiRoute) {
 					t.Errorf("%s exposes hidden marker %q: %d %s", name, marker, hidden.Code, hidden.Body)
 				}
 				contentCensusSameAnswer(t, route, call, absent, hidden, missing)
-				if (body == "" || body == "{") && hidden.Code != http.StatusNotFound {
+				if (body == "" || body == "{") && hidden.Code != http.StatusNotFound && !refusedBeforeTarget(route, hidden) {
 					t.Errorf("%s hidden target with body %q: %d %s, want missing before decoding or key claim", name, body, hidden.Code, hidden.Body)
 				}
 			}

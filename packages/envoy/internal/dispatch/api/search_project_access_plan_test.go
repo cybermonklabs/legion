@@ -412,9 +412,9 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
 				modes = []string{"custom"}
-				for _, sql := range []string{without, statement.sql} {
-					readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
-				}
+			}
+			for _, sql := range []string{without, statement.sql} {
+				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 			}
 			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)

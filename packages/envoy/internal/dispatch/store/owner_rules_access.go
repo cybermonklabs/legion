@@ -54,7 +54,3 @@ const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies th
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects OwnerRule = "find which names in a run's copies are projects"
-
-// OwnerFindsGoingSources reads which documents that a Going run found still exist, so that the run leaves out only a
-// removed one. To the caller a hidden document looks removed, and the run would go on with its words.
-const OwnerFindsGoingSources OwnerRule = "find which sources of a run still exist"

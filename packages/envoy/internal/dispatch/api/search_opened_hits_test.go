@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -141,6 +142,75 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 		}
 		requireOpenedHits(t, database, "its first hit at rank 4", later, storedOpenedHit{Rank: 4, Kind: laterHits[0].Kind, ItemID: laterHits[0].ID})
 	})
+}
+
+// TestEachFullCallerOpensAHitOfItsOwnSearch: with every project public, a caller whose credential names no person stores
+// its hit as a person does, and so does each caller of a search that was stored before its record had keys.
+func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.issue(t, brokerTestProject, "Lanternwick harbour wall", nil)
+	const jobToken = "a-job-token-held-to-one-project"
+	rig.broker.Says(jobToken, liveJobNamedToken(rig.caller.jkt))
+	callers := []struct {
+		name string
+		send func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder
+	}{
+		{"alice", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, method, path, body, "alice")
+		}},
+		{"the shared token", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+			return bearerRequest(t, rig.handler, method, path, body)
+		}},
+		{"a job's token held to one project", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+			return rig.send(t, jobToken, method, path, body)
+		}},
+	}
+	for _, caller := range callers {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, keys := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s %s keys=%t", caller.name, version, keys), func(t *testing.T) {
+					found := caller.send(t, http.MethodGet, "/api/v1/search?q=lanternwick", nil)
+					search := searchIDOf(t, "the search of "+caller.name, found)
+					hits := decodeBody[displaymodel.SearchResponse](t, found).Results
+					if len(hits) == 0 {
+						t.Fatalf("%s finds nothing: %s", caller.name, found.Body)
+					}
+					rig.served.detached.Wait()
+					if !keys {
+						takeSearchRecordKeys(t, rig.database, search)
+					}
+					path, body := version+"/search-records/"+search+"/opened-hits", openedHitOf(hits[0], 1)
+					for _, other := range callers {
+						if other.name != caller.name {
+							requireOpenedHitRefused(t, other.name+" opens a hit of "+caller.name, other.send(t, http.MethodPost, path, body), apicode.SearchRecordNotYours)
+						}
+					}
+					requireOpenedHits(t, rig.database, "after the refused hits", search)
+					requireTaken(t, caller.name+" opens a hit of its own search", caller.send(t, http.MethodPost, path, body), http.StatusCreated)
+					requireOpenedHits(t, rig.database, caller.name+"'s own hit", search, storedOpenedHit{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
+				})
+			}
+		}
+	}
+}
+
+func takeSearchRecordKeys(t *testing.T, database *store.Store, search string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		taken, err := tx.Exec(ctx, `update search_records set filter_project_keys = null, filter_projects_truncated = null,
+			maker_key = null, maker_project_key = null where id = $1::uuid and maker_key is not null`, search)
+		if err == nil && taken.RowsAffected() != 1 {
+			err = fmt.Errorf("%d records had a maker key, want 1", taken.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("take the keys out of the search record %s: %v", search, err)
+	}
 }
 
 func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {

@@ -461,6 +461,9 @@ func TestFollowerMutationsRefuseUnseenSessionsWithoutWriting(t *testing.T) {
 	}
 }
 
+// TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal: a hidden question or thread refuses a follower write as a
+// missing one does, before anything is said of the session. A session that names another one is refused by the caller
+// rule of a question, which comes before the question is read.
 func TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newFollowerRig(t, followerReaders[0])
@@ -468,27 +471,40 @@ func TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal(t *testing.T) 
 	ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 	root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
 	const missing = "00000000-0000-4000-8000-000000000001"
-	for _, base := range []string{"/api/v1/asks/", "/api/v2/asks/", "/api/v1/comments/"} {
-		hidden := ask
-		if strings.Contains(base, "/comments/") {
-			hidden = root
-		}
-		for _, id := range []string{hidden, missing} {
-			for _, method := range []string{http.MethodPut, http.MethodDelete} {
-				path := base + id + "/followers/" + hiddenFollower
-				for _, caller := range []struct {
-					response *httptest.ResponseRecorder
-					status   int
-				}{
-					{dispatchRequest(t, rig.handler, method, path, nil, followerReaders[0].login), http.StatusNotFound},
-					{rig.send(t, scopedToken, method, path, map[string]any{}), http.StatusForbidden},
-					{sessionRequest(t, rig.handler, method, path, map[string]any{}), http.StatusNotFound},
-					{sessionRequest(t, rig.handler, method, path, map[string]any{"actor": answersActor("another-session")}), http.StatusNotFound},
-				} {
-					response := caller.response
-					if response.Code != caller.status || strings.HasPrefix(responseCode(t, response), "FOLLOWER_") {
-						t.Errorf("%s %s returned %d %s, want the parent admission refusal %d", method, path, response.Code, response.Body, caller.status)
-					}
+	for _, parent := range []struct {
+		base, hidden string
+		otherSession int
+	}{
+		{"/api/v1/asks/", ask, http.StatusForbidden},
+		{"/api/v2/asks/", ask, http.StatusForbidden},
+		{"/api/v1/comments/", root, http.StatusNotFound},
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			for _, caller := range []struct {
+				name     string
+				send     func(path string) *httptest.ResponseRecorder
+				status   int
+				follower bool
+			}{
+				{"a person outside", func(path string) *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, method, path, nil, followerReaders[0].login)
+				}, http.StatusNotFound, false},
+				{"a token of another project", func(path string) *httptest.ResponseRecorder {
+					return rig.send(t, scopedToken, method, path, map[string]any{})
+				}, http.StatusForbidden, false},
+				{"a session that names nobody", func(path string) *httptest.ResponseRecorder {
+					return sessionRequest(t, rig.handler, method, path, map[string]any{})
+				}, http.StatusNotFound, false},
+				{"a session that names another", func(path string) *httptest.ResponseRecorder {
+					return sessionRequest(t, rig.handler, method, path, map[string]any{"actor": answersActor("another-session")})
+				}, parent.otherSession, parent.otherSession == http.StatusForbidden},
+			} {
+				ofHidden, ofMissing := caller.send(parent.base+parent.hidden+"/followers/"+hiddenFollower), caller.send(parent.base+missing+"/followers/"+hiddenFollower)
+				if ofHidden.Code != caller.status || strings.HasPrefix(responseCode(t, ofHidden), "FOLLOWER_") != caller.follower {
+					t.Errorf("%s %s as %s: %d %s, want %d from the follower rule: %t", method, parent.base, caller.name, ofHidden.Code, ofHidden.Body, caller.status, caller.follower)
+				}
+				if differences := answerDifferences(ofHidden, ofMissing, strings.NewReplacer(missing, parent.hidden)); len(differences) > 0 {
+					t.Errorf("%s %s as %s refuses a hidden parent apart from a missing one: %s", method, parent.base, caller.name, strings.Join(differences, "; "))
 				}
 			}
 		}

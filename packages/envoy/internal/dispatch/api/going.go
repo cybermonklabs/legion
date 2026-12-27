@@ -311,14 +311,6 @@ var goingRunStateOf = `
 	from going_requests r
 	where r.id = $1::uuid`
 
-func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
-	return s.readGoingStreamAt(ctx, requestID, after, nil)
-}
-
-func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
-	return readGoingStreamIn(ctx, s.deps.Store.Pool, requestID, after, cut)
-}
-
 func readGoingStreamIn(ctx context.Context, q interface {
 	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
 }, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
@@ -357,12 +349,6 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-var goingStandingSources = `
-	select coalesce(array_agg(source.kind), '{}'), coalesce(array_agg(source.item_id), '{}')
-	from unnest($1::text[], $2::text[]) as source(kind, item_id)
-	where source.kind <> 'document'
-	   or exists (select from public.artifacts a where a.id = ` + store.CanonicalUUID("source.item_id") + `)`
-
 func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	if len(hits) == 0 {
 		return nil
@@ -391,18 +377,9 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	`, requestID, kinds, ids, comments, messages); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", `
+	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from going_requests where id = $1::uuid for no key update
-	`, requestID)
-	if slices.Contains(kinds, "document") {
-		if err := store.QueueReadAsOwner(ctx, tx, batch, store.OwnerFindsGoingSources, func(b *pgx.Batch) {
-			b.Queue(goingStandingSources, kinds, ids).QueryRow(func(row pgx.Row) error { return row.Scan(&kinds, &ids) })
-		}); err != nil {
-			return err
-		}
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	`, requestID); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
