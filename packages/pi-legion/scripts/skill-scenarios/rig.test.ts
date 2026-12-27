@@ -633,6 +633,27 @@ test("label-texts.sh keys a retargeted or dangling tracked symlink by its link t
   expect(new Set([linkB, linkC, missingA, missingB]).size).toBe(4);
 });
 
+test("install-plugin-profile.sh names the package that a wrong tarball holds", () => {
+  const packed = freshDir("wrong-tarball-pack");
+  mkdirSync(path.join(packed, "package"));
+  writeFileSync(
+    path.join(packed, "package/package.json"),
+    '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n'
+  );
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("wrong-tarball-home");
+  mkdirSync(path.join(home, ".omp"));
+  const refused = bash(
+    'bash "$1/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile rig-tarball --home "$2" --dest "$3" --omp-path "$(type -P true)" --tarball "$4"',
+    [root, home, path.join(freshDir("wrong-tarball-dest"), "pi-legion"), tarball]
+  );
+  expect({ code: refused.code, refusal: refused.stderr.split("\n")[0] }).toEqual({
+    code: 2,
+    refusal: `install-plugin-profile: --tarball ${tarball} holds @sjawhar/pi-envoy, not @sjawhar/pi-legion, the npm name of packages/pi-legion`,
+  });
+});
+
 describe("nats_ready", () => {
   function servers() {
     const info = Bun.listen({
