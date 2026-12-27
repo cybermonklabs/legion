@@ -529,7 +529,9 @@ and does not register.
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
   network. The manifest pre-approves that one tool, since Codex asks before every call of a
-  plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
+  plugin's tool; the Envoy tools are asked about as usual. A Legion worker has nobody to ask, so
+  the configuration Legion writes for it approves the Envoy tools its role uses
+  (`docs/deployment.md`, "Implementer on Codex"). The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
