@@ -19,19 +19,20 @@ body: |-
   an export from before any retired fill's creating migration, or one with an owned vector that
   lacks its project label.
   The shipped corpus table list omits `priority_tuples`, so its rebuilt `priority_members` is empty.
-  A search of the present no longer answers `503 SEARCH_ITEMS_NOT_FILLED`, and
-  `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` no longer answer
+  A search of the present no longer answers `503 SEARCH_ITEMS_NOT_FILLED`. While the old count
+  triggers stand, `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` no longer answer
   `503 SEARCH_COVERAGE_NOT_FILLED`: on a database whose rows were loaded with triggers off, they
-  answer the counts they hold until the recount at the server's start ends.
+  answer the counts they hold until the recount at the server's start ends. Without those triggers
+  they answer it until the search upkeep's counts have activated.
   `/readyz` and `envoy-dispatch migrate` have no `document-search-fill`, `session-titles-fill` or
   `issue-sessions-fill` pass. The test settings `DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE`,
   `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, `DISPATCH_TEST_COVERAGE_FILL_BACKOFF` and
   `DISPATCH_TEST_COVERAGE_FILL_FAILURES` are gone. A server ignores them; `config check` and `migrate`
   exit 1 while one is set.
-  The lease pool holds 45 connections, so a server opens at most 137 connections to Postgres, and
-  the Pulumi component's `dispatchConnectionsPerPod` is 137. Keep the older release's higher
-  `connectionBudget.roles.server` (`DISPATCH_CONNECTION_BUDGET`) until you no longer need to roll back
-  to it, because an older build refuses to start below its own budget.
+  A server holds one lease connection fewer than it would with the fill's lease: the lease pool
+  holds 49 connections, a server opens at most 141 connections to Postgres, and the Pulumi
+  component's `dispatchConnectionsPerPod` is 141. That is above the last release's 138, so raise
+  `connectionBudget.roles.server` (`DISPATCH_CONNECTION_BUDGET`) before you deploy this release.
   On the current schema form, the seed copies document versions newest first, preserving their text
   and schema versions while avoiding repeated updates of the latest document-search row.
   Paired-seed and heavy Inbox tests retain their phase output in separate files, including when the
