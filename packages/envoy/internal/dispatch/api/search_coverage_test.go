@@ -139,7 +139,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 		why, sql, owner string
 	}{
 		{"dead-letter the comment's window", "update embeddings set dead = true, embedding = null, model = null, embedded_hash = null where kind = 'comment_block' and split_part(id, '#', 1) = $1", "comment/" + corpus.commentID},
-		{"leave the moved post's window at an older text", "update embeddings set embedded_hash = 'an older text' where kind = 'message_block' and split_part(id, '#', 1) = $1", "message/" + corpus.messageID},
+		{"leave the older build's window of the message at an older text", "update embeddings set embedded_hash = 'an older text' where kind = 'message_block' and split_part(id, '#', 1) = $1", "message/" + corpus.messageID},
 		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", "ask/" + corpus.askID},
 	} {
 		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.owner); err != nil || tag.RowsAffected() != 1 {
@@ -148,16 +148,16 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	report := searchCoverageResponse(t, handler)
-	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Lacking != 1 || counts.Current != drained.Kinds.CommentBlock.Items-2 || counts.OldestLackingSeconds == nil {
-		t.Errorf("comment_block = %+v, want the dead row failed, the moved post's twin lacking with an oldest age and the corpus message's comment current", counts)
+	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Lacking != 0 || counts.Current != drained.Kinds.CommentBlock.Items-1 || counts.OldestLackingSeconds != nil {
+		t.Errorf("comment_block = %+v, want the dead row failed, not lacking, and every other comment's window current", counts)
 	}
 	for kind, counts := range map[string]model.SearchCoverageCounts{"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart} {
 		if counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 || counts.OldestLackingSeconds == nil {
 			t.Errorf("%s = %+v, want lacking 1 with an oldest age", kind, counts)
 		}
 	}
-	if report.Total.Current != items-4 || report.Total.Failed != 1 || report.Total.Lacking != 3 || report.Total.OldestLackingSeconds == nil {
-		t.Errorf("total = %+v, want current %d, failed 1, lacking 3 and an oldest age", report.Total, items-4)
+	if report.Total.Current != items-3 || report.Total.Failed != 1 || report.Total.Lacking != 2 || report.Total.OldestLackingSeconds == nil {
+		t.Errorf("total = %+v, want current %d, failed 1, lacking 2 and an oldest age", report.Total, items-3)
 	}
 }
 

@@ -401,7 +401,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false, nil)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
 			return err
 		}},
 		{"other projects", func() error {

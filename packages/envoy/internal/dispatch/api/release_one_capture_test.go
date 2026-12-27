@@ -37,7 +37,8 @@ import (
 // message.* frame, no event the writers appended is a message.* event, and every audited write
 // came from inside a trigger (pg_trigger_depth() of 2 or more, the mirror's) and names a moved
 // post: release 1 sends no statement that writes a message, and the base, which serves beside it,
-// reads its writes of a moved post through the mirror alone.
+// reads its writes of a moved post through the mirror alone. One write is allowed: the queue's
+// claim, embed or settle of a message_block window the base left pending (embedQueueColumns).
 //
 // Under -update it writes the frames fixture of cmd/listener before its assertions, so the
 // fixture is written from the run whose frames the assertions judge.
@@ -51,6 +52,7 @@ func TestReleaseOneWritesNoMessage(t *testing.T) {
 		t.Run(writer.name(), func(t *testing.T) { writer.drive(t, rig) })
 	}
 	rig.settleEveryIntent(t)
+	rig.requireMessageWindowsEmbedded(t)
 	frames := rig.capturedFrames(t)
 	if *updateFixtures {
 		rig.writeFrames(t, frames)
@@ -176,7 +178,7 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 	rig.moved = storetest.SeedMessageShapes(t, rig.database, storetest.MessageShapesOn{
 		IssueKey: rig.issue, Login: "alice", Sessions: [3]string{"s-alpha", "s-beta", releaseOneGone}, Role: releaseOneRole,
 	})
-	rig.parkMessageWindow(t)
+	rig.queueMessageWindow(t)
 	rig.dismissable = seedDirectThreadsToAnswer(t, rig, 4)
 	return rig
 }
@@ -204,21 +206,37 @@ func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []st
 	return roots
 }
 
-// parkMessageWindow parks a message_block window of the cited moved post's first block at a time
-// no scan reaches, writing the window where the seed's triggers left none, as release 1 parks
-// every message-side window whose comment twin is the one the queue embeds.
-func (rig *releaseOneRig) parkMessageWindow(t *testing.T) {
+// queueMessageWindow leaves a message_block window of the cited moved post's first block pending
+// and due, as the base's window arm leaves one: either build's queue takes any pending row, so
+// release 1's embed scan embeds it.
+func (rig *releaseOneRig) queueMessageWindow(t *testing.T) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, next_attempt_at)
-		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A parked window.',
-		       encode(sha256(convert_to('A parked window.', 'UTF8')), 'hex'),
-		       array['message/' || b.message_id || '#' || b.block_id], 'infinity'
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers)
+		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A queued window.',
+		       encode(sha256(convert_to('A queued window.', 'UTF8')), 'hex'),
+		       array['message/' || b.message_id || '#' || b.block_id]
 		from message_blocks b where b.message_id = $1::uuid
 		order by b.block_id limit 1
-		on conflict (kind, id) do update set next_attempt_at = 'infinity'`, rig.movedPost(t, storetest.ShapeCitedBlock))
+		on conflict (kind, id) do update set embedded_hash = null, embedding = null, model = null, next_attempt_at = now()`,
+		rig.movedPost(t, storetest.ShapeCitedBlock))
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("park a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
+		t.Fatalf("queue a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+}
+
+// requireMessageWindowsEmbedded fails t unless release 1's queue embedded every message_block
+// window, so the audit saw the writes embedQueueColumns allows.
+func (rig *releaseOneRig) requireMessageWindowsEmbedded(t *testing.T) {
+	t.Helper()
+	var windows, pending int
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select count(*), count(*) filter (where embedded_hash is distinct from content_hash)
+		from embeddings where kind = 'message_block'`).Scan(&windows, &pending); err != nil {
+		t.Fatalf("read the message_block windows: %v", err)
+	}
+	if windows == 0 || pending != 0 {
+		t.Errorf("%d message_block windows stand, %d of them pending after the embed scan, want some and none pending", windows, pending)
 	}
 }
 
@@ -397,7 +415,13 @@ func (rig *releaseOneRig) writeFrames(t *testing.T, frames []capturedFrame) {
 // 'pinned_items:message:<id>', 'message:<id>').
 const releaseOneUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
-// auditedRows is how the audit watches each message-side table of storetest.MovedPairs: post is
+// embedQueueColumns are the columns of embeddings the embed queue and its coverage pass write
+// (package embedqueue). A window's text, hash, covers and project are its window arm's, and
+// release 1 has none for a message.
+const embedQueueColumns = `{embedding,model,embedded_hash,embedded_at,attempt_count,confirmed_failures,next_attempt_at,pending_since,dead,dead_model}`
+
+// auditedRows is how the audit watches each message-side table of storetest.MovedPairs, and the two
+// tables that hold a message's own windows, which no pair maps (messageWindowTables): post is
 // SQL over $1, the row as jsonb, that holds the id of the post the row is of, and of, where it is
 // set, is SQL over $1 that holds for every row of a message in a table that holds other rows too,
 // a message the mirror does not carry among them.
@@ -435,9 +459,13 @@ var auditedRows = map[string]struct{ post, of string }{
 	},
 }
 
-// installAudit installs the test's audit: a table of the writes it saw, and a trigger on the
-// message-side table of each pair of storetest.MovedPairs that records each insert, update and
-// delete of a message's row (auditedRows) with the post it names and the trigger depth it was
+// messageWindowTables are the tables that hold a message's own windows, which each build keeps for
+// its own side, so no pair of storetest.MovedPairs maps them.
+var messageWindowTables = []string{"embeddings", "embedding_window_states"}
+
+// installAudit installs the test's audit: a table of the writes it saw, and a trigger on each
+// audited table that records each insert, update and delete of a message's row (auditedRows) but
+// an update of embedQueueColumns alone, with the post it names and the trigger depth it was
 // written at, which is 1 for a statement a client sent and 2 or more for a write a trigger made.
 func (rig *releaseOneRig) installAudit(t *testing.T) {
 	t.Helper()
@@ -462,6 +490,10 @@ func (rig *releaseOneRig) installAudit(t *testing.T) {
 			if not coalesce(kept, false) then
 				return null;
 			end if;
+			if tg_table_name = 'embeddings' and tg_op = 'UPDATE'
+			   and before - '`+embedQueueColumns+`'::text[] = to_jsonb(new) - '`+embedQueueColumns+`'::text[] then
+				return null;
+			end if;
 			execute 'select substring((' || tg_argv[0] || ') from ''`+releaseOneUUID+`'')' using written into post;
 			insert into release_one_audit (table_name, op, post, depth) values (tg_table_name, tg_op, post, pg_trigger_depth());
 			return null;
@@ -469,7 +501,7 @@ func (rig *releaseOneRig) installAudit(t *testing.T) {
 		$audit$`); err != nil {
 		t.Fatalf("install the audit's table and function: %v", err)
 	}
-	var tables []string
+	tables := slices.Clone(messageWindowTables)
 	for _, pair := range storetest.MovedPairs {
 		if !slices.Contains(tables, pair.MessageTable) {
 			tables = append(tables, pair.MessageTable)
@@ -477,7 +509,7 @@ func (rig *releaseOneRig) installAudit(t *testing.T) {
 	}
 	for table := range auditedRows {
 		if !slices.Contains(tables, table) {
-			t.Errorf("auditedRows watches %s, which no pair of storetest.MovedPairs names", table)
+			t.Errorf("auditedRows watches %s, which no pair of storetest.MovedPairs names and which holds no window", table)
 		}
 	}
 	for _, table := range tables {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -715,7 +714,7 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
-	const messageBody = "Recalibrate the theodolite before the survey."
+	const question = "Recalibrate the theodolite before the survey?"
 	var healthy atomic.Bool
 	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !healthy.Load() {
@@ -739,7 +738,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		for i, text := range request.Input {
 			vector := defaultVector()
 			switch {
-			case strings.Contains(text, messageBody):
+			case strings.Contains(text, question):
 				vector = angledVector(0.9, 2)
 			case text == "wibbleflorp":
 				vector = queryVector()
@@ -767,23 +766,19 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if len(degraded.Results) != 1 || degraded.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v while Azure answers 500, want the one keyword match %q", degraded.Results, issue.Key)
 	}
-	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A note written while Azure is down."}, "alice")
-	if written.Code != http.StatusCreated {
-		t.Fatalf("create message while Azure answers 500: status=%d body=%s", written.Code, written.Body.String())
-	}
-	messageID := baseIssueMessage(t, database, issue.Key, "alice", messageBody)
+	askID := createSearchAsk(t, handler, issue.Key, question)
 
 	ctx := context.Background()
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	processAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
-	messageWindow := "select %s from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1"
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "embedding is not null, dead"), messageID).Scan(&embeddedDuringOutage, &dead); err != nil {
-		t.Fatalf("read the window of the message's blocks: %v", err)
+	askWindow := "select %s from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1"
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(askWindow, "embedding is not null, dead"), askID).Scan(&embeddedDuringOutage, &dead); err != nil {
+		t.Fatalf("read the window of the ask's parts: %v", err)
 	}
 	if embeddedDuringOutage || dead {
-		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
+		t.Fatalf("ask row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
 	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
@@ -794,25 +789,24 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	var identity string
 	var current bool
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), messageID).Scan(&identity, &current); err != nil {
-		t.Fatalf("read the window of the message's blocks: %v", err)
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(askWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), askID).Scan(&identity, &current); err != nil {
+		t.Fatalf("read the window of the ask's parts: %v", err)
 	}
 	if !current || identity != client.Identity() {
-		t.Fatalf("the message's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
+		t.Fatalf("the ask's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
-	requireMovedPostCopied(t, database, messageID)
 	report := searchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
-	if report.Kinds.MessageBlock.Current != 1 || report.Kinds.MessageBlock.Lacking != 0 {
-		t.Errorf("message_block coverage = %+v, want the message's one window current", report.Kinds.MessageBlock)
+	if report.Kinds.AskPart.Current != 1 || report.Kinds.AskPart.Lacking != 0 {
+		t.Errorf("ask_part coverage = %+v, want the ask's one window current", report.Kinds.AskPart)
 	}
 
 	recovered := searchResponse(t, handler, "q=wibbleflorp")
 	if recovered.Degraded != "" {
 		t.Fatalf("Degraded = %q once Azure answers 200, want empty", recovered.Degraded)
 	}
-	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "comment" || recovered.Results[0].ID != messageID {
-		t.Fatalf("Results = %+v once Azure answers 200, want the moved post %q as a meaning hit", recovered.Results, messageID)
+	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "ask" || recovered.Results[0].ID != askID {
+		t.Fatalf("Results = %+v once Azure answers 200, want the ask %q as a meaning hit", recovered.Results, askID)
 	}
 }
 
@@ -835,21 +829,20 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 	}
 }
 
-func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
+func TestACommentFoundByItsWordsNamesItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
-	message := baseIssueMessage(t, database, issue.Key, "alice",
+	message := searchIssueMessage(t, handler, issue.Key, "alice",
 		"Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.")
-	windows := windowTexts(t, database, "message_block", "message/"+message)
+	windows := windowTexts(t, database, "comment_block", "comment/"+message)
 	if len(windows) != 1 || windows["b1"] == "" {
 		t.Fatalf("the message's windows = %v, want one window named for its first block", windows)
 	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, message)
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
 	if response.Degraded != "" {
@@ -861,28 +854,30 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	}
 }
 
-func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
+func TestALongBlocksTailRanksItsCommentByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
 	const line = "Routine survey notes repeated at length. "
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"notes": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
 	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
-	message := baseIssueMessage(t, database, issue.Key, "alice", body)
+	message := searchIssueMessage(t, handler, issue.Key, "alice", body)
 
-	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message, tail)
+	block := embedLongBlocksTail(t, database, embedder, "comment_block", "comment/"+message, tail)
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, message)
 
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	response := searchResponse(t, handler, "q=wibbleflorp")
+	keywords := searchHit(t, searchResponse(t, handler, "q=notes&keywords_only=true"), "comment", message)
+	response := searchResponse(t, handler, "q=notes")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
 	hit := searchHit(t, response, "comment", message)
 	if hit.BlockID == nil || *hit.BlockID != block {
 		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
+	}
+	if hit.Rank <= keywords.Rank {
+		t.Fatalf("the comment ranks %v by its words and windows and %v by its words alone, want the window that holds its tail to add to its rank", hit.Rank, keywords.Rank)
 	}
 }
 
@@ -943,54 +938,38 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 	}](t, uploaded).Artifact
 }
 
-func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
+func TestMeaningSearchFindsOtherItemsPastOneAsksManyWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CROWD", "Crowded windows", "Body text.")
-	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
-	for index := range paragraphs {
-		line := fmt.Sprintf("Passage %04d of the long message. ", index)
-		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
-	}
-	long := baseIssueMessage(t, database, issue.Key, "alice", strings.Join(paragraphs, "\n\n"))
-	short := baseIssueMessage(t, database, issue.Key, "alice", "A short note on the same subject.")
-	ask := createIssueAsk(t, handler, issue.Key, "One question on the same subject?")
-
-	windows := windowTexts(t, database, "message_block", "message/"+long)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
-	}
-	for index, id := range slices.Sorted(maps.Keys(windows)) {
-		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
-	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+short, angledVector(0.5, 3))
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.5, 4))
+	long := createSearchAsk(t, handler, issue.Key, "One question of many windows?")
+	short := createSearchAsk(t, handler, issue.Key, "A short question on the same subject?")
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+short, angledVector(0.5, 3))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, long, short)
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(long), "CROWD",
+		contracts.SearchKindDepth+1, angledVector(0.9, 10), askPartID(t, database, long, 0))
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := searchResponse(t, handler, "q=wibbleflorp")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	searchHit(t, response, "comment", long)
-	searchHit(t, response, "comment", short)
-	searchHit(t, response, "ask", ask)
+	searchHit(t, response, "ask", long)
+	searchHit(t, response, "ask", short)
 }
 
-func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
+func TestProjectScopedSearchFindsItsAsksPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, true)
+	requireAsksPastAnotherProjectsCrowd(t, true)
 }
 
-func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
+func TestProjectScopedSearchFindsItsAsksPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, false)
+	requireAsksPastAnotherProjectsCrowd(t, false)
 }
 
-func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
+func requireAsksPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
@@ -999,15 +978,14 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 
 	own := make([]string, 0, 3)
 	for index := range cap(own) {
-		message := baseIssueMessage(t, database, mine.Key, "alice", fmt.Sprintf("Message %d this project wants back.", index))
-		own = append(own, message)
-		embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.5, 2+index))
+		ask := createSearchAsk(t, handler, mine.Key, fmt.Sprintf("Question %d this project wants back?", index))
+		own = append(own, ask)
+		embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.5, 2+index))
 	}
-	crowd := baseIssueMessage(t, database, loud.Key, "alice", "A message of another project.")
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd), "LOUD",
+	crowd := createSearchAsk(t, handler, loud.Key, "A question of another project?")
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), "LOUD",
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, append(slices.Clone(own), crowd)...)
 	recordEmbeddingProjectKeyFill(t, database, filled)
 	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
 		t.Fatalf("the progress row reads done=%t, want %t, so this fixture is not the state it is written for", done, filled)
@@ -1019,26 +997,26 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
 	for _, id := range own {
-		searchHit(t, response, "comment", id)
+		searchHit(t, response, "ask", id)
 	}
 
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	searchHit(t, unscoped, "comment", crowd)
+	searchHit(t, unscoped, "ask", crowd)
 	for _, result := range unscoped.Results {
-		if result.Kind == "comment" && slices.Contains(own, result.ID) {
+		if result.Kind == "ask" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
 				result.ID, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 }
 
-func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
+func TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	loud := createInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
-	crowd := baseIssueMessage(t, database, loud.Key, "bob", "A message every filter cuts.")
+	crowd := createIssueAsk(t, handler, loud.Key, "A question every filter cuts?")
 	if patch := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud.Key,
 		map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
 		t.Fatalf("move the crowd's issue to todo: status=%d body=%s", patch.Code, patch.Body.String())
@@ -1050,12 +1028,11 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	}
 
 	mine := createSearchIssue(t, handler, project, "The issue every filter keeps", "Body text.")
-	kept := baseIssueMessage(t, database, mine, "alice", "A message this search wants back.")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept, angledVector(0.5, 2))
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd), project,
+	kept := createSearchAsk(t, handler, mine, "A question this search wants back?")
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+kept, angledVector(0.5, 2))
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), project,
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, crowd, kept)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -1066,9 +1043,9 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 			query.Set("project", scope.project)
 		}
 		unfiltered := searchResponse(t, handler, query.Encode())
-		searchHit(t, unfiltered, "comment", crowd)
-		if hit := searchResultOf(unfiltered, "comment", kept); hit != nil {
-			t.Fatalf("the unfiltered %s search found the post %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
+		searchHit(t, unfiltered, "ask", crowd)
+		if hit := searchResultOf(unfiltered, "ask", kept); hit != nil {
+			t.Fatalf("the unfiltered %s search found the ask %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
 				scope.name, kept, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
@@ -1087,7 +1064,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 				if response.Degraded != "" {
 					t.Fatalf("Degraded = %q, want empty", response.Degraded)
 				}
-				searchHit(t, response, "comment", kept)
+				searchHit(t, response, "ask", kept)
 			})
 		}
 	}

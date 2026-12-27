@@ -19,39 +19,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestNoSearchFindsADirectPost writes four posts of no issue and no document, each holding a word
+// TestNoSearchFindsADirectPost writes five posts of no issue and no document, each holding a word
 // no other post holds: a direct post written on this build; a direct message the base wrote, which
 // the mirror carries as S's direct post; a message to a role that no attempt has brought to a
-// session, carried as a post no session owns; and one whose attempt a base relay later sent to S,
-// which then takes S as its owner. Each is given what a comment of an issue holds for search, its
+// session, carried as a post no session owns; one whose attempt a base relay later sent to S,
+// which then takes S as its owner; and a broadcast's copy to S. Each is given what a comment of an issue holds for search, its
 // search vector and the keyword table's version of it, which the comment side's conditions keep
 // from such a post: so the search arms' own leaving out of a comment of no issue and no document is
 // what the test holds, at the present and at a cut. Then each caller searches each word, of REL and
-// of every project: alice, whose conversation two of them are; bob, an open person in none; bob's
+// of every project: alice, whose conversation they are; bob, an open person in none; bob's
 // agent token; T, a session outside them; and carol, a restricted member named on REL. No answer
-// names any of the four posts.
+// names any of the five posts.
 //
-// Then the meaning rows: each post's windows hold the embedder's vectors, none of them is copied
-// into moved_comment_vectors, which holds no window of a post of no project, and the comment kind
-// has no meaning arm but the moved posts' (searchMovedCommentArm), which reads comments of an issue
-// alone. So a search by meaning of each post's word, whose vector is the post's own, of REL and of
-// every project, at the present and at a cut taken once the windows hold their vectors, names none
-// of the posts to bob, bob's agent token, T or carol. A copy of the direct post's window written by
-// SQL under REL, the readers' project, gives that arm no row of it among the rows kinds holds, read
-// through the statement observer before the comment kind's meaning list, which drops a post of no
-// issue and no document whatever arm offers it, could hide one.
+// Then the meaning half: after a pass of the block index and one of the queue, which window and
+// embed a comment of REL's issue, none of the posts holds a window or a vector. So a search of each
+// post's word that runs its meaning statement, whose query has the vector every window has, of REL
+// and of every project, at the present and at a cut taken after the passes, names none of the posts
+// to bob, bob's agent token, T or carol.
 //
 // Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
 // page reading a hit's missing issue key as empty (scanSearchPage fails on a hit of no owner, which
 // no arm offers while the filter stands), the search at a cut names each post to every caller,
-// alice among them. With the moved posts' arm keeping a copy of a post of no issue (its join of the
-// issue a left join, and the reader's sight judged on the copy's project), the direct post's copy
-// is among the arm's rows kinds holds.
+// alice among them. With comment_block_state_owner (20261227170031) dropped, each post holds a
+// window after the passes.
 func TestNoSearchFindsADirectPost(t *testing.T) {
 	t.Parallel()
-	embedder := &relatedWordsEmbedder{}
-	observed := &meaningListObserver{}
-	rig := newDirectPostRigOn(t, testServerOptions{embedder: embedder, statementObserved: observed.observe})
+	embedder := &fakeEmbedder{}
+	rig := newDirectPostRigOn(t, testServerOptions{embedder: embedder})
 	ctx := context.Background()
 	rig.database.TextVersionsReachMargin = asOfReachMargin
 	words := map[string]string{
@@ -59,6 +53,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		"a direct message the base wrote":               "xanthoria",
 		"a carried role post no session owns":           "quillwort",
 		"a carried role post whose owner was set later": "velutinous",
+		"a broadcast's copy":                            "yellowhammer",
 	}
 	posts := map[string]string{
 		"a direct post written on this build": rig.post(t, "v1", directSession, directText(words["a direct post written on this build"])),
@@ -70,6 +65,11 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		t.Fatalf("send the role post's attempt to %s, as a base relay does: %v", directSession, err)
 	}
 	posts["a carried role post whose owner was set later"] = later
+	broadcast := decodeBody[broadcastResponse](t, postBroadcast(t, rig.handler, map[string]any{
+		"body": directText(words["a broadcast's copy"]), "delivery": "steer", "session_ids": []string{directSession},
+	}, "alice"))
+	posts["a broadcast's copy"] = awaitBroadcastDeliveries(t, rig.handler, broadcast.ID).Recipients[0].Message.ID
+	awaitIntentsSettled(t, rig.database, posts["a broadcast's copy"])
 	for what, id := range posts {
 		var issue, artifact, owner *string
 		if err := rig.database.Pool.QueryRow(ctx, `select issue_key, artifact_id::text, direct_session_id from comments where id = $1::uuid`, id).
@@ -166,26 +166,21 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	}
 
 	awaitBackgroundWrites(t, rig.served)
+	issueComment := searchComment(t, rig.handler, rig.issue, "alice", "A remark on the issue.")
 	windowOwedOwners(t, rig.served.deps)
 	processAllPending(t, rig.database, embedder)
+	if windows := postEmbeddingWindows(t, rig.database, "comment/"+issueComment); windows == 0 {
+		t.Fatalf("the passes wrote no window of the comment %s of REL's issue, so they prove nothing of the posts", issueComment)
+	}
 	for what, id := range posts {
-		var windows, embedded, copies int
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select count(*), count(*) filter (where e.embedding is not null),
-			       (select count(*) from moved_comment_vectors v where v.comment_id = $1::uuid)
-			  from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, id).
-			Scan(&windows, &embedded, &copies); err != nil {
-			t.Fatalf("read the windows of %s: %v", what, err)
-		}
-		if windows == 0 || embedded != windows || copies != 0 {
-			t.Fatalf("%s holds %d windows, %d of them embedded, and %d copies, want each window embedded and none copied", what, windows, embedded, copies)
+		if windows := postEmbeddingWindows(t, rig.database, "comment/"+id); windows != 0 {
+			t.Errorf("%s holds %d windows after the passes, want none", what, windows)
 		}
 	}
 	safeHorizon(t, rig.served)
 	embeddedCut := databaseCut(t, rig.database)
 	fillTextVersionsPast(t, rig.database, embeddedCut)
-	observed.clear()
-	meaningSearch := func(t *testing.T, caller, word, project string, at *asof.Cut) string {
+	meaningSearch := func(t *testing.T, caller, word, project string, at *asof.Cut) {
 		t.Helper()
 		query := url.Values{"q": {word}, "limit": {"50"}}
 		if project != "" {
@@ -209,10 +204,9 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 				t.Errorf("%s found %s, a %s hit", what, found, hit.Kind)
 			}
 		}
-		return what
 	}
 	readers := slices.DeleteFunc(slices.Sorted(maps.Keys(callers)), func(caller string) bool { return caller == "alice" })
-	if !t.Run("by meaning", func(t *testing.T) {
+	t.Run("by meaning", func(t *testing.T) {
 		for _, caller := range readers {
 			t.Run(caller, func(t *testing.T) {
 				t.Parallel()
@@ -228,36 +222,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 				}
 			})
 		}
-	}) {
-		return
-	}
-	// The readers searched at once, so their meaning statements are counted together: one each.
-	observed.mu.Lock()
-	readings := observed.readings
-	observed.readings = nil
-	observed.mu.Unlock()
-	if want := len(readers) * len(words) * 2 * 2; len(readings) != want {
-		t.Fatalf("the %d searches by meaning sent %d meaning statements, want one each", want, len(readings))
-	}
-	for _, reading := range readings {
-		if reading.err != nil {
-			t.Fatalf("read a search's meaning statement's CTEs: %v", reading.err)
-		}
-	}
-
-	direct, word := posts["a direct post written on this build"], words["a direct post written on this build"]
-	seedExec(t, rig.database, "a copy of the direct post's window under REL", `
-		insert into moved_comment_vectors (project_key, id, comment_id, covers, model, embedded_at, embedded_hash, content_hash, embedding)
-		select 'REL', e.id, $1::uuid, e.covers, e.model, e.embedded_at, e.embedded_hash, e.content_hash, e.embedding
-		  from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, direct)
-	for _, caller := range readers {
-		for _, project := range []string{"REL", ""} {
-			if reading := observed.take(t, meaningSearch(t, caller, word, project, nil)); reading.kinds[direct] != 0 {
-				t.Errorf("%s's search by meaning of %q (project %q): kinds holds %d rows of the direct post %s, whose window's copy stands under REL, want none: the moved posts' arm reads comments of an issue alone",
-					caller, word, project, reading.kinds[direct], direct)
-			}
-		}
-	}
+	})
 }
 
 // baseDirectMessage writes, as a base process writes it, alice's direct message of body to

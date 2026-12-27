@@ -170,51 +170,30 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", title, spec)
-	messageID := baseIssueMessage(t, database, issue.Key, "alice", "The rete turns freely again.")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+messageID, angledVector(0.9, 3))
+	askID := createSearchAsk(t, handler, issue.Key, "Does the rete turn freely again?")
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+askID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, messageID)
 
 	every := searchResponse(t, handler, "q=wibbleflorp")
 	if every.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", every.Degraded)
 	}
-	wantEvery := []string{"comment", "issue"}
+	wantEvery := []string{"ask", "issue"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 2 || every.Reachable != 2 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 2 and 2",
 			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
 	}
 
-	only := searchResponse(t, handler, "q=wibbleflorp&kind=message")
+	only := searchResponse(t, handler, "q=wibbleflorp&kind=ask")
 	if only.Degraded != "" {
-		t.Fatalf("kind=message Degraded = %q, want empty", only.Degraded)
+		t.Fatalf("kind=ask Degraded = %q, want empty", only.Degraded)
 	}
-	if len(only.Results) != 1 || only.Results[0].Kind != "comment" || only.Results[0].ID != messageID {
-		t.Fatalf("kind=message results = %#v, want the one moved post %s", only.Results, messageID)
+	if len(only.Results) != 1 || only.Results[0].Kind != "ask" || only.Results[0].ID != askID {
+		t.Fatalf("kind=ask results = %#v, want the one ask %s", only.Results, askID)
 	}
 	if only.Total != 1 || only.Reachable != 1 {
-		t.Fatalf("kind=message total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
+		t.Fatalf("kind=ask total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
 			only.Total, only.Reachable)
-	}
-
-	worded := baseIssueMessage(t, database, issue.Key, "alice", "A wibbleflorp turns the plate.")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+worded, angledVector(0.9, 4))
-	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, worded)
-	for _, count := range []struct{ what, degraded string }{
-		{"with the count's index", ""},
-		{"without the count's index", contracts.SearchDegradedIndexesBuilding},
-	} {
-		searched := handler
-		if count.degraded != "" {
-			dropSearchIndex(t, database, searchBM25CountIndex)
-			searched, _, _ = newTestServer(t, testServerOptions{store: database, embedder: embedder})
-		}
-		found := searchResponse(t, searched, "q=wibbleflorp")
-		if found.Degraded != count.degraded || len(found.Results) != 3 || found.Total != 3 || found.Reachable != 3 {
-			t.Errorf("%s: %d results, total=%d reachable=%d degraded=%q, want 3, 3, 3 and %q: one moved post holds the word, and it counts once",
-				count.what, len(found.Results), found.Total, found.Reachable, found.Degraded, count.degraded)
-		}
 	}
 }
 

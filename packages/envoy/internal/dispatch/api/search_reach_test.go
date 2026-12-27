@@ -60,7 +60,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
 				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
-				arguments := withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments))
+				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
 				mainArguments := mainAt4975Arguments(meaningArguments, true)
 				selectText := func(s *searchStatements) string {
 					switch shape.field {
@@ -73,7 +73,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					}
 				}
 				live := selectText(parameters.kinds.statements())
-				main := selectText(mainAt4975MovedStatements(parameters.kinds))
+				main := selectText(mainAt4975Statements(mainKindsWithoutMessages(parameters.kinds)))
 				candidates := "meaning_" + kind.kind + "_candidates"
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
@@ -95,7 +95,7 @@ select count(*) from ` + source
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint", "text[]", "text[]")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint")
 				if len(liveTypes) != len(arguments) {
 					t.Fatalf("the live count query declares %d parameter types and the live statement takes %d arguments; a parameter moved, so give the new one its type", len(liveTypes), len(arguments))
 				}
@@ -135,8 +135,8 @@ select count(*) from ` + source
 	t.Run("full walk skips the exact read", func(t *testing.T) {
 		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
-		arguments := withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity())))
+		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
+			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10
 		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte

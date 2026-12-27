@@ -392,7 +392,6 @@
 ["TestAFileVersionStoredWithNoHashCarriesNoToken"]	300
 ["TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing"]	300
 ["TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged"]	300
-["TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep"]	300
 ["TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused"]	300
 ["TestAFindingNamedAsAReferenceTargetAnswersItsTextTree"]	300
 ["TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused"]	300
@@ -514,7 +513,6 @@
 ["TestAKeyedWriteNeverRunsUnkeyed"]	300
 ["TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed"]	300
 ["TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored"]	300
-["TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning"]	300
 ["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]	300
 ["TestALabelsAddCountsAHeldLabelBeforeFoldingIt"]	300
 ["TestALapsedHolderIsTakenOver"]	300
@@ -595,7 +593,6 @@
 ["TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen"]	300
 ["TestALockOnlyTransactionMarksNothing"]	300
 ["TestALoneSuggestionSweepRunnerPassesOnEveryWake"]	300
-["TestALongBlocksTailIsFoundByMeaning"]	300
 ["TestALongCommentEditedAfterTheCutNamesItsBodyAbsent"]	300
 ["TestALongEditedIssueMessageKeepsItsWholeEarlierBody"]	300
 ["TestALongNamedDocumentIsReadByItsOwnReference"]	300
@@ -750,6 +747,7 @@
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]	300
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]	300
 ["TestAPastTimeAnswerNamesItsCutAndItsAbsentFields"]	300
+["TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding"]	300
 ["TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate"]	300
 ["TestAPastTimeEventLogPageStopsAtTheCut"]	300
 ["TestAPastTimeEventLogPageUnderTheFallbackHorizonPool"]	300
@@ -1243,6 +1241,7 @@
 ["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300
 ["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300
 ["TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics"]	300
+["TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld"]	300
 ["TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot"]	300
 ["TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt"]	300
 ["TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing"]	300
@@ -3129,8 +3128,6 @@
 ["TestMeaningScanKeepsCachedStatementsValueAware"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
-["TestMeaningSearchFindsAMessageByItsBestBlock"]	300
-["TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows"]	300
 ["TestMeaningVectorFillPacing"]	300
 ["TestMeaningVectorFillStopsWhenAnotherPassFinishes"]	300
 ["TestMeaningVectorFillStopsWhenProgressIsMissing"]	300
@@ -3376,8 +3373,6 @@
 ["TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock"]	300
 ["TestProjectExclusionRosterAdmitsOnlyTheProjectReader"]	300
 ["TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject"]	300
-["TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes"]	300
-["TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling"]	300
 ["TestProjectUploadRejectsUnknownProjectAndPrimary"]	300
 ["TestPublicIssueSubscribersIncludeProjectOnlyInterests"]	300
 ["TestPutDeliverySettingsRefusesABadProductionJobList"]	300
@@ -3660,7 +3655,6 @@
 ["TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce"]	300
 ["TestSearchMeaningAnswersOverAnAnchorArtifactIDThatDoesNotCast"]	300
 ["TestSearchMeaningFloorExcludesWeakMatches"]	300
-["TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark"]	300
 ["TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin"]	300
 ["TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan"]	300
 ["TestSearchNamesWhoWroteACommentAMessageAndAnAsk"]	300

@@ -474,8 +474,8 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement := explaintest.Statement{SQL: bound, Args: withMovedArguments(searchMeaningQueryArguments(t.Context(),
-		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity()))}
+	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(t.Context(),
+		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan)
@@ -496,8 +496,8 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	}
 	cut := asof.CutAt(newest)
 	var literal string
-	if err := database.Pool.QueryRow(t.Context(), `select embedding::text from public.moved_comment_vectors
-		where embedded_at <= $1 order by id limit 1`, cut.Time()).Scan(&literal); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select embedding::text from public.embeddings
+		where kind = 'ask_part' and embedded_at <= $1 order by id limit 1`, cut.Time()).Scan(&literal); err != nil {
 		t.Fatal(err)
 	}
 	var vector []float32
@@ -871,12 +871,7 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 	for _, arm := range arms {
 		nodes := explaintest.Subtree(tree.nodes, arm)
 		for _, at := range nodes {
-			relation := tree.relationOf(t, at, catalog)
-			if strings.HasPrefix(relation, movedCommentArm) {
-				meaning[movedCommentArm] = nodes
-				break
-			}
-			if relation != "embeddings" {
+			if tree.relationOf(t, at, catalog) != "embeddings" {
 				continue
 			}
 			node := tree.nodes[at]
@@ -892,8 +887,6 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 	}
 	return meaning, true
 }
-
-const movedCommentArm = "moved_comment_vectors"
 
 func (tree searchPlanTree) describe(nodes []int) string {
 	lines := make([]string, 0, len(nodes))
@@ -1007,13 +1000,13 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			t.Fatalf("set 0's meaningEvery holds no %q for the control to take out", issueArm)
 		}
 		parameters := searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}
-		arguments := withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
+			searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity()))
 		for _, plan := range searchStatementPlans(t, connection, "growing_reads_control", control, arguments) {
 			tree := newSearchPlanTree(t, plan.plan)
 			explaintest.RequireControlFails(t, "set 0 meaningEvery without its issue arm, "+plan.mode+" plan", "the control",
 				"a kinds union that holds each arm the set ranks from one that lacks one", plan.plan, func(tb testing.TB) {
-					if missing, arms := missingArms(t, catalog, tree, []string{"issue", "ask_part", "message_block"}); len(missing) > 0 {
+					if missing, arms := missingArms(t, catalog, tree, []string{"issue", "ask_part"}); len(missing) > 0 {
 						tb.Errorf("found the meaning arms %v and none of %v", slices.Sorted(maps.Keys(arms)), missing)
 					}
 				})
@@ -1027,8 +1020,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
 		for _, query := range searchOperatorQueries {
 			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
-			plan := searchStatementPlanWithValues(t, connection, control, withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters,
-				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity()))))
+			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
+				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
 			tree := newSearchPlanTree(t, plan)
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
@@ -1072,9 +1065,6 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					bm25Answers[project] = answers
 				}
 				arguments := slices.Concat(arguments, answers)
-				if meaning {
-					arguments = withMovedArguments(arguments)
-				}
 				if !bm25Read[project] {
 					bm25Read[project] = true
 					read, path := planBM25(t, parameters)
@@ -1128,8 +1118,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						read, path := planBM25(t, operator)
 						requireBM25ReadThroughItsIndexes(t, name+" for "+query, requireKeyed(t, catalog, name+", its bm25 read", mode, read, true),
 							set.candidateKinds(), path)
-						arguments = withMovedArguments(bm25ReadAnswered(t, ctx, fixture.database, operator,
-							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity())))
+						arguments = bm25ReadAnswered(t, ctx, fixture.database, operator,
+							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
 						operatorArguments[[2]string{project, query}] = arguments
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
@@ -1165,7 +1155,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 }
 
 var searchMeaningArmKinds = map[string]string{
-	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part", "message": "message_block",
+	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part",
 }
 
 var searchOperatorQueries = []string{`"zebra census"`, documentSearchWord + " -" + documentSearchOldWord, documentSearchWord + " OR herd"}

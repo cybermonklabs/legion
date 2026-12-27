@@ -77,7 +77,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		{name: "the document's comment resolved after the cut", kind: "comment", word: "gullyside", kept: true, onDocument: true},
 		{name: "the message that does not change", kind: "message", word: "harbourmouth", kept: true},
 		{name: "the message edited before the cut", kind: "message", word: "inletward", kept: true, since: true},
-		{name: "the message edited after the cut", kind: "message", word: "jettyside", changedText: true},
+		{name: "the message edited after the cut", kind: "message", word: "jettyside", kept: true, changedText: true},
 		{name: "the message deleted after the cut", kind: "message", word: "kelpbed", deleted: true},
 		{name: "the message edited after the cut to the same text", kind: "message", word: "leewardly", kept: true, sameText: true},
 		{name: "the message on the issue that does not change", kind: "message", word: "headland", issue: other.Key, kept: true},
@@ -132,11 +132,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		processAllPending(t, w.database, w.embedder)
 	}
 	embed()
-	for _, item := range items {
-		if item.kind == "message" {
-			requireMovedPostCopied(t, w.database, item.id)
-		}
-	}
 	since := databaseCut(t, w.database)
 	awaitDatabasePast(t, w.database, since.Time())
 
@@ -220,17 +215,16 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 
 	for _, scope := range []struct {
-		name    string
-		query   url.Values
-		kinds   []string
-		meaning bool
+		name  string
+		query url.Values
+		kinds []string
 	}{
-		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}, true},
-		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}, true},
+		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask"}},
+		{"meaning naming no project", url.Values{}, []string{"issue", "ask"}},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
-			[]string{"document", "comment"}, false},
+			[]string{"document", "comment", "message"}},
 		{"keywords naming no project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}},
-			[]string{"document", "comment"}, false},
+			[]string{"document", "comment", "message"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
@@ -246,9 +240,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			at := search(nil)
 			for _, item := range items {
-				if !scope.meaning && item.kind == "message" {
-					continue
-				}
 				hit := at.hit(item.stored(), item.id)
 				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
 					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
@@ -294,9 +285,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if !scope.meaning && item.kind == "message" {
-						continue
-					}
 					if found, want := answer.hit(item.stored(), item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
 						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}

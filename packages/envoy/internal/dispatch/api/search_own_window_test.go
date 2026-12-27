@@ -24,15 +24,15 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-// TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning holds the page a
+// TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning holds the page a
 // search of the present answers for a document and a comment that hold every word of the query
-// and mean it, beside more messages near the query in meaning than a page holds: the document and
+// and mean it, beside more asks near the query in meaning than a page holds: the document and
 // the comment take the page's first two places, ordered by reciprocal rank fusion.
-// The messages share no word with the query and are found by meaning alone,
-// so the top message holds the meaning list's first place without the own-window term: the
+// The asks share no word with the query and are found by meaning alone,
+// so the top ask holds the meaning list's first place without the own-window term: the
 // document and the comment, at the keyword list's first two places, both stand above it only with
 // the meaning of their own windows.
-func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
+func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
@@ -41,18 +41,15 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := createProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := searchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchDefaultLimit + 5
-	moved := make([]string, 0, messages)
-	for n := range messages {
-		id := baseIssueMessage(t, database, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
-		moved = append(moved, id)
-		embedWindowsAs(t, database, embedder, "message_block", "message/"+id, angledVector(0.85, 10+n))
+	const asks = searchDefaultLimit + 5
+	for n := range asks {
+		id := createSearchAsk(t, handler, issue.Key, fmt.Sprintf("Who logs harbour watch %d?", n))
+		embedWindowsAs(t, database, embedder, "ask_part", "ask/"+id, angledVector(0.85, 10+n))
 	}
 	windowOwedOwners(t, deps)
 	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.88, 4))
 	processAllPending(t, database, embedder)
-	requireMovedPostCopied(t, database, moved...)
 
 	items := []string{"document/" + document.ID, "comment/" + comment}
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
@@ -63,15 +60,12 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool {
-		kind, id, _ := strings.Cut(hit, "/")
-		return kind != "comment" || !slices.Contains(moved, id)
-	})
-	if len(messageHits) < searchDefaultLimit-3 {
-		t.Fatalf("the page %v holds %d moved posts, want the rest of the page but one, so the posts' meaning decides nothing", hits, len(messageHits))
+	askHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "ask/") })
+	if len(askHits) < searchDefaultLimit-3 {
+		t.Fatalf("the page %v holds %d asks, want the rest of the page but one, so the asks' meaning decides nothing", hits, len(askHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every ask",
 			got, hits)
 	}
 }
@@ -84,9 +78,8 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 // id); of two documents the word matches alike, the older one, whose window means the query, leads,
 // though the newer leads by keywords alone; and the document leading names a block. Each search's
 // record names the meaning-every shape and an embedding step. That holds through /api/v1's two
-// routes and /api/v2's, with a meaning slot free; with every slot held a search of documents alone
-// answers by its keyword statement, and one whose kinds hold comments waits for a slot
-// (TestASearchOfDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
+// routes and /api/v2's, with a meaning slot free; with every slot held such a search answers by
+// its keyword statement (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
 func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}

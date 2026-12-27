@@ -260,10 +260,6 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
-	movedVectorExactBound        int
-	movedVectorPaths             func(map[string]store.MovedCommentVectorPath)
-	commentMeaningArms           []searchCommentArm
-	statementObserved            func(ctx context.Context, tx pgx.Tx, statement string, arguments []any)
 	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
@@ -435,9 +431,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		MovedVectorExactBound: options.movedVectorExactBound,
-		NoCompactionQueue:     options.noCompactionQueue,
-		SafeDeleteHooks:       safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -579,13 +574,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
-	served.movedVectorBound = options.movedVectorExactBound
-	served.movedVectorPathsRead = options.movedVectorPaths
-	if len(options.commentMeaningArms) > 0 {
-		served.commentMeaningArms = options.commentMeaningArms
-		served.ownRelatedStatements = newRelatedStatements(options.commentMeaningArms)
-	}
-	served.searchStatementObserved = options.statementObserved
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow

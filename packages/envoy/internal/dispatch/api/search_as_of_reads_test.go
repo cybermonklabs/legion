@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,14 +91,10 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
 		}
 	}
-	if _, held := arms[searchMeaningArmKinds["document"]]; held {
-		problems = append(problems, "the cut's plan holds a document meaning arm, want keyword matching alone for documents")
-	}
-	if _, held := arms[searchMeaningArmKinds["comment"]]; held {
-		problems = append(problems, "the cut's plan holds a comment window arm, want comments found by meaning as moved posts alone")
-	}
-	if _, held := arms[movedCommentArm]; !held {
-		problems = append(problems, "the cut's plan holds no moved posts' arm (searchAsOfMovedCommentArm), want the comment kind's meaning arm over moved_comment_vectors")
+	for _, kind := range searchKindsAsked(searchNoKind &^ searchMeaningUnindexedKinds) {
+		if _, held := arms[searchMeaningArmKinds[kind]]; held {
+			problems = append(problems, fmt.Sprintf("the cut's plan holds a %s meaning arm, want keyword matching alone for that kind", kind))
+		}
 	}
 	_ = writer.Flush()
 	t.Logf("shared buffers hit and read by each meaning arm, the search of %s at the cut %s:\n%s", project, cut, table.String())
@@ -511,7 +506,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
-	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsLoadTriggers...)
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -523,8 +518,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			}
 		}
 	}
-	carryCorpusWindows(t, database)
-	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsLoadTriggers...)
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	requireCorpusPostsCarried(t, database)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
@@ -562,48 +556,20 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 }
 
-func carryCorpusWindows(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `update embeddings_copy set cursor = null, ended = false, done = false`); err != nil {
-		t.Fatalf("start the copy of the corpus's message windows from its first row: %v", err)
-	}
-	for run := 0; ; run++ {
-		done, err := docs.CopyMovedEmbeddings(t.Context(), database.Pool)
-		if err != nil {
-			t.Fatalf("copy the corpus's message windows: %v", err)
-		}
-		if done {
-			return
-		}
-		if run == 100 {
-			t.Fatalf("the copy of the corpus's message windows is not done after %d runs", run+1)
-		}
-	}
-}
-
 func requireCorpusPostsCarried(t *testing.T, database *store.Store) {
 	t.Helper()
-	var messages, uncarried, windows, uncopied int
+	var messages, uncarried int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select (select count(*) from public.messages),
-		       (select count(*) from public.messages m
-		         where not exists (select from public.comments c where c.id = m.id and c.moved)),
-		       count(*),
-		       count(*) filter (where not exists (
-		         select from public.moved_comment_vectors v where v.id = 'comment/' || substr(e.id, 9)))
-		  from public.embeddings e
-		  join public.messages m on m.id = split_part(substr(e.id, 9), '#', 1)::uuid
-		 where e.kind = 'message_block' and e.embedding is not null and m.issue_key is not null and m.deleted_at is null`).
-		Scan(&messages, &uncarried, &windows, &uncopied); err != nil {
+		select count(*), count(*) filter (where not exists (select from public.comments c where c.id = m.id and c.moved))
+		  from public.messages m`).Scan(&messages, &uncarried); err != nil {
 		t.Fatalf("read whether the corpus's messages are carried: %v", err)
 	}
-	if messages == 0 || uncarried != 0 || windows == 0 || uncopied != 0 {
-		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, and %d embedded windows of standing messages of an issue, %d of them with no copy: want every message carried and every such window copied",
-			messages, uncarried, windows, uncopied)
+	if messages == 0 || uncarried != 0 {
+		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, want every message carried", messages, uncarried)
 	}
 }
 
-var cutReadsLoadTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear", "embeddings_mirror"}
+var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
 
 func cutReadsTableStates(t *testing.T, database *store.Store) string {
 	t.Helper()

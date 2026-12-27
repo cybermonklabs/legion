@@ -12,15 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheCoveredBlockPickJudgesEachBlockByItsRevision holds the pick of a comment hit's covered
 // block (searchPageAndTailReading, and its Go fallback pickCoveredCommentBlocks) to each block's
-// text as the post holds it now, for a moved post the moved posts' arm finds, at the present and
-// at a cut. The base writes the post's three blocks (R0, whose texts the moved posts' tick records),
+// text as the post holds it now, for a moved post its words find and its own window ranks. The base
+// writes the post's three blocks (R0, whose texts the moved posts' tick records),
 // then edits it by SQL as its message route does, moving the query's word from the first block to
 // the second, an edit whose texts the texts arm has not recorded (R1, queued); then release 1's
 // comment route edits the third block, recording its text at once (R2). The window covers all
@@ -32,21 +30,21 @@ import (
 func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newMovedMeaningRig(t, testServerOptions{}, "PICK")
-	post := baseIssueMessage(t, rig.database, rig.issue, "alice", "Alpha lynx notes.\n\nBravo notes.\n\nCharlie notes.")
-	windowOwedOwners(t, rig.deps)
-	documents, ok := documentServiceOf(rig.deps.Docs)
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"lynx": queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "PICK", "Survey notes", "Body text.")
+	post := baseIssueMessage(t, database, issue.Key, "alice", "Alpha lynx notes.\n\nBravo notes.\n\nCharlie notes.")
+	documents, ok := documentServiceOf(deps.Docs)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the moved posts' tick with")
 	}
 	if _, err := documents.ReconcileMovedPosts(ctx); err != nil {
 		t.Fatalf("the moved posts' tick: %v", err)
 	}
-	embedMovedPostAs(t, rig.database, post, embed.BedrockModel, rig.project, relatedWordsVector("lynx"))
 	first, second, third := "", "", ""
 	readBlocks := func(when string) (recorded map[string]bool) {
 		t.Helper()
-		rows, err := rig.database.Pool.Query(ctx, `
+		rows, err := database.Pool.Query(ctx, `
 			select b.block_id, x.text is not null from comment_blocks b
 			  left join comment_block_texts x on x.comment_id = b.comment_id and x.block_id = b.block_id and x.revision = b.changed_revision
 			 where b.comment_id = $1::uuid and b.position is not null order by b.position`, post)
@@ -75,7 +73,7 @@ func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 		t.Fatalf("after the moved posts' tick the texts of %s are recorded %v, want each block's text recorded", post, recorded)
 	}
 
-	edit, err := rig.database.Pool.Begin(ctx)
+	edit, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,66 +92,67 @@ func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 	if err := edit.Commit(ctx); err != nil {
 		t.Fatalf("commit the base's edit: %v", err)
 	}
-	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+post,
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+post,
 		map[string]any{"body": "Alpha notes.\n\nBravo lynx notes.\n\nCharlie notes again."}, "alice")
 
 	recorded := readBlocks("after R1, queued, and R2")
 	if recorded[first] || recorded[second] || !recorded[third] {
 		t.Fatalf("after R1 and R2 the blocks of %s record their texts at their own revisions %v, want only the third's", post, recorded)
 	}
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+post, angledVector(0.9, 2))
+	processAllPending(t, database, embedder)
 	var covers []string
-	if err := rig.database.Pool.QueryRow(ctx, `select covers from moved_comment_vectors where comment_id = $1::uuid`, post).Scan(&covers); err != nil {
-		t.Fatalf("read the covers of %s's copy: %v", post, err)
+	if err := database.Pool.QueryRow(ctx, `
+		select covers from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, post).Scan(&covers); err != nil {
+		t.Fatalf("read the covers of %s's window: %v", post, err)
 	}
 	if len(covers) != 3 || covers[0] != first || covers[1] != second {
-		t.Fatalf("the copy of %s's window covers %v, want its three blocks with %s after %s", post, covers, second, first)
+		t.Fatalf("the window of %s covers %v, want its three blocks with %s after %s", post, covers, second, first)
 	}
 
-	cut := rig.cutAfter(t)
-	for _, at := range []*asof.Cut{nil, &cut} {
-		when := "at the present"
-		if at != nil {
-			when = "at " + at.String()
-		}
-		answer := movedArmSearch(t, rig.handler, "lynx", "alice", rig.project, at)
-		requireFoundByMeaning(t, when, answer, post)
-		if hit := found(answer, post); hit != nil && hit.BlockID != nil && *hit.BlockID != second {
-			t.Errorf("%s: the hit of %s names block %s, want %s, whose text at R2 holds the query's word", when, post, *hit.BlockID, second)
-		}
+	hit := searchHit(t, searchResponse(t, handler, "q=lynx"), "comment", post)
+	if hit.BlockID == nil || *hit.BlockID != second {
+		t.Errorf("the hit of %s names the block %v, want %s, whose text at R2 holds the query's word", post, deref(hit.BlockID), second)
 	}
 }
 
 func TestABlockPastTheVectorBoundFailsNoSearch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	rig := newMovedMeaningRig(t, testServerOptions{}, "BOUND")
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"lynx": queryVector()}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "BOUND", "Survey notes", "Body text.")
 	words := make([]string, 110_000)
 	for at := range words {
 		words[at] = fmt.Sprintf("w%06d", at)
 	}
 	long := strings.Join(words, " ")
 	var refused *pgconn.PgError
-	if _, err := rig.database.Pool.Exec(ctx, `select to_tsvector('english', $1::text)`, long); !errors.As(err, &refused) || refused.Code != "54000" {
+	if _, err := database.Pool.Exec(ctx, `select to_tsvector('english', $1::text)`, long); !errors.As(err, &refused) || refused.Code != "54000" {
 		t.Fatalf("the vector of the long block is taken (%v), want PostgreSQL to refuse it as too long", err)
 	}
-	post := baseIssueMessage(t, rig.database, rig.issue, "alice", "Alpha lynx notes.\n\n"+long)
-	windowOwedOwners(t, rig.deps)
-	embedMovedPostAs(t, rig.database, post, embed.BedrockModel, rig.project, relatedWordsVector("lynx"))
+	post := baseIssueMessage(t, database, issue.Key, "alice", "Alpha lynx notes.\n\n"+long)
 	var blocks []string
-	if err := rig.database.Pool.QueryRow(ctx, `
+	if err := database.Pool.QueryRow(ctx, `
 		select array_agg(b.block_id order by b.position) from comment_blocks b
 		 where b.comment_id = $1::uuid and b.position is not null
 		   and not exists (select from comment_block_texts x where x.comment_id = b.comment_id and x.block_id = b.block_id)
 	`, post).Scan(&blocks); err != nil || len(blocks) != 2 {
 		t.Fatalf("the blocks of %s with no recorded text are %v (%v), want both", post, blocks, err)
 	}
-	seedExec(t, rig.database, "windows that cover both blocks", `
-		update moved_comment_vectors set covers = $2::text[] where comment_id = $1::uuid
+	windowOwedItems(t, database)
+	seedExec(t, database, "every window but the first away", `
+		delete from embeddings where kind in ('comment_block', 'message_block') and split_part(split_part(id, '#', 1), '/', 2) = $1
+		   and id <> 'comment/' || $1 || '#b1'
+	`, post)
+	seedExec(t, database, "a window that covers both blocks", `
+		update embeddings set covers = $2::text[] where kind = 'comment_block' and id = 'comment/' || $1 || '#b1'
 	`, post, blocks)
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+post, angledVector(0.9, 2))
+	processAllPending(t, database, embedder)
 
-	answer := movedArmSearch(t, rig.handler, "lynx", "alice", rig.project, nil)
-	requireFoundByMeaning(t, "one covered block past the bound", answer, post)
-	if hit := found(answer, post); hit != nil && hit.BlockID != nil && *hit.BlockID != blocks[0] {
-		t.Errorf("the hit names block %s, want %s, which holds the query's word", *hit.BlockID, blocks[0])
+	hit := searchHit(t, searchResponse(t, handler, "q=lynx"), "comment", post)
+	if hit.BlockID == nil || *hit.BlockID != blocks[0] {
+		t.Errorf("the hit names the block %v, want %s, which holds the query's word", deref(hit.BlockID), blocks[0])
 	}
 }

@@ -175,7 +175,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "search, meaning and keywords",
 			statement:       present.meaningScoped,
 			oracle:          mainAt4975SearchQueryMeaningScoped,
-			arguments:       withMovedArguments(presentSearchArguments(t, ctx, f.database, subject, meaningArguments)),
+			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
 			present:         &subject,
 			holds:           documents,
@@ -192,7 +192,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "the related-item check's meaning stage",
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       slices.Concat(relatedMeaning, documentSearchSeen(), movedCommentArguments(nil)),
+			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
@@ -237,7 +237,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 		{
 			name:      "the related-item check's meaning stage, excluding its own issue",
 			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen(), movedCommentArguments(nil)),
+			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
 		},
 	}
 }

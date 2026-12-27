@@ -34,8 +34,7 @@ alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
 -- Every corpus message stands for a post of the base, which release 1's migrations carry to the
 -- comment of its id: the mirror's trigger alone stays on, so each insert below is carried as a base
--- write is (a moved comment), and the windows written after the derivation reach that comment's
--- marked twins and their copies in moved_comment_vectors, the table the moved posts' search reads.
+-- write is (a moved comment).
 alter table public.messages enable trigger messages_mirror;
 
 create index if not exists corpus_events_type on corpus.events (type, id);
