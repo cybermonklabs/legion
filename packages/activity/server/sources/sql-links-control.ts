@@ -3,7 +3,15 @@ import { queries } from "./queries";
 
 const to = Date.parse("2026-12-23T21:00:15.895Z");
 const from = to - 24 * 60 * 60 * 1000;
-const parameters = { from, to, observedAt: to, issueKeys: "[]" };
+// The issue read with no previous refresh takes every event (`previous`, `previousTo` 0).
+const parameters = {
+  from,
+  to,
+  observedAt: to,
+  issueKeys: "[]",
+  previous: 0,
+  previousTo: 0,
+};
 function bind(query: string) {
   return query.replace(/\{(\w+):([^}]+)\}/g, (_, key: keyof typeof parameters, type) => {
     assert(Object.hasOwn(parameters, key), `No pinned parameter for ${key}`);
@@ -25,6 +33,8 @@ const sql = `WITH reference_links AS (
       i.hasSnapshot AS snapshot
     FROM (${bind(queries.members)}) AS m
     INNER JOIN (${bind(queries.issues)}) AS i ON i.key = m.issueKey
+    -- The read returns the links the reader rejects (no host, an invalid key) for their counts.
+    WHERE m.host != '' AND match(m.issueKey, '^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*-[1-9][0-9]*$')
   ), keys AS (
     SELECT scope, issue, host, session, max(inIndex) AS wanted, max(inSource) AS held,
       max(snapshot) AS known

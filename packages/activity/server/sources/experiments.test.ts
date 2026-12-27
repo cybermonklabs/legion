@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import {
   type ExperimentMembership,
   experimentMembershipQuery,
+  experimentPartSessions,
   parseLegacyExperimentConfig,
   readExperimentMemberships,
 } from "./experiments";
-import { createReader } from "./store";
+import { createReader, type StoreReader } from "./store";
 
 const cut = {
   from: 1_900_000_000_000,
@@ -115,6 +116,37 @@ test("omits the legacy branch and parameters when no legacy source is configured
   expect(query.sql).not.toContain("{legacyHost:String}");
   expect(query.sql).not.toContain("{legacyRoot:String}");
   expect(query.params).toEqual({ from: cut.from, to: cut.to, observedAt: cut.observedAt });
+});
+
+// A read after a previous refresh names the sessions it takes in each of the three branches, so the
+// store finds them by its sort key, and names at most 2,048 in one request.
+test("a read of given sessions names them in every branch, in parts of 2,048", async () => {
+  const sessions = Array.from({ length: experimentPartSessions + 1 }, (_, i) => ({
+    host: `host-${i % 3}`,
+    sessionId: `session-${i}`,
+  }));
+  const requests: { sql: string; params: Record<string, unknown> }[] = [];
+  // biome-ignore lint/correctness/useYield: the test reads the requests only, so the store answers no row.
+  const store: StoreReader = async function* (sql, params) {
+    requests.push({ sql, params });
+  };
+  await Array.fromAsync(
+    readExperimentMemberships(store, { ...cut, sessions }, legacy, new AbortController().signal)
+  );
+  expect(requests.map(({ params }) => (params.sessions as string[]).length)).toEqual([
+    experimentPartSessions,
+    1,
+  ]);
+  expect(requests.flatMap(({ params }) => params.hosts as string[])).toEqual(
+    sessions.map(({ host }) => host)
+  );
+  expect(requests.flatMap(({ params }) => params.sessions as string[])).toEqual(
+    sessions.map(({ sessionId }) => sessionId)
+  );
+  const named =
+    "(host, session_id) IN (SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
+  for (const { sql } of requests) expect(sql.split(named).length - 1).toBe(3);
+  expect(experimentMembershipQuery(cut, legacy).sql).not.toContain("{sessions:Array(String)}");
 });
 
 test("rejects a reversed event window or a fractional observation", () => {

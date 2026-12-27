@@ -117,8 +117,6 @@ const hostCoverage = z.object({
   heldSince: nullableInteger,
   aboveCut: integer,
   invalidations: integer,
-  unverifiedIssueLinks: integer,
-  hostlessIssueLinks: integer.optional(),
 });
 
 function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) => z.output<S> {
@@ -360,9 +358,11 @@ export function createSources(
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
-  // The membership rows of the last read that the schema refused, for the issue-link coverage. A
-  // refresh reads the memberships before the coverage, so the coverage names this read's count.
+  // The membership rows of the last read that the schema refused, and the links it rejected (an
+  // invalid issue key, no host) with the hosts of every link, for the coverage. A refresh reads the
+  // memberships before the coverage, so the coverage names this read's counts and hosts.
   let droppedMemberships = 0;
+  let rejectedLinks = { invalidKey: 0, noHost: 0, hosts: new Set<string>() };
 
   async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
@@ -564,21 +564,33 @@ export function createSources(
       let dropped = 0;
       let firstField = "";
       droppedMemberships = 0;
+      rejectedLinks = { invalidKey: 0, noHost: 0, hosts: new Set() };
+      const decode = skippable(membership, (field) => {
+        dropped += 1;
+        droppedMemberships = dropped;
+        if (dropped === 1) firstField = field;
+        if (dropped > droppedMembershipLimit) {
+          // The case that matters most keeps the same signal as the small one.
+          console.error(
+            `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
+          );
+          throw new Error("The activity store returned an invalid membership row.");
+        }
+      });
+      // A link with an invalid issue key or no host is no membership: count it, and keep its host.
+      const linkOf = (raw: unknown) => {
+        const { host: linkHost, issueKey } = (raw ?? {}) as { host?: unknown; issueKey?: unknown };
+        const invalidKey = !issueKeySchema.safeParse(issueKey).success;
+        const noHost = linkHost === "";
+        if (typeof linkHost === "string" && !noHost) rejectedLinks.hosts.add(linkHost);
+        if (invalidKey) rejectedLinks.invalidKey += 1;
+        if (noHost) rejectedLinks.noHost += 1;
+        return invalidKey || noHost ? undefined : decode(raw);
+      };
       for await (const row of read(
         found > 0 ? queries.membersWithClaimPeriods : queries.members,
         parameters(cut),
-        skippable(membership, (field) => {
-          dropped += 1;
-          droppedMemberships = dropped;
-          if (dropped === 1) firstField = field;
-          if (dropped > droppedMembershipLimit) {
-            // The case that matters most keeps the same signal as the small one.
-            console.error(
-              `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
-            );
-            throw new Error("The activity store returned an invalid membership row.");
-          }
-        }),
+        linkOf,
         signal
       ))
         if (row !== undefined) yield row;
@@ -867,16 +879,12 @@ export function createSources(
     async coverage(cut, signal) {
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
-      let unverifiedIssueLinks = 0;
-      let hostlessIssueLinks = 0;
       for await (const row of read(
         queries.coverage,
-        params,
+        { ...params, linkHosts: [...rejectedLinks.hosts].sort() },
         decoder("coverage", hostCoverage),
         signal
       )) {
-        unverifiedIssueLinks += row.unverifiedIssueLinks;
-        hostlessIssueLinks += row.hostlessIssueLinks ?? 0;
         if (!row.host) continue;
         const transcriptThrough = row.heldSince === null ? (row.loaded ?? undefined) : undefined;
         result.push({
@@ -954,7 +962,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `Rejected membership rows with invalid issue keys: ${rejectedLinks.invalidKey}. Rejected membership rows without a transcript host: ${rejectedLinks.noHost}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
       });
       return result;
     },

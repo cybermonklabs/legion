@@ -166,7 +166,8 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     }
   };
   input.changedSessions = async function* (cut) {
-    expect(cut).toMatchObject({ previous: 200, previousTo: 100, observedAt: 300 });
+    // The change read starts at the previous window's end, which is before its observation.
+    expect(cut).toMatchObject({ previous: 100, previousTo: 100, observedAt: 300 });
     yield { host: "a", sessionId: "same" };
     yield { host: "c", sessionId: "unlinked" };
   };
@@ -228,8 +229,9 @@ test.each(["Foundation", "Timeline"] as const)(
       },
       async *changedSessions(cut) {
         changeCuts.push(cut.previous);
-        // The new batch was observed by generation two, not generation three.
-        if (cut.previous === first.observedAt) yield session;
+        // The new batch was observed by generation two, not generation three: generation two's
+        // read starts at the first window's end.
+        if (cut.previous === first.to) yield session;
       },
       async *activity(cut) {
         const selected = cut.sessions?.some(
@@ -304,7 +306,7 @@ test.each(["Foundation", "Timeline"] as const)(
         },
         { source: "transcripts", state: "complete", through: 130, complete_through: 130 },
       ]);
-      expect(changeCuts).toEqual(writer === "Foundation" ? [] : [200, 300]);
+      expect(changeCuts).toEqual(writer === "Foundation" ? [] : [first.to, second.to]);
     } finally {
       model.close();
     }

@@ -102,6 +102,7 @@ const tables: Record<string, string> = {
   "events.session_batches": `values('host String, batch Int32, session_id String',
     ('${h}',1,'${s}'), ('${h}',1,'old-comment'), ('${h}',2,'old-comment'), ('${h}',3,'old-comment'),
     ('${h}',2,'corrected'), ('${h}',2,'${s}'), ('${h}',3,'${s}'), ('${other}',1,'future'), ('${other}',1,'${s}'),
+    ('fixture-held',2,'loading-session'),
     ('${h}',4,'membership-only'), ('${h}',4,'left-edge'), ('${h}',4,'other-project'),
     ('${h}',1,'future-invalidation'), ('${h}',1,'compacted-work'), ('${h}',99,'compacted-work'),
     ('${other}',2,'${s}'), ('uncovered',2,'farm'),
@@ -360,7 +361,12 @@ type IssueRow = {
 export async function verifyIssueChanges(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
 ) {
-  const issues = async (cut: { to: number; observedAt: number; previous: number; previousTo: number }) =>
+  const issues = async (cut: {
+    to: number;
+    observedAt: number;
+    previous: number;
+    previousTo: number;
+  }) =>
     (
       await read(
         queries.issues,
@@ -379,8 +385,18 @@ export async function verifyIssueChanges(
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as IssueRow);
   const earlier = await issues({ to: at + 30, observedAt: at + 30, previous: 0, previousTo: 0 });
-  const changed = await issues({ to: sqlCut.to, observedAt: sqlCut.observedAt, previous: at + 30, previousTo: at + 30 });
-  const whole = await issues({ to: sqlCut.to, observedAt: sqlCut.observedAt, previous: 0, previousTo: 0 });
+  const changed = await issues({
+    to: sqlCut.to,
+    observedAt: sqlCut.observedAt,
+    previous: at + 30,
+    previousTo: at + 30,
+  });
+  const whole = await issues({
+    to: sqlCut.to,
+    observedAt: sqlCut.observedAt,
+    previous: 0,
+    previousTo: 0,
+  });
   const order = (issuedAt: number, eventId: number, writtenAt: number) =>
     `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(writtenAt).padStart(15, "0")}`;
   assert.deepEqual(
@@ -488,22 +504,28 @@ export async function verifyRecoveryResets(
   );
 }
 
+// The store's door sometimes refuses a request (503) or holds it past the timeout; the reads are of
+// inline rows, so a try that the door stopped is tried again, at most three times in all.
 function readClickHouse(tq: string, sql: string) {
-  const output = Bun.spawnSync(
-    [
-      tq,
-      "sql",
-      "--format",
-      "JSONEachRow",
-      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
-    ],
-    { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
-  );
-  assert(
-    output.success,
-    `Synthetic ClickHouse read failed (${output.exitCode ?? output.signalCode}): ${output.stderr.toString()}\n${sql.slice(0, 300)}`
-  );
-  return output.stdout.toString();
+  for (let attempt = 1; ; attempt++) {
+    const output = Bun.spawnSync(
+      [
+        tq,
+        "sql",
+        "--format",
+        "JSONEachRow",
+        `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
+    );
+    if (output.success) return output.stdout.toString();
+    const stopped =
+      output.signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(output.stderr.toString());
+    assert(
+      stopped && attempt < 3,
+      `Synthetic ClickHouse read failed (${output.exitCode ?? output.signalCode}): ${output.stderr.toString()}\n${sql.slice(0, 300)}`
+    );
+  }
 }
 
 if (import.meta.main) {
@@ -511,9 +533,11 @@ if (import.meta.main) {
   assert(tq, "Install tq to run the synthetic SQL controls");
   const names = new Set<string>([
     ...Object.values(queries),
-    experimentMembershipQuery({ ...sqlCut, previous: null }, undefined).sql,
-    experimentMembershipQuery({ ...sqlCut, previous: null }, { host: legacyHost, root: legacyRoot })
-      .sql,
+    ...[undefined, []].flatMap((sessions) =>
+      [undefined, { host: legacyHost, root: legacyRoot }].map(
+        (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
+      )
+    ),
   ]);
   const recording = recordSql((sql, params) => {
     assert(names.has(sql), "The synthetic recorder accepts only emitted Activity source SQL");

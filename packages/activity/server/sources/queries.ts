@@ -26,7 +26,10 @@ const namedMemberRows = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 A
       OR (host, session_id) IN ${activeSessionsOf(`(host, session_id) IN ${pairs} AND `)})
     AND ${issueFilter} AND ${canonicalIssue} AND host != ''`;
 // A run of consecutive member keys, named by its first and last key. A part of any size is then a
-// short request, and the store skips by its sort key in every table that has this filter.
+// short request, and the store skips by its sort key in every table that has this filter. A part
+// takes no list of its sessions: the list of 32,768 would pass the store's 128 KiB limit on a form
+// field (a list fits about 2,048), so the reads of given sessions, which name them, go in parts
+// of 2,048 (`selectedIntervalRevisions`).
 const memberRange = `(host, session_id) >= ({lowHost:String}, {lowSession:String})
       AND (host, session_id) <= ({highHost:String}, {highSession:String})`;
 const snapshotType = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
@@ -135,11 +138,13 @@ function intervalRevisions(selected: string, scanned = "") {
 // periods. A claim event of the issue by the session in the link's span also gives `claim`: the
 // writer adds that word from the claims it keeps (`claims`), testing them against `claimFrom` and
 // `claimTo`, the span in whole milliseconds rounded up, which a claim's millisecond time is in
-// exactly when it is in the span.
+// exactly when it is in the span. The read returns every live link of the window, also one with an
+// invalid issue key or no host, which the reader counts for the issue-link coverage and drops, so
+// the coverage read reads no link of its own.
 function members(claimPeriods: boolean) {
   return `WITH members AS (
     SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${claimPeriods ? ", claim_periods" : ""}
-    ${memberRows}
+    ${liveMembers}
   ), metadata AS (
     SELECT host, session_id, title, cwd
     FROM transcripts.sessions_latest
@@ -379,6 +384,9 @@ export const queries = {
 
   sessionKeys: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId ${memberRows} ORDER BY host, sessionId`,
 
+  // The sessions a store write may have moved since `previous`: a batch loaded, a reset or an
+  // invalidation since, a link written since, a link in the window's new tail, and a session whose
+  // newest batch is loading, because the store hides its row until that batch loads.
   changes: `WITH loaded AS (
     SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at >= ${previous} AND loaded_at < ${observed}
   ), changed AS (
@@ -396,6 +404,12 @@ export const queries = {
     UNION ALL
     SELECT host, session_id ${memberRows} AND {previousTo:Int64} < {to:Int64}
       AND (ended_at IS NULL OR ended_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+    UNION ALL
+    SELECT host, session_id FROM events.session_batches
+    WHERE (host, batch) IN (
+      SELECT host, batch FROM transcripts.load_starts
+      WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads)
+    )
   )
   SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed WHERE host != ''
   ORDER BY host, sessionId`,
@@ -554,7 +568,8 @@ export const queries = {
 
   // The lag view aggregates every stored classifier result for all hosts and exceeds the
   // per-query memory cap, so read its cheap per-host parts here. The writer counts the
-  // uncertified member sessions per host from its own per-session certification.
+  // uncertified member sessions per host from its own per-session certification. The hosts of the
+  // window's links (`linkHosts`) come from the membership read, which reads them anyway.
   coverage: `WITH
     (SELECT maxOrNull(taken_at) FROM events.session_intervals_cuts) AS cut_at,
     (SELECT argMaxOrNull(cut_loads, taken_at) FROM events.session_intervals_cuts) AS cut_loads,
@@ -572,19 +587,17 @@ export const queries = {
       SELECT host, minOrNull(started_at) AS since FROM transcripts.load_starts
       WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads) GROUP BY host
     ), hosts AS (
-      SELECT host, sum(unverifiedIssueLinks) AS unverifiedIssueLinks, sum(hostlessIssueLinks) AS hostlessIssueLinks FROM (
-        SELECT host, countIf(NOT ${canonicalIssue}) AS unverifiedIssueLinks,
-          countIf(host = '') AS hostlessIssueLinks ${liveMembers} GROUP BY host
-        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM loads
-        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM above_cut
-        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM invalidated
-        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM held
-      ) GROUP BY host
+      SELECT DISTINCT host FROM (
+        SELECT arrayJoin({linkHosts:Array(String)}) AS host
+        UNION ALL SELECT toString(host) FROM loads
+        UNION ALL SELECT toString(host) FROM above_cut
+        UNION ALL SELECT toString(host) FROM invalidated
+        UNION ALL SELECT toString(host) FROM held
+      )
     )
-  SELECT toString(h.host) AS host, toUnixTimestamp64Milli(l.loaded) AS loaded,
+  SELECT h.host AS host, toUnixTimestamp64Milli(l.loaded) AS loaded,
     toUnixTimestamp64Milli(cut_at) AS classified, toUnixTimestamp64Milli(d.since) AS heldSince,
-    ifNull(a.imports, 0) AS aboveCut, ifNull(v.invalidations, 0) AS invalidations,
-    h.unverifiedIssueLinks AS unverifiedIssueLinks, h.hostlessIssueLinks AS hostlessIssueLinks
+    ifNull(a.imports, 0) AS aboveCut, ifNull(v.invalidations, 0) AS invalidations
   FROM hosts AS h LEFT JOIN loads AS l ON h.host = l.host
     LEFT JOIN above_cut AS a ON h.host = a.host LEFT JOIN invalidated AS v ON h.host = v.host
     LEFT JOIN held AS d ON h.host = d.host

@@ -51,22 +51,33 @@ const workspacePath = "^/legion/workspaces/[A-Za-z0-9_.-]+/(linux-exp-[a-z0-9-]+
 
 // Without an end timestamp, the fixed experiment population uses the recorded start as its only time evidence.
 const overlap = `started_at < ${upper} AND coalesce(ended_at, started_at) >= ${lower}`;
+// The sessions a read after a previous refresh takes, which the store finds by its sort key.
+const named =
+  "(host, session_id) IN (SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
 
+/** Sessions in one part of an experiment membership read of given sessions. */
+export const experimentPartSessions = 2_048;
+
+/**
+ * The experiment memberships of the window: of every session, or with `cut.sessions` of those
+ * sessions only, each from the same newest row a whole read takes.
+ */
 export function experimentMembershipQuery(
   cut: ReadCut,
   legacy: LegacyExperimentConfig | undefined
 ) {
-  const { from, to, observedAt = to } = cut;
+  const { from, to, observedAt = to, sessions } = cut;
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) {
     throw new RangeError("Use a nonempty source window with integer UTC milliseconds.");
   }
   if (!Number.isSafeInteger(observedAt))
     throw new RangeError("Use an integer source observation time.");
+  const keyed = (filter: string) => (sessions === undefined ? filter : `${named} AND ${filter}`);
 
   const sql = `WITH candidates AS (
     SELECT host, session_id, title, role, started_at, ended_at,
       extract(ifNull(path, ''), '${modernPath}') AS experiment_id, 'experiment_path' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "path", "started_at", "ended_at"], `${modernHost} AND ${inWindow}`, modernHost)})
+    FROM (${latestVisibleSessions(["title", "role", "path", "started_at", "ended_at"], keyed(`${modernHost} AND ${inWindow}`), modernHost)})
     WHERE ${overlap}
     ${
       legacy === undefined
@@ -75,14 +86,14 @@ export function experimentMembershipQuery(
     SELECT host, session_id, title, role, started_at, ended_at,
       extract(substring(ifNull(cwd, ''), length(${legacyPrefix}) + 1), '${legacyTrial}') AS experiment_id,
       'trial_folder' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], legacyHost, legacyHost)})
+    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], keyed(legacyHost), legacyHost)})
     WHERE ${overlap} AND startsWith(ifNull(cwd, ''), ${legacyPrefix})
       AND experiment_id != 'trials'`
     }
     UNION ALL
     SELECT host, session_id, title, role, started_at, ended_at,
       extract(ifNull(cwd, ''), '${workspacePath}') AS experiment_id, 'experiment_repository' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], workspaceRows, workspaceHost)})
+    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], keyed(workspaceRows), workspaceHost)})
     WHERE ${overlap}
   )
   SELECT experiment_id AS experimentId, toString(host) AS host, session_id AS sessionId,
@@ -91,10 +102,17 @@ export function experimentMembershipQuery(
     toUnixTimestamp64Milli(ended_at) AS endedAt, evidence
   FROM candidates
   WHERE experiment_id != ''`;
+  const keys: Params =
+    sessions === undefined
+      ? {}
+      : {
+          hosts: sessions.map(({ host }) => host),
+          sessions: sessions.map(({ sessionId }) => sessionId),
+        };
   const params: Params =
     legacy === undefined
-      ? { from, to, observedAt }
-      : { from, to, observedAt, legacyHost: legacy.host, legacyRoot: legacy.root };
+      ? { from, to, observedAt, ...keys }
+      : { from, to, observedAt, legacyHost: legacy.host, legacyRoot: legacy.root, ...keys };
   return { sql, params };
 }
 
@@ -125,12 +143,21 @@ function decodeMembership(raw: unknown): ExperimentMembership {
   return decoded.data;
 }
 
-export function readExperimentMemberships(
+/** The experiment memberships of the window, with `cut.sessions` in parts of 2,048 sessions. */
+export async function* readExperimentMemberships(
   store: StoreReader,
   cut: ReadCut,
   legacy: LegacyExperimentConfig | undefined,
   signal: AbortSignal
 ): AsyncIterable<ExperimentMembership> {
-  const { sql, params } = experimentMembershipQuery(cut, legacy);
-  return store(sql, params, decodeMembership, signal);
+  const { sessions } = cut;
+  const parts: ReadCut[] = [];
+  if (sessions === undefined) parts.push(cut);
+  else
+    for (let start = 0; start < sessions.length; start += experimentPartSessions)
+      parts.push({ ...cut, sessions: sessions.slice(start, start + experimentPartSessions) });
+  for (const part of parts) {
+    const { sql, params } = experimentMembershipQuery(part, legacy);
+    yield* store(sql, params, decodeMembership, signal);
+  }
 }

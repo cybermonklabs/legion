@@ -211,8 +211,8 @@ export const refreshOperations: readonly string[] = [
   "preparing the read model",
   "reading issues",
   "reading memberships",
-  "reading experiment memberships",
   "reading session changes",
+  "reading experiment memberships",
   "reading classifier revisions",
   // A refresh that reads recovery proofs reads coverage here; one that does not reads it after
   // the stage marks. The warming words show the furthest step, so the step never goes back.
@@ -498,13 +498,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueClaimsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_claims_generation_id = id AS ready FROM generation"
   );
+  const experimentKeysReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND experiment_keys_generation_id = id AS ready FROM generation"
+  );
+  // The hosts the last generation's experiment read took, as its coverage names them.
+  const experimentSourceHosts = db.query<{ modern: string | null; legacy: string | null }, []>(
+    `SELECT (SELECT host FROM coverage WHERE source = 'experiment membership') AS modern,
+      (SELECT host FROM coverage WHERE source = 'legacy trial membership') AS legacy`
+  );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1,
     work_sums_generation_id = ?1, session_spans_generation_id = ?1,
     membership_claims_generation_id = ?1, issue_events_generation_id = ?1,
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
-    certified_generation_id = NULL`);
+    experiment_keys_generation_id = ?1, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
@@ -578,6 +586,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
   );
+  // The experiment members a refresh after the last generation reads again: those a store write
+  // moved (`changed_sessions`), the held ones and those that wait to be added. Every other member
+  // of the last generation keeps its row while it overlaps the window (`?1` to `?2`).
+  const experimentRereads = `SELECT host, session_id FROM changed_sessions
+    UNION SELECT host, session_id FROM held_sessions UNION SELECT host, session_id FROM waiting_members`;
+  const rereadExperiments = db.query<SessionKey, []>(
+    `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
+  );
+  const keepExperiments = db.query(`INSERT INTO stage_experiment_memberships
+    (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships}
+    FROM experiment_memberships WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
+      AND (host, session_id) NOT IN (${experimentRereads})`);
   const memberSessions = `SELECT host, session_id FROM stage_memberships
     UNION SELECT host, session_id FROM stage_experiment_memberships`;
   const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
@@ -690,7 +710,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueOrder = db.query("INSERT INTO stage_issue_events VALUES (?, ?, ?)");
   // An issue's kept answer: its row, and where its newest event and snapshot stand.
   const keptIssue = db.query<
-    { project: string; title: string | null; status: string | null; newest: string; snapshot: string | null },
+    {
+      project: string;
+      title: string | null;
+      status: string | null;
+      newest: string;
+      snapshot: string | null;
+    },
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
@@ -980,6 +1006,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     }
     db.run("DELETE FROM held_sessions");
     db.run("INSERT INTO held_sessions SELECT * FROM stage_held_sessions");
+    db.run("DELETE FROM waiting_members");
+    db.run("INSERT INTO waiting_members SELECT * FROM stage_waiting_members");
     publishWorkSums(db, !incremental, cut.from, id);
     publishSessionSpans(db, !incremental, cut.from, cut.to);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
@@ -1087,7 +1115,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // project and for its snapshot apart; an issue with no new event keeps its rows.
         const issueDelta = delta !== null && issueEventsReady.get()?.ready === 1;
         let unknownSnapshots = 0;
-        for await (const row of sources.issues(issueDelta ? delta : { ...cut, previous: null }, signal)) {
+        for await (const row of sources.issues(
+          issueDelta ? delta : { ...cut, previous: null },
+          signal
+        )) {
           signal.throwIfAborted();
           const kept = issueDelta && row.order ? keptIssue.get(row.key) : null;
           const order = row.order && {
@@ -1106,7 +1137,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
           if (order) issueOrder.run(row.key, order.newest, order.snapshot);
           if (keepSnapshot) keepAncestors.run(row.key);
-          else if (row.ancestors !== null) for (const key of row.ancestors) ancestor.run(key, row.key);
+          else if (row.ancestors !== null)
+            for (const key of row.ancestors) ancestor.run(key, row.key);
           if (order ? order.snapshot === null : row.ancestors === null) unknownSnapshots++;
         }
         if (issueDelta) {
@@ -1117,7 +1149,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the read takes the claims written or issued since, and the kept claims stand.
         if (sources.claims) {
           const claimsDelta = delta !== null && issueClaimsReady.get()?.ready === 1;
-          for await (const row of sources.claims(claimsDelta ? delta : { ...cut, previous: null }, signal)) {
+          for await (const row of sources.claims(
+            claimsDelta ? delta : { ...cut, previous: null },
+            signal
+          )) {
             signal.throwIfAborted();
             claimTime.run(row.issueKey, row.sessionId, row.at);
           }
@@ -1145,9 +1180,36 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           for (const period of mergeClaimPeriods(row.claimPeriods ?? []))
             claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
         }
+        // The sessions a store write may have moved, read from the last window's end, which is at
+        // or before its observation: a session that started after that end loaded after it
+        // started, so this read names it even when it loaded before that observation.
+        if (delta && sources.changedSessions) {
+          operation = stage("reading session changes");
+          for await (const row of sources.changedSessions(
+            { ...delta, previous: delta.previousTo },
+            signal
+          )) {
+            signal.throwIfAborted();
+            changed.run(row.host, row.sessionId);
+          }
+        }
         if (sources.experiments) {
           operation = stage("reading experiment memberships");
-          for await (const row of sources.experiments(cut, signal)) {
+          const hosts = sources.experimentHosts;
+          const lastHosts = experimentSourceHosts.get();
+          // After a generation whose writer kept its keys, from a source of the same hosts, the
+          // read takes only the members the change read named, the held ones and those that wait
+          // to be added; every other member keeps its row while it overlaps the window.
+          const keyed =
+            delta !== null &&
+            experimentKeysReady.get()?.ready === 1 &&
+            lastHosts?.modern === (hosts?.modern ?? null) &&
+            lastHosts?.legacy === (hosts?.legacy ?? null);
+          const experimentCut = keyed ? { ...cut, sessions: rereadExperiments.all() } : cut;
+          if (keyed) keepExperiments.run(from, to);
+          const rows =
+            experimentCut.sessions?.length === 0 ? [] : sources.experiments(experimentCut, signal);
+          for await (const row of rows) {
             signal.throwIfAborted();
             putExperiment.run(
               row.experimentId,
@@ -1160,7 +1222,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               JSON.stringify([row.evidence])
             );
           }
-          const hosts = sources.experimentHosts;
           const detail =
             "Membership uses transcripts committed before this generation's observation.";
           coverage.run(
@@ -1256,13 +1317,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const experimentSessions = experimentKeys.all();
-        if (delta && sources.changedSessions) {
-          operation = stage("reading session changes");
-          for await (const row of sources.changedSessions(delta, signal)) {
-            signal.throwIfAborted();
-            changed.run(row.host, row.sessionId);
-          }
-        }
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");
           const unread: SessionKey[] = [];

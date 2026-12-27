@@ -444,9 +444,14 @@ test("reads the issue events written or issued since the previous refresh", asyn
 // each with its whole history in the window; a full read takes every mark of the window.
 test("reads the Dispatch marks of the events written or issued since the previous refresh", async () => {
   const seen: [string, unknown, unknown][] = [];
+  // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
   const read: StoreReader = async function* (sql, params) {
     if (sql === queries.markers || sql === queries.changedMarkers)
-      seen.push([sql === queries.markers ? "window" : "changed", params.previous, params.previousTo]);
+      seen.push([
+        sql === queries.markers ? "window" : "changed",
+        params.previous,
+        params.previousTo,
+      ]);
   };
   const source = createSources({}, read);
   await collect(source.markers(cut, new AbortController().signal));
@@ -466,6 +471,7 @@ test("reads the Dispatch marks of the events written or issued since the previou
 // since it.
 test("reads the claims written or issued since the previous refresh", async () => {
   const seen: unknown[][] = [];
+  // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
   const read: StoreReader = async function* (sql, params) {
     if (sql === queries.claims) seen.push([params.previous, params.previousTo]);
   };
@@ -1254,17 +1260,46 @@ test("a non-host source receipt reports the observation without claiming complet
   });
 });
 
-test("issue link coverage reports rejected memberships without certifying claims", async () => {
-  await fixture(async (source) => {
-    const rows = await source.coverage(cut, new AbortController().signal);
-    expect(rows.find((row) => row.source === "issue links")).toMatchObject({
-      host: null,
-      through: null,
-      state: "unknown",
-      detail:
-        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
-    });
+// The membership read returns every live link, and the reader counts and drops those with an
+// invalid issue key or no host; the coverage read takes the counts and the links' hosts from it, so
+// it reads no link rows of its own.
+test("issue link coverage counts the links the membership read rejected, and reads no links itself", async () => {
+  const link = (issueKey: string, linkHost: string, sessionId: string) => ({
+    issueKey,
+    host: linkHost,
+    sessionId,
+    title: null,
+    role: null,
+    startedAt: cut.from,
+    endedAt: null,
+    evidence: ["title"],
+    claimFrom: cut.from,
+    claimTo: null,
   });
+  const coverageReads: { sql: string; params: Record<string, unknown> }[] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql === queries.claimPeriodsColumn) yield decode({ n: 0 });
+    if (sql === queries.members) {
+      yield decode(link("DEMO-1", host, "kept"));
+      yield decode(link("DEMO-007", "fixture-only-rejected", "bad-key"));
+      yield decode(link("DEMO-1", "", "no-host"));
+      yield decode(link("demo-2", "", "both"));
+    }
+    if (sql === queries.coverage) coverageReads.push({ sql, params });
+  };
+  const source = createSources({}, read);
+  const signal = new AbortController().signal;
+  expect(
+    (await collect(source.memberships(cut, signal))).map(({ sessionId }) => sessionId)
+  ).toEqual(["kept"]);
+  const rows = await source.coverage(cut, signal);
+  expect(rows.find((row) => row.source === "issue links")?.detail).toBe(
+    "Rejected membership rows with invalid issue keys: 2. Rejected membership rows without a transcript host: 2. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32)."
+  );
+  expect(coverageReads.map(({ params }) => params.linkHosts)).toEqual([
+    [host, "fixture-only-rejected"],
+  ]);
+  expect(queries.coverage).not.toContain("events.issue_sessions");
 });
 
 test("an empty replacement set does not open heavy reads", async () => {

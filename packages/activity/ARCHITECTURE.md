@@ -61,6 +61,9 @@ A session that waits this way is not a held session: a held one was a member of 
 A one-off jump of new members is added at the limit less the new members of each later refresh, so the waiting sessions drain while the inflow stays below the limit.
 An inflow that stays at or above the limit would keep the oldest waiting sessions out, because each refresh fills the limit with newer work.
 While that coverage line is there, the Timeline says "Partial coverage", because its totals count no work of a waiting session (`sessionsBeingAddedSource` in `shared/contract.ts`).
+A full refresh reads every experiment member of the window.
+A refresh after a generation whose writer kept the waiting sessions (`waiting_members`, stamped with `experiment_keys_generation_id`), from a source of the same experiment hosts, reads only the members that the change read names, the held ones and those that wait, in parts of 2,048 sessions; every other member of that generation keeps its row while its stored start and end overlap the window, because a member's row changes only with a new batch.
+The change read takes the loads from the last window's end, not its observation, so it names a session that started after that end and loaded before that observation (a session loads after it starts), and it names a session whose newest batch is loading, so such a member is read, missed and held as above.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
@@ -244,7 +247,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Return the steps that prepare the surface data, each with the surface's name as `surface`.
    Use the injected store reader in the asynchronous `prepare(cut, signal, context)` phase.
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
-   `context.last` is the surface's last good preparation: an incremental step reads changes since it, not since the core's previous generation, so a failed refresh loses nothing.
+   An incremental step reads changes since its own last kept read, not since the core's previous generation: the read recorded in `context.last` (the surface's last good preparation), or a cutoff the step keeps in its own tables with its kept write, so a failed refresh loses nothing.
    `context.db` is the read model, read only while steps prepare.
    Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.
    The writer runs that function in the transaction that publishes the core generation, in a savepoint of its own; write only the surface's own tables.

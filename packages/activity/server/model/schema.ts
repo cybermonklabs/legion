@@ -315,6 +315,17 @@ const issueClaims: Migration = {
   ALTER TABLE generation ADD COLUMN issue_claims_generation_id TEXT;`,
 };
 
+// The sessions that wait to be added as members, so a refresh that reads only the changed
+// experiment members reads these again. A writer from before this table publishes without it; the
+// stamp then makes the next refresh read every experiment member.
+const waitingMembers: Migration = {
+  id: "core.025",
+  sql: `CREATE TABLE waiting_members (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN experiment_keys_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -341,6 +352,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueEvents,
     revisionAnswers,
     issueClaims,
+    waitingMembers,
     ...migrations,
   ];
   const ids = new Set<string>();

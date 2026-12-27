@@ -18,6 +18,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Once `events.issue_sessions` has `claim_periods`, the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
   Before that column exists, a claim-only link belongs from its stored start to its stored end.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
+  The membership read returns those links too, and the reader counts and drops them and keeps the hosts of every link, so the coverage read takes the counts and hosts from it and reads no link rows itself.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
   The reader finds title and folder evidence from the session's own title and working directory, whatever kind the store names.
@@ -30,6 +31,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A read that drops more than a thousand rows fails instead, because that is a change of the answer and not a bad row.
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
+  A read of given sessions names them in each source, in lists of 2,048, and takes for each the same newest row a read of every session takes.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.

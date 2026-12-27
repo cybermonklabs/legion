@@ -84,7 +84,8 @@ export function replaySql(recordings: readonly Recording[]) {
 
 export async function runSqlWorkload(read: ReadSql) {
   const { from, to, observedAt } = sqlCut;
-  const signal = AbortSignal.timeout(90_000);
+  // A recording run makes over a hundred store reads one after the other, each through `tq`.
+  const signal = AbortSignal.timeout(300_000);
   let storeFailure: unknown;
   let requests = 0;
   const store = Bun.serve({
@@ -716,6 +717,8 @@ export async function runSqlWorkload(read: ReadSql) {
           "reset",
           s,
         ].map((session) => [h, session]),
+        // Its newest batch started loading and has not loaded.
+        ["fixture-held", "loading-session"],
         [legacyHost, legacySession],
         [experimentHost, "fixture-late-run"],
         [experimentHost, experimentSession],
