@@ -296,13 +296,16 @@ A fact passes through one pipeline:
   It reaches no API, tool or state projection.
 
 - An update round's asks and its decision at the bound run on a scheduler of their own, which makes no runtime call that acts and waits for no claim's machine, and whose walk makes no read of the API server: a drift read that needs one takes the answer a read off the walk last gave for that same physical pod and slot, and a pod with none yet decides nothing until its first answer asks for a walk.
-  A controller request holds the scheduler's turn at most for its one bound, so no slow runtime call, API server, relaunch, request or sweep step delays an ask or a decision past its bound.
+  A controller request holds the scheduler's turn at most for its one bound, so no slow runtime call, API server, relaunch, request or sweep step delays an ask past its bound, nor a decision, except through the replacement's repository cache.
+  A round whose cache pod needs a restart is not decided until that restart, which a sweep makes only after its orphan reconciliation, however long that takes, unless a launch that uses the same cache makes it first.
+  The live check of a cache that is ready can delay a decision by a sixth of the sweep interval, 10 s at the one-minute default.
   Each replacement of an issue's pod, and each finish of the records of replacements a call or a daemon left standing, runs on a goroutine of its own, registered for its issue under the walk's turn.
   While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
-  Only an operation that a walk has just started decides a round, at most once and at its start, and only while the replacement's repository cache is ready; anything that would call for a later decision ends the operation for the next walk to decide.
-  The claims and holds can change while a check or a read waits, so whatever decides reads them after its last wait.
-  A replacement record is written only after the same operation's decision line, from a workspace read that began after that line, and no read is carried from one operation to the next.
+  In the scheduler, only an operation that a walk has just started decides a round, at most once and at its start, and only while the replacement's repository cache is ready; anything that would call for a later decision ends the operation for the next walk to decide.
+  A launch can also replace a round's pod, before it starts its claim: once nothing of the round holds the pod, it does so on a workspace read of its own and with no decision line (`roundPodEndsAtLaunch`).
+  The claims and holds can change while a check or a read waits, so whatever decides reads them after its last wait, except the hold of a pod that the runtime cannot read: the walk reads that one, and the operation does not read it again after its cache check.
+  An operation writes its replacement record only after its own decision line, from a workspace read that began after that line, and no read is carried from one operation to the next.
   Under a cold cache, a round that can keep its pod reads its workspace in a probe that may keep the pod and never decides, because a read that finds work origin lacks keeps the pod whether or not the cache is ready, and a wait for the cache would hold such a round past its bound.
   The probe asks for a walk once it finds the cache ready, while its read runs or when the read ends, so a cache that clears is decided on a read of its own; otherwise the next walk probes again.
   Its read takes connections of the store's pool apart from its operation, which reads the store while that read holds a connection.
