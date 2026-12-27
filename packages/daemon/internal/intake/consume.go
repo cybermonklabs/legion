@@ -81,6 +81,9 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
+	// DispatchGap is told when the daemon may have lost a Dispatch fact that no read of one issue
+	// brings back: the Dispatch consumer was created past a gap in the stream, or it gave up a
+	// project.updated, which carries the committed order.
 	DispatchGap func()
 	GitHubGap   func(context.Context) error
 

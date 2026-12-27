@@ -391,18 +391,24 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
 		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
 	}
-	if spec.DispatchGivenUp == nil {
-		return
-	}
 	dispatch := dispatchConsumerName(spec.Project)
+	order := projectEventSubject(spec.Project, "project.updated")
 	var issues []string
+	var lostOrder bool
 	for _, failure := range given {
+		if failure.Consumer != dispatch {
+			continue
+		}
+		lostOrder = lostOrder || failure.Subject == order
 		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
-		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+		if ok && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
 		}
 	}
-	if len(issues) != 0 {
+	if lostOrder && spec.DispatchGap != nil {
+		pg.OnCommit(ctx, spec.DispatchGap)
+	}
+	if len(issues) != 0 && spec.DispatchGivenUp != nil {
 		pg.OnCommit(ctx, func() {
 			for _, issue := range issues {
 				spec.DispatchGivenUp(issue)

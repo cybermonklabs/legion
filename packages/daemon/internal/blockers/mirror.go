@@ -38,9 +38,6 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		}
 	case intake.ChildAdoption:
 		for _, child := range fact.Children {
-			if child.Seq == 0 {
-				continue
-			}
 			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
 				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent)}
 			if child.Eligible != nil {

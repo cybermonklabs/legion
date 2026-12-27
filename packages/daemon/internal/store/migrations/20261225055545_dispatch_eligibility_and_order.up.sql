@@ -1,18 +1,21 @@
 -- dispatch_issues keeps what Dispatch judges, not the inputs the daemon judged them from:
 -- `eligible` is Dispatch's own answer to whether the issue's blockers let it start (null until
 -- Dispatch has reported it, which holds the issue), and `order_place` is the issue's place in
--- Dispatch's committed delivery-rank order at `order_revision`. The daemon keeps no copy of an
--- issue's blocker keys: the copied `blocked_by` lists are dropped here, and the earlier release
--- refills them from its boot listing. The blocker merge evidence and the delivery-rank decision go
--- with the reads that fed them. `issues.members_owed` goes too: a re-admitted root waits in the line
--- by its readmission generation until its own admission starts its members, and no pass brings the
--- members back before that.
+-- Dispatch's committed delivery-rank order. Dispatch commits that order whole, a project at a
+-- time, so `dispatch_rank_orders` keeps the revision of the order each project's places come from,
+-- and an older order, which a redelivery or a read racing an event can bring, changes nothing. The
+-- daemon keeps no copy of an issue's blocker keys: the copied `blocked_by` lists are dropped here,
+-- and the earlier release refills them from its boot listing. The blocker merge evidence and the
+-- delivery-rank decision go with the reads that fed them. `issues.members_owed` goes too: a
+-- re-admitted root waits in the line by its readmission generation until its own admission starts
+-- its members, and no pass brings the members back before that.
 --
 -- Run the way back only when every daemon sharing the database rolls back past this release. The
 -- earlier daemon refills the copied lists from its boot listing and reads a new rank decision.
 --
 -- begin;
--- alter table dispatch_issues drop column order_place, drop column order_revision;
+-- alter table dispatch_issues drop column order_place;
+-- drop table dispatch_rank_orders;
 -- alter table issues add column members_owed boolean not null default false;
 -- update issues set members_owed = true
 --  where key = tree and generation > 1 and readmitted_generation = generation and status = 'todo' and phase = 'admitted'
@@ -38,9 +41,11 @@ alter table dispatch_issues drop column blockers, drop column blockers_seq;
 alter table dispatch_issues
   add column eligible boolean,
   add column eligible_seq bigint not null default 0 check (eligible_seq >= 0);
-alter table dispatch_issues
-  add column order_place integer check (order_place >= 0),
-  add column order_revision bigint not null default 0 check (order_revision >= 0);
+alter table dispatch_issues add column order_place integer check (order_place >= 0);
+create table dispatch_rank_orders (
+  project text primary key,
+  revision bigint not null check (revision >= 0)
+);
 
 drop table if exists blocker_merge_acceptances;
 drop table if exists blocker_merge_reads;

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
+func waitingLineReason(entry record.LineEntry, partLength, otherAhead int) string {
 	switch entry.Part {
 	case record.PartReturned:
 		came := ""
@@ -53,32 +53,38 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if entry.Kind == record.LineWaitingOnIssue && waited {
 			return came + ". " + place + "." + waitsItsTurn
 		}
-		takes := "they take"
-		if partLength == 1 {
-			takes = "it takes"
+		if otherAhead == 0 {
+			return fmt.Sprintf("%s. %s, and no issue that has not started stands ahead of it.", came, place)
 		}
-		return fmt.Sprintf("%s. %s, and %s the free slots before the issues that have not started.", came, place, takes)
+		return fmt.Sprintf("%s. %s, and %s that %s not started %s ahead of it in Dispatch's delivery rank.",
+			came, place, issuesCounted(otherAhead), haveOrHas(otherAhead), standOrStands(otherAhead))
 	case record.PartStarting:
-		started := "have"
-		if partLength == 1 {
-			started = "has"
-		}
 		place := fmt.Sprintf("It is %s of %s that %s not started, in Dispatch's delivery rank",
-			englishOrdinal(entry.PartPlace), issuesCounted(partLength), started)
+			englishOrdinal(entry.PartPlace), issuesCounted(partLength), haveOrHas(partLength))
 		switch {
 		case entry.Holds:
 			return "It has not started. " + place + "." + holdsItsSlot
-		case returnedLength == 0:
+		case otherAhead == 0:
 			return "It has not started. " + place + "."
 		}
-		stand := "stand"
-		if returnedLength == 1 {
-			stand = "stands"
-		}
-		return fmt.Sprintf("It has not started. %s, and %s whose work came back %s ahead of all of them.",
-			place, issuesCounted(returnedLength), stand)
+		return fmt.Sprintf("It has not started. %s, and %s whose work came back %s ahead of it.",
+			place, issuesCounted(otherAhead), standOrStands(otherAhead))
 	}
 	return ""
+}
+
+func haveOrHas(n int) string {
+	if n == 1 {
+		return "has"
+	}
+	return "have"
+}
+
+func standOrStands(n int) string {
+	if n == 1 {
+		return "stands"
+	}
+	return "stand"
 }
 
 const holdsItsSlot = " It already holds its admission slot, so it resumes at the next pass whatever the cap says."
