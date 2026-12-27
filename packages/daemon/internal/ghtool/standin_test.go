@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 		os.Exit(standIn())
 	}
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		programbound.SetDeadline(deadline, testwait.DefaultSpan)
+		programbound.SetDeadline(deadline, testwait.DefaultSpan, testwait.Margin())
 	}
 	os.Exit(testpg.Main("legion_ghtool_test", func() int { return testwait.Run(m) }))
 }

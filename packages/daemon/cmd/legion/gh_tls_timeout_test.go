@@ -141,7 +141,7 @@ func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin stri
 	t.Helper()
 	cmd := legionCommand(t, t.TempDir(), env, args...)
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
-		return strings.HasPrefix(entry, testDeadlineEnv+"=") || strings.HasPrefix(entry, testSpanEnv+"=")
+		return strings.HasPrefix(entry, testDeadlineEnv+"=") || strings.HasPrefix(entry, testSpanEnv+"=") || strings.HasPrefix(entry, testReserveEnv+"=")
 	})
 	return runLegionCommand(t, cmd, stdin)
 }

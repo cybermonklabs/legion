@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -206,9 +205,10 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 
 func startClaudeBridgeWithBudget(t *testing.T, script string, stdout *os.File, budget time.Duration, env ...string) *claudeBridgeProcess {
 	t.Helper()
+	reserve := testwait.Margin()
 	var deadline time.Time
 	if budget != 0 {
-		deadline = time.Now().Add(budget + programbound.Margin)
+		deadline = time.Now().Add(budget + reserve)
 	}
 	dir := t.TempDir()
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),
@@ -237,7 +237,8 @@ esac
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
 	if !deadline.IsZero() {
-		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano), testSpanEnv+"="+testwait.DefaultSpan.String())
+		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano),
+			testSpanEnv+"="+testwait.DefaultSpan.String(), testReserveEnv+"="+reserve.String())
 	}
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr

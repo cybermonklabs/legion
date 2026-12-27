@@ -183,7 +183,7 @@ func TestMain(m *testing.M) {
 	}
 	fixtureenv.MustGuard("LEGION_GH_PATH")
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
+		if err := boundByTheDeadline(deadline, testwait.DefaultSpan, testwait.Margin()); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
 		}

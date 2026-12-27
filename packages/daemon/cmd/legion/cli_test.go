@@ -59,13 +59,13 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	path := filepath.Join(legionFixtureDir, "legion")
-	deadline, span, named, err := namedTestBound()
+	deadline, span, reserve, named, err := namedTestBound()
 	if err != nil {
 		return "", err
 	}
 	var bounds string
 	if named {
-		bounds = deadline.Format(time.RFC3339Nano) + "\n" + span.String()
+		bounds = deadline.Format(time.RFC3339Nano) + "\n" + span.String() + "\n" + reserve.String()
 	}
 	if err := os.WriteFile(path+".deadline", []byte(bounds), 0o600); err != nil {
 		return "", err

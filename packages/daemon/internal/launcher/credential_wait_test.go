@@ -227,7 +227,7 @@ func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) 
 	marker := filepath.Join(t.TempDir(), "started")
 	start := g.childStart(1, marker, nil)
 	start.Env = append(start.Env, "LEGION_GH_OWNERS_DIR="+sibling)
-	start.GitHubCredential = credentialFor("ghs_after_refresh", 10*time.Second)
+	start.GitHubCredential = credentialFor("ghs_after_refresh", time.Hour)
 	if answer := g.start(start); !answer.OK {
 		t.Fatalf("the start gated on the configured directory's refreshed credential = %+v, want it started", answer)
 	}
@@ -235,8 +235,8 @@ func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) 
 	g.stop(1)
 }
 
-//nolint:paralleltest // t.Chdir changes the process-wide working directory.
 func TestCredentialRefreshWithoutARootLeavesTheWorkingDirectoryUntouched(t *testing.T) {
+	// Not parallel: t.Chdir changes the whole process's working directory.
 	root := t.TempDir()
 	decoy := filepath.Join(root, "tester", "gh")
 	writeHosts(t, decoy, "ghs_decoy", "review")

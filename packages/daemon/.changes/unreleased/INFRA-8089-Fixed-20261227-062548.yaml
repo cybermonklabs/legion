@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Production calls bounded by programbound inside daemon test binaries now leave the reserve
+  chosen by testwait: 30 seconds, or a quarter of a test timeout under two minutes. CLI child
+  processes and pre-push fixtures receive that reserve with the parent's deadline and span,
+  so a 60-second test keeps 45 seconds for its calls rather than giving up after 30 seconds.
+  Released binaries keep their production bounds.
+time: 2026-12-27T06:25:48Z
+custom:
+    Issue: INFRA-8089

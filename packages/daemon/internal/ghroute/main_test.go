@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		programbound.SetDeadline(deadline, testwait.DefaultSpan)
+		programbound.SetDeadline(deadline, testwait.DefaultSpan, testwait.Margin())
 	}
 	os.Exit(testwait.Run(m))
 }
