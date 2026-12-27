@@ -646,6 +646,16 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	if !ok || len(mc.Bindings) != 1 || !strings.HasPrefix(fn.Synthetic, "bound") {
 		defect("the closure %s in %s is neither a literal nor a method value", mc, g.fn)
 	}
+	from := mc.Bindings[0]
+	switch conv := from.(type) {
+	case *ssa.ChangeInterface:
+		from = conv.X
+	case *ssa.ChangeType:
+		from = conv.X
+	}
+	if _, unnamed := types.Unalias(from.Type()).(*types.Interface); unnamed {
+		return []source{{obj: g.p.unknown(mc.Pos(), place{}, "a method value of an interface with no name")}}
+	}
 	recv := g.srcOf(mc.Bindings[0])
 	if n := g.p.bodyNode(fn, g.node.pkg); n != nil {
 		if g.p.tracked(fn.FreeVars[0].Type()) {

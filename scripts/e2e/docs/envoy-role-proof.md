@@ -379,6 +379,7 @@ Where these rules are silent, the inventory reads code as follows:
 - A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the clock row names it, as `net.Conn`'s methods, and otherwise one the walk does not enter.
   It reaches that method of each type the reach converts to an interface too, so no repository type hides behind such an interface.
   A call through an interface written with no name that has an unexported method of a package outside the repository does not resolve, since which package declares the called method is no part of that type's identity.
+  A method value of an interface written with no name is a value the walk cannot see, for the same reason: SSA binds the method to the interface that declares it, not to the one it was selected from.
   A value of a repository type converted to an interface declared outside the repository has each method that interface names join the reach from the body that converts it, since code outside may call them, with a function-typed receiver holding the converted value.
   An interface value changed or asserted to an interface the repository does not declare, such as `error` or `io.Writer`, converts each dynamic type it holds that implements that interface the same way, and any other value converted to a type the walk does not follow is handed to code outside the repository.
 

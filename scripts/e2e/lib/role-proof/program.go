@@ -107,7 +107,7 @@ func syntheticName(fn *ssa.Function) string {
 	}
 	name := fn.Name()
 	if m, ok := fn.Object().(*types.Func); ok {
-		name = m.Name()
+		name = m.Id()
 	}
 	switch {
 	case strings.HasPrefix(fn.Synthetic, "thunk"):
