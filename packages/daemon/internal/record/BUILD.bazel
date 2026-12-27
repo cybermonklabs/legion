@@ -14,6 +14,7 @@ go_library(
         "beneath.go",
         "blocker_merges.go",
         "check_start_round.go",
+        "check_start_round_decision.go",
         "check_states.go",
         "check_worker.go",
         "children_first.go",

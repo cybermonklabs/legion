@@ -225,8 +225,13 @@ func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssuePodDrift: %v", err)
 	}
-	if len(drifted) > 0 {
-		t.Errorf("IssuePodDrift of a pod that names no role, read for %v = %+v, want no reason", readFor, drifted)
+	if len(drifted) != 1 || drifted[0].Kind != runtime.DriftLauncherBinding || !drifted.Breaks() {
+		t.Errorf("IssuePodDrift of a pod that names no role, read for %v = %+v, want the one reason that replaces it: the daemon cannot read from that template what the pod carries, and no role it may hold can be started or stopped through it", readFor, drifted)
+	}
+	for _, reason := range drifted {
+		if reason.Kind == runtime.DriftRoles {
+			t.Errorf("IssuePodDrift reads %+v, want no roles reason: a pod that names no role lacks none", reason)
+		}
 	}
 	for _, role := range readFor {
 		if uid, lack := g.r.PodLacks(testTree, claim.Agent(role), role); lack.Role {

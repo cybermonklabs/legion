@@ -131,6 +131,7 @@ func TestIssueStartNamesTheOwnersOfThePodItStartsIn(t *testing.T) {
 			if held := ghItems(t, g.pod(root.Sandbox.Name), claim.RoleImplementer); !slices.Equal(held, ghItemsFor("sjawhar")) {
 				t.Fatalf("original implementer slot projects %v, want sjawhar alone", held)
 			}
+			g.connectEveryRole(root.Sandbox.Name)
 			loc := g.spawn(reroledSpec(t))
 			if replaced := loc.Sandbox.PodUID != root.Sandbox.PodUID; replaced != tc.replace {
 				t.Fatalf("pod replaced = %t, want %t", replaced, tc.replace)

@@ -216,6 +216,7 @@ func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
 	if err := g.kube.CoreV1().Secrets(testNamespace).Delete(g.ctx, roleSecretName(name, claim.RoleImplementer), metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	roundDecides(t, g, g.r, testTree, loc.Sandbox.PodUID)
 	next := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("the launch kept pod %s, want it replaced so the dropped slot's Secret is deleted", loc.Sandbox.PodUID)

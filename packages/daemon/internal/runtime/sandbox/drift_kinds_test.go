@@ -280,7 +280,8 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Contains(kinds, runtime.DriftImage) || !slices.Contains(kinds, runtime.DriftVolumes) {
 				t.Fatalf("PodDrift names kinds %v, want the image and the volumes, or this case proves nothing", kinds)
 			}
-			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+			g.connectEveryRole(loc.Sandbox.Name)
+			if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
 			next := g.relaunchOnNewPod(loc, &spec)

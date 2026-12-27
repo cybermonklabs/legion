@@ -520,7 +520,7 @@ func (r *rigRuntime) PodRepository(ctx context.Context, k runtime.Known) (string
 	return r.holder(k.Claim).PodRepository(ctx, k)
 }
 
-func (r *rigRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+func (r *rigRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
 	return r.holder(k.Claim).ReplacePod(ctx, k, due)
 }
 

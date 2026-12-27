@@ -55,7 +55,7 @@ var census = []string{
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/check_pod.go outbox.replacePodForCheck store.TransactScoped(treelock.ForIssues(issue.Key))",
-	"internal/daemon/check_pod.go outbox.readCheckPodWorkspace store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/check_pod.go outbox.prepareCheckStartRound store.TransactScoped(treelock.ForIssues(issue.Key))",
 	"internal/daemon/check_pod.go outbox.replaceCheckedPod store.TransactScoped(treelock.ForIssues(row.Issue))",
 	"internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())",

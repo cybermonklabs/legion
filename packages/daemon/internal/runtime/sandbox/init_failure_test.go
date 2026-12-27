@@ -126,7 +126,11 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Helper()
 		want := []string{"delete sandbox", "create sandbox", "secrets", "write template", "run", "record addresses"}
 		if before.mode() == modeRunning {
-			want = append([]string{"suspend"}, want...)
+			first := []string{"evict"}
+			if _, marked := before.Annotations[volumeResetAnnotation]; !marked {
+				first = []string{"annotate", "evict"}
+			}
+			want = append(first, want...)
 		}
 		var got []string
 		for _, step := range steps(t, g.writes(), name) {
@@ -201,7 +205,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	}{
 		{"ReplacePod", func(t *testing.T, g *rig, loc runtime.Locator) {
 			t.Helper()
-			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+			if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
 		}},
@@ -267,9 +271,12 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			g.clearActions()
 			down.act(t, g, old)
 			bodies := patches(g)
-			if len(bodies) != 1 || !isMergePatch(bodies[0]) || !modePatched(t, bodies[0], modeSuspended) ||
-				!strings.Contains(bodies[0], volumeResetAnnotation) {
-				t.Fatalf("%s patched the Sandbox with %q, want one merge patch that suspends it and marks it", down.name, bodies)
+			if len(bodies) != 1 || !isMergePatch(bodies[0]) || modePatched(t, bodies[0], modeSuspended) ||
+				!strings.Contains(bodies[0], volumeResetAnnotation) || !strings.Contains(bodies[0], roundDisplacedAnnotation) {
+				t.Fatalf("%s patched the Sandbox with %q, want one merge patch that records the round's decision and the reset mark and suspends nothing", down.name, bodies)
+			}
+			if pod := g.pod(name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
+				t.Fatalf("%s left the pod %v, want %s standing until the next launch evicts it", down.name, pod, old.Sandbox.PodUID)
 			}
 			want := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
 			if value, _ := mark(g); value != want {

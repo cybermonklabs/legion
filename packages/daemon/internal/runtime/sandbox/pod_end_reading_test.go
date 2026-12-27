@@ -323,6 +323,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 			s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 		})
 
+		roundDecides(t, g, g.r, testTree, tester.Sandbox.PodUID)
 		reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 
 		if reviewer.Sandbox.PodUID == tester.Sandbox.PodUID {

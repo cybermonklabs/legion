@@ -94,6 +94,12 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 	if s := g.sandbox(SandboxName(workerToken)); s == nil || s.UID != "uid-sandbox-superseded" {
 		t.Fatalf("Sandbox after refused replacement = %+v, want the legacy Sandbox kept", s)
 	}
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the refused replacement asked to evict %v, want nothing: a replacement the volume's guard refuses ends no pod", evicted)
+	}
+	if pod := g.pod(SandboxName(workerToken)); pod == nil || pod.DeletionTimestamp != nil {
+		t.Fatalf("the refused replacement left the pod %+v, want the legacy Sandbox's pod standing", pod)
+	}
 }
 
 func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
@@ -183,6 +189,11 @@ func TestReplacementReapsOnlyDatabaseBackedOrEmptySessions(t *testing.T) {
 				}
 			}
 
+			// The superseded pod was seeded with no launcher of this runtime and no role Secret that
+			// binds it, so the round has no role to stop, and no launcher is connected for it.
+			if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, string(g.pod(SandboxName(workerToken)).UID), stillDue); err != nil {
+				t.Fatalf("the update round over the superseded pod: %v", err)
+			}
 			g.spawn(workerSpec(t))
 
 			if s := g.sandbox(SandboxName(workerToken)); s == nil || s.UID == "uid-sandbox-superseded" {

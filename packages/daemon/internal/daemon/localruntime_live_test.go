@@ -652,8 +652,8 @@ func (r *localRuntime) PodRepository(context.Context, runtime.Known) (string, er
 	return "", nil
 }
 
-func (r *localRuntime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
-	return nil
+func (r *localRuntime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) (runtime.RoundMark, error) {
+	return runtime.PodGone, nil
 }
 
 func (r *localRuntime) CleanupTree(context.Context, string) error { return nil }

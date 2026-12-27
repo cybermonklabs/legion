@@ -77,7 +77,8 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		t.Fatalf("the implementer's launch replaced the drifted pod %s, which its update round replaces", architectLoc.Sandbox.PodUID)
 	}
 
-	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
+	g.connectEveryRole(kept.Sandbox.Name)
+	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	implementer.Generation, implementer.BootToken = 3, "boot-implementer-g3"
@@ -134,6 +135,10 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
 		t.Fatal(err)
 	}
+	g.connectEveryRole(first.Sandbox.Name)
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, first.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
+	}
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == first.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", first.Sandbox.PodUID)
@@ -184,7 +189,7 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 	}
 	var wrote atomic.Bool
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if !modePatched(t, string(a.(k8stesting.PatchAction).GetPatch()), modeSuspended) || !wrote.CompareAndSwap(false, true) {
+		if !displacingPatch(string(a.(k8stesting.PatchAction).GetPatch())) || !wrote.CompareAndSwap(false, true) {
 			return false, nil, nil
 		}
 		current, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
@@ -199,6 +204,10 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		return false, nil, nil
 	})
 
+	g.connectEveryRole(name)
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
+	}
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", testerLoc.Sandbox.PodUID)
@@ -208,7 +217,7 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		t.Fatalf("the Sandbox names %q as the pod the daemon replaced, want %s", named, testerLoc.Sandbox.PodUID)
 	}
 	if !wrote.Load() || annotations[between] != "kept" {
-		t.Fatalf("the Sandbox's annotations after the suspension = %v, want %s, written before it, kept", annotations, between)
+		t.Fatalf("the Sandbox's annotations after the displacement = %v, want %s, written before it, kept", annotations, between)
 	}
 	if obs, err := g.r.Probe(g.ctx, testerLoc); err != nil || !obs.Displaced {
 		t.Fatalf("the tester in the replaced pod: %+v, %v; want it displaced", obs, err)
@@ -247,9 +256,14 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	g.launcher(reviewer.Claim)
+	g.connectEveryRole(testerLoc.Sandbox.Name)
 	close(hold)
 	spawned := make(chan error, 1)
 	go func() {
+		if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
+			spawned <- err
+			return
+		}
 		_, err := g.r.Spawn(g.ctx, reviewer)
 		spawned <- err
 	}()
@@ -267,30 +281,41 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	}
 }
 
-func TestARefusedReplacementNamesNoPod(t *testing.T) {
+func displacingPatch(body string) bool {
+	return isMergePatch(body) && strings.Contains(body, displacedAnnotation)
+}
+
+// TestARefusedEvictionKeepsThePodAndARolesOwnExitIsADeath holds what it held before a launch into
+// a pod whose launchers are not bound to it was refused: a refused eviction leaves the pod
+// running under the decision that names it, nothing falls back to a suspension, and a role's own
+// exit in a pod that only a launch's decision names is a death. The decision is written here as a
+// launch writes its own, since a round's mark makes that exit read as a displacement, which is
+// the round's own rule and another test's.
+func TestARefusedEvictionKeepsThePodAndARolesOwnExitIsADeath(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	architectLoc := g.spawn(rootSpec(t))
-	reviewerSecret := roleSecretName(architectLoc.Sandbox.Name, claim.RoleReviewer)
-	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
-		t.Fatal(err)
-	}
-	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if modePatched(t, string(a.(k8stesting.PatchAction).GetPatch()), modeSuspended) {
-			return true, nil, errors.New("the server is currently unable to handle the request")
+	name := architectLoc.Sandbox.Name
+	g.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
 		}
-		return false, nil, nil
+		return true, nil, errors.New("the server is currently unable to handle the request")
 	})
-	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(reviewer.Claim)
-	if err := failedLaunch(t, g, reviewer); err == nil || !strings.Contains(err.Error(), "suspend its sandbox") {
-		t.Fatalf("Spawn the reviewer = %v, want the refused suspension", err)
+	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement, ""); err != nil {
+		t.Fatalf("record a launch's decision over the pod it replaces: %v", err)
+	}
+	if _, err := g.r.EvictIssuePod(g.ctx, testTree, runtime.PodIdentity{Name: name, UID: architectLoc.Sandbox.PodUID}); err == nil {
+		t.Fatal("the eviction the API server refused answered no error, so this case proves nothing")
 	}
 	if pod := g.pod(architectLoc.Sandbox.Name); pod == nil || string(pod.UID) != architectLoc.Sandbox.PodUID || pod.DeletionTimestamp != nil {
-		t.Fatalf("the pod after the refused suspension = %+v, want the architect's pod %s running on", pod, architectLoc.Sandbox.PodUID)
+		t.Fatalf("the pod after the refused eviction = %+v, want the architect's pod %s running on", pod, architectLoc.Sandbox.PodUID)
 	}
-	if named, ok := g.sandbox(architectLoc.Sandbox.Name).Annotations[displacedAnnotation]; ok {
-		t.Fatalf("the refused suspension left the Sandbox naming %q as a replaced pod", named)
+	if mode := g.sandbox(architectLoc.Sandbox.Name).mode(); mode != modeRunning {
+		t.Fatalf("the refused eviction left the Sandbox %s, want it running: nothing falls back to a suspension", mode)
+	}
+	if named := g.sandbox(architectLoc.Sandbox.Name).Annotations[displacedAnnotation]; named != architectLoc.Sandbox.PodUID {
+		t.Fatalf("the Sandbox names %q as the pod the launch decided to replace, want %s: the decision stands for the next launch", named, architectLoc.Sandbox.PodUID)
 	}
 
 	g.reportLauncher(rootToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: architectLoc.Sandbox.Generation, Code: 1}})
