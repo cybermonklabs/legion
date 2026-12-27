@@ -166,8 +166,9 @@ func TestDeliveryCheckCatchUpStoresExactlyTheNumberedJobsOfTheNewAttempt(t *test
 	const rerun = 70051
 	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
 	created := checksStart.Add(-30 * time.Minute)
-	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), nil)
-	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", nil), redTeamJob(rerun, 1, 2, "build", nil)}
+	firstDone := created.Add(5 * time.Minute)
+	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), &firstDone)
+	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", &firstDone), redTeamJob(rerun, 1, 2, "build", &firstDone)}
 	rig.github.put(rerun, first, oldJobs)
 	rig.storeAsThePoll(rerun)
 	if got := rig.storedJobNames(rerun); !slices.Equal(got, []string{"build", "lint"}) {
@@ -193,10 +194,14 @@ func TestDeliveryCheckCatchUpWritesAnEmptyJobsProofForANewAttemptWithNoJobs(t *t
 	const rerun = 70052
 	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
 	created := checksStart.Add(-30 * time.Minute)
-	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), nil)
-	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", nil), redTeamJob(rerun, 1, 2, "build", nil)}
+	firstDone := created.Add(5 * time.Minute)
+	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), &firstDone)
+	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", &firstDone), redTeamJob(rerun, 1, 2, "build", &firstDone)}
 	rig.github.put(rerun, first, oldJobs)
 	rig.storeAsThePoll(rerun)
+	if got := rig.storedJobNames(rerun); !slices.Equal(got, []string{"build", "lint"}) {
+		t.Fatalf("control: run %d holds jobs %v after the poll stored attempt 1, want [build lint]", rerun, got)
+	}
 	done := checksStart.Add(-10 * time.Minute)
 	second, _ := checksRunAnswer(repo, path, rerun, 2, created, created.Add(10*time.Minute), &done)
 	rig.github.put(rerun, second, []map[string]any{})
