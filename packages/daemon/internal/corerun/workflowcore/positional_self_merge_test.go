@@ -147,25 +147,70 @@ func passesOver(evidence []workflow.Attestation, task string) int {
 	return passes
 }
 
-// assertDeliveredAndOwed reads what a real merge of b must have left behind while its independent
-// pass is still owed: the delivery recorded once, the check owed and visible, and no completion.
+// assertDeliveredAndOwed reads what a merge that really happened must have left behind while its
+// independent pass is still owed. The owner settled the shape of this on 2026-12-27: yes for the
+// delivery of the work, recorded once; no for a pass, for task completion and for a verified
+// close. So the take is not refused here — refusing it would stop a delivery that has already
+// happened — and what must still be true is that the debt outlives the merge.
 func assertDeliveredAndOwed(t *testing.T, arm soleReviewArm) {
 	t.Helper()
-	if !arm.heldAtGate() {
-		t.Errorf("%s: b does not wait at its merge gate, so the independent check is not owed and visible: %s", arm.name, arm.describe())
-	}
-	if arm.b.State == workflow.TaskDone || arm.b.State == workflow.TaskVerifying {
-		t.Errorf("%s: b reads %s on its author's own pass: a real merge delivers the work and completes no task", arm.name, arm.b.State)
+	if !arm.released() {
+		t.Errorf("%s: b did not reach its merge although its pull request already merged: refusing the take stops a delivery that has happened: %s", arm.name, arm.describe())
 	}
 	if arm.b.PullState != workflow.PullRequestMerged || arm.b.PullHead != soleReviewHead {
-		t.Errorf("%s: b's pull reads %q at %q, want it still merged at %s: the hold undoes no merge", arm.name, arm.b.PullState, arm.b.PullHead, soleReviewHead)
+		t.Errorf("%s: b's pull reads %q at %q, want it still merged at %s: nothing here undoes a merge", arm.name, arm.b.PullState, arm.b.PullHead, soleReviewHead)
 	}
 	if arm.pulls != 1 {
-		t.Errorf("%s: the store holds %d merged pull rows of b, want its one: no second merge and no lost delivery", arm.name, arm.pulls)
+		t.Errorf("%s: the store holds %d merged pull rows of b, want its one: a merge that happened is recorded once", arm.name, arm.pulls)
+	}
+	if arm.b.State == workflow.TaskDone {
+		t.Errorf("%s: b reads done on its author's own pass: a real merge completes no task", arm.name)
 	}
 	if arm.closed {
-		t.Errorf("%s: the issue reads done while b's independent check is owed: no verified close from the author's pass", arm.name)
+		t.Errorf("%s: the issue reads done while b's independent check is owed: a real merge verifies no close", arm.name)
 	}
+	if passes := independentPassesOver(arm.state, "a"); passes != 0 {
+		t.Errorf("%s: the store holds %d passes of a from an agent that wrote none of it: a merge creates no pass", arm.name, passes)
+	}
+}
+
+// independentPassesOver counts the passes of the task made at a step whose agent wrote none of it,
+// which is the debt R24 asks for and the merge does not answer.
+func independentPassesOver(s workflow.State, task string) int {
+	stood := 0
+	for _, a := range s.Evidence {
+		if a.Task != task || a.Verdict != workflow.VerdictPass {
+			continue
+		}
+		if attester, ok := taskOfState(s, a.Attester); ok && a.Position >= 1 && a.Position <= int64(len(attester.Line)) {
+			if agent := attester.Line[a.Position-1].Agent; agent != "" && agent != authorAgentOf(s, task) {
+				stood++
+			}
+		}
+	}
+	return stood
+}
+
+func taskOfState(s workflow.State, id string) (workflow.Task, bool) {
+	for _, t := range s.Tasks {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return workflow.Task{}, false
+}
+
+func authorAgentOf(s workflow.State, id string) string {
+	t, ok := taskOfState(s, id)
+	if !ok {
+		return ""
+	}
+	for _, step := range t.Line {
+		if step.Implements {
+			return step.Agent
+		}
+	}
+	return ""
 }
 
 // clearsMoreThanTheHold lists everything a genuine independent pass must not have changed about
