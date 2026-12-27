@@ -35,6 +35,9 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
+			// The input's first launch anchors its pull identity from GitHub
+			// (anchorTaskPlacement), so the stand-in must answer that read.
+			rig.serveTaskPullIdentity(settlementRepo, settlementPull)
 			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 			const projectRole = "tester"

@@ -518,10 +518,14 @@ var matchingMergeHeadCases = []matchingMergeHeadCase{
 func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, issue string, number int) {
 	t.Helper()
 	// Recorded as the webhook path records it, with the head repository its event names, so the
-	// pull's protection rests on that proof as in production.
+	// pull's protection rests on that proof as in production. The envelope also carries the
+	// repository and pull IDs of the same observation, which the writer stores
+	// (recordPullRequestHead, delivery/pull_request_heads.go).
 	mergedAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	repositoryID, pullID := testPullIDs(repo, number)
 	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work", VerifiedHeadRepository: repo,
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
 		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: tc.merge, MergedAt: &mergedAt,
 	}); err != nil {
