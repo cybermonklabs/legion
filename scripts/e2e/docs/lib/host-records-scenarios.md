@@ -26,7 +26,7 @@ The remaining schedules cover burst ordering, bridge echoes, follows, record los
 The [Claude handled helper](host-records-claude-handled.md), and the transition and terminal helpers, hold the longer schedules.
 `receipt` gives the started host to the shared [receipt replay](host-records-receipt-workload.md) and requires a storage-to-receipt p99 of at most 2,000 ms.
 `run` reads the replay's `HOST_RECORDS_WORKLOAD_FILE` first, so an unusable file is refused before a host starts.
-`periodic-save-control` disables requested saves and replays only the quiet part of the window, without bursts.
+`periodic-save-control` disables requested saves and replays only the quiet part of the window.
 Its p99 must exceed 2,000 ms, and the keeper's own events must show that it left the saves to its periodic tick.
 Unknown runners and missing required capabilities are refused rather than counted as passes.
 `close()` kills tracked active hosts in reverse order; the shared entrypoint records verdicts and owns the model, relay and stack lifetimes.

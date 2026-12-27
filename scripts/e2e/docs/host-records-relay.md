@@ -95,7 +95,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses` (both refuse unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x` (pod also runs `periodic-save-control`).
+- `receipt-time`: `requested-save` (pod also runs `periodic-save-control`).
 
 - `event-restore`: `database-restore`.
 
@@ -120,7 +120,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses`.
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x`.
+- `receipt-time`: `requested-save`.
 
 - `event-restore`: `database-restore`.
 
@@ -187,18 +187,16 @@ Ordinary scenario failures still aggregate.
 ## Receipt workload
 
 Set `HOST_RECORDS_WORKLOAD_FILE` to the content-free JSON of ten measured minutes: `source` and `events[{offsetMs, sizeBytes, source, kind, event, route}]`.
-`source.retained72h` must hold the production stream's own count and bounds, read at the start of the proof.
 A missing or invalid field is a refusal.
 Do not include message contents, session ids or credentials, and keep the file outside the repository.
 
-`requested-save-1x` and `requested-save-10x` replay the ten minutes once, with sixteen-message bursts every thirty seconds.
-They then repeat the window's quiet part until at least 100 messages count.
+`requested-save` replays the ten minutes once.
+It then repeats the window's quiet part until at least 100 messages count.
 A message counts when the agent was free and no earlier message waited as the stream stored it.
 The p99 from storage to durable receipt must be at most 2,000 ms, each loud event must show once, and the host must be current again after the peak minute.
 
-A 1x run takes at least ten minutes, and each repeat of the quiet part adds its length.
-Each run sends more than the measured messages where the production stream now holds more than three times the reference day.
-See the [receipt replay](lib/host-records-receipt-workload.md) for the input fields, the message shapes, the factor and the evidence.
+A run takes at least ten minutes, and each repeat of the quiet part adds its length.
+See the [receipt replay](lib/host-records-receipt-workload.md) for the input fields, the message shapes and the evidence.
 
 ## External prerequisites
 

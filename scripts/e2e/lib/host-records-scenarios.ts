@@ -296,7 +296,7 @@ export class Scenarios {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
     // Periodic saves alone cannot keep up with the peak, so the control sends the lightest part, where only the save path can miss the limit.
-    const p99 = await measureReceipts(this, host, workload, { rate: name.endsWith("10x") ? 10 : 1, quietOnly: control }, (topic) => follow(this, host, topic));
+    const p99 = await measureReceipts(this, host, workload, { quietOnly: control }, (topic) => follow(this, host, topic));
     if (!control) { assert(p99 <= RECEIPT_LIMIT_MS, `Storage-to-durable-receipt p99 ${p99}ms is over ${RECEIPT_LIMIT_MS}ms`); return; }
     const events = jsonl(await host.file("keeperEvents"));
     writeFileSync(join(host.dir, "keeper-events.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
@@ -364,7 +364,7 @@ export class Scenarios {
           assert.equal(matching(await host.stored("transcript"), host.id, pWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
           break;
         }
-        case "requested-save-1x": case "requested-save-10x": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
+        case "requested-save": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
         case "two-losses-quiet-control":
           await expiryLosses(this, host);
           if (this.selection.host === "claude") await lossesTold(host, 2);

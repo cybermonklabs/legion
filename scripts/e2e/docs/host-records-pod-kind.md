@@ -90,7 +90,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `rollback`: `new-old-new`.
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
+- `receipt-time`: `requested-save`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
   The control disables requested saves, replays only the quiet part of the window, and must exceed the 2,000 ms limit.
 
 ### Oh My Pi pod schedules
@@ -103,7 +103,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `rollback`: `new-old-new`.
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x` (needs `HOST_RECORDS_WORKLOAD_FILE`).
+- `receipt-time`: `requested-save` (needs `HOST_RECORDS_WORKLOAD_FILE`).
 
 Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversation journal) and Claude-specific keeper schedules (`replacement-fence`, `queue-operation-only`, `periodic-save-control`).
 

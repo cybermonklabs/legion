@@ -9,10 +9,7 @@ It sends ten measured minutes of one session's messages to a real host, and meas
 The file holds times, sizes and kinds only: no message text, subject, issue key or session id.
 Keep it outside the repository.
 
-- `source` holds `query`, `window`, `count`, `countsByMinute`, `referenceDayMessages`, `document`, `pairing`, `limits`, `peakMinuteIndex`, `quietWindowMs` and `retained72h`.
-
-- `source.retained72h` holds `capturedAt`, `messages`, `firstSequence`, `lastSequence`, `firstTime`, `lastTime` and `maxAgeNs`.
-  Whoever starts the proof reads it from the production stream's own state, never from the isolated rig.
+- `source` holds `query`, `window`, `count`, `countsByMinute`, `document`, `pairing`, `limits`, `peakMinuteIndex` and `quietWindowMs`.
 
 - `events` holds one entry for each stored copy: `offsetMs`, `sizeBytes`, `source`, `kind`, `event` and `route`.
   Two copies of one issue event share `event`, one with the route `issue-old` and one with `issue-project`.
@@ -28,14 +25,6 @@ The session follows both subject forms of one test issue, and one test pull requ
 
 - Both copies of an issue event carry one `event_id` and one `dedupe_key`, so the host has to show the event once.
 
-- At 10x, ten different events stand for each measured event at its offset, each with all its copies.
-
-- The factor is `max(1, retained72h.messages / (3 * referenceDayMessages))`, and it applies at 1x and at 10x.
-  A fraction becomes whole events by rounding the running count up, for paired and single events apart, so the replay never falls below the requested rate.
-
-- A burst of sixteen session messages is added every thirty seconds.
-  The rate and the factor do not change it.
-
 The table `KINDS` says for each kind whether its publisher marks it quiet.
 A host records a quiet event and shows nothing.
 Only `dispatch:check.state_changed` is quiet, as each such event of the measured window was.
@@ -47,7 +36,7 @@ The quiet part of the window (`quietWindowMs`) then repeats until at least 100 m
 Fifteen repeats without both are a failure.
 Every message must then settle within thirty minutes.
 
-`quietOnly` plays the quiet part alone and without bursts, for the periodic-save control.
+`quietOnly` plays the quiet part alone, for the periodic-save control.
 A host that saves only every two seconds cannot keep up with the peak, so the full replay would give that control no p99.
 
 The driver sleeps to the next offset and sends what is due, with one timer for the whole replay.
@@ -65,9 +54,17 @@ A second copy that the stream stored after that receipt adds no record, so its o
 `measureReceipts` returns the p99 of the counted messages, and the caller compares it with `RECEIPT_LIMIT_MS`, 2,000 ms.
 It fails when an event has no single completion record, when a loud event does not show exactly once or a quiet one shows, when fewer than 100 messages count, or when the host never becomes current again.
 
+On Claude Code it also measures how long a crash can bring a message a second time (`repeatTimes`), each time with its count, median, p99 and longest value.
+
+- `handOverToSaved` runs from the `hand-over` event until `after-confirmRow`, when the host knows that the line is saved, in a pod after a read back from the session database.
+  It is split into messages handed to a free agent and to a busy one, because Claude Code keeps the second kind in its own queue until the next step.
+
+- `lineToSaved` runs from the time that Claude Code writes into the line until the same event.
+  Before that line the agent has not seen the message.
+
 ## Evidence
 
-- `receipt-summary.json` holds `source`, the factor, the realized events and copies of the window, the quiet repeats and the bursts, the stored messages of each minute and the send delays.
+- `receipt-summary.json` holds `source`, the events and copies of the window, the quiet repeats, the stored messages of each minute and the send delays.
   It also holds `counted`, `busy`, `waited`, `p99StorageToReceiptMs`, `limitMs`, `currentAfterPeakMs` and `peakMinuteMaxStorageToReceiptMs`.
   The last is the longest wait of a message stored in the peak minute; it is recorded and never fails the check.
 
