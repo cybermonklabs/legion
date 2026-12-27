@@ -45,6 +45,7 @@ With `localKeeper`, `stored`, `saveStored` and SQL captures read the isolated da
 
 `kill` attempts every cleanup step even when an earlier one fails, then throws the recorded failure or aggregate.
 It kills run-marked executables, settles local process streams, and removes the selected Sandbox, pod, ConfigMap and Secret when disk deletion is requested.
+A process whose environment the driver may not read is not one of its own, and in a pod a kill that finds no process of the run fails.
 Pod logs and cleanup commands are bounded; forced pod deletion has a 140-second command allowance around its 120-second Kubernetes wait.
 All launcher sockets are destroyed and server close has a ten-second limit.
 Local cleanup copies `host-stderr.log`, and with `localKeeper` also `host-output.log`, into `launch-<generation>`.

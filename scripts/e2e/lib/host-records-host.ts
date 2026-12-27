@@ -1062,7 +1062,7 @@ export class Host {
       );
       return;
     }
-    const script = `const fs=require("fs");const p=[];for(const n of fs.readdirSync("/proc")){if(!/^\\d+$/.test(n))continue;try{if(fs.readFileSync("/proc/"+n+"/environ","utf8").split("\\0").includes("HOST_RECORDS_RUN="+process.argv[1]))p.push(+n)}catch(e){if(e.code!=="ENOENT"&&e.code!=="ESRCH")throw e}}console.log(JSON.stringify({at:Date.now(),pids:p}));for(const n of p)try{process.kill(n,"SIGKILL")}catch(e){if(e.code!=="ESRCH")throw e}`;
+    const script = `const fs=require("fs");const p=[];for(const n of fs.readdirSync("/proc")){if(!/^\\d+$/.test(n))continue;try{if(fs.readFileSync("/proc/"+n+"/environ","utf8").split("\\0").includes("HOST_RECORDS_RUN="+process.argv[1]))p.push(+n)}catch(e){if(!["ENOENT","ESRCH","EACCES","EPERM"].includes(e.code))throw e}}if(p.length===0)throw new Error("no process of this run to kill");console.log(JSON.stringify({at:Date.now(),pids:p}));for(const n of p)try{process.kill(n,"SIGKILL")}catch(e){if(e.code!=="ESRCH")throw e}`;
     const killed = await this.kubectlWithin(
       30_000,
       "exec",
