@@ -295,6 +295,7 @@ const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
 
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
+const overviewPageChunk = /^\/assets\/OverviewPage-[A-Za-z0-9_-]+\.js$/;
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
@@ -304,6 +305,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const overviewPage = [...dist.files.keys()].some((file) => overviewPageChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -539,6 +541,20 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      route: "/projects/:key/overview",
+      shows: (page) =>
+        overviewPage
+          ? [
+              heading(page, "Core"),
+              page.getByRole("tab", { name: "Overview", selected: true }),
+              page
+                .getByRole("tabpanel", { name: "Overview" })
+                .getByRole("region", { name: "Overview" }),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/projects/CORE/overview",
+    },
+    {
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -614,6 +630,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         page.getByRole("list", { name: "Person nodes" }).getByText(shown.comment),
       ],
       url: "/people/alice",
+    },
+    {
+      route: "/overview",
+      shows: (page) =>
+        overviewPage
+          ? [heading(page, "Overview"), page.getByRole("region", { name: "Overview" })]
+          : [heading(page, "Page not found")],
+      url: "/overview?project=CORE",
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {

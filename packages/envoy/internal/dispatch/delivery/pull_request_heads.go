@@ -1831,7 +1831,7 @@ const PullRequestHeadBatch = 200
 // stamped again.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
+		select repo, number, title from pull_request_heads
 		where read_via is null
 		  and ((state = 'open' and checked_at is null)
 		    or (state = 'merged' and checked_at is null))
@@ -1846,7 +1846,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		return heads, nil
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
+		select repo, number, title from pull_request_heads
 		where read_via is null
 		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
 		    or (state = 'open' and attribution_rule = $1 and checked_at is not null and attribution_complete and read_inputs_digest is null)
@@ -1875,7 +1875,7 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 	var heads []PullRequestHead
 	for rows.Next() {
 		var head PullRequestHead
-		if err := rows.Scan(&head.Repo, &head.Number); err != nil {
+		if err := rows.Scan(&head.Repo, &head.Number, &head.Title); err != nil {
 			return nil, fmt.Errorf("list the stale pull request heads: %w", err)
 		}
 		heads = append(heads, head)

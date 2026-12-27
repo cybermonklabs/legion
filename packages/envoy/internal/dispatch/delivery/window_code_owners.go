@@ -196,7 +196,7 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 		return
 	}
 	rows, err := r.pool.Query(ctx, `
-		select c.repo, c.number, c.head_sha, c.base_ref from `+windowCurrentFiles+`
+		select c.repo, c.number, c.head_sha, c.base_ref, h.title from `+windowCurrentFiles+`
 		join merge_window_repositories r on r.repo = c.repo
 		`+windowOpenFileHead+`
 		where c.repo = any($1) and r.require_code_owner_review
@@ -215,7 +215,7 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 	}
 	var batches []windowFileBatch
 	var head PullRequestHead
-	if _, err := pgx.ForEachRow(rows, []any{&head.Repo, &head.Number, &head.HeadSHA, &head.BaseRef}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&head.Repo, &head.Number, &head.HeadSHA, &head.BaseRef, &head.Title}, func() error {
 		if len(batches) == 0 || batches[len(batches)-1].repo.full != head.Repo {
 			repo, err := settingRepo(head.Repo)
 			if err != nil {
@@ -329,7 +329,7 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 		return err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
+		select h.number, h.head_sha, h.head_ref, h.base_ref, h.title from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
 			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
 			and not exists (select from `+windowCurrentFiles+`
@@ -341,7 +341,7 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		head := PullRequestHead{Repo: repo.full, State: "open"}
-		return head, row.Scan(&head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef)
+		return head, row.Scan(&head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.Title)
 	})
 	if err != nil {
 		return err

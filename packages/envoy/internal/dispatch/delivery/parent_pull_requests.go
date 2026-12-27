@@ -118,7 +118,7 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 }
 
 const dueParentPullRequestsQuery = `
-	select repo, number, head_sha, state from pull_request_heads
+	select repo, number, head_sha, state, title from pull_request_heads
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and checked_at is null))
@@ -132,7 +132,7 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
+		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.Title)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)

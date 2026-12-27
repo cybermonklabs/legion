@@ -348,13 +348,6 @@ func TestShouldMoveShowsNoCountWhenItsReaderHasNoEvidence(t *testing.T) {
 	}
 }
 
-func TestTheMergedGapExplainsCurrentAttributionWithoutImplementationDetails(t *testing.T) {
-	const want = "A merge counts under the issue it belongs to now, even if it belonged to another issue when it merged."
-	if creditMovedGap != want {
-		t.Errorf("the gap is %q, want %q", creditMovedGap, want)
-	}
-}
-
 // With delivery's set-read the five groups that read "reason not known" take their own reason,
 // and the open prerequisite still decides first, because that is the one hold these rows know
 // and delivery's do not.

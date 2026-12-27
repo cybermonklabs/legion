@@ -90,7 +90,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
 }
 
-func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
+func TestAReadOnlyStampKeepsTheCompletenessAndTitleOfTheRowItStamps(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 82)
@@ -120,6 +120,21 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 	if !stamp.AttributionComplete {
 		t.Fatalf("the stamp of #182 = %+v, want it complete: a complete write stored the row, and a stamp keeps its completeness", stamp)
+	}
+	if !pulls.stamped {
+		t.Fatal("the read of #182 did not take the stamp-only path")
+	}
+	if stamp.Title != head.Title {
+		t.Errorf("the stamp of #182 carries title %q, want %q", stamp.Title, head.Title)
+	}
+	var answers HeadAnswers
+	answers.Add(pulls)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
+	if err != nil || len(heads) != 1 {
+		t.Fatalf("read the attributed pull after stamping: %v, %v", heads, err)
+	}
+	if heads[0].Title != head.Title {
+		t.Errorf("the request-local answer has title %q, want %q", heads[0].Title, head.Title)
 	}
 }
 
