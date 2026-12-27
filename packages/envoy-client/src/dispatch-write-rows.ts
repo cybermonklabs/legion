@@ -121,15 +121,18 @@ const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
   })
 );
 
-const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
+const threadComment = /* @__PURE__ */ lazySchema("threadComment", () => ({
   id: commentFields.id,
+  joined_thread: z.string().optional(),
+}));
+
+const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
+  ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
 }));
 
-const suggestion = /* @__PURE__ */ lazySchema("suggestion", () =>
-  writeObject({ id: commentFields.id })
-);
+const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
 
 const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
   writeObject({
