@@ -138,7 +138,7 @@ func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, editCommentInput{Body: input.Body, Actor: input.Actor, Blocks: input.Blocks}, &match)
+	s.editCommentAs(w, r, actor, editCommentInput{Body: input.Body, Actor: input.Actor, Blocks: input.Blocks}, &match, v2BodyBytes(r))
 }
 
 func commentBodyPrecondition(ctx context.Context, tx pgx.Tx, comment model.Comment, match ifMatch) (commentBodyV2, error) {

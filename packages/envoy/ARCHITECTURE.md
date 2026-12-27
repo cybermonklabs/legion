@@ -34,6 +34,7 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+  Failed item-body parses are kept by source digest in a one-mebibyte verdict cache only when the element bound is independent of the installed schema; hits still split the submitted source and return no shared tree or block slice.
   One exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so two processes can rank differently during a move to BM25.
@@ -117,6 +118,12 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+
+- Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer the daemon's public body bridge exposes for acceptance.
+  Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
+  Generated source uses the ordinary comment transaction and is checked for delivering parties and decision blocks before any write.
+  The proven daemon author can correct its own unanchored root issue comments under a single sent-request byte limit, with no block or unit count, while keeping decision-block, reference and author-only rules.
+  Because a daemon's own notice edit has only that byte limit, no reader of a stored comment may rest on the ordinary block count or block size.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

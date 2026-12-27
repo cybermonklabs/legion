@@ -752,3 +752,74 @@ func TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed(t *testing.T) {
 		t.Fatalf("filters = %#v, want %#v", narrowed.Filters, wantFilters)
 	}
 }
+
+func TestASearchPageHoldsAHitWithOneLongBlock(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
+	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
+	caller := newBrokerCaller(t)
+	rig.broker.Says("search-daemon", liveDaemonTokenOf(caller.jkt, "SRCH"))
+	issue := createInteractionIssue(t, rig.handler, "SRCH", "Instrument survey", "Body text.")
+	posted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{
+		"body":  "A notice.\n\n<!-- legion-outbox:7 -->",
+		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
+	}))
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("post notice: status=%d body=%s", posted.Code, posted.Body.String())
+	}
+	notice := decodeBody[model.Comment](t, posted)
+
+	const consonants = "bcdfghjklmnpqrtv"
+	var words strings.Builder
+	words.Grow(90000 * 9)
+	var word [8]byte
+	for i := range 90000 {
+		if i > 0 {
+			words.WriteByte(' ')
+		}
+		n := i
+		for pos := 7; pos >= 0; pos-- {
+			word[pos] = consonants[n&15]
+			n >>= 4
+		}
+		words.Write(word[:])
+	}
+	longBody := "wibbleflorp " + words.String()
+	refusedCreate := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{
+		"body":  longBody + "\n\n<!-- legion-outbox:8 -->",
+		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
+	}))
+	if refusedCreate.Code != http.StatusBadRequest {
+		t.Fatalf("notice-comments on 90,000-word block: status=%d body=%s, want 400", refusedCreate.Code, refusedCreate.Body.String())
+	}
+	edited := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+notice.ID, "search-daemon", map[string]any{
+		"body":  longBody,
+		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
+	}))
+	if edited.Code != http.StatusOK {
+		t.Fatalf("daemon edit storing 90,000-word block: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	var block string
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select block_id from comment_block_texts where comment_id = $1 order by revision desc limit 1`, notice.ID).Scan(&block); err != nil {
+		t.Fatalf("read long comment block id: %v", err)
+	}
+	var vectorErr error
+	if _, vectorErr = rig.database.Pool.Exec(context.Background(),
+		`select to_tsvector('english', search_text(text)) from comment_block_texts where comment_id = $1`, notice.ID); vectorErr == nil {
+		t.Fatal("uncut 90,000-word block fit in one tsvector, so this fixture does not exercise the Postgres limit")
+	}
+
+	otherComment := searchComment(t, rig.handler, issue.Key, "alice", "A remark about the wibbleflorp that stands.")
+	crowdOneItemsWindows(t, rig.database, embedder, "comment", "comment/"+notice.ID, "SRCH", 1, angledVector(0.9, 2), block)
+
+	page := searchResponse(t, rig.handler, "q=wibbleflorp")
+	if page.Degraded != "" {
+		t.Fatalf("Degraded = %q, want empty", page.Degraded)
+	}
+	hit := searchHit(t, page, "comment", notice.ID)
+	if hit.BlockID == nil || *hit.BlockID != block {
+		t.Fatalf("notice hit block_id = %v, want %q", hit.BlockID, block)
+	}
+	searchHit(t, page, "comment", otherComment)
+}

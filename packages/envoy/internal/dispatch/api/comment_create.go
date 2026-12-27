@@ -546,10 +546,10 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.validateAndWriteComment(w, r, owner, input)
 }
 
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
@@ -588,8 +588,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	mentionTargets := parties.targets
+	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties})
+}
 
+type validatedComment struct {
+	input      commentInput
+	actor      model.Actor
+	visibility string
+	delivery   string
+	parties    commentParties
+}
+
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
+	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
+	mentionTargets := parties.targets
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed

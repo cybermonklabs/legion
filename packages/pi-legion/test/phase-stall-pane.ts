@@ -44,7 +44,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => AskReadKind[];
+  readonly askReads: () => readonly AskRead[];
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -71,6 +71,11 @@ export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
 
+interface AskRead {
+  readonly gap: number;
+  readonly kind: AskReadKind;
+}
+
 interface Walked {
   readonly request: Request;
   readonly turnsBefore: number;
@@ -95,15 +100,17 @@ function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
-): AskReadKind[] {
+): AskRead[] {
   const asks = turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE);
   return asks.map(({ turnsBefore }, index) => {
     const query = queries[index];
     if (query === undefined) {
       throw new Error(`the stand-in kept no query of open-ask read ${index + 1}`);
     }
-    if (query.has("since")) return "self-check";
-    return turnsBefore === 0 ? "arming" : "turn-end";
+    return {
+      gap: turnsBefore,
+      kind: query.has("since") ? "self-check" : turnsBefore === 0 ? "arming" : "turn-end",
+    };
   });
 }
 

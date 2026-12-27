@@ -1,0 +1,152 @@
+[
+  {
+    "name": "ordinary person picker",
+    "body": "[@Bob](dispatch://person/bob+inbox@example.com)",
+    "escaped": "[@Bob](dispatch\\://person/bob+inbox@example.com)",
+    "parties": [{"kind": "person", "id": "bob+inbox@example.com"}]
+  },
+  {
+    "name": "apostrophe picker with adjacent prose",
+    "body": "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.",
+    "escaped": "Ask [@O'Connor](dispatch\\://person/o'connor@example.co.uk)now.",
+    "parties": [{"kind": "person", "id": "o'connor@example.co.uk"}]
+  },
+  {
+    "name": "two apostrophe pickers",
+    "body": "[@O'Connor](dispatch://person/o'connor@example.co.uk) and [@D'Arcy](dispatch://person/d'arcy@example.co.uk)",
+    "escaped": "[@O'Connor](dispatch\\://person/o'connor@example.co.uk) and [@D'Arcy](dispatch\\://person/d'arcy@example.co.uk)",
+    "parties": [{"kind": "person", "id": "o'connor@example.co.uk"}, {"kind": "person", "id": "d'arcy@example.co.uk"}]
+  },
+  {
+    "name": "apostrophe citation",
+    "body": "Ask [O'Connor](dispatch://person/o'connor@example.co.uk).",
+    "escaped": "Ask [O'Connor](dispatch\\://person/o'connor@example.co.uk).",
+    "parties": []
+  },
+  {
+    "name": "bare apostrophe address",
+    "body": "Ask dispatch://person/o'connor@example.co.uk.",
+    "escaped": "Ask dispatch://person/o'connor@example.co.uk.",
+    "parties": []
+  },
+  {
+    "name": "inline picker code",
+    "body": "`[@O'Connor](dispatch://person/o'connor@example.co.uk)`",
+    "escaped": "`[@O'Connor](dispatch\\://person/o'connor@example.co.uk)`",
+    "parties": []
+  },
+  {
+    "name": "fenced picker code",
+    "body": "```md\n[@O'Connor](dispatch://person/o'connor@example.co.uk)\n```",
+    "escaped": "```md\n[@O'Connor](dispatch\\://person/o'connor@example.co.uk)\n```",
+    "parties": []
+  },
+  {
+    "name": "picker image",
+    "body": "![@O'Connor](dispatch://person/o'connor@example.co.uk)",
+    "escaped": "![@O'Connor](dispatch\\://person/o'connor@example.co.uk)",
+    "parties": []
+  },
+  {
+    "name": "picker trailing destination dot",
+    "body": "[@O'Connor](dispatch://person/o'connor@example.co.uk.)",
+    "escaped": "[@O'Connor](dispatch\\://person/o'connor@example.co.uk.)",
+    "parties": []
+  },
+  {
+    "name": "picker missing closer",
+    "body": "[@O'Connor](dispatch://person/o'connor@example.co.uk",
+    "escaped": "[@O'Connor](dispatch://person/o'connor@example.co.uk",
+    "parties": []
+  },
+  {
+    "name": "picker with title",
+    "body": "[@O'Connor](dispatch://person/o'connor@example.co.uk \"x\")",
+    "escaped": "[@O'Connor](dispatch://person/o'connor@example.co.uk \"x\")",
+    "parties": []
+  },
+  {
+    "name": "non UUID session",
+    "body": "dispatch://agent/ses_reviewer",
+    "escaped": "dispatch\\://agent/ses_reviewer",
+    "parties": [{"kind": "session", "id": "ses_reviewer"}]
+  },
+  {
+    "name": "role",
+    "body": "dispatch://role/legion-legion-legion-1-reviewer",
+    "escaped": "dispatch\\://role/legion-legion-legion-1-reviewer",
+    "parties": [{"kind": "role", "id": "legion-legion-legion-1-reviewer"}]
+  },
+  {
+    "name": "agent document",
+    "body": "dispatch://agent/ses_reviewer/artifact/notes-md",
+    "escaped": "dispatch://agent/ses_reviewer/artifact/notes-md",
+    "parties": []
+  },
+  {
+    "name": "inline session code",
+    "body": "`dispatch://agent/ses_reviewer`",
+    "escaped": "`dispatch\\://agent/ses_reviewer`",
+    "parties": []
+  },
+  {
+    "name": "already escaped apostrophe picker",
+    "body": "[@O'Connor](dispatch\\://person/o'connor@example.co.uk)",
+    "escaped": "[@O'Connor](dispatch\\://person/o'connor@example.co.uk)",
+    "parties": []
+  },
+  {
+    "name": "person prose",
+    "body": "Asked dispatch://person/alice@example.com.",
+    "escaped": "Asked dispatch\\://person/alice@example.com.",
+    "parties": []
+  },
+  {
+    "name": "eleven distinct sessions",
+    "body": "dispatch://agent/ses_1 dispatch://agent/ses_2 dispatch://agent/ses_3 dispatch://agent/ses_4 dispatch://agent/ses_5 dispatch://agent/ses_6 dispatch://agent/ses_7 dispatch://agent/ses_8 dispatch://agent/ses_9 dispatch://agent/ses_10 dispatch://agent/ses_11",
+    "escaped": "dispatch\\://agent/ses_1 dispatch\\://agent/ses_2 dispatch\\://agent/ses_3 dispatch\\://agent/ses_4 dispatch\\://agent/ses_5 dispatch\\://agent/ses_6 dispatch\\://agent/ses_7 dispatch\\://agent/ses_8 dispatch\\://agent/ses_9 dispatch\\://agent/ses_10 dispatch\\://agent/ses_11",
+    "parties": [{"kind": "session", "id": "ses_1"}, {"kind": "session", "id": "ses_2"}, {"kind": "session", "id": "ses_3"}, {"kind": "session", "id": "ses_4"}, {"kind": "session", "id": "ses_5"}, {"kind": "session", "id": "ses_6"}, {"kind": "session", "id": "ses_7"}, {"kind": "session", "id": "ses_8"}, {"kind": "session", "id": "ses_9"}, {"kind": "session", "id": "ses_10"}, {"kind": "session", "id": "ses_11"}]
+  },
+  {
+    "name": "unroutable daemon session",
+    "body": "By dispatch://agent/legion-daemon:LEGION.",
+    "escaped": "By dispatch\\://agent/legion-daemon:LEGION.",
+    "parties": [{"kind": "session", "id": "legion-daemon:LEGION"}]
+  },
+  {
+    "name": "unmatched backtick",
+    "body": "`dispatch://agent/ses_unmatched",
+    "escaped": "`dispatch\\://agent/ses_unmatched",
+    "parties": [{"kind": "session", "id": "ses_unmatched"}]
+  },
+  {
+    "name": "longer backtick context",
+    "body": "``dispatch://agent/ses_longer` still``",
+    "escaped": "``dispatch\\://agent/ses_longer` still``",
+    "parties": []
+  },
+  {
+    "name": "inline HTML attribute",
+    "body": "<b title=\"dispatch://agent/ses_html\">quote</b>",
+    "escaped": "<b title=\"dispatch\\://agent/ses_html\">quote</b>",
+    "parties": [{"kind": "session", "id": "ses_html"}]
+  },
+  {
+    "name": "party link followed by artifact path",
+    "body": "Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.",
+    "escaped": "Ask [the reviewer](dispatch\\://agent/ses_a)/artifact/x now.",
+    "parties": [{"kind": "session", "id": "ses_a"}]
+  },
+  {
+    "name": "adjacent party references reach a fixed point",
+    "body": "Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
+    "escaped": "Sent back at [the reviewer](dispatch\\://agent/ses_reviewer)dispatch\\://role/legion-legion-legion-1-tester's request.",
+    "parties": [{"kind": "session", "id": "ses_reviewer"}]
+  },
+  {
+    "name": "repeated sessions retain order",
+    "body": "dispatch://agent/ses_a dispatch://agent/ses_b dispatch://agent/ses_a",
+    "escaped": "dispatch\\://agent/ses_a dispatch\\://agent/ses_b dispatch\\://agent/ses_a",
+    "parties": [{"kind": "session", "id": "ses_a"}, {"kind": "session", "id": "ses_b"}, {"kind": "session", "id": "ses_a"}]
+  }
+]

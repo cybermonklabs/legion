@@ -271,7 +271,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input, nil)
+	s.editCommentAs(w, r, actor, input, nil, v2BodyBytes(r))
 }
 
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -549,7 +549,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
