@@ -6,7 +6,7 @@ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build")
+load(":defs.bzl", "comment_host_build", "dispatch_release_broker", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
@@ -205,6 +205,15 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "lib/legacy-subjects-gate-forms.jq",
+        "lib/listener-floor-census-judge.jq",
+    ],
+    visibility = ["//packages/envoy/cmd/envoy-floor-census:__pkg__"],
 )
 
 # keep
@@ -646,6 +655,7 @@ sh_binary(
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
+        ("compatible_base_predecessor", "COMPATIBLE_BASE_PREDECESSOR_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
         ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
@@ -654,6 +664,22 @@ sh_binary(
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
+
+dispatch_release_broker(
+    name = "dispatch_compatible_base_predecessor_broker",
+    commit = PINS["COMPATIBLE_BASE_PREDECESSOR_COMMIT"],
+    source = "@dispatch_compatible_base_predecessor_release_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+comment_host_build(
+    name = "older_comment_host",
+    commit = PINS["OLDER_HOST_COMMIT"],
+    source = "@dispatch_older_host_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
 
 dispatch_release_build(
     name = "issue_create_producer",

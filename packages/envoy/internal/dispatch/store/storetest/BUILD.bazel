@@ -6,6 +6,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
+        "always_triggers.go",
         "causes.go",
         "check_rows.go",
         "clones.go",
@@ -24,6 +25,7 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "release1_mapping.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -36,7 +38,10 @@ go_library(
         "traced.go",
         "version_form.go",
     ],
-    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    embedsrcs = [
+        "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
+        "testdata/release1-mapping/release1-mapping-migrations-b67f8769.tar.gz",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
