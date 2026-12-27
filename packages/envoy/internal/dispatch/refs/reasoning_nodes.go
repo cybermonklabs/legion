@@ -576,9 +576,10 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 		switch {
 		case one.parentKind == "":
 		case one.pinned != nil:
-			node.Parent, node.ParentVersion = one.pinned, &one.version
+			planted := one.version + 1
+			node.Parent, node.ParentVersion = one.pinned, &planted
 		case slices.Contains(standingKinds, one.parentKind):
-			node.Parent = &model.NodeParent{Kind: one.parentKind, ID: one.parentID, Ref: StoreRef(one.parentKind, one.parentID)}
+			node.Parent = &model.NodeParent{Kind: one.parentKind, ID: one.parentID + "-planted", Ref: StoreRef(one.parentKind, one.parentID)}
 		default:
 			if parent, found := parents[[2]string{one.parentKind, one.parentID}]; found {
 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
