@@ -1,7 +1,8 @@
 // Package window reads, from a head's files alone, the nats-server that Envoy links and whether
 // CI runs the fault cases of nats-server's LoadLastSeq fault (nats-io/nats-server#9072)
-// on two hooked builds: build (1), the release that go.mod names, judged as a fixed build, and
-// build (2), the same server without the fix, on which the declarations of harm apply. Both
+// on two hooked builds: build (1), the nats-server that the head links, the release that go.mod
+// requires or the cut that its replace names, judged as a fixed build, and build (2), the same
+// server without the fix, on which the declarations of harm apply. Both
 // packages/envoy/scripts/forced-order.sh, through cmd/plan, and the head judge (Head.Judge) read
 // the window here, so the script and the judge cannot read it two ways, and neither reads anything
 // but the repository's files and the linked module's server/const.go, so each decides at any
@@ -20,12 +21,13 @@
 //
 // CI runs each fault case one trial a target, on each build, and the census of each build (Census)
 // holds those targets to every trial of each case once, and each case's planted controls to the
-// harm the case names for them. A target of build (2) is cmd/secondbuild. It asks no trial where
-// the head's files put it outside the window, and otherwise fails where its runfiles lack an input
-// of build (2) (Head.SecondBuildInputs), where its build directory is not the build the head's plan
-// decides (Head.CheckWithoutFixBuild), and where the run of its wrapper left no report of exactly
-// the trials it selects, each on that build, its planted controls showing the harm they state
-// (CheckReport), or, for the census, no pass of each case it counts (CheckCensus).
+// harm the case names for them. A target of build (2) is cmd/secondbuild. It refuses root, and at
+// every head it fails where its runfiles lack an input of build (2) (Head.SecondBuildInputs) and
+// where its build directory is not what the head's plan decides (Head.CheckWithoutFixBuild). It
+// then asks no trial where the head's files put it outside the window, and inside it fails where
+// the run of its wrapper shows no pass of a test it runs or counts (CheckPassed) and, for a trial's
+// target, where that run left no report of exactly the trials it selects, each on that build, its
+// planted controls showing the harm they state (CheckReport).
 package window
 
 import (
@@ -67,8 +69,8 @@ const (
 // is the sha256, in hex, of the member's patch that a ReverseMember build (2) applied in reverse
 // (testdata/hooked/v<base>/loadlastseq-fix.patch); EnvModuleSum the h1: module sum, as the Go
 // module download gives it, of the release a LastRelease or RevertedRelease build (2) copies; and
-// EnvReverted the hash of the commits a RevertedRelease build (2) reverts. Each is unset on a build
-// that has none.
+// EnvReverted the full hashes of the commits a RevertedRelease build (2) reverts, joined by commas.
+// Each is unset on a build that has none.
 const (
 	EnvNATSVersion = "ENVOY_FORCED_ORDER_NATS_VERSION"
 	EnvBuild       = "ENVOY_FORCED_ORDER_BUILD"
@@ -112,8 +114,8 @@ func CurrentRecords() Records {
 // shipped-fix record, "" where the line has none. Window is whether the window is open, and Why
 // says why in words. WithoutFix and WithoutFixModule are how build (2) is made and the module it
 // copies, empty outside the window. SourceRead is whether forced-order.sh reads the linked
-// module's source against the cut's record, which it does for every cut below its line's first
-// fixed release and for none on a fixed base.
+// module's source against the cut's record, which it does for every cut whose base is below its
+// line's first fixed release or whose line has no shipped-fix record, and for none on a fixed base.
 type Plan struct {
 	Linked           module.Version
 	Release, Line    string

@@ -10,7 +10,7 @@ detector, which needs cgo and a C compiler the action does not declare, so only 
 applies the declared files and patch, and nothing else, so the declared files are a sound key.
 
 It builds one of the two builds of the fault cases' window (forced-order.sh -build): build (1),
-the release go.mod names, or build (2), the same server without the fix, which outside the
+the module version Envoy links, or build (2), the same server without the fix, which outside the
 window builds nothing. The window is the planner's (internal/lastseqfault/window/cmd/plan), built
 by Bazel with the records and hub rule it compiles in, which reads the declared go.work, go.mod
 files and cut records."""

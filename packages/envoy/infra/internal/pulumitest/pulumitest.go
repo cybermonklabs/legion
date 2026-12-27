@@ -31,7 +31,7 @@ const localRun = "From the repository root, build the listener image, then the h
 	"then, in packages/envoy/infra, with the pulumi CLI on PATH:\n" +
 	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
-	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
+	"go test $(../scripts/nats-server-stamp.sh) -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
 	"-count=1 because go's test cache cannot see the image behind a fixed tag. " +
 	"Under Bazel, //packages/envoy/infra/host:host_pulumilive_test loads its own image and runs " +
 	"the declared Go SDK, Pulumi CLI and provider plugins."
@@ -163,12 +163,20 @@ const pluginTarget = "Under Bazel the test target's data holds " +
 	"and the test never builds the plugin itself"
 
 func buildPlugin() (string, error) {
+	pkg, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	stamp, err := testgo.Output(exec.Command("bash", filepath.Join(pkg, "../../scripts/nats-server-stamp.sh"), "-X main.version=0.0.1"))
+	if err != nil {
+		return "", fmt.Errorf("the flags of nats-server's stamp: %v", err)
+	}
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {
 		return "", fmt.Errorf("make the plugin's directory: %w", err)
 	}
-	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
-		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
+	args := append([]string{"build"}, strings.Split(strings.TrimSpace(string(stamp)), "\n")...)
+	build := exec.Command("go", append(args, "-o", filepath.Join(dir, PluginName), "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")...)
 	if _, err := testgo.Output(build); err != nil {
 		return dir, fmt.Errorf("build the plugin: %v", err)
 	}

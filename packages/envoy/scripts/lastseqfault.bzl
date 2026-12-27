@@ -1,7 +1,7 @@
 """lastseqfault_tests: the targets that run the LoadLastSeq fault trials (internal/lastseqfault's
-Run) of the packages FAULT_CASE_PACKAGES names on build (1), the hooked build of the release go.mod
-links, and of those SECOND_BUILD_PACKAGES names on build (2), the hooked build without the fix:
-each target one trial, and for each build the census target that checks the targets hold each
+Run) of the packages FAULT_CASE_PACKAGES names on build (1), the hooked build of the module version
+Envoy links, and of those SECOND_BUILD_PACKAGES names on build (2), the hooked build without the
+fix: each target one trial, and for each build the census target that checks the targets hold each
 trial of each case once.
 
 The two lists are the one declaration of what CI runs. lastseqfault_tests makes the targets from
@@ -188,10 +188,11 @@ def lastseqfault_tests(name, packages):
     hold, fails it, and so does a case whose planted controls do not state together the harm it
     names for them.
 
-    A target of build (2) is internal/lastseqfault/window/cmd/secondbuild. Outside the two-build
-    window by the head's files it asks no trial and passes. Inside it, it checks its inputs and its
-    build directory, runs lastseqfault-without-fix.sh as its child, and then judges what that run
-    left, so a wrapper that returns before its trial or its census fails.
+    A target of build (2) is internal/lastseqfault/window/cmd/secondbuild. It refuses root, and
+    checks its inputs and its build directory against the head's files, inside the two-build window
+    and outside it. Outside the window it then asks no trial and passes. Inside it, it runs
+    lastseqfault-without-fix.sh as its child and judges what that run left, so a wrapper that
+    returns before its trial or its census, or hides a failed one, fails.
 
     Every target reads the head's files from declared runfiles, a census through the head judge's
     test among the package's TestLastSeqFault tests, and the linked nats-server's server/const.go

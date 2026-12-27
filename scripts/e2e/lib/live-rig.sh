@@ -277,7 +277,7 @@ EOF
   else
     cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
-    (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run ./live-rig-grants.go "$rig_machine") \
+    (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run $(nats_server_stamp ..) ./live-rig-grants.go "$rig_machine") \
       >"$work/grants.raw.json" 2>>"$evidence/listener-build.log" ||
       fail "the grants of $grants_revision could not be read; see $evidence/listener-build.log"
     python3 - "$work/grants.raw.json" "$grants_revision" >"$evidence/grants.json" <<'EOF' || fail "could not record the grants"

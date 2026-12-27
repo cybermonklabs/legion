@@ -9,7 +9,7 @@ body: |-
   names has a record under `internal/testnats/testdata/hooked/cuts`, and `asks` records a line's
   shipped fix with its `FirstFixed` and an answered patch's `Services`.
   `internal/lastseqfault/window` reads, from a head's files alone, whether the fault cases run on
-  two hooked builds, build (1), the release `go.mod` names, and build (2), the same server without
+  two hooked builds, build (1), the module version Envoy links, and build (2), the same server without
   the fix, and its head judge fails a head whose files disagree. `forced-order.sh` picks one hook
   set by base release and `lastSeqLocked`, makes either build with `-build`, and records each
   build's values and source digest. The judge holds build (1) to no harm and build (2) to the

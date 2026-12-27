@@ -20,6 +20,8 @@ const (
 
 	trial = "TestLastSeqFaultTheCase/transient/envoy"
 	other = "TestLastSeqFaultTheOtherCase/transient/envoy"
+
+	user = 1000
 )
 
 func put(t *testing.T, path, text string) {
@@ -41,11 +43,12 @@ func openWindow() window.Records {
 type plant struct {
 	root, runfiles, build, listing string
 	records                        window.Records
+	euid                           int
 }
 
 func planted(t *testing.T, records window.Records) plant {
 	t.Helper()
-	p := plant{root: t.TempDir(), runfiles: t.TempDir(), build: t.TempDir(), records: records}
+	p := plant{root: t.TempDir(), runfiles: t.TempDir(), build: t.TempDir(), records: records, euid: user}
 	files := map[string]string{
 		"go.work":                      "go 1.27.3\n\nuse ./packages/envoy\n",
 		"packages/envoy/go.mod":        "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.5\n",
@@ -93,7 +96,7 @@ func planted(t *testing.T, records window.Records) plant {
 
 func (p plant) call(tests string, trials ...string) (int, string) {
 	var stdout, stderr bytes.Buffer
-	code := run(append([]string{"-root", p.root, "-runfiles", p.runfiles, "-build", p.build, "-listing", p.listing, "-wrapper", wrapperPath, "-package", "./internal/lastseqfault/", "-tests", tests}, trials...), p.records, &stdout, &stderr)
+	code := run(append([]string{"-root", p.root, "-runfiles", p.runfiles, "-build", p.build, "-listing", p.listing, "-wrapper", wrapperPath, "-package", "./internal/lastseqfault/", "-tests", tests}, trials...), p.records, p.euid, &stdout, &stderr)
 	return code, stderr.String()
 }
 
@@ -101,18 +104,20 @@ func line(test string) string {
 	return `{"test":"` + test + `","build":"without-fix","nats_version":"v2.15.4","module_sum":"h1:c3Vt","source_digest":"` + strings.Repeat("a", 64) + `","harm":false}` + "\n"
 }
 
-// Inside the window, a target runs the wrapper as its child and judges what that run left: a trial
-// target its report, and the census target go test's pass of each case it counts. Each row runs
+// Inside the window, a target runs the wrapper as its child and judges what that run left: go
+// test's pass of each case it runs or counts and, for a trial target, its report. Each row runs
 // this repository's lastseqfault-without-fix.sh over a stand-in forced-order.sh, which writes the
-// report or the verdicts that the hooked build's tests would. The wrapper's plants return before
-// that run and exit 0, so only what the run left tells that no trial ran.
+// report and the verdicts that the hooked build's tests would. The wrapper's plants exit 0 with no
+// run behind them or over a failed one, so only what the run left tells that no trial passed.
 func TestATargetOfBuildTwoRunsItsWrapperAndJudgesWhatItLeft(t *testing.T) {
 	wrapper, err := os.ReadFile(filepath.Join("../../../../../../..", wrapperPath))
 	if err != nil {
 		t.Fatal(err)
 	}
 	early := strings.Replace(string(wrapper), "\n", "\nexit 0\n", 1)
-	const reports, passes = "\ncat \"$STAND_IN\" >>\"$TEST_UNDECLARED_OUTPUTS_DIR/lastseqfault-report.jsonl\"\n", "\ncat \"$STAND_IN\"\n"
+	hiding := strings.TrimSuffix(string(wrapper), "\n") + " || true\n"
+	const report, passes = "\ncat \"$STAND_IN\" >>\"$TEST_UNDECLARED_OUTPUTS_DIR/lastseqfault-report.jsonl\"\n", "\ncat \"$STAND_IN\"\n"
+	const reports = report + "echo '--- PASS: TestLastSeqFaultTheCase (0.00s)'\n"
 	for _, row := range []struct {
 		name, wrapper, forcedOrder string
 		census                     bool
@@ -124,13 +129,14 @@ func TestATargetOfBuildTwoRunsItsWrapperAndJudgesWhatItLeft(t *testing.T) {
 		{"a census target whose cases each passed", string(wrapper), passes, true, "--- PASS: TestLastSeqFaultTheCase (0.00s)\n--- PASS: TestLastSeqFaultTheOtherCase (0.00s)\n", "", ""},
 
 		{"the no-trial wrapper plant: a wrapper that returns before the build, in a trial's target", early, reports, false, line(trial), "", "no trial ran"},
-		{"the no-trial wrapper plant in the census target: a wrapper that returns before the build", early, passes, true, "--- PASS: TestLastSeqFaultTheCase (0.00s)\n--- PASS: TestLastSeqFaultTheOtherCase (0.00s)\n", "", "the census of TestLastSeqFaultTheCase did not pass"},
+		{"the no-trial wrapper plant in the census target: a wrapper that returns before the build", early, passes, true, "--- PASS: TestLastSeqFaultTheCase (0.00s)\n--- PASS: TestLastSeqFaultTheOtherCase (0.00s)\n", "", "TestLastSeqFaultTheCase did not pass"},
 		{"a wrapper that returns before the build, over the report of an earlier run", early, reports, false, line(trial), line(trial), "no trial ran"},
 		{"a forced-order.sh that returns before its trial", string(wrapper), "\nexit 0\n", false, line(trial), "", "no trial ran"},
-		{"a forced-order.sh that returns before the census", string(wrapper), "\nexit 0\n", true, "", "", "the census of TestLastSeqFaultTheOtherCase did not pass"},
-		{"a census that skips a case", string(wrapper), passes, true, "--- PASS: TestLastSeqFaultTheCase (0.00s)\n--- SKIP: TestLastSeqFaultTheOtherCase (0.00s)\n", "", "the census of TestLastSeqFaultTheOtherCase did not pass"},
+		{"a forced-order.sh that returns before the census", string(wrapper), "\nexit 0\n", true, "", "", "TestLastSeqFaultTheOtherCase did not pass"},
+		{"a census that skips a case", string(wrapper), passes, true, "--- PASS: TestLastSeqFaultTheCase (0.00s)\n--- SKIP: TestLastSeqFaultTheOtherCase (0.00s)\n", "", "TestLastSeqFaultTheOtherCase did not pass"},
 		{"a wrapper that runs another trial", string(wrapper), reports, false, line(other), "", "the report holds " + other},
 		{"a run that fails after its trial's line", string(wrapper), reports + "exit 7\n", false, line(trial), "", "exit status 7"},
+		{"a wrapper that hides its failed trial", hiding, report + "echo '--- FAIL: TestLastSeqFaultTheCase (0.00s)'\nexit 1\n", false, line(trial), "", "TestLastSeqFaultTheCase did not pass"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := planted(t, openWindow())
@@ -168,9 +174,9 @@ func TestATargetOfBuildTwoRunsItsWrapperAndJudgesWhatItLeft(t *testing.T) {
 	}
 }
 
-// A target reads the head's own files before it runs anything: outside the window it passes and
-// runs no wrapper, and it fails, with no wrapper run, where its runfiles lack an input of build (2)
-// or its build directory holds another plan than the head's.
+// A target refuses root, and reads the head's own files before it runs anything: outside the
+// window it passes and runs no wrapper, and it fails, with no wrapper run, where its runfiles lack
+// an input of build (2) or its build directory holds another plan than the head's.
 func TestATargetOfBuildTwoReadsTheHeadBeforeItsWrapper(t *testing.T) {
 	t.Setenv("LASTSEQFAULT_SLICES", "")
 	minimum := openWindow()
@@ -178,20 +184,22 @@ func TestATargetOfBuildTwoReadsTheHeadBeforeItsWrapper(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		records window.Records
-		change  func(t *testing.T, p plant)
+		change  func(t *testing.T, p *plant)
 		code    int
 		says    string
 	}{
-		{"a head outside the window", minimum, func(*testing.T, plant) {}, 0, "outside the two-build window"},
-		{"runfiles that lack forced-order.sh", openWindow(), func(t *testing.T, p plant) {
+		{"a head outside the window", minimum, func(*testing.T, *plant) {}, 0, "outside the two-build window"},
+		{"root, at a head outside the window", minimum, func(_ *testing.T, p *plant) { p.euid = 0 }, 1, "refuses root"},
+		{"root, at a head inside the window", openWindow(), func(_ *testing.T, p *plant) { p.euid = 0 }, 1, "refuses root"},
+		{"runfiles that lack forced-order.sh", openWindow(), func(t *testing.T, p *plant) {
 			if err := os.Remove(filepath.Join(p.runfiles, forcedOrderPath)); err != nil {
 				t.Fatal(err)
 			}
 		}, 1, forcedOrderPath},
-		{"a build directory whose plan is closed, at a head whose files open the window", openWindow(), func(t *testing.T, p plant) {
+		{"a build directory whose plan is closed, at a head whose files open the window", openWindow(), func(t *testing.T, p *plant) {
 			put(t, filepath.Join(p.build, "plan"), "window: closed\n")
 		}, 1, "another plan"},
-		{"a build directory that records no module sum", openWindow(), func(t *testing.T, p plant) {
+		{"a build directory that records no module sum", openWindow(), func(t *testing.T, p *plant) {
 			put(t, filepath.Join(p.build, "module-sum"), "")
 		}, 1, "module sum"},
 	} {
@@ -199,7 +207,7 @@ func TestATargetOfBuildTwoReadsTheHeadBeforeItsWrapper(t *testing.T) {
 			p := planted(t, row.records)
 			ran := filepath.Join(t.TempDir(), "ran")
 			put(t, filepath.Join(p.root, wrapperPath), "#!/usr/bin/env bash\ntouch '"+ran+"'\n")
-			row.change(t, p)
+			row.change(t, &p)
 			t.Chdir(p.root)
 			if code, errs := p.call(trial, trial); code != row.code || !strings.Contains(errs, row.says) {
 				t.Errorf("the target answered %d, %q; want %d naming %q", code, errs, row.code, row.says)
@@ -228,7 +236,7 @@ func TestSecondBuildRefusesACallThatIsNoTarget(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("LASTSEQFAULT_SLICES", row.slices)
 			var stdout, stderr bytes.Buffer
-			if code := run(row.args, window.Records{}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: secondbuild") {
+			if code := run(row.args, window.Records{}, user, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: secondbuild") {
 				t.Errorf("%q answered %d, %q; want the usage error 2", row.args, code, stderr.String())
 			}
 		})

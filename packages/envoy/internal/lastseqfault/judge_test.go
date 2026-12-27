@@ -1,6 +1,7 @@
 package lastseqfault
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -409,6 +410,34 @@ func TestRecordsTheLinkedBuild(t *testing.T) {
 	}
 }
 
+// A target of build (2) judges the report that Run writes, so each field that window.CheckReport
+// reads is an outcome's by the same name. The identity fills every field, as no one kind of build
+// (2) does, and the trial is a planted control, so each name decides the check.
+func TestTheSecondBuildsCheckReadsAnOutcomesLine(t *testing.T) {
+	const test = "TestLastSeqFaultTheCase/transient/planted-no-gate"
+	control := Trial{Fault: Transient, Variant: PlantedNoGate}
+	build := window.Identity{
+		NATSVersion: "v2.0.0-20261224093000-abc1234def56", NATSCommit: "abc1234", PatchSHA256: strings.Repeat("a", 64),
+		ModuleSum: "h1:planted=", Reverted: strings.Repeat("b", 40), SourceDigest: strings.Repeat("c", 64),
+	}
+	t.Setenv(window.EnvBuild, window.BuildWithoutFix)
+	t.Setenv(window.EnvNATSVersion, build.NATSVersion)
+	t.Setenv(window.EnvPatchSHA256, build.PatchSHA256)
+	t.Setenv(window.EnvModuleSum, build.ModuleSum)
+	t.Setenv(window.EnvReverted, build.Reverted)
+	out := Case{}.outcome(test, control, "", window.Head{})
+	out.SourceDigest, out.Harm = build.SourceDigest, true
+	out.ControlExpects = controlExpects(control, Expectation{Harms: []string{"lost"}}, "")
+	line, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := window.CheckReport(line, []string{test}, build)
+	if err != nil || len(found) > 0 {
+		t.Errorf("the check reads the outcome %s as %q, %v; want no finding", line, found, err)
+	}
+}
+
 // The judge reads the first fixed release of the run's own release line, as the head's plan does:
 // another line's shipped-fix record says nothing of a release, and a release at or above its line's
 // FirstFixed carries the fix whatever later release the record's Build names. A judge that compares
@@ -761,6 +790,9 @@ func TestTheControlsShowTheirKinds(t *testing.T) {
 		{"an A4 case whose controls each show the kind they state and none of which shows two holders fails (control: a target that checks each control's stated kind alone)", a4,
 			map[Trial]Expectation{successBefore: {Harms: []string{"lost"}}, successAfter: {Harms: []string{"lost"}}},
 			[]Outcome{trialOf(successBefore, lost), trialOf(successAfter, lost)}, "no planted control of row A4's case shows two_holders"},
+		{"on build (2) an A4 case whose controls each show the kind they state and none of which shows two holders fails (control: a judge that asks no harm of a case's controls together on build (2))", a4,
+			map[Trial]Expectation{successBefore: {Harms: []string{"lost"}}, successAfter: {Harms: []string{"lost"}}},
+			[]Outcome{trialOf(successBefore, onBuildTwo(lost)), trialOf(successAfter, onBuildTwo(lost))}, "no planted control of row A4's case shows two_holders"},
 		{"Envoy's code showing the named harm does not stand in for the case's controls", a4,
 			map[Trial]Expectation{successBefore: {Harms: []string{"lost"}}, envoy: {Harms: []string{"two_holders"}, Ask: "dispatch://EXAMPLE-1/ask/declined", Writer: asks.WriterListener}},
 			[]Outcome{trialOf(successBefore, lost), trialOf(envoy, Outcome{TwoHolders: true, Harm: true})}, "no planted control of row A4's case shows two_holders"},
@@ -1319,7 +1351,7 @@ func TestWhoTookTheFailure(t *testing.T) {
 		check, read                                bool
 	}{
 		{"a failure no load took at the check's point is not the check's", false, true, false, true, false, false, false},
-		{"a failure no load took at the read's point is not the read's", false, false, true, false, false, false, false},
+		{"a failure no load took at the read's point is not the read's", false, false, true, false, true, false, false},
 		{"the check on the leader took it", true, true, false, true, false, true, false},
 		{"the check on another member took it, which is no check of the leader's", true, true, false, false, false, false, false},
 		{"the second writer's read on the leader took it", true, false, true, true, true, false, true},

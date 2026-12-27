@@ -62,7 +62,10 @@
 // packages/envoy/scripts/forced-order.sh builds (-tags odatrace), so the tests run one at a time,
 // as a user that is not root, since root reads a file whatever its mode:
 //
-//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./<package>/
+//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -build linked -norace -timeout 60m -tests TestLastSeqFault ./<package>/
+//
+// Inside the two-build window (package window), that run is build (1)'s, and a second run with
+// -build without-fix runs build (2).
 //
 // The CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), one trial a target on
 // build (1) and on build (2), set LASTSEQFAULT_REQUIRE=1, which makes a skip fail.
@@ -452,7 +455,8 @@ type Outcome struct {
 	// (1), or window.BuildWithoutFix, build (2); "" outside the window, where one build runs.
 	// PatchSHA256, ModuleSum and Reverted are build (2)'s identity as forced-order.sh hands it (the
 	// window package's Env names): the sha256 of the member's patch it reversed, the h1: sum of
-	// the release it copied and the hash of the commits it reverted, each "" where it has none.
+	// the release it copied and the full hashes of the commits it reverted, joined by commas, each
+	// "" where it has none.
 	Build       string `json:"build,omitempty"`
 	PatchSHA256 string `json:"patch_sha256,omitempty"`
 	ModuleSum   string `json:"module_sum,omitempty"`

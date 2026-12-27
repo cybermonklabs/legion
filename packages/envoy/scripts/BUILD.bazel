@@ -448,23 +448,47 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+_FORCED_ORDER_SCRIPT_PARTS = [
+    "hook-sets-and-flags",
+    "cut-records",
+    "member-cuts",
+    "ended-window",
+    "first-fixed-release",
+    "later-fixed-releases",
+    "fixed-bases",
+    "reverted-releases",
+    "missing-files",
+]
+
 # keep
-tool_harness_test(
+[
+    tool_harness_test(
+        name = "forced_order_script_" + part.replace("-", "_") + "_test",
+        size = "small",
+        src = "forced-order.test.sh",
+        args = [
+            part,
+            "$(rootpath //packages/envoy/internal/lastseqfault/window/cmd/plan)",
+        ],
+        data = glob(["testdata/forced-order/**"]) + [
+            "forced-order.sh",
+            "//bazel/sh:test-lib.sh",
+            "//packages/envoy/internal/lastseqfault/window/cmd/plan",
+        ],
+        env = {"FORCED_ORDER_SCRIPT_DECLARED_PARTS": " ".join(_FORCED_ORDER_SCRIPT_PARTS)},
+        tags = ["cpu:2"],
+        tools = [
+            "go_stdlib_trimpath",
+            "jq",
+            "patch",
+        ],
+    )
+    for part in _FORCED_ORDER_SCRIPT_PARTS
+]
+
+test_suite(
     name = "forced_order_script_test",
-    size = "small",
-    src = "forced-order.test.sh",
-    args = ["$(rootpath //packages/envoy/internal/lastseqfault/window/cmd/plan)"],
-    data = glob(["testdata/forced-order/**"]) + [
-        "forced-order.sh",
-        "//bazel/sh:test-lib.sh",
-        "//packages/envoy/internal/lastseqfault/window/cmd/plan",
-    ],
-    tags = ["cpu:2"],
-    tools = [
-        "go_stdlib_trimpath",
-        "jq",
-        "patch",
-    ],
+    tests = [":forced_order_script_" + part.replace("-", "_") + "_test" for part in _FORCED_ORDER_SCRIPT_PARTS],
 )
 
 _LASTSEQFAULT_SRCS = [

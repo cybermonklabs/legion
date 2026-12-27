@@ -1,4 +1,6 @@
 *
+!bazel/go/nats_server_stamp.bzl
+!packages/envoy/scripts/nats-server-stamp.sh
 !packages/envoy/go.mod
 !packages/envoy/go.sum
 !packages/envoy/infra/go.mod

@@ -15,10 +15,10 @@ submit() {
   daemon_go_settings "$scratch/$name.json" "$worker" "${settings_extra:-null}"
   status=0
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --ref HEAD --step 'mod:.:TestA,TestStats' \
     --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
 }
-render() { submit "$1" "$2" "${3-t}" --dry-run; }
+render() { submit "$1" "$2" "${3-t}" --dry-run --no-nats; }
 
 job_facts() {
   python3 -c 'import json, sys, yaml
@@ -102,7 +102,7 @@ render same-bucket '{"cluster": "worker-a", "bucket": "example-west"}'
 expect 'a worker on the settings bucket without an account: the client renders the Job' "$status" 0
 
 : >"$FAKE_GCS/calls"
-submit run-worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
+submit run-worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}' t --no-nats
 expect 'a worker run: the client reports a pass' "$status" 0
 expect 'a worker run: the verdict' "$(grep -c '^VERDICT pass$' "$scratch/run-worker.log")" 1
 run_input=$(job_facts "$scratch/run-worker/job.yaml" | jq -r .input)
@@ -126,10 +126,39 @@ expect 'a worker run: no call on the settings bucket impersonates' \
 expect 'a worker run: the client keeps the run record' "$(jq -r .job "$scratch/run-worker/run.json")" daemon-go-fake
 
 : >"$FAKE_GCS/calls"
-submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
+submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}' t --no-nats
 expect 'a worker run without an account: the client reports a pass' "$status" 0
 expect 'a worker run without an account: no call impersonates' \
   "$(grep -c -- '--impersonate-service-account' "$FAKE_GCS/calls" || true)" 0
+
+cat >"$scratch/bin/uname" <<'BASH'
+#!/usr/bin/env bash
+echo x86_64
+BASH
+chmod +x "$scratch/bin/uname"
+cat >"$repo/scripts/e2e/lib/daemon-go-job-run.sh" <<'BASH'
+daemon_go_nats_build() { cat packages/envoy/scripts/nats-server-stamp.sh bazel/go/nats_server_stamp.bzl >"$1/nats-server"; }
+BASH
+printf 'module example.test/envoy\n' >"$repo/packages/envoy/go.mod"
+: >"$repo/packages/envoy/go.sum"
+stamp_script=$repo/packages/envoy/scripts/nats-server-stamp.sh
+stamp_value=$repo/bazel/go/nats_server_stamp.bzl
+stamped() {
+  "${git_env[@]}" git -C "$repo" add -A
+  "${git_env[@]}" git -C "$repo" commit -q -m "$1"
+  submit "$1" null t
+  expect "$1: the client reports a pass" "$status" 0
+  expect "$1: the Job runs the nats-server built with the tested tree's own stamp" \
+    "$(jq -r .nats_server.sha256 "$scratch/$1/config.json")" "$(cat "$stamp_script" "$stamp_value" | sha256sum | cut -d ' ' -f1)"
+}
+printf '#!/usr/bin/env bash\n' >"$stamp_script"
+chmod +x "$stamp_script"
+echo 'NATS_SERVER_GIT_COMMIT = "abc1234"' >"$stamp_value"
+stamped first-stamp
+echo 'NATS_SERVER_GIT_COMMIT = "def5678"' >"$stamp_value"
+stamped another-stamp-value
+echo 'exit 0' >>"$stamp_script"
+stamped another-stamp-script
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash

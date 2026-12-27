@@ -1196,9 +1196,10 @@ this test decides is checked by a reviewer.
 - The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
   run the nats-server release that production runs, a listed patched build counting as its base
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
-  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
-  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage`; and `testnats.Image`. `TestTheHubImageAnnouncesTheReplacedRelease`
+  well as forward.
+  It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
+  `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
+  `TestTheHubImageAnnouncesTheReplacedRelease`
   (`packages/envoy/internal/testnats`) holds `testnats.HubImage` to the release and commit the
   module links. No test holds `testnats.Image` to the module's release, so the moving pull
   request's reviewer checks that one. The fault cases need no edit for the release: their backstop
@@ -1262,9 +1263,10 @@ this test decides is checked by a reviewer.
   request adds that service to the record and to the hold.
 - The sequence-0 mapping, merged before the pull request that makes the `replace` name a cut with
   the fix. A server with the fix refuses a write that expected sequence 0 over a block it cannot
-  read with error 10071 naming sequence 0, which a real conflict never names. The mapping, in
-  `packages/envoy/internal/bus`, answers that refusal as `ErrUnreadableSubject`, never as a
-  conflict. Without it, the trials of row A2, a claim's handover record, fail on build (1).
+  read with error 10071 naming sequence 0, which a real conflict never names.
+  The mapping, in `packages/envoy/internal/bus`, answers that refusal as `ErrUnreadableSubject`, never as a conflict.
+  `packages/envoy/cievidence/kvask` needs the same mapping, since its `Ask` reads a conflict as a read that is asked already.
+  Without the mapping in `internal/bus`, the trials of row A2, a claim's handover record, fail on build (1).
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
@@ -1286,10 +1288,8 @@ this test decides is checked by a reviewer.
   offline; and that release's hook set
   (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`), with `revert.patch` and
   `revert.commits` where the build reverts the fix's commits.
-- The member's diff for a new base, `v<base>/loadlastseq-fix.patch`, in each pull request that
-  makes the `replace` name a cut on a base below its line's first fixed release. The cut needs it
-  even where its record says that it does not carry the member: build (1) reads the cut's source
-  against the record with that diff, and is refused without it.
+- The member's diff for a new base, `v<base>/loadlastseq-fix.patch`, in each pull request that makes the `replace` name a cut on a base below its line's first fixed release or on a line with no shipped-fix record.
+  The cut needs it even where its record says that it does not carry the member: build (1) reads the cut's source against the record with that diff, and is refused without it.
 - Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
   running check must hold first reaches each service's release before the pin moves. A patched
   build leaves the list only by a reviewed pull request, because the build must not serve again,

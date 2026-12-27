@@ -3,17 +3,19 @@
 //
 //	secondbuild -build <dir> -listing <file> -wrapper <script> -package <package> -tests <selection> [-root <checkout>] [-runfiles <dir>] [<trial>...]
 //
-// It reads the head at -root (the working directory by default) and fails where the runfiles
-// (TEST_SRCDIR's _main by default) lack an input of build (2) (window.Head.SecondBuildInputs), the
-// files -listing names among them, or where the build directory -build is not the build without
-// the fix that the head's files decide (window.Head.CheckWithoutFixBuild). Outside the two-build
-// window it then passes and runs nothing. Inside it, it runs -wrapper
-// (packages/envoy/scripts/lastseqfault-without-fix.sh) with -build, -tests and -package, fails
-// where the wrapper does, and judges what the wrapper's run left, since a wrapper that returns
-// early exits 0: the report must hold each <trial>, the full names of the trials that -tests
-// selects, once and on build (2) (window.CheckReport). A census target names no <trial>: its
-// LASTSEQFAULT_SLICES names the trials it counts, and the wrapper's output must show the pass of
-// each of their cases (window.CheckCensus). It exits 1 on a finding and 2 on a usage error.
+// It refuses to run as root, which reads a file whatever its mode, so that no trial's fault would
+// land. It then reads the head at -root (the working directory by default) and fails where the
+// runfiles (TEST_SRCDIR's _main by default) lack an input of build (2)
+// (window.Head.SecondBuildInputs), the files -listing names among them, or where the build
+// directory -build is not the build without the fix that the head's files decide
+// (window.Head.CheckWithoutFixBuild). Outside the two-build window it then passes and runs
+// nothing. Inside it, it runs -wrapper (packages/envoy/scripts/lastseqfault-without-fix.sh) with
+// -build, -tests and -package, fails where the wrapper does, and judges what the wrapper's run
+// left, since a wrapper that returns early or hides a failed trial exits 0: the output must show
+// go test's pass of the test that declares each trial (window.CheckPassed), and the report must
+// hold each <trial>, the full names of the trials that -tests selects, once and on build (2)
+// (window.CheckReport). A census target names no <trial> and writes no report: its
+// LASTSEQFAULT_SLICES names the trials it counts. It exits 1 on a finding and 2 on a usage error.
 package main
 
 import (
@@ -33,7 +35,7 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], window.CurrentRecords(), os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], window.CurrentRecords(), os.Geteuid(), os.Stdout, os.Stderr))
 }
 
 const usage = "usage: secondbuild -build <dir> -listing <file> -wrapper <script> -package <package> -tests <selection> [-root <checkout>] [-runfiles <dir>] [<trial>...]\n       give each <trial> that -tests selects, or, for the census, none and LASTSEQFAULT_SLICES"
@@ -44,7 +46,7 @@ type target struct {
 	trials, counted                     []string
 }
 
-func run(args []string, records window.Records, stdout, stderr io.Writer) int {
+func run(args []string, records window.Records, euid int, stdout, stderr io.Writer) int {
 	var t target
 	flags := flag.NewFlagSet("secondbuild", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -61,14 +63,17 @@ func run(args []string, records window.Records, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if err := t.check(records, stdout, stderr); err != nil {
+	if err := t.check(records, euid, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "secondbuild: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func (t target) check(records window.Records, stdout, stderr io.Writer) error {
+func (t target) check(records window.Records, euid int, stdout, stderr io.Writer) error {
+	if euid == 0 {
+		return errors.New("a target of build (2) refuses root, which reads a file whatever its mode, so no trial could make a block unreadable: run it as another user")
+	}
 	head, err := window.ReadHead(t.root, window.LinkedConstGo)
 	if err != nil {
 		return fmt.Errorf("read the head: %w", err)
@@ -110,15 +115,17 @@ func (t target) runTrials(build window.Identity, stdout, stderr io.Writer) error
 	if err := wrapper.Run(); err != nil {
 		return fmt.Errorf("the run of %s failed: %w", t.wrapper, err)
 	}
-	found := window.CheckCensus(output.Bytes(), t.counted)
+	found := window.CheckPassed(output.Bytes(), slices.Concat(t.counted, t.trials))
 	if len(t.trials) > 0 {
 		data, err := os.ReadFile(report)
 		if err != nil {
 			return fmt.Errorf("no trial ran: %w", err)
 		}
-		if found, err = window.CheckReport(data, t.trials, build); err != nil {
+		wrong, err := window.CheckReport(data, t.trials, build)
+		if err != nil {
 			return err
 		}
+		found = append(found, wrong...)
 	}
 	if len(found) > 0 {
 		return errors.New(strings.Join(found, "\n"))

@@ -215,11 +215,12 @@ func CheckReport(report []byte, trials []string, build Identity) ([]string, erro
 	return found, nil
 }
 
-// CheckCensus is each case whose census output, what the run of build (2)'s census target printed,
-// does not show passed. targets are the trials the census counts, each a test or a subtest path
-// under one, and a case is counted by the test that declares it (Census), which runs no trial and
-// so writes no report: only go test's own pass of that test shows that it ran.
-func CheckCensus(output []byte, targets []string) []string {
+// CheckPassed is each test whose pass output, what the run of a target of build (2) printed, does
+// not show. targets are the trials the target runs or its census counts, each a test or a subtest
+// path under one, and each stands on the test that declares it, which go test passes only where
+// every subtest it ran passed. A census runs no trial and so writes no report, and a trial's line
+// is in the report before its verdict, so only that pass shows that either one passed.
+func CheckPassed(output []byte, targets []string) []string {
 	passed := map[string]bool{}
 	for line := range bytes.Lines(output) {
 		if verdict, ok := strings.CutPrefix(string(line), "--- PASS: "); ok {
@@ -232,7 +233,7 @@ func CheckCensus(output []byte, targets []string) []string {
 		test, _, _ := strings.Cut(target, "/")
 		if !passed[test] {
 			passed[test] = true
-			found = append(found, fmt.Sprintf("the census of %s did not pass: the run's output holds no pass of it", test))
+			found = append(found, fmt.Sprintf("%s did not pass: the run's output holds no pass of it", test))
 		}
 	}
 	return found

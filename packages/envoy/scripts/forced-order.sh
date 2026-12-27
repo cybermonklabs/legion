@@ -160,10 +160,8 @@ if [ -n "$binaries" ]; then
   fi
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
   if [ -f "$binaries/plan" ]; then plan="$(cat "$binaries/plan")"; fi
-  if [ ! -f "$binaries/manifest" ] && [ "$(plan_value window)" = closed ]; then
-    echo "forced-order.sh: $binaries holds no build: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs" >&2
-    exit 0
-  fi
+  [ -f "$binaries/manifest" ] || [ "$(plan_value window)" != closed ] ||
+    die "-binaries $binaries holds no build: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs"
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
   [ -n "$plan" ] || [ ! -f "$binaries/build" ] ||
@@ -480,6 +478,10 @@ run_plan() {
   fi
 }
 
+applies() {
+  patch --dry-run --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
+}
+
 reverse() {
   patch "${@:2}" --batch --forward --reverse --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
 }
@@ -511,8 +513,7 @@ select_set() {
         continue
       fi
     fi
-    if ! patch --dry-run --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" \
-      <"$set/server.patch" >/dev/null 2>&1; then
+    if ! applies "$set/server.patch"; then
       misfits+=("$set: its server.patch does not apply to $copy_module with --fuzz=0")
       continue
     fi
@@ -610,7 +611,11 @@ if [ "$which_build" = linked ] && [ "$(plan_value source-read)" = yes ]; then
   reversed=0
   reverse "$member_patch" --dry-run || reversed=$?
   case "$(plan_value member):$reversed" in
-    no:1 | yes:0) ;;
+    yes:0) ;;
+    no:1)
+      applies "$member_patch" ||
+        die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and nothing shows that $copy_module lacks it: neither $member_patch nor its reverse applies with --fuzz=0, so the cut is refused until its pull request updates the patch"
+      ;;
     no:0) die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and $copy_module carries it: the reverse of $member_patch applies with --fuzz=0" ;;
     yes:1) die "the record of the cut $(plan_value cut) says that it carries the fix's member, and $copy_module does not: the reverse of $member_patch, the member's own diff, does not apply with --fuzz=0" ;;
     *) die "patch could not read $member_patch (exit $reversed), so nothing holds the record of the cut $(plan_value cut) to the source of $copy_module" ;;

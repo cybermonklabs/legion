@@ -109,6 +109,12 @@ func TestTheStampValueIsTheReplacedCommit(t *testing.T) {
 				"packages/daemon/go.mod":      goMod(""),
 				"packages/envoy/infra/go.mod": goMod(cut),
 			}, fails: true},
+		{name: "packages/daemon/go.mod's replace at another commit than the other two",
+			value: "9e6ca93", linked: "2.15.4", goMods: map[string]string{
+				"packages/envoy/go.mod":       goMod(cut),
+				"packages/daemon/go.mod":      goMod(moved),
+				"packages/envoy/infra/go.mod": goMod(cut),
+			}, fails: true},
 		{name: "only packages/daemon/go.mod's replace kept, at the stock release's own commit",
 			value: "0045630", linked: "2.15.4", goMods: map[string]string{
 				"packages/envoy/go.mod":       goMod(""),
