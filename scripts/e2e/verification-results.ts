@@ -1324,7 +1324,7 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
 }
 
 let deliveryConfigured = false;
-async function enableProofDelivery(): Promise<void> {
+async function enableProofDelivery(number: number, pull: FakePullRequest): Promise<void> {
   if (deliveryConfigured) return;
   await asPerson("PUT", "/api/v2/settings/delivery", {
     deploy_repo: sweepRepo,
@@ -1333,6 +1333,12 @@ async function enableProofDelivery(): Promise<void> {
     pr_checks_workflow_path: ".github/workflows/checks.yml",
     population_authors: ["octocat"],
   });
+  const deadline = Date.now() + headWaitMs;
+  const intakeHandledOne = "select last_event_at is not null from delivery_settings";
+  for (let sent = 1; (await sql(intakeHandledOne)) !== "t"; sent += 1) {
+    requireProof(Date.now() < deadline, "the intake handled no event under the saved settings");
+    await deliverProof(number, pull, `proof-${number}-settings-${sent}`);
+  }
   deliveryConfigured = true;
 }
 
@@ -1384,7 +1390,7 @@ async function deliveryProof(
   want: string | null,
   observe: (path: string, body: () => Promise<void>) => Promise<void>
 ): Promise<void> {
-  await enableProofDelivery();
+  await enableProofDelivery(number, pull);
   const merged: FakePullRequest = {
     ...pull,
     merged: true,

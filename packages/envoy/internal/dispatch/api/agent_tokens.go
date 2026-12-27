@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -56,7 +58,9 @@ const (
 //     days to the microsecond is inside the bound. Its values are a select, whose parameters take
 //     no type from the columns, so each is cast.
 //   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (lookUpPersonalToken).
+//     past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is
+//     due, are identity.TokenUseInterval, the minute in which each process sends a token's use at
+//     most once (identity.Cache.TakeTokenUse): change the three together.
 const (
 	agentTokenInsert = `(owner, name, token_hash, prefix, scopes, projects)
 		values ($1, $2, $3, $4, $5, $6)
@@ -575,7 +579,8 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if standing.Held {
 		return model.Actor{}, heldRefusal(token.Person, standing)
 	}
-	if err := token.Use.Record(ctx, func(ctx context.Context) error {
+	take := func() bool { return s.deps.IdentityCache.TakeTokenUse(hash) }
+	if err := token.Use.Record(ctx, take, func(ctx context.Context) error {
 		// Each statement names its table in its own text (agentTokenUse).
 		recordUse := `update agent_tokens ` + agentTokenUse
 		if token.ReadOnly {
@@ -608,18 +613,32 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // expiry and answers the time left to it, so two processes on hosts whose clocks differ refuse a
 // token from the same moment, and a kept answer never outlives it: a live token's entry stands for
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
-// IdentityCacheTTL, since neither changes back.
+// IdentityCacheTTL, since neither changes back. The answer's expiry on the cache's clock
+// (KeptToken.ExpiresBy) counts that time from when the statement goes out on the connection the
+// lookup has taken, since the database measures it from the statement's start: counted from read,
+// a wait for a connection would refuse the token that long before its expiry.
 //
 // The statement also says whether the token's use is due: none written yet, or the last more than a
 // minute ago. Only then does the process write it (agentTokenUse), once the first request that takes
-// the answer passes the hold check (personalTokenActor), so a busy agent costs its row one write a
-// minute rather than one a request, and each refill of the entry reads last_used_at again, which
-// keeps that bound across refills; a burst of first requests, which share one lookup, writes it once.
+// the answer passes the hold check (personalTokenActor), and only where this process has not taken
+// the token's use within identity.TokenUseInterval (identity.Cache.TakeTokenUse, taken after the
+// hold check through identity.TokenUse.Record). So a busy agent costs its row one write a minute
+// rather than one a request: each refill of the entry reads last_used_at again, which keeps that
+// bound across refills, a burst of first requests shares one lookup, and lookups that a drop of
+// the cache keeps apart, which may each read the use as due, send it once between them. A write
+// that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
+// never fresher than a minute, then lags by at most one minute more.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
+	conn, err := s.deps.Store.Pool.Acquire(ctx)
+	if err != nil {
+		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
+	}
+	defer conn.Release()
+	sent := s.deps.IdentityCache.Now()
 	var token identity.KeptToken
 	var left time.Duration
 	var useDue bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err = conn.QueryRow(ctx, `
 		select token.id::text, token.name, token.owner, token.scopes, token.projects,
 		       token.revoked_at is not null, token.expires_at, token.expires_at - now(),
 		       token.last_used_at is null or token.last_used_at < now() - interval '1 minute',
@@ -641,7 +660,9 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
 	}
 	token.Expired = left <= 0
-	token.ExpiresBy = read.After(left)
+	if !sent.IsZero() {
+		token.ExpiresBy = sent.Add(left)
+	}
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
 	}
@@ -668,13 +689,23 @@ const tokenExpiresHeader = "Dispatch-Token-Expires"
 // nameTokenExpiry sets tokenExpiresHeader on w where the caller r carries resolved to a personal
 // token (model.Credential.TokenExpiresAt), and sets nothing for every other request: one that
 // presents no personal token, and one whose token did not resolve (revoked, expired or unknown),
-// for which resolvedCredential answers nil. The limited-token gate calls it once it has resolved
-// the caller and before it answers anything (refuseLimitedToken), so a refusal by the gate or by
-// any layer behind it carries the header as a success does.
-func nameTokenExpiry(w http.ResponseWriter, r *http.Request) {
-	if credential := resolvedCredential(r.Context()); credential != nil && !credential.TokenExpiresAt.IsZero() {
-		w.Header().Set(tokenExpiresHeader, credential.TokenExpiresAt.Format(time.RFC3339Nano))
+// for which resolvedCredential answers nil. It answers the writer r's answer goes through: w, or,
+// for a socket's upgrade, whose 101 is written to the connection it takes over and not from w's
+// header map, w with the header written into that 101 too (docs.WithUpgradeHeader). Each place
+// that resolves a personal token calls it once it has and before it answers anything, the
+// limited-token gate (refuseLimitedToken) and the page's admission (pageLogin), so a refusal there
+// or by any layer behind carries the header as a success does.
+func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	credential := resolvedCredential(r.Context())
+	if credential == nil || credential.TokenExpiresAt.IsZero() {
+		return w
 	}
+	expires := credential.TokenExpiresAt.Format(time.RFC3339Nano)
+	w.Header().Set(tokenExpiresHeader, expires)
+	if gws.IsWebSocketUpgrade(r) {
+		return docs.WithUpgradeHeader(w, tokenExpiresHeader, expires)
+	}
+	return w
 }
 
 func newAgentToken() (string, [sha256.Size]byte) {
