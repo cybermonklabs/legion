@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -24,6 +24,7 @@ var errMarkRefused = errors.New("Kubernetes refused the launch's write of the ga
 
 type refusedLaunches struct {
 	*timedMarks
+	pool         *store.Pool
 	uid          string
 	mu           sync.Mutex
 	refused      func(context.Context, runtime.GatewayClassTarget)
@@ -58,18 +59,41 @@ func (r *refusedLaunches) refuse(ctx context.Context, spec runtime.SpawnSpec) er
 	}
 	r.mu.Lock()
 	r.launches = append(r.launches, target)
-	first := len(r.launches) == 1
+	launched := len(r.launches)
 	refused := r.refused
 	r.mu.Unlock()
 	refused(ctx, target)
-	if first {
+	if launched == 1 {
 		select {
 		case <-r.writeStarted:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return errMarkRefused
+	poll := time.NewTicker(lockPoll)
+	defer poll.Stop()
+	for {
+		if triggers, _, err := launchTriggers(ctx, r.pool, target); err != nil {
+			return err
+		} else if triggers >= launched {
+			return errMarkRefused
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func launchTriggers(ctx context.Context, pool *store.Pool, target runtime.GatewayClassTarget) (count int, earliest *time.Time, err error) {
+	payload, err := json.Marshal(record.GatewayClass(target))
+	if err != nil {
+		return 0, nil, err
+	}
+	err = pool.QueryRow(ctx, `select count(*), min(next_at) from gateway_launch_triggers where payload = $1::jsonb`,
+		string(payload)).Scan(&count, &earliest)
+	return count, earliest, err
 }
 
 func (r *refusedLaunches) told() int {
@@ -91,7 +115,7 @@ func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig 
 		boot.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	}
 	r := &launchMarkRig{markBoot: boot, launches: &refusedLaunches{
-		timedMarks: boot.rt, uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
+		timedMarks: boot.rt, pool: boot.st.Pool(), uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
 	}}
 	r.releaseWrites = sync.OnceFunc(func() { close(r.launches.allowWrites) })
 	t.Cleanup(r.releaseWrites)
@@ -163,29 +187,17 @@ func (r *launchMarkRig) requireQueuedLaunchRows() {
 			r.t.Fatalf("launch %d called back with %+v, want %+v", i+1, target, want)
 		}
 	}
-	payload, err := json.Marshal(record.GatewayClass(want))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	type triggered struct {
-		times    int
-		earliest *time.Time
-	}
-	seen := testwait.Until(r.t, fmt.Sprintf("a launch after the first to queue its row of %+v", want), func() (triggered, bool) {
-		var read triggered
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
-			from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&read.times, &read.earliest); err != nil {
-			r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
-		}
-		return read, read.times > 1
-	})
 	rows := gatewayRows(r.t, r.st.Pool())
 	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
 		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
 	}
-	if seen.times > r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(*seen.earliest) {
-		r.t.Fatalf("queued row %+v follows %d triggers, want at most %d and the earliest next_at %s",
-			rows[0], seen.times, r.cfg.LaunchFailureLimit, seen.earliest)
+	triggers, earliest, err := launchTriggers(context.Background(), r.st.Pool(), want)
+	if err != nil {
+		r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
+	}
+	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(*earliest) {
+		r.t.Fatalf("queued row %+v follows %d triggers, want %d triggers and the earliest next_at %s",
+			rows[0], triggers, r.cfg.LaunchFailureLimit, earliest)
 	}
 }
 

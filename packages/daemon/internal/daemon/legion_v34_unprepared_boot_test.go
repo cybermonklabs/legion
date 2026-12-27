@@ -334,10 +334,7 @@ func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer,
 	var last string
 	if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
 		read := len(loggedMessages(t, logs.String(), "boot_read_summary")) > 0
-		paid := slices.ContainsFunc(loggedLines(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
-			began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
-			return err == nil && began.After(since)
-		})
+		paid := passBeganSince(t, logs.String(), since)
 		queued := textRows(t, pool, `select kind || ' ' || coalesce(payload->>'op', payload->>'kind', '') from outbox
 			where issue = $1 and kind in ('supervise', 'notice') order by id`, key)
 		last = fmt.Sprintf("start reads ended: %v; an admission pass began after the boot: %v; starts and notices still queued: %q", read, paid, queued)

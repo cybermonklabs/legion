@@ -33,6 +33,10 @@ func receiveMessages(t *testing.T, client *sessionStandIn, n int) []relayedFrame
 	frames := map[uint64]relayedFrame{}
 	for len(frames) < n {
 		frame := client.receive(t, 1)[0]
+		if first, again := frames[frame.seq]; again &&
+			(first.item.EventID != frame.item.EventID || first.item.Topic != frame.item.Topic || first.item.Payload != frame.item.Payload) {
+			t.Fatalf("message %d came as %+v and then as %+v, want the same message each time", frame.seq, first.item, frame.item)
+		}
 		frames[frame.seq] = frame
 	}
 	return slices.SortedFunc(maps.Values(frames), func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })

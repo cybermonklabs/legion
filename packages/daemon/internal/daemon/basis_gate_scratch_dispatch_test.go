@@ -1005,12 +1005,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
 	r.quiet(parent.Key)
 	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
-		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
-			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
-				return true
-			}
-		}
-		return false
+		return passBeganSince(t, r.logs.String(), written)
 	})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }

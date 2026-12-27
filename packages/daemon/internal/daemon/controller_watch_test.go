@@ -46,6 +46,14 @@ func loggedLines(t *testing.T, logs, text string) []map[string]any {
 	return lines
 }
 
+func passBeganSince(t *testing.T, logs string, since time.Time) bool {
+	t.Helper()
+	return slices.ContainsFunc(loggedLines(t, logs, "admission: pass"), func(line map[string]any) bool {
+		began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
+		return err == nil && !began.Before(since)
+	})
+}
+
 func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedLines(t, logs, msg), func(entry map[string]any) bool {
