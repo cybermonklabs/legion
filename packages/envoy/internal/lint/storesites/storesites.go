@@ -253,7 +253,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 			}
 		}
 	}
-	slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
+	slices.SortStableFunc(all, func(a, b found) int { return f.comparePos(a.pos, b.pos) })
 	var allocated []register.Obligation
 	var positions []report.Site
 	var natives [][]nativeRequests
@@ -286,8 +286,13 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	return sites, unclassified
 }
 
+func (f *finder) comparePos(a, b token.Pos) int {
+	pa, pb := f.pass.Fset.PositionFor(a, false), f.pass.Fset.PositionFor(b, false)
+	return cmp.Or(cmp.Compare(pa.Filename, pb.Filename), cmp.Compare(pa.Offset, pb.Offset))
+}
+
 func (f *finder) functions() []*types.Func {
-	return slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
+	return slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return f.comparePos(a.Pos(), b.Pos()) })
 }
 
 func (f *finder) exportFacts() {
@@ -333,7 +338,7 @@ func (f *finder) helperEntries(files []*ast.File) []register.HelperEntry {
 			}
 		}
 	}
-	slices.SortFunc(listed, func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
+	slices.SortFunc(listed, func(a, b *types.Func) int { return f.comparePos(a.Pos(), b.Pos()) })
 	for _, fn := range listed {
 		helper := f.helpers[fn.FullName()]
 		out = append(out, register.HelperEntry{
