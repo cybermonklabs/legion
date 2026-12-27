@@ -414,6 +414,10 @@ func TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded(t *testing.T) {
 		t.Parallel()
 		runPrivateStatedEpochWhoseProjectTurnsPublic(t)
 	})
+	t.Run("a broker token off the edge: a registration that re-keys the session states an older epoch", func(t *testing.T) {
+		t.Parallel()
+		runRekeyingRegistrationStatesAnOlderEpoch(t)
+	})
 }
 
 func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {

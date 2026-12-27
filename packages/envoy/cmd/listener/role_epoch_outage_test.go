@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -615,4 +616,73 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		}
 		stood(t, rig, role, before, true)
 	})
+}
+
+func runRekeyingRegistrationStatesAnOlderEpoch(t *testing.T) {
+	const role, token = "legion-infra-infra-3-architect", "access-token-of-the-restored-machine"
+	for _, row := range []struct {
+		name   string
+		outage bool
+	}{
+		{"the role is refused and the new key is recorded", false},
+		{"a list that turns unreadable before the renewal leaves the held key", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, blind, see := newPrivateOutageRig(t)
+			requireStatus(t, rig.call(t, http.MethodPost, rig.personToken(privIntruder), "/v1/interests/subscribe",
+				consumerRegistration(privIntruder, "epoch-1", releaseKeptTopic)), http.StatusOK, "the registration of the first machine")
+			before := mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, role)
+			requireKey := func(when string, caller *ciphertokentest.Caller) session.KnownSession {
+				t.Helper()
+				record := knownRecordAtTheLeader(t, rig.deps.known, privIntruder)
+				if record.KeyThumbprint != caller.JKT() {
+					t.Fatalf("%s the known-session record holds key %q, want %q", when, record.KeyThumbprint, caller.JKT())
+				}
+				return record
+			}
+			held := requireKey("before the re-key", rig.caller)
+			if held.ProofHash == "" || held.KeyPrincipal == "" {
+				t.Fatalf("UNKNOWN: the first registration recorded proof hash %q and key principal %q, so the 503 could change neither", held.ProofHash, held.KeyPrincipal)
+			}
+			restored := ciphertokentest.NewCaller(t)
+			rig.broker.Says(token, sessionAnswer(privIntruder, "outside@example.com", restored.JKT()))
+			body := mustJSON(t, listenerwire.SubscribeRequest{
+				SessionID: privIntruder, Topics: []string{releaseKeptTopic}, SelfSubscribed: true,
+				Delivery:         &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-2"},
+				ClientInstanceID: holdingProcess, HolderEpochs: map[string]uint64{role: before.HolderEpoch() - 1},
+			})
+			register := func() *httptest.ResponseRecorder {
+				answer := httptest.NewRecorder()
+				rig.handler.ServeHTTP(answer, brokerTokenRequest(t, restored, http.MethodPost, "/v1/interests/subscribe", token, string(body)))
+				return answer
+			}
+
+			if row.outage {
+				rig.deps.afterRegistrationUnlock = func(string) { blind() }
+				requirePrivateListOutage(t, register(), "the re-keying registration")
+				after := requireKey("after the 503", rig.caller)
+				if after.ProofHash != held.ProofHash || after.KeyPrincipal != held.KeyPrincipal || after.KeyPrincipalThumbprint != held.KeyPrincipalThumbprint {
+					t.Errorf("the 503 changed the held key's proof hash or principal: %q of %q, want %q of %q with the same proof hash",
+						after.KeyPrincipalThumbprint, after.KeyPrincipal, held.KeyPrincipalThumbprint, held.KeyPrincipal)
+				}
+				rig.deps.afterRegistrationUnlock = nil
+				see()
+			}
+			answer := register()
+
+			requireStatus(t, answer, http.StatusOK, "the re-keying registration")
+			requireKey("after the answer", restored)
+			var registered listenerwire.SubscribeResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &registered); err != nil {
+				t.Fatal(err)
+			}
+			if want := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}; !slices.Equal(registered.RoleRefusals, want) {
+				t.Errorf("the re-keying registration refused %+v, want %+v", registered.RoleRefusals, want)
+			}
+			if after := epochLeaderClaim(t, rig.deps.registry, role); !reflect.DeepEqual(after, before) {
+				t.Errorf("the leader holds %+v for %s, want %+v at its revision", after, role, before)
+			}
+		})
+	}
 }
