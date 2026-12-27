@@ -46,6 +46,8 @@
         "e2e/lib/dispatch-thread-pages.ts",
         "e2e/lib/h2-settings.ts",
         "github-apps/create.ts",
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
         "semantic-line-breaks.ts",
         "sessions/message-wait.ts"
       ]
