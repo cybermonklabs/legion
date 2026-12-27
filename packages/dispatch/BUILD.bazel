@@ -1399,7 +1399,7 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS + ["cc"],
 )
 
-_SELECTED_QUESTION_FEEDBACK_PARTS = 12
+_SELECTED_QUESTION_FEEDBACK_PARTS = 11
 
 [
     bun_script_test(
