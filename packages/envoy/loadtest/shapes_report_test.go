@@ -74,16 +74,22 @@ func TestShapesReportCountsAVoidRunAsNoRun(t *testing.T) {
 	}
 }
 
-func TestShapesReportCountsAnUnmeasuredLineAsNoPass(t *testing.T) {
-	sum, _ := runShapesReportOn(t,
-		shared("a", 3000, withLine(passingLines(), gatedLine("family.search.read.p99", measureUnmeasured))),
-	)
-	s := shapeNamed(t, sum, "a")
-	if s.Runs[0].Search || s.Runs[0].Passes || s.CountedFails != 1 {
-		t.Fatalf("a: search=%v passes=%v counted_fails=%d, want an unmeasured search line to fail the run", s.Runs[0].Search, s.Runs[0].Passes, s.CountedFails)
-	}
-	if !caseOf(t, sum, shapeShared).LadderNext {
-		t.Fatal("ladder_next is false though no shape has a counted pass")
+func TestShapesReportVoidsARunThatLacksADecidingReadingAndMissesNoLimit(t *testing.T) {
+	for lack, lines := range map[string][]measure{
+		"the search p99":       withLine(passingLines(), gatedLine("family.search.read.p99", measureUnmeasured)),
+		"the CPU's p95":        withLine(passingLines(), gatedLine(measureDBCPUP95, measureUnmeasured)),
+		"the CPU's top minute": withoutLine(passingLines(), measureDBCPUMax),
+	} {
+		sum, _ := runShapesReportOn(t,
+			shared("lacks", 3000, lines),
+			shared("lacks-and-misses", 3500, withLine(lines, gatedLine("route.GET /api/v1/search.p95", measureFail))),
+		)
+		if s := shapeNamed(t, sum, "lacks"); !s.Runs[0].Void || s.Runs[0].VoidClass != voidNoReading || s.CountedPasses+s.CountedFails != 0 {
+			t.Errorf("%s: void=%v class=%q counted=%d, want a run void for its missing reading", lack, s.Runs[0].Void, s.Runs[0].VoidClass, s.CountedPasses+s.CountedFails)
+		}
+		if s := shapeNamed(t, sum, "lacks-and-misses"); s.Runs[0].Void || s.CountedFails != 1 {
+			t.Errorf("%s, beside a missed limit: void=%v counted_fails=%d, want a counted fail", lack, s.Runs[0].Void, s.CountedFails)
+		}
 	}
 }
 

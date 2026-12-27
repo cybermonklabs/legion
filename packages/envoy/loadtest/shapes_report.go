@@ -701,6 +701,7 @@ const (
 	voidColdGraph       = "cold_meaning_graph"
 	voidNoVoidLines     = "no_void_lines"
 	voidShort           = "short_of_ten_times"
+	voidNoReading       = "deciding_reading_missing"
 	voidNeighbourShort  = "neighbour_short"
 	voidRunStart        = "run_start"
 	voidInstanceDiffers = "instance_differs"
@@ -1097,9 +1098,18 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 
 	run.CPU, run.Search = true, true
 	var cpuLines, searchLines, voidLines int
-	var short []string
+	var short, missing []string
 	shortClass := voidNeighbourShort
 	missed := false
+	decide := func(m measure) {
+		why := fmt.Sprintf("%s is %s", m.ID, m.State)
+		if m.State == measureFail {
+			missed = true
+			run.Reasons = append(run.Reasons, why)
+			return
+		}
+		missing = append(missing, why)
+	}
 	for _, m := range rep.Measures {
 		if limit := opts.limits.of(m.ID); limit > 0 && m.State != measureUnmeasured {
 			m = rejudged(m, limit)
@@ -1130,15 +1140,13 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			cpuLines++
 			if m.State != measurePass {
 				run.CPU = false
-				run.Reasons = append(run.Reasons, fmt.Sprintf("%s is %s", m.ID, m.State))
-				missed = missed || m.State == measureFail
+				decide(m)
 			}
 		case isSearchLine(m.ID):
 			searchLines++
 			if m.State != measurePass {
 				run.Search = false
-				run.Reasons = append(run.Reasons, fmt.Sprintf("%s is %s", m.ID, m.State))
-				missed = missed || m.State == measureFail
+				decide(m)
 			}
 		default:
 			continue
@@ -1171,22 +1179,23 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if voidLines == 0 {
 		void(voidNoVoidLines, "the report holds no "+shapeVoidPrefix+"* line, so nothing shows its stand-ins and servers were sound")
 	}
-	if len(short) > 0 {
-		if missed {
-			run.Reasons = append(run.Reasons, short...)
-		} else {
-			for _, s := range short {
-				void(shortClass, s)
-			}
-		}
-	}
 	if cpuLines < 2 {
 		run.CPU = false
-		run.Reasons = append(run.Reasons, "the report holds no gated database CPU lines")
+		missing = append(missing, "the report holds no gated database CPU lines")
 	}
 	if searchLines == 0 {
 		run.Search = false
-		run.Reasons = append(run.Reasons, "the report holds no gated search line")
+		missing = append(missing, "the report holds no gated search line")
+	}
+	if missed {
+		run.Reasons = append(append(run.Reasons, missing...), short...)
+	} else {
+		for _, s := range short {
+			void(shortClass, s)
+		}
+		for _, m := range missing {
+			void(voidNoReading, m)
+		}
 	}
 	caseHolds := true
 	switch {

@@ -41,8 +41,6 @@ const (
 	cpuMaxLimit = 0.85
 )
 
-const cpuMinuteCompleteness = 0.90
-
 type judgeInput struct {
 	Window                  windowSeries
 	Families                []routeClass
@@ -1768,8 +1766,13 @@ func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measu
 		return unmeasured("the step holds no database CPU (" + podCPUFileName + " or " + cloudsqlCPUFileName + ")")
 	case cpu.Samples == 0:
 		return unmeasured(fmt.Sprintf("%s holds no CPU sample", file))
-	case minutesExpected > 0 && float64(cpu.Samples) < cpuMinuteCompleteness*float64(minutesExpected):
-		return unmeasured(fmt.Sprintf("%s held %d of the window's %d minutes, below 90%%", file, cpu.Samples, minutesExpected))
+	case cpu.Samples < minutesExpected:
+		out := unmeasured(fmt.Sprintf("%s held %d of the window's %d minutes", file, cpu.Samples, minutesExpected))
+		if highest := atMostMeasure(measureDBCPUMax, cpu.UtilizationMax, maxLimit, unitRatio); highest.State == measureFail {
+			highest.Reason = out[1].Reason + ", and one of them is over the limit"
+			out[1] = highest
+		}
+		return out
 	}
 	source := fmt.Sprintf("source %s: %s, %s (%s)", cpu.Source, cpu.Instance, cpu.Metric, file)
 	out := []measure{

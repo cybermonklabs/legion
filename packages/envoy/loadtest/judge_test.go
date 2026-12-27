@@ -307,10 +307,12 @@ func TestJudgeVerdictTable(t *testing.T) {
 	if s := measureStateOf(t, cpuFail, measureDBCPUP95); s != measureFail {
 		t.Errorf("CPU p95 at 0.66: %s, want a fail", s)
 	}
-	cpuShort := &cloudsqlCPUFile{UtilizationP95: 0.4, UtilizationMax: 0.5, Samples: 40}
-	cpuUnm := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, CPU: cpuShort, CPUMinutesExpected: 60})
-	if s := measureStateOf(t, cpuUnm, measureDBCPUP95); s != measureUnmeasured {
-		t.Errorf("CPU of 40 of 60 minutes: %s, want unmeasured", s)
+	for highest, want := range map[float64]measureState{0.5: measureUnmeasured, 0.86: measureFail} {
+		cpuShort := &cloudsqlCPUFile{UtilizationP95: 0.4, UtilizationMax: highest, Samples: 59}
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, CPU: cpuShort, CPUMinutesExpected: 60})
+		if p95, top := measureStateOf(t, ms, measureDBCPUP95), measureStateOf(t, ms, measureDBCPUMax); p95 != measureUnmeasured || top != want {
+			t.Errorf("CPU of 59 of 60 minutes, the highest %g: p95 is %s and the highest minute %s, want unmeasured and %s", highest, p95, top, want)
+		}
 	}
 
 	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{}}), measurePodsRestarts); s != measurePass {
