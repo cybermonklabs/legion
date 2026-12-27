@@ -33,12 +33,16 @@ func (s *server) relayIntent(
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
-	if err == nil || !intent.GivesUp() || !failsForGood(err) {
+	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
 		return outcome, err
 	}
+	failure := err.Error()
+	if earlier := deref(intent.LastError); earlier != "" {
+		failure = earlier + "; " + failure
+	}
 	outcome, settleErr := s.settleRelayIntent(ctx, intent, s.relayedAttemptOf(intent),
-		relaySettle{intentState: model.IntentFailed, failure: new(err.Error())}, fence)
-	if settleErr != nil {
+		relaySettle{intentState: model.IntentFailed, failure: &failure, unreadable: true}, fence)
+	if settleErr != nil || !outcome.Settled {
 		return model.IntentOutcome{}, errors.Join(err, settleErr)
 	}
 	slog.Error("dispatch: ended a delivery intent past its bound with no receipt, as its rows cannot be read",
@@ -47,13 +51,10 @@ func (s *server) relayIntent(
 	return outcome, nil
 }
 
-func failsForGood(err error) bool {
+func isUndecodable(err error) bool {
 	var syntax *json.SyntaxError
 	var mistyped *json.UnmarshalTypeError
-	var unscanned pgx.ScanArgError
-	state := store.ReadSQLState(err)
-	return errors.As(err, &syntax) || errors.As(err, &mistyped) || errors.As(err, &unscanned) ||
-		state.DataException() || state.IntegrityConstraintViolation()
+	return errors.As(err, &syntax) || errors.As(err, &mistyped)
 }
 
 func (s *server) tryIntent(
@@ -167,6 +168,7 @@ type relayedAttempt interface {
 	ownerEvent() model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
 	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
+	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
 }
 
 func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
@@ -203,6 +205,7 @@ type relaySettle struct {
 	duplicate     bool
 	failure       *string
 	updateAttempt bool
+	unreadable    bool
 	answeredOnly  bool
 	answered      *listenerAnswered
 }
@@ -234,6 +237,17 @@ func (s *server) settleRelayIntent(
 	var receipt *settledAttempt
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
+	if in.unreadable {
+		switch state, failure, err := attempt.endUnreadable(ctx, tx, *in.failure); {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return model.IntentOutcome{}, err
+		case state == model.DeliveryStatePending:
+			return model.IntentOutcome{}, nil
+		default:
+			intentState, lastError = attemptStateToIntentState(state), failure
+		}
+	}
 	if in.updateAttempt {
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
 			return model.IntentOutcome{}, err
@@ -489,6 +503,19 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 		)
 		select ` + columns + ` from att`
+}
+
+func endUnreadableSQL(table, where string) string {
+	return `
+		with ended as (
+			update ` + table + `
+			set state = 'failed', error = $2, claimed_at = null
+			where ` + where + ` and state = 'pending' and ` + intentClaimHeldHere("$1") + `
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from ` + table + ` where ` + where + ` and not exists (select 1 from ended)`
 }
 
 func intentClaimHeldHere(intentParam string) string {

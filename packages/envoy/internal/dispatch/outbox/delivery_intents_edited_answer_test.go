@@ -170,27 +170,52 @@ func TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay(t *testing.T) {
 	requireOnlySent(t, rig, named, next)
 }
 
+const unreadableResolver = `update comments set resolved = true, resolved_at = now(), resolved_by = '5' where id = $1`
+
+func execOne(t *testing.T, rig *relayRig, what, statement string, args ...any) {
+	t.Helper()
+	if tag, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("%s: rows=%d err=%v", what, tag.RowsAffected(), err)
+	}
+}
+
 // A row of the post or of its attempt that this build cannot decode, such as one that a later
-// build wrote, leaves no receipt to write. Past its day the intent then ends alone, and the later
-// copy of the session goes out.
-func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsAlone(t *testing.T) {
+// build wrote, leaves no receipt to write. Past its day the intent and its attempt then end
+// without one, the later copy of the session goes out, and a Retry once the row can be read is a
+// new attempt that is sent.
+func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
 	for name, row := range map[string]struct {
-		post  func(t *testing.T, rig *relayRig, body string) string
-		spoil string
+		post         func(t *testing.T, rig *relayRig, body string) string
+		spoil, right string
+		attempt      func(t *testing.T, rig *relayRig, post string) deliveryAttempt
+		retry        string
+		retried      map[string]any
 	}{
 		"a comment": {
 			post: func(t *testing.T, rig *relayRig, body string) string {
 				return mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", body, named)
 			},
-			spoil: `update comments set resolved = true, resolved_at = now(), resolved_by = '5' where id = $1`,
+			spoil: unreadableResolver,
+			right: `update comments set resolved_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+			attempt: func(t *testing.T, rig *relayRig, post string) deliveryAttempt {
+				return commentAttempt(t, rig.database, post, "session:"+named, 1)
+			},
+			retry:   "/api/v1/comments/",
+			retried: map[string]any{"delivery": "steer", "target": "session:" + named},
 		},
 		"a message's attempt": {
 			post: func(t *testing.T, rig *relayRig, body string) string {
 				return rig.directMessage(t, named, body)
 			},
 			spoil: `update message_deliveries set requested_by = '5' where message_id = $1`,
+			right: `update message_deliveries set requested_by = null where message_id = $1`,
+			attempt: func(t *testing.T, rig *relayRig, post string) deliveryAttempt {
+				return messageAttempt(t, rig.database, post, 1)
+			},
+			retry:   "/api/v1/messages/",
+			retried: map[string]any{"delivery": "steer"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -199,20 +224,111 @@ func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsAlone(t *testing.T) {
 			first, later := row.post(t, rig, "The first."), row.post(t, rig, "The later one.")
 			unreadable := requireCommittedIntents(t, rig.database, first, 1)[0]
 			next := requireCommittedIntents(t, rig.database, later, 1)[0]
-			if tag, err := rig.database.Pool.Exec(t.Context(), row.spoil, first); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("leave a value that no build decodes: rows=%d err=%v", tag.RowsAffected(), err)
-			}
+			execOne(t, rig, "leave a value that no build decodes", row.spoil, first)
+			execOne(t, rig, "leave the failure of an earlier send",
+				`update delivery_intents set last_error = 'listener unavailable' where id = $1`, unreadable.ID)
 			ageIntent(t, rig.database, unreadable.ID)
 
 			rig.runRelay(t, nil)
 
 			settled := awaitIntentSettled(t, rig.database, unreadable.ID)
-			if settled.State != model.IntentFailed || settled.LastError == nil || !strings.Contains(*settled.LastError, "cannot unmarshal number") {
-				t.Errorf("the intent whose rows cannot be read settled as %+v (last error %v), want failed with the decode error", settled, settled.LastError)
+			if failure := settled.LastError; settled.State != model.IntentFailed || failure == nil ||
+				!strings.HasPrefix(*failure, "listener unavailable; ") || !strings.Contains(*failure, "cannot unmarshal number") {
+				t.Errorf("the intent whose rows cannot be read settled as %+v (last error %v), want failed with the earlier error and the decode error",
+					settled, settled.LastError)
+			}
+			if attempt := row.attempt(t, rig, first); attempt.state != model.DeliveryStateFailed || attempt.claimedAt != nil ||
+				attempt.failure == nil || *attempt.failure != *settled.LastError {
+				t.Errorf("its attempt reads %+v, want failed with the intent's error and no claim", attempt)
 			}
 			awaitIntentSettled(t, rig.database, next.ID)
 			requireOnlySent(t, rig, named, next)
+
+			execOne(t, rig, "put the row right", row.right, first)
+			retried := dispatchAs(t, rig.handler, http.MethodPost, row.retry+first+"/deliveries", row.retried)
+			if attempt := createdAttempt(t, "the Retry", retried); attempt != 2 {
+				t.Fatalf("the Retry took attempt %d, want a new attempt 2", attempt)
+			}
+			intents := intentsOfPost(t, rig.database, first)
+			if len(intents) != 2 {
+				t.Fatalf("after the Retry the post holds the intents %+v, want attempt 2's beside attempt 1's", intents)
+			}
+			again := intents[1]
+			awaitIntentSettled(t, rig.database, again.ID)
+			rig.requireSentInOrder(t, named, []model.DeliveryIntent{next, again})
 		})
+	}
+}
+
+// The ordinary copy of an event waits for the mention of the same session, so it goes out only
+// once the attempt's row has ended.
+func TestAnUnreadableMentionPastItsDayFreesTheSessionsOwnCopy(t *testing.T) {
+	t.Parallel()
+	const named = "s-named"
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{named: answersStored}, nil))
+	ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: named}, "Is step one right?")
+	comment := rig.mention(t, "It is right.", map[string]any{"ask_id": ask})
+	if edited := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment,
+		map[string]any{"body": "It is right. [named](dispatch://agent/" + named + ") wrote it."}); edited.Code != http.StatusOK {
+		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	later := mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", "And step two?", named)
+	unreadable := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	next := requireCommittedIntents(t, rig.database, later, 1)[0]
+	execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
+	ageIntent(t, rig.database, unreadable.ID)
+
+	rig.runRelay(t, nil)
+
+	awaitIntentSettled(t, rig.database, unreadable.ID)
+	waitFor(t, "the edit's event to be published", func() bool { return publishedAt(t, rig.database, *unreadable.EventID) != nil })
+	awaitIntentSettled(t, rig.database, next.ID)
+	lane := rig.listener.lanes.of(named)
+	edit := envelopeKey(*unreadable.EventID)
+	if countOfCopies(lane, edit) != 1 || indexOf(lane, edit) > indexOf(lane, sendOf(next.DedupeID)) {
+		t.Errorf("%s's subject holds %+v, want the edit's own copy once and then the later mention", named, lane)
+	}
+	requireOnlySent(t, rig, named, next)
+}
+
+// Another sender's claim keeps both the attempt and its intent pending, since that sender may
+// still settle them. They end once the claim has lapsed.
+func TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses(t *testing.T) {
+	t.Parallel()
+	const named = "s-named"
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{named: answersStored}, nil))
+	comment := mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", "The first.", named)
+	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
+	execOne(t, rig, "claim the attempt as another sender", `update comment_deliveries set claimed_at = now() where comment_id = $1`, comment)
+	ageIntent(t, rig.database, intent.ID)
+
+	outbox, _ := rig.runRelay(t, nil)
+
+	waitFor(t, "a try of the held attempt", func() bool {
+		var tries int
+		if err := rig.database.Pool.QueryRow(context.Background(), `select attempt_count from events where id = $1`, *intent.EventID).Scan(&tries); err != nil {
+			t.Fatalf("read the tries of the comment's event: %v", err)
+		}
+		return tries > 0
+	})
+	if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
+		t.Fatalf("the intent of an attempt that another sender holds reads %+v, want pending", held)
+	}
+	if held := commentAttempt(t, rig.database, comment, "session:"+named, 1); held.state != model.DeliveryStatePending || held.claimedAt == nil {
+		t.Fatalf("the attempt that another sender holds reads %+v, want pending with its claim", held)
+	}
+
+	execOne(t, rig, "let the claim lapse",
+		`update comment_deliveries set claimed_at = claimed_at - interval '1 hour' where comment_id = $1`, comment)
+	dueIntent(t, rig.database, intent.ID)
+	outbox.signalIntents()
+
+	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentFailed {
+		t.Fatalf("the intent settled as %+v once the claim had lapsed, want failed", settled)
+	}
+	if ended := commentAttempt(t, rig.database, comment, "session:"+named, 1); ended.state != model.DeliveryStateFailed {
+		t.Fatalf("the attempt reads %+v once the claim had lapsed, want failed", ended)
 	}
 }
 

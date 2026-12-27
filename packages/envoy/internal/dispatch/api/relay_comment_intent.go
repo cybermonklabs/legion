@@ -235,6 +235,12 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	return c.settled(row, true), err
 }
 
+func (c *commentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, endUnreadableSQL("comment_deliveries", "comment_id = $3 and target = $4 and attempt = $5"),
+		c.intent.ID, failure, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
+}
+
 func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
 	var mine bool
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
