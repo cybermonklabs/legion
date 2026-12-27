@@ -505,6 +505,10 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 		claims := rig.claimsByToken()
 		return claims[implementer].UpdateRound != "" && claims[planner].UpdateRound != ""
 	})
+	idleRigEventually(t, "the implementer's start turn over and neither role in a turn", func() bool {
+		claims := rig.claimsByToken()
+		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
+	})
 	rig.refuseReleaseStops(planner)
 	return rig, held, implementer, planner, bound
 }
