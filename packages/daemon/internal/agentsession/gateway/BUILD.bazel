@@ -59,6 +59,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actors_test.go",
+        "descendants_test.go",
         "gateway_test.go",
         "identity_test.go",
         "image_test.go",
