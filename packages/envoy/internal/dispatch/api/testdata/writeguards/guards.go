@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -517,6 +520,45 @@ func BatchExternalInTransaction(ctx context.Context, db *store.Pool) error {
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
+	return tx.Commit(ctx)
+}
+
+func LocalNATSConfiguration(ctx context.Context, db *store.Pool, client *bus.Client) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_ = client.RequestWait()
+	_ = natsgo.PublishAsyncTimeout(time.Second)
+	return tx.Commit(ctx)
+}
+
+func NATSInTransaction(ctx context.Context, db *store.Pool, conn *natsgo.Conn) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, _ = conn.RequestWithContext(ctx, "fixture", nil)
+	_ = conn.Publish("fixture", nil)
+	return tx.Commit(ctx)
+}
+
+type unrelatedNATSNames struct{}
+
+func (unrelatedNATSNames) RequestWait() { _, _ = http.Get("https://example.invalid") }
+
+func (unrelatedNATSNames) PublishAsyncTimeout() { _, _ = http.Get("https://example.invalid") }
+
+func SameNamedNATSMethods(ctx context.Context, db *store.Pool, client unrelatedNATSNames) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	client.RequestWait()
+	client.PublishAsyncTimeout()
 	return tx.Commit(ctx)
 }
 

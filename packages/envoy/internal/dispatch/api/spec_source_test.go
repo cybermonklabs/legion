@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -132,7 +133,7 @@ func TestAProjectNamesItsSpecSources(t *testing.T) {
 		t.Errorf("the list of a project that does not exist answers %d %s, want 404", response.Code, response.Body.String())
 	}
 
-	if response := dispatchRequest(t, handler, http.MethodDelete, specSourcePath("CORE", "acme/lib"), nil, "alice"); response.Code != http.StatusNoContent {
+	if response := dispatchRequest(t, handler, http.MethodDelete, specSourcePath("CORE", "acme/lib"), map[string]any{"actor": map[string]string{"kind": "session", "id": "legacy-session"}}, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("remove acme/lib from CORE's spec sources: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if got, want := specSourceStrings(listSpecSources(t, handler, "CORE")), []string{"acme/app@release"}; !slices.Equal(got, want) {
@@ -231,7 +232,9 @@ func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 		{"moves acme/app to release", http.MethodPut, path, map[string]any{"branch": "release", "actor": session}, http.StatusOK},
 		{"removes acme/app", http.MethodDelete, path + "?session=" + writer, nil, http.StatusNoContent},
 	} {
-		if response := agentRequest(t, handler, write.method, write.path, write.body, token); response.Code != write.status {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, brokerRequest(t, write.method, write.path, write.body, "Bearer "+token, ""))
+		if response.Code != write.status {
 			t.Fatalf("the settings-scoped token %s: status=%d body=%s", write.what, response.Code, response.Body.String())
 		}
 	}

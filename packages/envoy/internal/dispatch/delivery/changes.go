@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Change struct {
@@ -40,10 +41,12 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
-
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
+// queueLockChanges queues the change log's lock (advisorystore.LockDeliveryChangeLog) into batch
+// and tracks it on locks, the registry's Batch that sends the session-group write's batch.
+func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
+	take := advisorystore.LockDeliveryChangeLog()
+	sql, args := take.SQL()
+	locks.Track(store.QueueExec(batch, "take the delivery change log's lock", sql, args...), take)
 }
 
 const drainBatch = 250
@@ -65,8 +68,8 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 }
 
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
-	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+	moved, err := advisorystore.DrainDeliveryChanges(ctx, pool, drainBatch)
+	if err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
 	}
 	return moved, nil

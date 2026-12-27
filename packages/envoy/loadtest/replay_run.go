@@ -216,7 +216,7 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 			}
 		}
 	}
-	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot(), os.Getenv("LOADTEST_GOMAXPROCS"))
+	rr.meta = collectReplayMeta(rs.inputs, rr.pid, st.cfg.root(), os.Getenv("LOADTEST_GOMAXPROCS"))
 	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
 		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)

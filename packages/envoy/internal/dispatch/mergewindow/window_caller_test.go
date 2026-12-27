@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -80,11 +81,12 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 		}
 	})
 	evaluator := replica(h.Evaluator)
+	evaluatorLeases := storetest.Leases(t, h.Store.Pool)
 	evaluator.GitHub = counted
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
-	posts := step("the evaluator's pass", func() { evaluator.Pass(ctx) })
+	posts := step("the evaluator's pass", func() { evaluator.Pass(ctx, evaluatorLeases) })
 	h.Clock.Advance(time.Minute)
-	reads := step("the evaluator's pass after a lost answer", func() { evaluator.Pass(ctx) })
+	reads := step("the evaluator's pass after a lost answer", func() { evaluator.Pass(ctx, evaluatorLeases) })
 	for _, want := range []struct {
 		what  string
 		calls []seenRequest

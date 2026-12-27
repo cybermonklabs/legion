@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -589,12 +588,15 @@ func partiesRefused(parties []string) bool {
 	return err != nil
 }
 
+// lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
+// once, documents before issues and each kind by the hashtext of its lock keys
+// (store.LockOwnerRows, store.LockOwners).
 func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
 	rows, err := tx.Query(ctx, kind.owners, ids)
 	if err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	var issue, document string
 	if _, err := pgx.ForEachRow(rows, []any{&issue, &document}, func() error {
 		owners.Add(issue, document)
@@ -602,7 +604,7 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 	}); err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 var scopeKinds = []struct{ kind, read string }{

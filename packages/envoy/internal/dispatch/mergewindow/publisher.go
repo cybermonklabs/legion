@@ -28,7 +28,7 @@ var (
 	WindowTables     = PublicationTables{"merge_window_verdicts", "merge_window_post_attempts"}
 	CheckRunTables   = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
 	windowJournal    = publicationJournal{WindowTables, checknames.MergeWindowCheck, "dispatch: merge window:"}
-	legacyJournalSQL = strings.NewReplacer("/*check*/", "", "/*a.check*/", "", "/*h.check*/", "")
+	legacyJournalSQL = strings.NewReplacer("/*check*/", "")
 )
 
 type publicationJournal struct {
@@ -46,7 +46,7 @@ func (j publicationJournal) bind(query string, args []any) (string, []any) {
 	bind := "=$" + strconv.Itoa(len(args)+1)
 	return strings.NewReplacer(
 		"merge_window_verdicts", j.tables.Verdicts, "merge_window_post_attempts", j.tables.Attempts,
-		"/*check*/", " and check_name"+bind, "/*a.check*/", " and a.check_name"+bind, "/*h.check*/", " and h.check_name"+bind,
+		"/*check*/", " and check_name"+bind,
 	).Replace(query), append(args, j.checkName)
 }
 
@@ -55,11 +55,6 @@ func (j publicationJournal) exec(ctx context.Context, q interface {
 }, query string, args ...any) (pgconn.CommandTag, error) {
 	query, args = j.bind(query, args)
 	return q.Exec(ctx, query, args...)
-}
-
-func (j publicationJournal) query(ctx context.Context, q store.Queryer, query string, args ...any) (pgx.Rows, error) {
-	query, args = j.bind(query, args)
-	return q.Query(ctx, query, args...)
 }
 
 func (j publicationJournal) channel() string {

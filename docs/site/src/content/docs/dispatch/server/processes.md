@@ -783,6 +783,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
   A build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
+  The previous release takes advisory locks for all owner kinds in one statement, sorted by hash.
+  This build takes one kind per statement: documents, then issues, then projects.
+  During a roll, writers on the two builds that share two owners of different kinds can deadlock, as two writers on the previous release could.
+  Postgres checks for the deadlock after `deadlock_timeout` and aborts one transaction; neither write is applied in part.
 
 - **Retiring the owner lock gate.**
   The rollback floor above keeps protocol-0 builds out of the fleet; the migration's three windows are a best-effort guard for a protocol-0 process already serving or booting, since a refused heartbeat can leave that process serving.
@@ -793,7 +797,19 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Stop the named processes and boot again after the latest window end.
   The guard can miss a process cut off from the database for more than about 70 minutes once its windows have passed; a boot that takes more than an hour from its dashboard publish to its registration, once that hour has passed (every step between the two is bounded at 30 to 60 seconds, but the seed of the repository projects is not); the writes a build with no web files makes before it registers, since it publishes nothing; a process with no web files once its registry window has passed; or one whose build row the dashboard prune deleted.
   A rollback below the floor voids the guard.
-  The migration keeps `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for this release, so a last-release `owner_lock` call that waited behind it answers once it commits (the comments of `20261221082654_owner_lock_gate_retired.up.sql`).
+  Retirement preserves `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for executing pre-retirement bodies.
+  Migration `20261226053908_owner_lock_gate_contract` removes those three objects only in a release after `legion-envoy-v40.49.0` (`b57518e80412ee60b87e1e7054ec4df03b9c8830`), which carries retirement commit `098254b9fe225c544e610b619f8751778fd002e6` and migration `20261221082654`.
+  Before applying it to a live deployment, record the actual contract release identity.
+  Under the migration key, the store requires committed retirement version `20261221082654` and captures other transactions in this database by their granted exclusive virtual-id locks' `(pid, virtualxid)` pairs.
+  Read-only transactions with no permanent id count, including calls with hidden activity, no process row or an expired heartbeat.
+  New transactions do not extend that finite cohort.
+  The complete observation, including database reads, has the five-minute `pgmigrate.IndexBuildLockTimeout` bound and checks at most once per second.
+  Cancellation, failed observation or expiry returns `ErrOwnerLockGateContractNotDrained`, naming remaining pairs, without drops or a contract-version row.
+  A pre-roll `envoy-dispatch migrate` exits nonzero while the previous processes continue serving; a step-off boot fails before app HTTP, and a step-on boot keeps readiness gated.
+  Let the transactions end, or resolve an abandoned backend through the existing operations procedure, then retry the same migrate or boot path with a fresh cohort.
+  The store terminates no backend and persists no drained flag.
+  Build age, absent registration and expired heartbeat alone establish no drain.
+  The contract touches neither fleet table; the supported owner-lock arguments, modes and answer columns, permanent protocol-0 refusals and rollback floor remain unchanged.
 
 - **An earlier build in the fleet.**
   The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.

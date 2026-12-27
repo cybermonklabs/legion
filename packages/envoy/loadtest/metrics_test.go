@@ -25,7 +25,7 @@ process_cpu_seconds_total 1.25
 `
 
 func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
-	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefix)
+	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefixes...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		"dispatch_x one\n",
 		"dispatch_x 1 2 3\n",
 	} {
-		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefix); err == nil {
+		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefixes...); err == nil {
 			t.Errorf("%q parsed without an error", bad)
 		}
 	}

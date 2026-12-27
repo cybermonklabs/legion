@@ -914,7 +914,7 @@ func TestAJournalThatOutlastsTheLeaseCallBoundStillCommits(t *testing.T) {
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)
-		r.h.Evaluator.Pass(ctx)
+		r.h.Evaluator.Pass(ctx, r.h.EvaluatorLeases)
 	}()
 	defer func() {
 		_ = holder.Rollback(ctx)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -47,7 +48,7 @@ const (
 	roleReviewer    = "reviewer"
 )
 
-var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "suspended", "retired"}
+var legionClaimWords = []string{"starting", "running", "queued"}
 
 var legionPhaseCycle = []string{
 	legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting,
@@ -314,8 +315,9 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	batch := &pgx.Batch{}
-	legion.QueueLockObservations(batch)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	var locks advisorystore.Batch
+	legion.QueueLockObservations(batch, &locks)
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return err
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
@@ -375,8 +377,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			role := claim * len(legionRoles) / claims
 			first := ceilDiv(role*claims, len(legionRoles))
 			last := ceilDiv((role+1)*claims, len(legionRoles))
-			field = legion.ClaimFieldPrefix + legionRoles[role]
-			value = strconv.Quote(claimState(claim-first, last-first))
+			field, value = claimObservation(legionRoles[role], claim-first, last-first)
 			claim++
 		}
 		rows = append(rows, []any{project, key, field, value, at})
@@ -387,16 +388,14 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	return rows
 }
 
-func claimState(at, total int) string {
+func claimObservation(role string, at, total int) (field, value string) {
 	switch {
 	case total > 1 && at == total-1:
-		return legionClaimStates[6]
-	case at < 4:
-		return legionClaimStates[at]
-	case (at-4)%2 == 0:
-		return legionClaimStates[4]
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[2])
+	case at < 2:
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[at])
 	default:
-		return legionClaimStates[5]
+		return legion.InTurnFieldPrefix + role, strconv.FormatBool((at-2)%2 == 0)
 	}
 }
 

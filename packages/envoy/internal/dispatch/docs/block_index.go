@@ -121,7 +121,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // One tick per lease, at start, then every blockIndexStep while a batch is full and every
 // BlockIndexReconcileInterval once none is, until ctx ends.
 //
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// The ticks are duty.RunLeasedAfterEachPassTo's, each one the wait the pass before it asked for after
 // that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
 // is full and the full interval once none is, so a tick inside it is one some process already
 // made. A tick whose lease another process holds, or whose period that process has already served,

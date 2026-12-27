@@ -129,6 +129,7 @@ go_test(
         "order_test.go",
         "owed_keys_test.go",
         "owner_lane_test.go",
+        "owner_lock_expiry_window_test.go",
         "plan_self_hold_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",

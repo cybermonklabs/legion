@@ -427,6 +427,23 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	if got := readSession("project.updated"); got != "config-session" {
 		t.Fatalf("proven-sessions actor session = %q, want config-session", got)
 	}
+	onAgain := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/proven-sessions",
+		map[string]any{"actor": actor}, token)
+	if onAgain.Code != http.StatusOK {
+		t.Fatalf("turn on before bodyless removal: status=%d body=%s", onAgain.Code, onAgain.Body.String())
+	}
+	offWithoutBody := httptest.NewRecorder()
+	handler.ServeHTTP(offWithoutBody, brokerRequest(t, http.MethodDelete,
+		"/api/v1/projects/CONFIG/proven-sessions?session=config-session", nil, "Bearer "+token, ""))
+	if offWithoutBody.Code != http.StatusOK {
+		t.Fatalf("turn off without body: status=%d body=%s", offWithoutBody.Code, offWithoutBody.Body.String())
+	}
+	if got := readSession("project.updated"); got != "config-session" {
+		t.Fatalf("bodyless proven-sessions actor session = %q, want config-session", got)
+	}
+	if listedProvenSessions(t, handler, "CONFIG") {
+		t.Fatal("bodyless removal left proven sessions enabled")
+	}
 }
 
 // TestAnUnknownProjectAndABadStateURLAreRefused: a setting names a project that exists, and a URL

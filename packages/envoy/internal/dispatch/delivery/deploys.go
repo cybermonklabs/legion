@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -71,7 +72,8 @@ func (e *DeployNotNewest) Error() string {
 }
 
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	_, err := advisorystore.LockDeployProgram(repo, program).Exec(ctx, tx)
+	return err
 }
 
 const DeployFanOutChannel = "dispatch_deploy_fan_out"
@@ -140,15 +142,15 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
+	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
 	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
 			generation, image_digest, config_fingerprint, fanned_out_at)
 		values ($1, $2, $3, $4, 'route', $5, $6, $7, $8, $9, null) returning `+deployColumns,
 		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor,
 		deploy.Generation, deploy.ImageDigest, deploy.ConfigFingerprint))
-	if err != nil {
-		return displaymodel.Deploy{}, false, err
-	}
-	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -208,6 +210,10 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	}
 	defer tx.Rollback(ctx)
 	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
+		return 0, err
+	}
+	projects, err := broker.LockRepositoryProjects(ctx, tx, settings.DeployRepo)
+	if err != nil {
 		return 0, err
 	}
 	production := settings.Production()
@@ -281,10 +287,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 			return 0, err
 		}
 		stored = append(stored, row)
-	}
-	projects, err := events.RepositoryProjects(ctx, tx, settings.DeployRepo)
-	if err != nil {
-		return 0, err
 	}
 	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
 	if err != nil {

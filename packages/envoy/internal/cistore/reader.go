@@ -1,10 +1,12 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,25 +142,43 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
-	if err != nil || len(scanned) == 0 {
+	pattern := "*.*.pr" + cievidence.Segment(number) + "." + cievidence.Segment(sha)
+	if err := r.bucket.RefusesWatch(pattern); err != nil {
 		return State{}, false, err
 	}
-	maxAge, err := r.bucketMaxAge()
+	scanning, cancel := clock.WithShownTimeout(r.clock, ctx, RecordWait)
+	scanned, err := r.bucket.StoredKeys(scanning, pattern, 0)
+	cancel()
 	if err != nil {
 		return State{}, false, err
 	}
-	var states []State
-	var earliest, latest time.Time
-	overflowed := false
+	key := Key(owner, repo, number, sha)
+	var entries []nats.KeyValueEntry
 	for _, found := range scanned {
-		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
+		if !strings.EqualFold(key, found) {
+			continue
+		}
+		entry, err := r.bucket.GetFromLeader(ctx, found)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
 		if err != nil {
 			return State{}, false, err
 		}
+		entries = append(entries, entry)
+	}
+	if len(entries) == 0 {
+		return State{}, false, nil
+	}
+	slices.SortFunc(entries, func(a, b nats.KeyValueEntry) int { return cmp.Compare(a.Revision(), b.Revision()) })
+	maxAge, err := r.bucketMaxAge()
+	if err != nil {
+		return State{}, false, err
+	}
+	states := make([]State, 0, len(entries))
+	var earliest, latest time.Time
+	overflowed := false
+	for _, entry := range entries {
 		var state State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			return State{}, false, fmt.Errorf("decode the CI record of %s/%s#%s at %s under %s: %w", owner, repo, number, sha, entry.Key(), err)
@@ -177,9 +197,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 		}
 		states = append(states, state)
 	}
-	if len(states) == 0 {
-		return State{}, false, nil
-	}
 	var expiresAt, lastExpiresAt time.Time
 	if maxAge > 0 {
 		expiresAt, lastExpiresAt = earliest.Add(maxAge), latest.Add(maxAge)
@@ -190,6 +207,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	}
 	merged := MergeStates(states...)
 	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
+	merged.HeadRecords = states
 	return merged, true, nil
 }
 

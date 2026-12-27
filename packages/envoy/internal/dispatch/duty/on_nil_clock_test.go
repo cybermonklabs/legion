@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -120,7 +121,7 @@ func TestFreeSessionLockOnANilClockGivesBackTheLock(t *testing.T) {
 	defer conn.Release()
 
 	callWithNilClock(t, "FreeSessionLockOn", func() {
-		if err := duty.FreeSessionLockOn(nil, conn, `select pg_advisory_unlock($1)`, key); err != nil {
+		if err := duty.FreeSessionLockOn(nil, conn, advisorystore.LockStoretestRun(key).Unlock()); err != nil {
 			t.Fatalf("FreeSessionLockOn of a held lock: %v", err)
 		}
 	})

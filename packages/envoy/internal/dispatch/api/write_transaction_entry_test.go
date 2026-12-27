@@ -180,6 +180,10 @@ func (s *writeGuardGraph) oneWayIn(checked []*lockFunction, reached map[*lockFun
 					}
 				}
 			}
+			if op, ok := s.registrySQLCall(call, judge); ok && op.unclassified {
+				deny(call, "unclassified sender-taking registry operation "+op.method)
+				continue
+			}
 			if op, ok := s.sqlCallBy(call, judge); ok && op.raw {
 				if op.method == "CopyFrom" {
 					raw(call, "raw write by CopyFrom")
@@ -282,12 +286,16 @@ func (s *writeGuardGraph) beginCall(call *ast.CallExpr, f *types.Func) (receiver
 }
 
 type guardSQLCall struct {
-	method  string
-	raw, tx bool
-	texts   []ast.Expr
+	method       string
+	raw, tx      bool
+	unclassified bool
+	texts        []ast.Expr
 }
 
 func (s *writeGuardGraph) sqlCallBy(call *ast.CallExpr, judge guardJudge) (op guardSQLCall, ok bool) {
+	if op, ok := s.registrySQLCall(call, judge); ok {
+		return op, true
+	}
 	for _, f := range s.symbols(call.Fun) {
 		switch f.Name() {
 		case "Exec", "Query", "QueryRow", "CopyFrom", "SendBatch":
@@ -327,16 +335,13 @@ func (s *writeGuardGraph) sqlCallBy(call *ast.CallExpr, judge guardJudge) (op gu
 		return
 	}
 	if op.method == "SendBatch" {
-		for _, queue := range s.batchQueries(args[1], map[*types.Var]bool{}) {
-			if len(queue.Args) > 0 {
-				op.texts = append(op.texts, queue.Args[0])
-			}
-		}
-		if len(op.texts) == 0 {
-			op.texts = append(op.texts, nil)
-		}
+		op.texts = s.completeBatchSQL(args[1])
 	} else {
-		op.texts = append(op.texts, args[1])
+		if rawSQLRewriter(s.info, args[2:]) {
+			op.texts = append(op.texts, nil)
+		} else {
+			op.texts = append(op.texts, args[1])
+		}
 	}
 	return
 }
@@ -369,6 +374,9 @@ func (s *writeGuardGraph) selfContainedRead(op guardSQLCall) bool {
 }
 
 func (s *writeGuardGraph) checkSQL(site guardCall, expr ast.Expr, seen map[*types.Var]bool, visit func(guardCall, string, bool)) {
+	if v := s.variable(expr); v != nil && (s.takeOpaque[v] || len(s.results[v]) != 0) {
+		visit(site, "", false)
+	}
 	if text, ok := s.text(expr); ok {
 		visit(site, text, true)
 		return

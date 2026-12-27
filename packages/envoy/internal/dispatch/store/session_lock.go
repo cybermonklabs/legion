@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const sessionLocksApplicationName = "dispatch-session-locks"
+const goingPlanWritesPrefix = "going_plan_writes:"
 
 var errSessionLockEnded = errors.New("store: the session lock scope has ended")
 var errSessionLockOpenTransaction = errors.New("store: the session lock callback returned with an open transaction")
@@ -163,8 +166,10 @@ func (s *sessionLockScope) maybeFinalize() {
 	cleanup, cancel := duty.LeaseCall()
 	if dead != nil {
 		_ = dead.Close(cleanup)
+		advisorystore.ReportClosed(dead)
 	} else {
 		_ = s.driver.Close(cleanup)
+		advisorystore.ReportClosed(s.driver)
 		s.conn.Release()
 	}
 	cancel()
@@ -225,22 +230,25 @@ func (p *Pool) releaseSessionLockSlot(key string, slot *sessionLockSlot) {
 	}
 }
 
-func (p *Pool) takeSessionLock(ctx context.Context, key string) (*pgxpool.Conn, error) {
+func (p *Pool) takeSessionLock(ctx context.Context, run string) (*pgxpool.Conn, error) {
 	pool, err := p.sessionLockPool()
 	if err != nil {
 		return nil, err
 	}
 	backoff := retry.Backoff{Base: 10 * time.Millisecond, Cap: 100 * time.Millisecond}
 	var pause time.Duration
+	lock := advisorystore.TryGoingPlanWritesSession(run)
 	for {
 		conn, err := pool.Acquire(ctx)
 		if err != nil {
 			return nil, err
 		}
-		var held bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtextextended($1, 0))`, key).Scan(&held); err != nil {
+		held, err := lock.Try(ctx, conn)
+		if err != nil {
+			dead := conn.Hijack()
 			cleanup, cancel := duty.LeaseCall()
-			closeErr := conn.Hijack().Close(cleanup)
+			closeErr := dead.Close(cleanup)
+			advisorystore.ReportClosed(dead)
 			cancel()
 			return nil, errors.Join(err, closeErr)
 		}
@@ -256,11 +264,17 @@ func (p *Pool) takeSessionLock(ctx context.Context, key string) (*pgxpool.Conn, 
 }
 
 // WithSessionLock holds key's exclusive advisory lock while run prepares and records its work.
+// The key must be going_plan_writes:<run> with a nonempty run suffix.
+// Other keys are refused before any local slot or connection is acquired.
 // The callback holds no transaction between operations. Begin, BeginTx and Snapshot on p use
 // the lock-owning session through the classed transaction path. The context and its transactions
 // cannot be used after the callback returns or its context is cancelled. WithoutAttempt and
 // AsideFromAttempt explicitly detach independently permitted work from this binding.
 func (p *Pool) WithSessionLock(ctx context.Context, key string, run func(context.Context) error) (err error) {
+	runID, declared := strings.CutPrefix(key, goingPlanWritesPrefix)
+	if !declared || runID == "" {
+		return errors.New("store: WithSessionLock requires going_plan_writes:<run> with a nonempty run suffix")
+	}
 	if err := p.guard(ctx); err != nil {
 		return err
 	}
@@ -281,12 +295,12 @@ func (p *Pool) WithSessionLock(ctx context.Context, key string, run func(context
 		return ctx.Err()
 	}
 	defer func() { <-slot.gate }()
-	conn, err := p.takeSessionLock(ctx, key)
+	conn, err := p.takeSessionLock(ctx, runID)
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		cleanupErr := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtextextended($1, 0))`, key)
+		cleanupErr := duty.FreeSessionLock(conn, advisorystore.TryGoingPlanWritesSession(runID).Unlock())
 		return errors.Join(err, cleanupErr)
 	}
 	scope := &sessionLockScope{pool: p, conn: conn, ctx: ctx}
@@ -377,7 +391,7 @@ func (s *sessionLockScope) finish(key string) error {
 		err = errSessionLockOpenTransaction
 	}
 	if !retire {
-		return duty.FreeSessionLock(s.conn, `select pg_advisory_unlock(hashtextextended($1, 0))`, key)
+		return duty.FreeSessionLock(s.conn, advisorystore.TryGoingPlanWritesSession(strings.TrimPrefix(key, goingPlanWritesPrefix)).Unlock())
 	}
 	s.retire()
 	s.mu.Lock()

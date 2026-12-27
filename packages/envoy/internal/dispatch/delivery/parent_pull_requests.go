@@ -328,6 +328,23 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
 		return false, nil
 	}
+	owners := issueEventOwners{}
+	if r.events != nil {
+		owners, err = captureParentEventOwners(ctx, tx, row)
+		if err != nil {
+			return false, failed(err)
+		}
+		if err := owners.lock(ctx, tx, r.events); err != nil {
+			return false, failed(err)
+		}
+		again, err := captureParentEventOwners(ctx, tx, row)
+		if err != nil {
+			return false, failed(err)
+		}
+		if !owners.contains(again) {
+			return false, failed(errEventOwnerChanged)
+		}
+	}
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
@@ -344,7 +361,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, owners); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -368,4 +385,26 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
 	return true, nil
+}
+
+func captureParentEventOwners(ctx context.Context, tx pgx.Tx, candidate parentRowCandidate) (issueEventOwners, error) {
+	rows, err := headRowIssues(ctx, tx, candidate.number, candidate.repo, candidate.urlRepo)
+	if err != nil {
+		return nil, err
+	}
+	var left, kept *string
+	leftFound, keptFound := false, false
+	for _, row := range rows {
+		if row.repo == candidate.repo {
+			left, leftFound = row.issue, true
+		}
+		if !keptFound && strings.EqualFold(row.repo, candidate.urlRepo) {
+			kept, keptFound = row.issue, true
+		}
+	}
+	owners := issueEventOwners{}
+	if leftFound && keptFound {
+		owners.addMove(left, kept)
+	}
+	return owners, nil
 }

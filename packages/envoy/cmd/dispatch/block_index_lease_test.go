@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,8 +57,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 		return nil, err
 	}
 	return func() error {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			blockIndexLeaseNamespace, docs.BlockIndexLease); err != nil {
+		if err := duty.FreeSessionLock(conn, advisorystore.LockDutyLease(docs.BlockIndexLease).Unlock()); err != nil {
 			return fmt.Errorf("give the block-index lease back: %w", err)
 		}
 		return nil

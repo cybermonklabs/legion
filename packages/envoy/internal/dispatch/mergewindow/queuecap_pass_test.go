@@ -438,7 +438,7 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	other := replica(h.Evaluator)
 	other.QueueCaps, other.GitHub = h.Evaluator.QueueCaps, h.GitHubClient()
 	h.GitHub.RefuseCheckMintsAfter(mergewindowtest.Repo, http.StatusTooManyRequests, time.Hour, 1)
-	other.Pass(t.Context())
+	other.Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	w.require(t, "the other replica's pass, whose mint GitHub refused")
 	_, retry, _ := mintState(t, h)
 	if retry == nil || !retry.After(h.Clock.Now().Add(10*time.Minute)) {

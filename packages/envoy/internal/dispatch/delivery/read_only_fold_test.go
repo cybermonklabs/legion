@@ -21,7 +21,7 @@ type resultsHeadsRead struct {
 }
 
 var resultsHeadsReads = []resultsHeadsRead{
-	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
+	{read: "headsAttributedQuery", function: "queryAttributedHeads", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
@@ -33,6 +33,7 @@ var resultsHeadsReads = []resultsHeadsRead{
 
 var answeredReads = []string{
 	"readMerged",
+	"Attributor.HeadsAttributedTo",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ObserveCommitOnBranch",

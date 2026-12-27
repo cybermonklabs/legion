@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -131,6 +132,9 @@ func splitStatements(script string) []string {
 }
 
 func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.Writer) error {
+	if err := checkStatement(s.sql); err != nil {
+		return err
+	}
 	result := conn.ExecParams(ctx, s.sql, s.values, nil, nil, nil)
 	var scratch bytes.Buffer
 	if fields := result.FieldDescriptions(); len(fields) > 0 {
@@ -151,6 +155,22 @@ func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.
 	}
 	if _, err := out.Write(scratch.Bytes()); err != nil {
 		return fmt.Errorf("write the results: %w", err)
+	}
+	return nil
+}
+
+func checkStatement(sql string) error {
+	scan := asof.Tokens(sql)
+	for next := scan.Next(); next.Kind != asof.End; next = scan.Next() {
+	}
+	if !scan.Complete() {
+		return fmt.Errorf("delivery audit: cannot read the complete SQL statement")
+	}
+	if err := store.CheckTransactionControl(sql); err != nil {
+		return err
+	}
+	if asof.LeavesReadOnly(sql) != "" {
+		return fmt.Errorf("delivery audit: the statement sets a transaction mode")
 	}
 	return nil
 }

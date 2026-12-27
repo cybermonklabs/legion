@@ -132,7 +132,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	testcleanup.Add(t, func() { cancel(); <-runDone; <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
-	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
+	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.EvaluatorLeases, wake) }()
 	testwait.Until(t, "the window's first decision of every open pull request", func() (int, bool) {
 		var decided int
 		if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {

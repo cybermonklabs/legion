@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
@@ -29,13 +29,11 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
-const SessionOwnerLock = "dispatch-session-owner"
-
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if _, err := advisorystore.LockSessionOwners(people).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -51,12 +49,6 @@ func lostProjectSQL(join, who, projectAlias string) string {
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
 			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
 }
 
 func insertReachedSQL(key, lost string) string {

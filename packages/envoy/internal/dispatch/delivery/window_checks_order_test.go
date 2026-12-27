@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -220,7 +221,7 @@ func windowChecksConnection(t *testing.T, pool *store.Pool, tracer pgx.QueryTrac
 	one := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		if tracer != nil {
-			config.ConnConfig.Tracer = tracer
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
 		}
 	}).Pool
 	var pid uint32

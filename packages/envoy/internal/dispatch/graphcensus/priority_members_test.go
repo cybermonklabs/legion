@@ -400,6 +400,8 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 
 const firstPriorityMembersMigration = 20261203101732
 
+const priorityMembersCensusFillSchema = 20261206095644
+
 const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
 
 func versionBefore(t *testing.T, first int) int {
@@ -712,7 +714,7 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 
 	oldTx := holdOlderTransaction(t, database)
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, priorityMembersCensusFillSchema); err != nil {
 		t.Fatalf("apply the migrations: %v", err)
 	}
 	if done("right after the migrations") {
@@ -769,6 +771,9 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 	}
 	if !done("after the fill") {
 		t.Fatalf("%sDone = false after the fill completed, want true", fill.name)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the remaining migrations after the older transaction, fill and writers ended: %v", err)
 	}
 }
 

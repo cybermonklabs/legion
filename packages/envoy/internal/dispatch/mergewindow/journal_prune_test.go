@@ -100,6 +100,8 @@ func TestMergeWindowJournalPruneKeepsTheLastLabelWriteGitHubTook(t *testing.T) {
 		{6, "add", "unknown", old},
 		{7, "add", "written", old},
 		{7, "add", "unknown", old.Add(time.Hour)},
+		{8, "add", "written", old},
+		{8, "remove", "absent", old.Add(time.Hour)},
 	} {
 		if _, err := database.Pool.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, written_at, outcome)
 			values ('acme/widgets', $1, 'h', $2, $3, $4)`, row.number, row.action, row.at, row.outcome); err != nil {
@@ -124,7 +126,7 @@ func TestMergeWindowJournalPruneKeepsTheLastLabelWriteGitHubTook(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1 add written", "2 remove written", "3 add written", "4 add failed", "5 add written", "6 add unknown", "7 add unknown"}; !slices.Equal(kept, want) {
+	if want := []string{"1 add written", "2 remove written", "3 add written", "4 add failed", "5 add written", "6 add unknown", "7 add unknown", "8 remove absent"}; !slices.Equal(kept, want) {
 		t.Errorf("the label journal after the prune holds %v; want %v", kept, want)
 	}
 }

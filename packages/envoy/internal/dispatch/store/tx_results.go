@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type guardedRows struct {
@@ -179,6 +181,11 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if err != nil {
 		return errBatchResults{err: err}
 	}
+	batch, plan, err := advisorystore.ExtractBatch(ctx, batch)
+	if err != nil {
+		release()
+		return errBatchResults{err: err}
+	}
 	if err := t.scopedBatch(batch); err != nil {
 		release()
 		return errBatchResults{err: err}
@@ -187,6 +194,16 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if err != nil {
 		release()
 		return errBatchResults{err: err}
+	}
+	if plan != nil {
+		if err := checkAdvisoryPlan(plan, t.state.snapshot, t.scopedSQL); err != nil {
+			release()
+			return errBatchResults{err: err}
+		}
+		if t.state.atCut {
+			release()
+			return errBatchResults{err: &RefusedAtCutError{Method: "registry batch", Cut: t.state.cut}}
+		}
 	}
 	s := t.state
 	done := func(results pgx.BatchResults) pgx.BatchResults {
@@ -208,6 +225,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 				s.ordinal = s.attempt.beginWrite()
 			}
 		}
+		driverCtx, batch = installAdvisoryHook(driverCtx, batch, plan, s)
 		return done(t.inner.SendBatch(driverCtx, batch))
 	}
 	var bound []cutStatement
@@ -233,6 +251,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 			break
 		}
 		s.record(statement)
+		registryItemUnobserved(plan, statement)
 		if bound != nil {
 			bound[i].original = statement
 		}
@@ -240,8 +259,9 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if bound != nil {
 		return done(&cutBatchResults{ctx: driverCtx, tx: t.inner, statements: bound})
 	}
-	if observingCensus() {
+	if plan == nil && observingCensus() {
 		return done(sampleBatch(driverCtx, classCensus, batch, t.inner, nil))
 	}
+	driverCtx, batch = installAdvisoryHook(driverCtx, batch, plan, s)
 	return done(t.inner.SendBatch(driverCtx, batch))
 }

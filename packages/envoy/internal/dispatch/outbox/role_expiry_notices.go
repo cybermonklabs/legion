@@ -423,6 +423,11 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		return nil, nil
 	}
 	undelivered := !controllerFeed && attempt >= maxRoleKeeps
+	if undelivered {
+		if err := lockUndeliveredOwner(ctx, deps, tx, eventID); err != nil {
+			return nil, err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)

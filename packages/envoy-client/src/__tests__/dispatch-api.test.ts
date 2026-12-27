@@ -1053,13 +1053,18 @@ describe("each write method", () => {
     const server = stubDispatch();
     const stateDir = tempDir();
     const ran = await dispatch(
-      ["api", "--method", method, "--path", path],
+      ["api", "--method", method, "--path", path, "--body-file", bodyFile(COMMENT)],
       sessionEnvironment(broker.url, server.url, stateDir)
     );
     expect(ran.code, ran.stdout).toBe(0);
-    expect(server.sent.map((sent) => ({ method: sent.method, path: sent.url.pathname }))).toEqual([
-      { method, path },
-    ]);
+    expect(
+      server.sent.map((sent) => ({
+        method: sent.method,
+        path: sent.url.pathname,
+        body: sent.body,
+        contentType: sent.headers.get("Content-Type"),
+      }))
+    ).toEqual([{ method, path, body: COMMENT, contentType: "application/json" }]);
   });
 });
 

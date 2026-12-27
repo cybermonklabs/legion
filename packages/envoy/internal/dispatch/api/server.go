@@ -404,8 +404,8 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
-	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
+	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
+	// settlement before cutover or after rollback. It is nil where the process has no NATS.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -737,7 +737,7 @@ type DepsInput struct {
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
+	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
@@ -1144,7 +1144,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
-		RunCheckStates:            s.runCheckStates,
+		server:                    s,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
@@ -1187,12 +1187,6 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
-	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
-	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
-	// change of the state of a `before_merge` check at an open head, or at a head an open pull
-	// request has left.
-	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
@@ -1223,6 +1217,16 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	server           *server
+}
+
+// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+// every process runs on its own reservation of the lease pool and its listener hub's wake on
+// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+// change of the state of a `before_merge` check at an open head, or at a head an open pull
+// request has left.
+func (b Background) RunCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+	b.server.runCheckStates(ctx, leases, wake)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
@@ -1736,6 +1740,16 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		if authorize := route.AuthorizeBeforeGoingRun; authorize != nil {
+			next := handler
+			handler = func(w http.ResponseWriter, r *http.Request) {
+				_, present, _ := requestKeyHeader(r)
+				if present && !authorize(w, r) {
+					return
+				}
+				next(w, r)
+			}
+		}
 		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Just inside the project check, once the project the row writes is known and a
 		// credential named for another project was refused it, and outside the keyed layer, so a
@@ -1953,17 +1967,18 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // whileCallerResolves serves a connection that outlives its request, a websocket, only while the
-// credential it was admitted with resolves: every CredentialCheck it asks stillResolves of the
-// request again, and once that refuses (a logout, a membership the sign-in issuer no longer
-// confirms, a revoked token) it cancels the connection's context, on which the document server and
-// the live socket close the socket. stillResolves is the mount's own admission asked again, never
-// a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which checks only the
-// selected credential: a broker-issued token, a personal bearer, a cookie, or an Identity-Aware
-// Proxy assertion. A different credential cannot keep the socket open once the selected one
-// ends. The check runs beside the handler, which
-// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
-// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
+// credential it was admitted with resolves: a CredentialCheck after the connection opens, and
+// after each check that found the caller still resolving, a CredentialCheck after that check
+// started, it asks stillResolves of the request again, and once that refuses (a logout, a
+// membership the sign-in issuer no longer confirms, a revoked token) it cancels the connection's
+// context, on which the document server and the live socket close the socket. stillResolves is the
+// mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
+// which resolves whichever credential admitted it, and the document socket's is
+// documentSocketStillResolves, which checks only the selected credential: a broker-issued token, a
+// personal bearer, a cookie, or an Identity-Aware Proxy assertion. A different credential cannot
+// keep the socket open once the selected one ends. The check runs beside the handler, which holds
+// pooled connections of its own while it admits and serves the socket, so it takes a mark of its
+// own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
 // admitted as (accesslog.Detached).
@@ -2098,10 +2113,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						return
 					}
 				case <-checks.C():
-					if kept != nil {
-						next = s.clock().Now().Add(s.deps.CredentialCheck)
-					}
-					checks.Reset(s.deps.CredentialCheck)
+					next = s.clock().Now().Add(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token asks the broker's answer
 					// alone rather than the proof the upgrade already spent
@@ -2119,6 +2131,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
+					checks.ResetAt(next)
 					wakeAtKeptEnd()
 				}
 			}

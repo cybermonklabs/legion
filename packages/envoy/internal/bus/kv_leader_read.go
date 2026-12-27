@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 )
@@ -23,6 +24,13 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 		return nats.KeyValueDelete
 	case kvPurgeMarker:
 		return nats.KeyValuePurge
+	case "":
+		switch header.Get(jetstream.MarkerReasonHeader) {
+		case "MaxAge", "Purge":
+			return nats.KeyValuePurge
+		case "Remove":
+			return nats.KeyValueDelete
+		}
 	}
 	return nats.KeyValuePut
 }

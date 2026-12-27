@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -165,7 +166,7 @@ func (kv KeyValue) Bucket() string {
 }
 
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
-	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
+	if err := kv.RefusesWatch(keys); err != nil {
 		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -178,6 +179,11 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 	for _, key := range keys {
 		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
 			return nil, err
+		}
+	}
+	for _, key := range keys {
+		if err := watchKeySyntax(key); err != nil {
+			return nil, kvAnswer(keys, err)
 		}
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -312,19 +318,21 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
-// A read the stream's leader answers exists, and Get makes none outside an edge listener:
-// js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
-// answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
-// opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.
-// What that read answers is a raw stream message rather than a KV entry, so each caller would decode
-// the KV operation markers nats.go's KV decodes for it today -- the KV-Operation header's DEL and
-// PURGE, which the legacy kvs.get and the jetstream package's own kvs.get both answer
-// ErrKeyDeleted for -- to tell a deleted record from a live one, in each of the two reads the
-// repair makes (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the direct
-// get leaves is one write wide and is closed without that decoding: a delete and a registration
-// each repair the session's consumer from the bucket's newest record and row (cmd/listener's
-// registeredTarget, which states what a copy behind costs that repair), and the session's next
-// heartbeat registers again.
+// Get makes no read the stream's leader answers outside an edge listener, whose every read is one
+// (WithStreamMessageReads). Reads the stream's leader answers stand beside it, each for a caller
+// that decides a delete, a release or a write on what it reads. Each is js.GetLastMsg(stream,
+// subject), or a get by sequence, without
+// nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
+// every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
+// that read answers is a raw stream message rather than a KV entry. NewestFromLeader interprets
+// KV-Operation and the known MarkerReasonHeader values with the pinned watcher's precedence.
+// GetFromLeader answers a deletion, purge or expiry marker as nats.ErrKeyNotFound.
+// The two reads the repair of a session's consumer makes
+// are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
+// direct get leaves is one write wide and is closed without a leader read: a delete and a
+// registration each repair the session's consumer from the bucket's newest record and row
+// (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
+// session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
@@ -766,6 +774,27 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 
 func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
 	return func() (T, error) { return watchedOn(context.Background(), kv.owner, kv.Conn(), call) }
+}
+
+// RefusesWatch answers the local size, subject and key-pattern refusal of WatchKeys.
+func (kv KeyValue) RefusesWatch(key string) error {
+	if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	return kvAnswer(key, watchKeySyntax(key))
+}
+
+func watchKeySyntax(key string) error {
+	for rest := key; ; {
+		token, next, more := strings.Cut(rest, ".")
+		if token != "*" && !(token == ">" && !more) && !natsKeyValid(token) {
+			return fmt.Errorf("%w: key cannot be empty and must be a valid NATS subject", jetstream.ErrInvalidKey)
+		}
+		if !more {
+			return nil
+		}
+		rest = next
+	}
 }
 
 func (kv KeyValue) RefusesRead(key string) error {

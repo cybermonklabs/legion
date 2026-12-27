@@ -23,6 +23,7 @@ const (
 	guardServer   = guardModule + "cmd/dispatch"
 	guardFixtures = guardDispatch + "api/testdata/writeguards"
 	guardStore    = guardDispatch + "store"
+	guardRegistry = guardStore + "/advisorystore"
 	guardPGX      = "github.com/jackc/pgx/v5"
 )
 
@@ -90,20 +91,26 @@ type guardArgument struct {
 
 type writeGuardGraph struct {
 	*lockGraph
-	calls           map[*lockFunction][]*ast.CallExpr
-	callers         map[*lockFunction][]*ast.CallExpr
-	values          map[*types.Var][]ast.Expr
-	incoming        map[*types.Var][]guardArgument
-	batches         map[*types.Var][]*ast.CallExpr
-	queuedCallbacks map[*ast.CallExpr][]ast.Expr
-	results         map[*types.Var][]guardResult
-	allReturns      map[*lockFunction][]*ast.ReturnStmt
-	begunOn         map[*types.Var][]guardBegin
-	spans           []guardSpan
-	files           []guardFile
-	judgedAtCallers map[*types.Var]bool
-	flowsMu         sync.Mutex
-	flows           map[*lockFunction]*cfg.CFG
+	calls             map[*lockFunction][]*ast.CallExpr
+	callers           map[*lockFunction][]*ast.CallExpr
+	values            map[*types.Var][]ast.Expr
+	incoming          map[*types.Var][]guardArgument
+	batches           map[*types.Var][]*ast.CallExpr
+	queuedCallbacks   map[*ast.CallExpr][]ast.Expr
+	results           map[*types.Var][]guardResult
+	allReturns        map[*lockFunction][]*ast.ReturnStmt
+	begunOn           map[*types.Var][]guardBegin
+	takeOpaque        map[*types.Var]bool
+	spans             []guardSpan
+	files             []guardFile
+	valuedFunctions   map[*types.Func]bool
+	judgedAtCallers   map[*types.Var]bool
+	flowsMu           *sync.Mutex
+	flows             map[*lockFunction]*cfg.CFG
+	sourceUses        map[types.Object][]*ast.Ident
+	sourceInvocations map[*ast.Ident]*ast.CallExpr
+	sourcePasses      map[*ast.Ident][]*types.Var
+	sourceChecks      *rawSourceCounters
 }
 
 var sharedWriteGuardGraph = sync.OnceValues(buildWriteGuardGraph)
@@ -122,18 +129,25 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 	if err != nil {
 		return nil, err
 	}
+	return makeWriteGuardGraph(graph), nil
+}
+
+func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 	s := &writeGuardGraph{
 		lockGraph:       graph,
 		calls:           map[*lockFunction][]*ast.CallExpr{},
 		callers:         map[*lockFunction][]*ast.CallExpr{},
 		values:          map[*types.Var][]ast.Expr{},
 		incoming:        map[*types.Var][]guardArgument{},
+		flowsMu:         &sync.Mutex{},
 		flows:           map[*lockFunction]*cfg.CFG{},
 		batches:         map[*types.Var][]*ast.CallExpr{},
 		queuedCallbacks: map[*ast.CallExpr][]ast.Expr{},
 		results:         map[*types.Var][]guardResult{},
 		allReturns:      map[*lockFunction][]*ast.ReturnStmt{},
 		begunOn:         map[*types.Var][]guardBegin{},
+		takeOpaque:      map[*types.Var]bool{},
+		sourceChecks:    &rawSourceCounters{},
 	}
 	for _, source := range s.sources {
 		if s.testPackages[source.importPath] {
@@ -141,6 +155,19 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		}
 		ast.Inspect(source.file, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.RangeStmt:
+				if v := s.variable(n.Key); v != nil {
+					s.takeOpaque[v] = true
+				}
+				if v := s.variable(n.Value); v != nil {
+					s.takeOpaque[v] = true
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					if v := s.variable(n.X); v != nil {
+						s.takeOpaque[v] = true
+					}
+				}
 			case *ast.AssignStmt:
 				if len(n.Lhs) == len(n.Rhs) {
 					for i, lhs := range n.Lhs {
@@ -149,17 +176,51 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 					for i, lhs := range n.Lhs {
 						s.addBatchCallbacks(s.receiver(lhs), n.Rhs[i:i+1])
 					}
+				} else if len(n.Rhs) == 1 {
+					if assertion, ok := ast.Unparen(n.Rhs[0]).(*ast.TypeAssertExpr); ok && len(n.Lhs) == 2 {
+						s.bind(n.Lhs[0], assertion.X)
+					} else if _, call := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); !call {
+						for _, lhs := range n.Lhs {
+							if v := s.variable(lhs); v != nil {
+								s.takeOpaque[v] = true
+							}
+						}
+					}
 				}
 			case *ast.ValueSpec:
 				if len(n.Names) == len(n.Values) {
 					for i, lhs := range n.Names {
 						s.bind(lhs, n.Values[i])
 					}
+				} else if len(n.Values) == 1 {
+					if assertion, ok := ast.Unparen(n.Values[0]).(*ast.TypeAssertExpr); ok && len(n.Names) == 2 {
+						s.bind(n.Names[0], assertion.X)
+					} else if _, call := ast.Unparen(n.Values[0]).(*ast.CallExpr); !call {
+						for _, lhs := range n.Names {
+							if v := s.variable(lhs); v != nil {
+								s.takeOpaque[v] = true
+							}
+						}
+					}
 				}
 			case *ast.KeyValueExpr:
 				s.bind(n.Key, n.Value)
 			case *ast.CompositeLit:
 				s.bindFields(n)
+			case *ast.CallExpr:
+				if s.info.Types[n.Fun].IsType() {
+					typ := s.info.TypeOf(n)
+					if typ != nil {
+						if pointer, ok := types.Unalias(typ).(*types.Pointer); ok {
+							typ = pointer.Elem()
+						}
+						if fields, ok := typ.Underlying().(*types.Struct); ok {
+							for field := range fields.Fields() {
+								s.takeOpaque[field.Origin()] = true
+							}
+						}
+					}
+				}
 			}
 			return true
 		})
@@ -227,8 +288,10 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		}
 	}
 	s.spans, s.files = spansOf(s.lockGraph), filesOf(s.sources)
+	s.valuedFunctions = s.functionsUsedAsValues()
+	s.indexSourceFunctionUses()
 	s.judgedAtCallers = s.paramsJudgedAtCallers()
-	return s, nil
+	return s
 }
 
 func (s *writeGuardGraph) bindFields(lit *ast.CompositeLit) {

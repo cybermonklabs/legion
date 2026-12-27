@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Config commands omit ignored bodies when turning off proven sessions or removing a spec source.
+  Actor-dependent settings bodies and explicitly supplied dispatch api bodies remain unchanged.
+time: 2026-12-26T15:52:00Z
+custom:
+    Issue: pr6820

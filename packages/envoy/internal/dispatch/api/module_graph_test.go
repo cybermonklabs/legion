@@ -45,7 +45,7 @@ type lockGraph struct {
 	linked            map[string]bool
 	stored            map[*types.Var][]*lockFunction
 	concrete          []types.Type
-	implementationsMu sync.Mutex
+	implementationsMu *sync.Mutex
 	implementations   map[interfaceDispatch][]*lockFunction
 }
 
@@ -105,6 +105,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Instances:  map[*ast.Ident]types.Instance{},
 	})
 	if err != nil {
 		return nil, err
@@ -156,17 +157,18 @@ var unlinkedHarnesses = []string{guardDispatch + "legion/legionbench"}
 
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
 	graph := &lockGraph{
-		root:            root,
-		testPackages:    map[string]bool{},
-		linked:          map[string]bool{guardServer: true, guardFixtures: true},
-		info:            modules.info,
-		sources:         modules.sources,
-		constants:       constants,
-		named:           map[string]*lockFunction{},
-		declared:        map[*types.Func]*lockFunction{},
-		literals:        map[*ast.FuncLit]*lockFunction{},
-		stored:          map[*types.Var][]*lockFunction{},
-		implementations: map[interfaceDispatch][]*lockFunction{},
+		root:              root,
+		testPackages:      map[string]bool{},
+		linked:            map[string]bool{guardServer: true, guardFixtures: true},
+		info:              modules.info,
+		sources:           modules.sources,
+		constants:         constants,
+		named:             map[string]*lockFunction{},
+		declared:          map[*types.Func]*lockFunction{},
+		literals:          map[*ast.FuncLit]*lockFunction{},
+		stored:            map[*types.Var][]*lockFunction{},
+		implementationsMu: &sync.Mutex{},
+		implementations:   map[interfaceDispatch][]*lockFunction{},
 	}
 	for _, dep := range modules.listed[guardServer].Deps {
 		graph.linked[dep] = true

@@ -134,7 +134,7 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 		next := replica(x.h.Evaluator)
 		next.Build = "legion@" + strings.Repeat("c", 40)
 		logged := logJSON(next)
-		next.Pass(t.Context())
+		next.Pass(t.Context(), storetest.Leases(t, x.h.Store.Pool))
 		x.w.require(t, "the same verdicts judged again")
 		var passes int
 		for _, record := range logtest.JSONLines(t, logged.String()) {

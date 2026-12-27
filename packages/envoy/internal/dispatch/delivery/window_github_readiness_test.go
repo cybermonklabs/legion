@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -214,6 +215,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 			return a.LoadEveryWindowSnapshot(ctx, r.pool, repo, at)
 		},
 	}
+	evaluatorLeases := storetest.Leases(t, r.pool)
 	read := func() (string, time.Time, time.Time) {
 		t.Helper()
 		s, err := e.Load(ctx, repo, now)
@@ -223,7 +225,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 		if s.GitHubReadinessCompleteAt == nil || len(s.PullRequests) != 1 || s.PullRequests[0].GitHubReadiness == nil {
 			t.Fatalf("the snapshot does not carry both readiness clocks: %+v", s)
 		}
-		e.Pass(ctx)
+		e.Pass(ctx, evaluatorLeases)
 		var fingerprint string
 		if err := r.pool.QueryRow(ctx, `select completed from merge_window_passes where repo = $1`, repo).Scan(&fingerprint); err != nil || fingerprint == "" {
 			t.Fatalf("the evaluator did not complete the input: %q (%v)", fingerprint, err)
@@ -436,39 +438,45 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	if tag, err := pool.Exec(ctx, `update pull_request_window_facts set github_readiness = '{"head":"h1","base_ref":"main"}' where repo=$1 and number=7`, repo); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed h1 observation on h2 facts row: %v (%v)", err, tag)
 	}
-	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	eventPool, eventPID := windowChecksConnection(t, pool, nil)
+	in := &Intake{pool: eventPool, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	rerun := &contracts.Envelope{EventID: "checks-h2", Source: "github", SourceEventID: "checks-h2",
 		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
 		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h2","check_runs":[{"name":"ci-ok","id":300,"app_id":15368}]}`}
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate := storetest.NewStatementGate()
+	writerPool, sweepPID := windowChecksConnection(t, pool, gate)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, _ *pgx.Conn) {
+		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		waitDone := make(chan error, 2)
+		stop := context.AfterFunc(deadline, func() {
+			waitDone <- fmt.Errorf("event never waited for the sweep's facts row: %w", deadline.Err())
+		})
+		defer stop()
 		go func() {
 			_, err := in.route(ctx, nil, rerun)
 			eventDone <- err
+			waitDone <- fmt.Errorf("checks event answered before waiting for the sweep's facts row: %v", err)
 		}()
-		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		for deadline.Err() == nil {
-			var waiting bool
-			err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
-				where datname=current_database() and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock'
-				and query like 'select f.number, f.head_sha, v.observation%'
-				and cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
-			if err != nil || waiting {
-				control <- err
-				return
-			}
+		var waitErr error
+		testwait.Until(t, fmt.Sprintf("backend %d to queue behind sweep backend %d", eventPID, sweepPID), func() (string, bool) {
 			select {
-			case <-deadline.Done():
-			case <-time.After(10 * time.Millisecond):
+			case waitErr = <-waitDone:
+				return waitErr.Error(), true
+			default:
 			}
-		}
-		control <- fmt.Errorf("event never waited for the sweep's facts row: %w", deadline.Err())
+			queued, err := storetest.QueuedBehindBackend(deadline, &store.Store{Pool: pool}, sweepPID, eventPID)
+			if err != nil {
+				waitErr = err
+				return err.Error(), true
+			}
+			return fmt.Sprintf("queued=%t", queued), queued
+		})
+		control <- waitErr
 	})
-	writerPool, _ := windowChecksConnection(t, pool, gate)
 	writer := WindowReconcile{pool: writerPool}
 	parsed, err := settingRepo(repo)
 	if err != nil {

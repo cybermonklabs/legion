@@ -320,7 +320,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: followCounted,
 	}, {
 		Name: "docs/decision_restore.go#writeFacts, converting a decisions document", Database: r.database,
-		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#writeVersion",
+		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#recordVersionEvent",
 			"docs/retire.go#retireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": decided, "name": "Decided"}, "alice", http.StatusCreated)

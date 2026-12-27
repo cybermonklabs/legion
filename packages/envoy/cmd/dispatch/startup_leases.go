@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -22,7 +23,7 @@ func (startup *startupState) openLeasePool() {
 
 func (startup *startupState) reserveLeases() {
 	leaseCallers := startup.leaseCallers
-	reserve := func(name string) duty.Leases {
+	reserve := func(name string) *store.LeasePool {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
 			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
@@ -30,35 +31,36 @@ func (startup *startupState) reserveLeases() {
 		}
 		return leases
 	}
+	loop := func(name string) duty.Leases { return reserve(name) }
 
 	var leases startupLeases
-	leases.settlementResumption = reserve("settlement resumption")
-	leases.searchTermStats = reserve("search term statistics")
-	leases.referenceExcerpt = reserve("reference excerpts")
-	leases.documentCompaction = reserve("document compaction")
-	leases.editNotices = reserve("edit notices")
-	leases.hnswFreeze = reserve("HNSW freeze")
-	leases.blockIndex = reserve("block index")
-	leases.refsForms = reserve("refs forms")
-	leases.issueAskRepair = reserve("issue ask repair")
-	leases.redeliver = reserve("webhook redelivery")
-	leases.ciReconcile = reserve("CI reconcile")
-	leases.windowReconcile = reserve("merge window reconcile")
-	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")
-	leases.windowReadinessSweep = reserve("merge window GitHub readiness sweep")
+	leases.settlementResumption = loop("settlement resumption")
+	leases.searchTermStats = loop("search term statistics")
+	leases.referenceExcerpt = loop("reference excerpts")
+	leases.documentCompaction = loop("document compaction")
+	leases.editNotices = loop("edit notices")
+	leases.hnswFreeze = loop("HNSW freeze")
+	leases.blockIndex = loop("block index")
+	leases.refsForms = loop("refs forms")
+	leases.issueAskRepair = loop("issue ask repair")
+	leases.redeliver = loop("webhook redelivery")
+	leases.ciReconcile = loop("CI reconcile")
+	leases.windowReconcile = loop("merge window reconcile")
+	leases.windowReadinessRepair = loop("merge window GitHub readiness repair")
+	leases.windowReadinessSweep = loop("merge window GitHub readiness sweep")
 	leases.mergeWindow = reserve("merge window")
-	leases.ciVerify = reserve("CI verify")
-	leases.architectureImport = reserve("architecture import")
-	leases.deliveryReconcile = reserve("delivery reconcile")
-	leases.maintenanceSweep = reserve("maintenance sweep")
-	leases.registryPrune = reserve("process registry prune")
-	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
-	leases.meaningVectorsFill = reserve("meaning vectors fill")
-	leases.searchItemsFill = reserve("search items fill")
-	leases.textTreeFill = reserve("text tree fill")
-	leases.checkStates = reserve("check states")
-	leases.bootRepairs = reserve("boot repairs")
-	leases.legionFacts = reserve("Legion facts")
+	leases.ciVerify = loop("CI verify")
+	leases.architectureImport = loop("architecture import")
+	leases.deliveryReconcile = loop("delivery reconcile")
+	leases.maintenanceSweep = loop("maintenance sweep")
+	leases.registryPrune = loop("process registry prune")
+	leases.embeddingProjectKeyFill = loop("embeddings project key fill")
+	leases.meaningVectorsFill = loop("meaning vectors fill")
+	leases.searchItemsFill = loop("search items fill")
+	leases.textTreeFill = loop("text tree fill")
+	leases.checkStates = loop("check states")
+	leases.bootRepairs = loop("boot repairs")
+	leases.legionFacts = loop("Legion facts")
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)

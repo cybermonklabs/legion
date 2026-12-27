@@ -29,10 +29,41 @@ func TestTheExternalCallCheckSeesWhatItGuards(t *testing.T) {
 		"writeguards.ExternalInTransaction: file store (github.com/sjawhar/envoy/internal/dispatch/files.Store).Put",
 		"writeguards.externalReader.Fetch: HTTP client net/http.Get",
 		"writeguards.StreamTextInTransaction: model client github.com/grafana/ai-sdk.StreamText inside a write transaction",
-		"writeguards.BatchExternalInTransaction: HTTP client (*net/http.Client).Get")
+		"writeguards.BatchExternalInTransaction: HTTP client (*net/http.Client).Get",
+		"writeguards.NATSInTransaction: NATS call (*github.com/nats-io/nats.go.Conn).RequestWithContext",
+		"writeguards.NATSInTransaction: NATS call (*github.com/nats-io/nats.go.Conn).Publish",
+		"writeguards.unrelatedNATSNames.RequestWait: HTTP client net/http.Get",
+		"writeguards.unrelatedNATSNames.PublishAsyncTimeout: HTTP client net/http.Get")
+	for _, name := range []string{"RequestWait", "PublishAsyncTimeout"} {
+		found := false
+		for _, call := range s.calls[s.named["writeguards.SameNamedNATSMethods"]] {
+			for _, symbol := range s.symbols(call.Fun) {
+				if symbol.Name() != name {
+					continue
+				}
+				found = true
+				signature := symbol.Type().(*types.Signature)
+				pkg := guardModule + "internal/bus"
+				if name == "PublishAsyncTimeout" {
+					pkg = "github.com/nats-io/nats.go"
+				}
+				receiver := types.NewNamed(types.NewTypeName(symbol.Pos(), types.NewPackage(pkg, "other"), "OtherClient", nil), types.NewStruct(nil, nil), nil)
+				other := types.NewFunc(symbol.Pos(), receiver.Obj().Pkg(), name, types.NewSignatureType(types.NewVar(symbol.Pos(), receiver.Obj().Pkg(), "", receiver), nil, nil, signature.Params(), signature.Results(), signature.Variadic()))
+				if kind := outboundKind(other); kind != "NATS call" {
+					t.Errorf("same-named %s on another resolved receiver classified %q, want NATS call", name, kind)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("same-name fixture did not resolve %s", name)
+		}
+	}
 	for _, d := range got {
-		if d.fn.site == "writeguards.AfterTransaction" {
+		switch d.fn.site {
+		case "writeguards.AfterTransaction":
 			t.Errorf("a call after Commit was refused: %s", d.why)
+		case "writeguards.LocalNATSConfiguration":
+			t.Errorf("local NATS configuration was treated as transport work: %s", d.why)
 		}
 	}
 }
@@ -73,6 +104,10 @@ func outboundKind(f *types.Func) string {
 			return "remote service client"
 		}
 	case strings.HasPrefix(pkg, "github.com/nats-io/nats.go") || pkg == guardModule+"internal/bus":
+		if pkg == guardModule+"internal/bus" && guardMethod(f, pkg+".Client", "RequestWait") ||
+			pkg == "github.com/nats-io/nats.go" && receiver == "" && name == "PublishAsyncTimeout" {
+			return ""
+		}
 		if strings.HasPrefix(name, "Publish") || strings.HasPrefix(name, "Request") {
 			return "NATS call"
 		}

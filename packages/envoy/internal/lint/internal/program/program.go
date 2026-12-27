@@ -76,21 +76,21 @@ func (s *Summary) String() string {
 }
 
 type Package struct {
-	Path       string
-	Name       string
-	Files      []string
-	Refs       []Ref
-	Strings    []string
-	Imports    []Import
-	Declared   int
-	Clause     Pos
-	CopyLock   string
-	CopyLockAt Pos
-	Bodies     []string
-	Functions  []Function
-	Types      []Type
-	Interfaces []Interface
-	Stores     []Store
+	Path               string
+	Name               string
+	Files              []string
+	Refs               []Ref
+	Strings            []string
+	Imports            []Import
+	Declared           int
+	Clause             Pos
+	RegistryStatements []RegistryStatement
+	RegistryUnlocks    []RegistryStatement
+	Bodies             []string
+	Functions          []Function
+	Types              []Type
+	Interfaces         []Interface
+	Stores             []Store
 }
 
 type Pos struct {
@@ -115,6 +115,7 @@ type Function struct {
 	Statements     []Statement
 	Pools          []Pool
 	Interfaces     []InterfaceStatement
+	Embeds         []InterfaceStatement
 	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
@@ -182,16 +183,17 @@ const (
 )
 
 type Arg struct {
-	Index int
-	Text  string
-	Known bool
-	Param int
+	Index    int
+	Text     string
+	Known    bool
+	Registry RegistrySQL
+	Param    int
 }
 
 type StatementKind uint8
 
 const (
-	AdvisoryLock StatementKind = 1 << iota
+	CopyLock StatementKind = 1 << iota
 	PendingRow
 	EventInsert
 )
@@ -199,7 +201,12 @@ const (
 type Statement struct {
 	At    Pos
 	Kinds StatementKind
+}
+
+type RegistryStatement struct {
+	At    Pos
 	Text  string
+	Known bool
 }
 
 type Pool struct {
@@ -210,10 +217,18 @@ type Pool struct {
 	SQL      *SQL
 }
 
+type RegistrySQL uint8
+
+const (
+	RegistryTake RegistrySQL = iota + 1
+	RegistryUnlock
+)
+
 type SQL struct {
-	Param int
-	Text  string
-	Known bool
+	Param    int
+	Text     string
+	Known    bool
+	Registry RegistrySQL
 }
 
 type Selector struct {

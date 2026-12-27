@@ -151,7 +151,7 @@ type startupLeases struct {
 	windowReconcile         duty.Leases
 	windowReadinessRepair   duty.Leases
 	windowReadinessSweep    duty.Leases
-	mergeWindow             duty.Leases
+	mergeWindow             *store.LeasePool
 	ciVerify                duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases

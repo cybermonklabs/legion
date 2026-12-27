@@ -20,6 +20,7 @@ func TestEvaluatorPostOrderKeepsMintBackoffAcrossReplicas(t *testing.T) {
 	recorder := &requestRecorder{}
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
 	first, second := h.Evaluator, replica(h.Evaluator)
+	secondLeases := storetest.Leases(t, h.Store.Pool)
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
 	refusedMints := func() int {
 		n := 0
@@ -32,7 +33,7 @@ func TestEvaluatorPostOrderKeepsMintBackoffAcrossReplicas(t *testing.T) {
 	}
 
 	start := h.Clock.Now()
-	first.Pass(t.Context())
+	first.Pass(t.Context(), h.EvaluatorLeases)
 	if got := refusedMints(); got != 1 {
 		t.Fatalf("the first pass made %d refused Checks write mints, want 1", got)
 	}
@@ -44,13 +45,13 @@ func TestEvaluatorPostOrderKeepsMintBackoffAcrossReplicas(t *testing.T) {
 		t.Fatalf("the first pass's retry time %s is not after the next replica's pass", retryAt)
 	}
 	h.Clock.Advance(time.Second)
-	second.Pass(t.Context())
+	second.Pass(t.Context(), secondLeases)
 	if got := refusedMints(); got != 1 {
 		t.Fatalf("two replicas inside the repository's stored retry backoff made %d refused Checks write mints, want 1", got)
 	}
 
 	h.Clock.Set(retryAt)
-	second.Pass(t.Context())
+	second.Pass(t.Context(), secondLeases)
 	if got := refusedMints(); got != 2 {
 		t.Fatalf("the pass at the stored retry time made %d refused Checks write mints in total, want 2", got)
 	}

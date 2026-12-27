@@ -392,8 +392,22 @@ func (p *Program) String() string {
 			}
 			header += ", imports " + strings.Join(imports, " ")
 		}
-		if pkg.CopyLock != "" {
-			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
+		for _, origin := range []struct {
+			name       string
+			statements []RegistryStatement
+		}{{"registry", pkg.RegistryStatements}, {"registry-unlock", pkg.RegistryUnlocks}} {
+			if len(origin.statements) == 0 {
+				continue
+			}
+			var statements []string
+			for _, statement := range origin.statements {
+				if statement.Known {
+					statements = append(statements, strconv.Quote(statement.Text))
+				} else {
+					statements = append(statements, "unread")
+				}
+			}
+			header += ", " + origin.name + " " + strings.Join(statements, " ")
 		}
 		if len(pkg.Bodies) > 0 {
 			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
@@ -425,7 +439,7 @@ func (p *Program) render(fn *Func) string {
 		for _, kind := range []struct {
 			kind StatementKind
 			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+		}{{CopyLock, "copylock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
 			if statement.Kinds&kind.kind != 0 {
 				items = append(items, kind.name)
 			}
@@ -435,6 +449,10 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case statement.Param >= 0:
 			return fmt.Sprintf(" param %d", statement.Param)
+		case statement.Registry == RegistryTake:
+			return " registry"
+		case statement.Registry == RegistryUnlock:
+			return " registry-unlock"
 		case statement.Known:
 			return " " + strconv.Quote(statement.Text)
 		}
@@ -453,6 +471,13 @@ func (p *Program) render(fn *Func) string {
 	for _, statement := range f.Interfaces {
 		method := fn.Package.Strings[statement.Method]
 		item := "iface " + method[strings.LastIndex(method, "/")+1:]
+		if statement.Receiver >= 0 {
+			item += fmt.Sprintf(" recv %d", statement.Receiver)
+		}
+		items = append(items, item+sql(statement.SQL))
+	}
+	for _, statement := range f.Embeds {
+		item := "embed"
 		if statement.Receiver >= 0 {
 			item += fmt.Sprintf(" recv %d", statement.Receiver)
 		}
@@ -544,7 +569,12 @@ func (p *Program) render(fn *Func) string {
 		}
 		for _, argument := range site.Call.Args {
 			text := "unread"
-			if argument.Known {
+			switch {
+			case argument.Registry == RegistryTake:
+				text = "registry"
+			case argument.Registry == RegistryUnlock:
+				text = "registry-unlock"
+			case argument.Known:
 				text = strconv.Quote(argument.Text)
 			}
 			item += fmt.Sprintf(" arg %d %s", argument.Index, text)

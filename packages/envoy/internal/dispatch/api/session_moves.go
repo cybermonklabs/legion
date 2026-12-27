@@ -21,6 +21,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const sessionMoveLife = 15 * time.Minute
@@ -213,7 +214,8 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
+	_, err := advisorystore.LockSessionMoves(session).Exec(ctx, tx)
+	return err
 }
 
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {

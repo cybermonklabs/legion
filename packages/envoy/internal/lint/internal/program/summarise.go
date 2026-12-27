@@ -23,19 +23,22 @@ import (
 )
 
 const (
-	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant     = "projectCopiesLock"
+	AdvisoryPackage      = report.ModulePath + "/internal/dispatch/store/advisorystore"
+	CopyLockTake         = "LockProjectCopies"
+	registryStatement    = "Statement"
+	registryTake         = "Take"
+	registryRow          = "Row"
 	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 )
 
+var takeSends = []string{"Exec", "PollTry", "Query", "Scan", "Try", "TryInExecMode"}
+
 var (
 	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 )
-
-const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
@@ -96,19 +99,20 @@ type node struct {
 }
 
 type call struct {
-	expr     *ast.CallExpr
-	flags    Flags
-	first    int
-	after    bitset
-	names    target
-	variable *types.Var
-	passed   []target
-	passedAt []int
-	handed   []*types.Var
-	handedAt []int
-	field    *types.Var
-	live     bool
-	index    int
+	expr       *ast.CallExpr
+	flags      Flags
+	first      int
+	after      bitset
+	names      target
+	variable   *types.Var
+	passed     []target
+	passedAt   []int
+	handed     []*types.Var
+	handedAt   []int
+	field      *types.Var
+	live       bool
+	unlockSend bool
+	index      int
 }
 
 type target struct {
@@ -184,9 +188,9 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 }
 
 func holds(fn *Function) bool {
-	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
-		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0
+	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.Embeds) > 0 ||
+		len(fn.RawQueries) > 0 || len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 ||
+		len(fn.StoreWrites) > 0 || len(fn.DecisionChecks) > 0
 }
 
 func (b *builder) declare() {
@@ -434,6 +438,10 @@ func (b *builder) calledName(c *ast.CallExpr) string {
 
 func (b *builder) readEffects(n *node) {
 	fn := &n.function
+	if n.object != nil && n.object.Signature().Recv() == nil && n.object.Name() == CopyLockTake &&
+		n.object.Pkg() != nil && n.object.Pkg().Path() == AdvisoryPackage {
+		fn.Statements = append(fn.Statements, Statement{At: b.pos(n.at), Kinds: CopyLock})
+	}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		if _, ok := visited.(*ast.FuncLit); ok {
 			return false
@@ -448,11 +456,6 @@ func (b *builder) readEffects(n *node) {
 		}
 		statement := sqltext.Collapse(text)
 		var kinds StatementKind
-		held := ""
-		if strings.Contains(statement, AdvisoryLockWord) {
-			kinds |= AdvisoryLock
-			held = statement
-		}
 		if pendingRowWrite.MatchString(statement) {
 			kinds |= PendingRow
 		}
@@ -460,10 +463,11 @@ func (b *builder) readEffects(n *node) {
 			kinds |= EventInsert
 		}
 		if kinds != 0 {
-			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds, Text: held})
+			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds})
 		}
 		return false
 	})
+	b.readEmbeds(n)
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
 	cleared := map[*ast.SelectorExpr]bool{}
@@ -518,6 +522,59 @@ func (b *builder) readEffects(n *node) {
 	}
 }
 
+const embedMethod = "advisorystore.Take.Embed"
+
+func (b *builder) readEmbeds(n *node) {
+	fn := &n.function
+	sent := map[*ast.CallExpr]bool{}
+	for _, c := range n.calls {
+		method, ok := b.registryTakeMethod(c.expr)
+		if !ok || !slices.Contains(takeSends, method) || len(c.expr.Args) < 2 {
+			continue
+		}
+		embed, ok := ast.Unparen(ast.Unparen(c.expr.Fun).(*ast.SelectorExpr).X).(*ast.CallExpr)
+		if name, isTake := b.registryTakeMethod(embed); !ok || !isTake || name != "Embed" || len(embed.Args) == 0 {
+			continue
+		}
+		sent[embed] = true
+		value := c.expr.Args[1]
+		if typ := b.staticType(value); typ != nil && runsInside(typ) {
+			continue
+		}
+		statement := InterfaceStatement{At: b.pos(c.expr.Pos()), Receiver: -1, SQL: *b.sql(n, embed.Args[0])}
+		if index, ok := b.parameter(n, value); ok && !n.assigned[index] {
+			statement.Receiver = index
+		}
+		fn.Embeds = append(fn.Embeds, statement)
+	}
+	for _, c := range n.calls {
+		if method, ok := b.registryTakeMethod(c.expr); ok && method == "Embed" && len(c.expr.Args) > 0 && !sent[c.expr] {
+			fn.Embeds = append(fn.Embeds, InterfaceStatement{At: b.pos(c.expr.Pos()), Receiver: -1, SQL: *b.sql(n, c.expr.Args[0])})
+		}
+	}
+}
+
+func (b *builder) registryTakeMethod(call *ast.CallExpr) (string, bool) {
+	if call == nil {
+		return "", false
+	}
+	method := b.calledFunction(call)
+	if method == nil || method.Signature().Recv() == nil {
+		return "", false
+	}
+	if !isRegistryType(method.Signature().Recv().Type(), registryTake) {
+		return "", false
+	}
+	return method.Name(), true
+}
+
+func isRegistryType(t types.Type, name string) bool {
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == AdvisoryPackage
+}
 func (b *builder) readCall(n *node, c *call, projections bool) {
 	fn := &n.function
 	if pool, ok := b.poolCall(n, c.expr); ok {
@@ -525,6 +582,7 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 	}
 	if statement, ok := b.interfaceStatement(n, c.expr); ok {
 		fn.Interfaces = append(fn.Interfaces, statement)
+		c.unlockSend = len(c.passed) == 0 && len(c.handed) == 0 && b.singleStatementSend(c.expr)
 	}
 	called := b.calledFunction(c.expr)
 	if called == nil || called.Pkg() == nil {
@@ -596,8 +654,59 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
+	if origin := b.registrySQL(expression); origin != 0 {
+		return &SQL{Param: -1, Registry: origin}
+	}
 	text, known := b.fold.Text(expression)
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+}
+
+func (b *builder) registrySQL(expression ast.Expr) RegistrySQL {
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok {
+		return 0
+	}
+	selection, ok := b.pass.TypesInfo.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal {
+		return 0
+	}
+	switch {
+	case selection.Obj().Name() == "sql" && isRegistryType(selection.Recv(), registryStatement):
+		return RegistryTake
+	case isRowUnlock(selection.Obj()):
+		return RegistryUnlock
+	}
+	return 0
+}
+
+func isUnlockField(object types.Object) bool {
+	field, ok := object.(*types.Var)
+	return ok && field.IsField() && field.Name() == "unlockSQL" && field.Pkg() != nil && field.Pkg().Path() == AdvisoryPackage
+}
+
+func isRowUnlock(field types.Object) bool {
+	if !isUnlockField(field) {
+		return false
+	}
+	row := field.Pkg().Scope().Lookup(registryRow)
+	return row != nil && fieldIndex(row.Type(), func(declared *types.Var) bool { return declared == field }) >= 0
+}
+
+func fieldIndex(t types.Type, is func(*types.Var) bool) int {
+	if t == nil {
+		return -1
+	}
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	if row, ok := t.Underlying().(*types.Struct); ok {
+		for index := range row.NumFields() {
+			if is(row.Field(index)) {
+				return index
+			}
+		}
+	}
+	return -1
 }
 
 func readOnly(c *ast.CallExpr) bool {
@@ -706,6 +815,9 @@ func (b *builder) record() {
 		for index := range fn.Interfaces {
 			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
 		}
+		for index := range fn.Embeds {
+			fn.Embeds[index].Method = b.str(embedMethod)
+		}
 		fn.Assigned = slices.Sorted(maps.Keys(n.assigned))
 		fn.Carries = slices.Sorted(maps.Keys(n.carries))
 		fn.Uses = recordUses(n.uses)
@@ -720,12 +832,92 @@ func (b *builder) record() {
 			}
 		}
 	}
-	if b.pass.Pkg.Path() == docsPackage {
-		if lock, ok := b.pass.Pkg.Scope().Lookup(copyLockConstant).(*types.Const); ok && b.inSource(lock.Pos()) &&
-			lock.Val().Kind() == constant.String {
-			b.pkg.CopyLock = sqltext.Collapse(constant.StringVal(lock.Val()))
-			b.pkg.CopyLockAt = b.pos(lock.Pos())
+	if b.pass.Pkg.Path() == AdvisoryPackage {
+		b.recordRegistryStatements()
+	}
+}
+
+func (b *builder) recordRegistryStatements() {
+	unread := func(targets ...ast.Expr) {
+		for _, target := range targets {
+			selector, ok := ast.Unparen(target).(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			if selection := b.pass.TypesInfo.Selections[selector]; selection != nil && isUnlockField(selection.Obj()) {
+				b.pkg.RegistryUnlocks = append(b.pkg.RegistryUnlocks, RegistryStatement{At: b.pos(target.Pos())})
+			}
 		}
+	}
+	for _, file := range b.sources {
+		ast.Inspect(file, func(visited ast.Node) bool {
+			switch visited := visited.(type) {
+			case *ast.AssignStmt:
+				unread(visited.Lhs...)
+			case *ast.RangeStmt:
+				unread(visited.Key, visited.Value)
+			case *ast.UnaryExpr:
+				if visited.Op == token.AND {
+					unread(visited.X)
+				}
+			case *ast.CompositeLit:
+				b.recordRegistryLiteral(visited)
+			}
+			return true
+		})
+	}
+}
+
+func (b *builder) recordRegistryLiteral(literal *ast.CompositeLit) {
+	if isRegistryType(b.pass.TypesInfo.TypeOf(literal), registryStatement) {
+		b.recordRegistryValue(literal, RegistryTake)
+	}
+	b.recordRegistryValue(literal, RegistryUnlock)
+}
+
+func (b *builder) recordRegistryValue(literal *ast.CompositeLit, origin RegistrySQL) {
+	t := b.pass.TypesInfo.TypeOf(literal)
+	field, position, statements := "sql", 2, &b.pkg.RegistryStatements
+	unlock := origin == RegistryUnlock
+	if unlock {
+		field, statements = "unlockSQL", &b.pkg.RegistryUnlocks
+		position = fieldIndex(t, func(declared *types.Var) bool { return isUnlockField(declared) })
+		if position < 0 && t != nil && len(literal.Elts) > 0 {
+			typ := types.Unalias(t)
+			if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+				typ = types.Unalias(pointer.Elem())
+			}
+			if _, generic := typ.(*types.TypeParam); generic {
+				if _, keyed := literal.Elts[0].(*ast.KeyValueExpr); !keyed {
+					*statements = append(*statements, RegistryStatement{At: b.pos(literal.Pos())})
+					return
+				}
+			}
+		}
+	}
+	var sql ast.Expr
+	for index, element := range literal.Elts {
+		if keyed, isKeyed := element.(*ast.KeyValueExpr); isKeyed {
+			if key, isIdent := keyed.Key.(*ast.Ident); isIdent {
+				if !unlock && key.Name == field || unlock && isUnlockField(b.pass.TypesInfo.Uses[key]) {
+					sql = keyed.Value
+				}
+			}
+		} else if index == position {
+			sql = element
+		}
+	}
+	if sql != nil {
+		var text string
+		var known bool
+		if unlock {
+			if value := b.pass.TypesInfo.Types[sql].Value; value != nil && value.Kind() == constant.String {
+				text, known = constant.StringVal(value), true
+			}
+		} else {
+			text, known = b.fold.Text(sql)
+		}
+		*statements = append(*statements, RegistryStatement{At: b.pos(literal.Pos()), Text: sqltext.Collapse(text), Known: known})
 	}
 }
 
@@ -802,7 +994,11 @@ func (b *builder) recordCalls(n *node) []Call {
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
 				}
-				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
+				registry := b.registrySQL(argument)
+				if registry == RegistryUnlock && (at != 1 || !c.unlockSend) {
+					registry = 0
+				}
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Registry: registry, Param: param})
 			}
 		}
 		for at, argument := range c.expr.Args {
@@ -825,6 +1021,19 @@ func (b *builder) recordCalls(n *node) []Call {
 func (b *builder) readsArguments(c *call) bool {
 	return c.variable != nil || b.moduleInterface(c.names) || len(b.carried(c.names)) > 0 ||
 		slices.ContainsFunc(c.passed, func(t target) bool { return len(b.carried(t)) > 0 })
+}
+
+func (b *builder) singleStatementSend(call *ast.CallExpr) bool {
+	method := b.calledFunction(call)
+	if method == nil {
+		return false
+	}
+	signature := method.Signature()
+	params := signature.Params()
+	return signature.Variadic() && params.Len() == 3 &&
+		types.TypeString(params.At(0).Type(), nil) == "context.Context" &&
+		types.Identical(params.At(1).Type(), types.Typ[types.String]) &&
+		types.Identical(params.At(2).Type(), types.NewSlice(types.Universe.Lookup("any").Type()))
 }
 
 func isString(t types.Type) bool {

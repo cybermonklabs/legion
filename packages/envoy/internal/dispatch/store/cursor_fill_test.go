@@ -24,6 +24,7 @@ type cursorFillCase struct {
 	batch                                             int
 	beganLine, fillingLine, finishedLine, nothingLine string
 	tableVersion                                      int
+	fillVersion                                       int
 
 	// seedLogged writes the log test's fixture: a project, count issues the projection lacks the
 	// rows of, and what else the projection reads beside them.
@@ -78,6 +79,7 @@ var cursorFillCases = []cursorFillCase{
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
 		tableVersion: priorityMembersTableVersion,
+		fillVersion:  priorityMembersFillVersion,
 		seedLogged:   seedPriorityMembersLogged,
 		seedWaiting: func(t *testing.T, ctx context.Context, database *Store) {
 			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('XIDW', 'Xid Wait', 'alice@d.example')`)
@@ -110,6 +112,7 @@ var cursorFillCases = []cursorFillCase{
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
 		nothingLine:  issueResolvedFillNothingLine,
 		tableVersion: issueResolvedTableVersion,
+		fillVersion:  issueResolvedFillVersion,
 		seedLogged: func(t *testing.T, ctx context.Context, database *Store, count int) {
 			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('IRFL', 'Resolved Fill', 'alice@d.example')`)
 			execFixture(t, ctx, database, "seed issues", `
@@ -299,7 +302,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			if _, err := oldTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 				t.Fatalf("assign an xid to the pre-migration transaction: %v", err)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := database.MigrateThrough(ctx, fill.fillVersion); err != nil {
 				t.Fatalf("migrate with the pre-migration transaction open: %v", err)
 			}
 
@@ -352,6 +355,9 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			}
 			if !done {
 				t.Errorf("%s.done = false after the fill completed, want true", fill.fill.table)
+			}
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatalf("apply the remaining migrations after the older transaction and fill ended: %v", err)
 			}
 		})
 	}

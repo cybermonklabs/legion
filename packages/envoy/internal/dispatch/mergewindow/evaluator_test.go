@@ -991,6 +991,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 				t.Fatalf("the first replica made %d Checks write mints for o/r, want 1", got)
 			}
 			second := replica(h.Evaluator)
+			secondLeases := storetest.Leases(t, h.Store.Pool)
 			recorder := &requestRecorder{}
 			second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
 			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failed)}
@@ -1003,7 +1004,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 					prs["o/q"][0].Rank = issueAt("ACME", 20)
 				}
 				h.Clock.Advance(time.Second)
-				if next := second.Pass(t.Context()); !next.Equal(retryAt) {
+				if next := second.Pass(t.Context(), secondLeases); !next.Equal(retryAt) {
 					t.Fatalf("the second replica's next pass = %s, want the stored retry %s", next, retryAt)
 				}
 				w.require(t, "the second replica before o/r's retry time", want)
@@ -1030,7 +1031,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 			}
 			h.GitHub.RefuseCheckMints("o/r", 0, 0)
 			h.Clock.Set(retryAt)
-			second.Pass(t.Context())
+			second.Pass(t.Context(), secondLeases)
 			posted := w.since()
 			want := []string{held + " failure"}
 			if row.changedInput {
@@ -1121,6 +1122,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 					h.Pass()
 					w.require(t, "the pass that discovers the unavailable sibling")
 					second := replica(h.Evaluator)
+					secondLeases := storetest.Leases(t, h.Store.Pool)
 					second.GitHub = h.GitHubClient()
 					h.Clock.Advance(time.Second)
 					addHeads(20)
@@ -1128,7 +1130,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 						h.Exec(`update merge_window_verdicts set summary_sha256 = '' where repo = 'o/q'`)
 					}
 					attempts, mints := h.GitHub.Attempts(), h.GitHub.CheckMints("o/r")
-					second.Pass(t.Context())
+					second.Pass(t.Context(), secondLeases)
 					want := []write{create(group, "success", mergeGroupTitle), create(ordinary, "success", freeTitle(1))}
 					if operation == "patch" {
 						want = []write{patch(group), patch(ordinary)}
@@ -1345,7 +1347,7 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 	}
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(changed), failedChecks)})
 	h.Clock.Advance(time.Second)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" failure", changed+" failure")
 	if got := h.GitHub.CheckMints(mergewindowtest.Repo); got != 2 {
 		t.Fatalf("the two replicas made %d Checks write mints, want one each", got)
@@ -1369,7 +1371,7 @@ func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T
 		t.Fatalf("the refused post left retry %v, want a time after the bound %s", retryAt, g.bound.Format(time.RFC3339Nano))
 	}
 	h.Clock.Set(g.bound)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
 }
 
@@ -1388,7 +1390,7 @@ func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	_, mintRetryAt, _ := mintState(t, h)
 	requireTime(t, "the refused mint's retry time", mintRetryAt, g.start.Add(5*time.Second))
 	h.Clock.Set(g.bound)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
 	_, mintRetryAt, giveWaySince := mintState(t, h)
 	requireTime(t, "the gap whose give-way mint was tried", giveWaySince, g.read)
@@ -1416,7 +1418,7 @@ func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 	h.Pass()
 	requireMints("the pass before the bound", 1)
 	h.Clock.Set(g.bound)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireMints("the first replica at the bound", 2)
 	requireHeads(t, "the pass whose give-way mint GitHub refused", g.w)
 	_, mintRetryAt, giveWaySince := mintState(t, h)
@@ -1427,13 +1429,13 @@ func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
 	h.Clock.Set(g.bound.Add(time.Second))
-	next := replica(h.Evaluator).Pass(t.Context())
+	next := replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireMints("another replica's pass over changed input inside the new backoff", 2)
 	if !next.Equal(newRetry) {
 		t.Fatalf("the held replica's next pass = %s, want the mint retry time %s", next.Format(time.RFC3339Nano), newRetry.Format(time.RFC3339Nano))
 	}
 	h.Clock.Set(newRetry)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireMints("a replica's pass at the new retry time", 3)
 }
 
@@ -1451,7 +1453,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	requireHeads(t, "the replica whose mint GitHub refused", g.w)
 	_, mintRetryAt, _ := mintState(t, h)
 	want := h.Clock.Now().Add(5 * time.Second)
@@ -1466,7 +1468,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(4, mergewindow.DeliveryRank{}, atHead(strings.Repeat("e", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
-	replica(h.Evaluator).Pass(t.Context())
+	replica(h.Evaluator).Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
 	if got := h.GitHub.CheckMints(mergewindowtest.Repo); got != before {
 		t.Fatalf("a replica with no token made %d Checks write mints inside another replica's mint backoff, want none", got-before)
 	}
@@ -1701,13 +1703,14 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 				t.Fatalf("first repository attempted %d writes, want 60", n)
 			}
 			other := replica(h.Evaluator)
+			otherLeases := storetest.Leases(t, h.Store.Pool)
 			other.Repos = []string{"o/other"}
-			other.Pass(t.Context())
+			other.Pass(t.Context(), otherLeases)
 			if n := h.GitHub.Attempts(); n != 60 {
 				t.Fatalf("two repositories and replicas attempted %d writes inside one minute, want 60", n)
 			}
 			h.Clock.Advance(time.Minute)
-			other.Pass(t.Context())
+			other.Pass(t.Context(), otherLeases)
 			if n := h.GitHub.Attempts(); n != 120 {
 				t.Fatalf("minute boundary attempted %d writes total, want 120", n)
 			}
@@ -1869,9 +1872,10 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := replica(h.Evaluator)
+	secondLeases := storetest.Leases(t, h.Store.Pool)
 	second.QueueCaps = h.Evaluator.QueueCaps
 	second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	second.Pass(t.Context())
+	second.Pass(t.Context(), secondLeases)
 	if got := refusedMints(); got != 1 {
 		t.Fatalf("a fresh replica one second after a refused patch-renewal mint made %d refused Checks write mints, want 1 until the mint retry time", got)
 	}

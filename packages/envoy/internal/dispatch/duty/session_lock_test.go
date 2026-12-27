@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +64,7 @@ func TestFreeSessionLockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing
 	leases := leasesOf(t, database)
 	conn := heldSessionLock(t, leases, 7001)
 
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7001)); err != nil {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockStoretestRun(7001).Unlock()); err != nil {
 		t.Fatalf("FreeSessionLock of a held lock: %v", err)
 	}
 	requireConnections(t, leases, 1, 1, "a confirmed unlock returns the connection")
@@ -76,7 +77,7 @@ func TestFreeSessionLockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing
 	leases := leasesOf(t, database)
 	conn := heldSessionLock(t, leases, 7002)
 
-	err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7099))
+	err := duty.FreeSessionLock(conn, advisorystore.LockStoretestRun(7099).Unlock())
 	if !errors.Is(err, duty.ErrLockNotHeld) {
 		t.Fatalf("FreeSessionLock of a lock the session never took answered %v, want errLockNotHeld", err)
 	}
@@ -87,32 +88,22 @@ func TestFreeSessionLockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing
 func TestFreeSessionLockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	leases := leasesOf(t, database)
+	leases, socket := stallingLeasePool(t, testwait.Context(t), database, "free-session-unlock-warmup")
 	conn := heldSessionLock(t, leases, 7003)
-	pid := conn.Conn().PgConn().PID()
-
-	const unlock = `select pg_advisory_unlock($1) from pg_sleep(60)`
+	socket.stall.Store(true)
 
 	fake := clocktest.New(tickDue)
 	answered := make(chan error, 1)
 	go func() {
-		answered <- duty.FreeSessionLockOn(fake, conn, unlock, int64(7003))
+		answered <- duty.FreeSessionLockOn(fake, conn, advisorystore.LockStoretestRun(7003).Unlock())
 	}()
+	testwait.Receive(t, "the unlock to enter its socket write", socket.entered)
 	fake.AwaitArmedAt(t, "the stalled unlock's deadline", tickDue.Add(duty.LeaseCallTimeout))
 	select {
 	case err := <-answered:
 		t.Fatalf("FreeSessionLockOn returned %v before the unlock's deadline", err)
 	default:
 	}
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the backend to enter pg_sleep for the stalled unlock", func() (bool, bool) {
-		var running bool
-		if err := database.Pool.QueryRow(ctx, "select exists (select from pg_stat_activity where pid = $1 and state = 'active' and query = $2 and wait_event_type = 'Timeout' and wait_event = 'PgSleep')",
-			pid, unlock).Scan(&running); err != nil {
-			t.Fatalf("read whether the unlock is in pg_sleep: %v", err)
-		}
-		return running, running
-	})
 	fake.Advance(duty.LeaseCallTimeout)
 	if err := testwait.Receive(t, "the stalled unlock to return at its deadline", answered); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("FreeSessionLockOn of an unlock that never answers answered %v, want its deadline", err)
@@ -130,7 +121,7 @@ func TestFreeSessionLockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *te
 		t.Fatalf("close the lock's connection: %v", err)
 	}
 
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7004)); !errors.Is(err, duty.ErrSessionClosed) {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockStoretestRun(7004).Unlock()); !errors.Is(err, duty.ErrSessionClosed) {
 		t.Fatalf("FreeSessionLock of a closed connection answered %v, want ErrSessionClosed", err)
 	}
 	requireConnections(t, leases, 0, 0, "a closed connection is destroyed, not returned")

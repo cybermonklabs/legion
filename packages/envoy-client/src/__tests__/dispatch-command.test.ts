@@ -1481,6 +1481,8 @@ describe("proven sessions in config and project listings", () => {
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
       ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
     );
+    expect(requests[0]?.body).toBe("");
+    expect(requests[0]?.headers.has("Content-Type")).toBe(false);
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
@@ -1568,9 +1570,8 @@ describe("spec source listing and config removal", () => {
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
       ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
     );
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-      actor: { kind: "session", id: "session-1" },
-    });
+    expect(requests[0]?.body).toBe("");
+    expect(requests[0]?.headers.has("Content-Type")).toBe(false);
     expect(JSON.parse(answered.text)).toBeNull();
     expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
   });

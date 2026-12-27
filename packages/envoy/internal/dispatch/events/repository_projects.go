@@ -24,6 +24,21 @@ func RepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+func (b *Broker) LockRepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
+	projects, err := RepositoryProjects(ctx, tx, repo)
+	if err != nil {
+		return nil, err
+	}
+	owners := make([]model.Event, len(projects))
+	for index := range projects {
+		owners[index].ProjectKey = &projects[index]
+	}
+	if err := b.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, err
+	}
+	return projects, nil
+}
+
 func (b *Broker) AppendOnProjects(ctx context.Context, tx pgx.Tx, projects []string, e model.Event) ([]model.Event, error) {
 	if len(projects) == 0 {
 		return nil, nil

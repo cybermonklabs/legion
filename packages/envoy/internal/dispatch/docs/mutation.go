@@ -42,6 +42,7 @@ type versionWrite struct {
 	closedIssue      bool
 	settlement       bool
 	deferBlockIndex  bool
+	deferApproval    *func() error
 	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
@@ -1488,6 +1489,10 @@ func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor mo
 }
 
 func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
+	return s.snapshotVersionWithApproval(ctx, artifactID, actor, settles, steps, nil)
+}
+
+func (s *Service) snapshotVersionWithApproval(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases, deferred *func() error) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -1535,11 +1540,20 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
+		deferApproval:    deferred,
 	})
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
+	if deferred != nil {
+		finish := *deferred
+		*deferred = func() error {
+			if err := finish(); err != nil {
+				return err
+			}
+			return s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest)
+		}
+	} else if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
 	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
@@ -2333,6 +2347,7 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	taskRunStarts    map[string]int
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -2438,18 +2453,26 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
-	if !spec.closedIssue {
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
-			return versionWriteResult{}, err
+	refresh := joinedLiveWrite(ctx, artifactID)
+	refreshAnchors := refresh == nil || refresh.anchorsTree != tree
+	finish := func() error {
+		if !spec.closedIssue {
+			if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
+				return err
+			}
+			if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
+				return err
+			}
 		}
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
-			return versionWriteResult{}, err
+		if refreshAnchors {
+			return s.refreshAnchors(ctx, tx, artifactID, tree, actor)
 		}
+		return nil
 	}
-	if live := joinedLiveWrite(ctx, artifactID); live == nil || live.anchorsTree != tree {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor); err != nil {
-			return versionWriteResult{}, err
-		}
+	if spec.deferApproval != nil {
+		*spec.deferApproval = finish
+	} else if err := finish(); err != nil {
+		return versionWriteResult{}, err
 	}
 	if spec.capture != nil {
 		if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx == tx {
@@ -2470,20 +2493,34 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion)
+	ledger := queueFor(ctx, tx)
+	var pending map[string]int
+	if ledger != nil {
+		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
+			pending = previous.taskRunStarts
+		}
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)
+	if err != nil {
+		return model.Version{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, number, err)
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, starts)
 	if err != nil {
 		return model.Version{}, err
 	}
 	if err := write(ctx, tx, insert); err != nil {
 		return model.Version{}, err
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, schemaVersion: schemaVersion})
+	if ledger != nil {
+		ledger.queuedVersion(artifactID, latestVersionRow{
+			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
+			schemaVersion: schemaVersion, taskRunStarts: starts,
+		})
 	}
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -2500,6 +2537,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)

@@ -2,6 +2,7 @@ package keyedwrite_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,90 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 
 func censusLine(line string) bool {
 	return strings.Contains(line, "a census of keyedwrite names") || strings.Contains(line, "(keyedwrite.")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARegistryTakeIsJudgedAsEachRowsStatement(t *testing.T) {
+	t.Parallel()
+	at := func(file string, line int, message string) string {
+		return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: keyedwrite: a keyed route's handler reaches, in %s", file, line, message)
+	}
+	embedded := []string{
+		at("api/spec_terms.go", 17, "api.lockSpecTermsWriting, a bare write: insert into planted (id) values (1)"),
+		at("api/spec_terms.go", 27, "api.lockLater, a bare write: delete from later where root = $1"),
+	}
+	reported := func(tree string) []string {
+		got := linttest.Reported(t, filepath.Join(analysistest.TestData(), tree), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
+		return slices.DeleteFunc(got, censusLine)
+	}
+	linttest.Expect(t, reported("registry"), embedded...)
+	rows := slices.Concat(embedded, []string{
+		at("store/advisorystore/advisorystore.go", 58, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:28 writes: with locked as (select pg_advisory_xact_lock(1)) insert into planted (id) select 1 from locked"),
+		at("store/advisorystore/advisorystore.go", 58, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:29 the rule cannot read"),
+	})
+	slices.Sort(rows)
+	linttest.Expect(t, reported("registryrows"), rows...)
+	linttest.Expect(t, reported("carrier"))
+	linttest.Expect(t, reported("carrierrows"),
+		at("store/advisorystore/advisorystore.go", 47, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:27 writes: delete from planted where id = $1"))
+}
+
+func TestARegistryUnlockIsJudgedAsEveryRowsRelease(t *testing.T) {
+	t.Parallel()
+	reported := func(tree string) []string {
+		got := linttest.Reported(t, filepath.Join(analysistest.TestData(), tree), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
+		return slices.DeleteFunc(got, censusLine)
+	}
+	at := func(line int, message string) string {
+		return fmt.Sprintf("cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:%d: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.Try, %s", line, message)
+	}
+	linttest.Expect(t, reported("unlocks"))
+	linttest.Expect(t, reported("unlockrows"),
+		"cmd/tool: internal/dispatch/api/routes_table.go:31: keyedwrite: a keyed route's handler reaches, in api.server.unlock, a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.QueryRow whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/api/routes_table.go:32: keyedwrite: a keyed route's handler reaches, in api.server.unlock, a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.QueryRow whose SQL the rule cannot read",
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:102 writes: delete from shadowed where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:107 writes: delete from shadowed positional where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:19 writes: delete from planted where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:38 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:42 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:44 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:49 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:55 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:57 writes: delete from elided where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:61 writes: delete from aliased where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:65 writes: delete from derived where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:69 writes: delete from promoted where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:76 writes: delete from converted where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:78 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:80 writes: delete from twin where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:82 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:86 writes: delete from generic keyed where id = 1"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:92 the rule cannot read"),
+		at(34, "a registry unlock whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:98 the rule cannot read"))
+	linttest.Expect(t, reported("unlockmissing"),
+		at(33, "a registry unlock whose rows the rule cannot read, since the registry holds no unlock statement"))
+	linttest.Expect(t, reported("unlockargdecoy"),
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:110: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryPassed, a bare statement for advisorystore.sendIn whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:126: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryPair, a bare statement for advisorystore.Pair.Exec whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:46: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryMethodExpr, a bare statement for advisorystore.Unlock.send whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:58: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryPoolDecoy, a bare statement for advisorystore.poolDecoy.send whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:72: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryCallback, a bare statement for advisorystore.send whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:79: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryLookalike, a bare github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.RowQuerier.QueryRow whose SQL the rule cannot read",
+		"cmd/tool: internal/dispatch/store/advisorystore/advisorystore.go:90: keyedwrite: a keyed route's handler reaches, in advisorystore.Unlock.TryMethodCallback, a bare statement for advisorystore.send whose SQL the rule cannot read")
+	linttest.Expect(t, reported("unlockcarrier"))
+	carried := reported("unlockcarrierrows")
+	var writing, unread, shifted bool
+	for _, diagnostic := range carried {
+		writing = writing || strings.Contains(diagnostic, "advisorystore.Unlock.Try, a registry unlock") &&
+			strings.Contains(diagnostic, "writes: delete from planted where id = 1")
+		unread = unread || strings.Contains(diagnostic, "advisorystore.Unlock.Try, a registry unlock") &&
+			strings.Contains(diagnostic, "the rule cannot read")
+		shifted = shifted || strings.Contains(diagnostic, "advisorystore.Unlock.TryMethodExpr") &&
+			strings.Contains(diagnostic, "api.dialed.QueryRow whose SQL the rule cannot read")
+	}
+	if len(carried) != 3 || !writing || !unread || !shifted {
+		t.Errorf("want the writing and unreadable registry rows and the shifted sender refused, got %q", carried)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

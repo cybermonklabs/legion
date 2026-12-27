@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,7 +71,8 @@ func (g *goingGateTrace) record(pid uint32, sql string) {
 
 func (g *goingGateTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	pid := conn.PgConn().PID()
-	trying := strings.Contains(data.SQL, "pg_try_advisory_lock(hashtextextended(")
+	trySQL, _ := advisorystore.TryGoingPlanWritesSession("").Fragment()
+	trying := data.SQL == trySQL
 	g.record(pid, data.SQL)
 	g.mu.Lock()
 	if g.failUnlock && strings.Contains(data.SQL, "pg_advisory_unlock(hashtextextended(") {
@@ -93,7 +95,7 @@ func (g *goingGateTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		}
 	}
 	if trying {
-		return context.WithValue(ctx, goingGateTryKey{}, data.Args[0].(string))
+		return context.WithValue(ctx, goingGateTryKey{}, "going_plan_writes:"+data.Args[0].(string))
 	}
 	return ctx
 }

@@ -111,7 +111,7 @@ func (e *Evaluator) log() *slog.Logger {
 	return e.Log
 }
 
-func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan struct{}) {
+func Run(ctx context.Context, e *Evaluator, leases *store.LeasePool, wakes ...<-chan struct{}) {
 	wake := make(chan struct{}, 1)
 	for _, w := range wakes {
 		go func() {
@@ -131,7 +131,7 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &publicationLease{Leases: leases}
+	gate := &publicationLease{leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
 			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
@@ -140,9 +140,9 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 		}})
 }
 
-func (e *Evaluator) Pass(ctx context.Context) time.Time {
+func (e *Evaluator) Pass(ctx context.Context, leases *store.LeasePool) time.Time {
 	next := e.clock().Now().Add(2 * time.Second)
-	gate := &publicationLease{Leases: e.Pool}
+	gate := &publicationLease{leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
 	return next
 }

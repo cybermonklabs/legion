@@ -17,9 +17,15 @@ type afterLeaderKV struct {
 	natsgo.KeyValue
 	leader        bus.KeyValue
 	before, after func(key string)
+	failure       func(key string) error
 }
 
 func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.failure != nil {
+		if err := kv.failure(key); err != nil {
+			return nil, err
+		}
+	}
 	if kv.before != nil {
 		kv.before(key)
 	}

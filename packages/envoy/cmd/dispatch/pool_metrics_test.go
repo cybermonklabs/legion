@@ -77,7 +77,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}
-	if err := database.Pool.WithSessionLock(ctx, "pool-metrics", func(context.Context) error { return nil }); err != nil {
+	if err := database.Pool.WithSessionLock(ctx, "going_plan_writes:pool-metrics", func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("open session-locks pool: %v", err)
 	}
 	for _, bulk := range []bool{false, true} {

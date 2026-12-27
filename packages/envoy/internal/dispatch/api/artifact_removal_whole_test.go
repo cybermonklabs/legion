@@ -533,11 +533,11 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		from := logs.Len()
 		removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, queueHandler, document.ID) })
 		awaitLockWaits(t, ctx, queueDatabase, "the removal never queued for the issue's owner lock", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 1
+			return waiting(storetest.OwnerLockStatement) == 1
 		})
 		documents.SettleNow(document.ID)
 		awaitLockWaits(t, ctx, queueDatabase, "the settlement never queued for the issue's owner lock behind the removal", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 2
+			return waiting(storetest.OwnerLockStatement) == 2
 		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the issue's owner lock go: %v", err)

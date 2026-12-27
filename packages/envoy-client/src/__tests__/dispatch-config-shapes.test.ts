@@ -16,6 +16,8 @@ let requests: {
   path: string;
   query: string;
   body: Record<string, unknown> | null;
+  rawBody: string;
+  contentType: string | null;
 }[];
 let project: {
   key: string;
@@ -46,8 +48,21 @@ beforeEach(() => {
       const path = url.pathname;
       const text = await request.text();
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
-      requests.push({ method: request.method, path, query: url.search, body });
-      const writer = body?.actor;
+      requests.push({
+        method: request.method,
+        path,
+        query: url.search,
+        body,
+        rawBody: text,
+        contentType: request.headers.get("Content-Type"),
+      });
+      const queryWriter =
+        request.method === "DELETE" &&
+        (path === "/api/v1/projects/CORE/proven-sessions" ||
+          path.startsWith("/api/v1/projects/CORE/spec-sources/"));
+      const writer = queryWriter
+        ? { kind: "session", id: url.searchParams.get("session") }
+        : body?.actor;
       if (
         request.method !== "GET" &&
         (!writer ||
@@ -296,6 +311,11 @@ describe("config setting shapes through the CLI", () => {
         (request) => request.method === "DELETE" && request.path.endsWith("/proven-sessions")
       )?.query
     ).toBe("?session=settings-session");
+    expect(
+      requests.find(
+        (request) => request.method === "DELETE" && request.path.endsWith("/proven-sessions")
+      )
+    ).toMatchObject({ body: null, rawBody: "", contentType: null });
   });
 
   test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
@@ -316,6 +336,11 @@ describe("config setting shapes through the CLI", () => {
       expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
         "?session=settings-session"
       );
+      expect(requests.find((request) => request.method === "DELETE")).toMatchObject({
+        body: null,
+        rawBody: "",
+        contentType: null,
+      });
     }
   });
 
@@ -340,7 +365,7 @@ describe("config setting shapes through the CLI", () => {
       "DELETE",
       "/api/v1/projects/CORE/proven-sessions",
       "?session=settings-session",
-      {},
+      null,
     ],
     [
       ["architecture-sources/acme/infra", "main"],
@@ -359,14 +384,21 @@ describe("config setting shapes through the CLI", () => {
   ] as const)("set %j sends %s %s%s", async (args, method, path, query, fields) => {
     const set = await run("set", ...args, "--project", "CORE");
     expect(set.code, set.stdout + set.stderr).toBe(0);
-    expect(requests).toEqual([
+    expect(
+      requests.map(({ rawBody: _rawBody, contentType: _contentType, ...request }) => request)
+    ).toEqual([
       {
         method,
         path,
         query,
-        body: { ...fields, actor: expect.objectContaining({ kind: "session", id: actor }) },
+        body:
+          fields === null
+            ? null
+            : { ...fields, actor: expect.objectContaining({ kind: "session", id: actor }) },
       },
     ]);
+    expect(requests[0]?.contentType).toBe(fields === null ? null : "application/json");
+    if (fields === null) expect(requests[0]?.rawBody).toBe("");
   });
 
   test("sets a default assignee but refuses to clear it", async () => {

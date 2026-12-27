@@ -8,9 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
+// Statement records admitted application SQL with an empty Phase. Nonempty phases identify
+// physical preparation and its controls, which do not execute the prepared application write.
 type Statement struct {
 	SQL   string
 	Class sqlclass.Class
+	Phase string
 }
 
 type Lock struct {
@@ -42,8 +45,9 @@ type Census struct {
 type Unobserved string
 
 const (
-	UnobservedFailed Unobserved = "failed"
-	UnobservedBare   Unobserved = "bare"
+	UnobservedFailed           Unobserved = "failed"
+	UnobservedBare             Unobserved = "bare"
+	UnobservedRegistryPipeline Unobserved = "registry-pipeline"
 )
 
 const OracleComment = "/* dispatch write oracle */"

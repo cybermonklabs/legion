@@ -801,13 +801,21 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
+	return s.writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
+}
+
+func (s *server) writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
+	tag, err := tx.Exec(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves, login, threadID, readThrough); err != nil {
+		where `+threadReadMoves+` and project_key = $4`, model.CanonicalLogin(actor.ID), threadID, readThrough, project)
+	if err != nil {
 		return nil, err
 	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
 	event := projectOwner(project).event(
-		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
+		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: model.CanonicalLogin(actor.ID), ThreadID: threadID},
 	)
 	return &event, nil
 }

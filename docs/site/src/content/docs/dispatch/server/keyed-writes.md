@@ -73,9 +73,11 @@ and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`,
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
 
-Command plan review and reversal require the person's own sign-in before Dispatch looks up a key.
+For a keyed plan review or reversal, Dispatch checks the person's own sign-in before the keyed layer reads or claims the key.
 Once admitted, review, reversal and replay recheck the current cookie session and membership without renewing or ending either.
-Reversal also refuses any request body at that point, including JSON `null`.
+Reversal also refuses any request body at that point, including JSON `null` and a chunked body with no bytes.
+For a keyed reversal, Dispatch checks sign-in and body absence before the command-run header check, which can read a kept key.
+Dispatch checks sign-in again before the keyed layer reads or claims the key.
 These pre-key refusals do not echo the key.
 
 Every other answer Dispatch gives before it has read a request's body - `KEY_INVALID`, the closed-issue upload refusal, `LOGIN_CHANGED`, a refused path parameter, a refusal before decoding - is written only once the rest of the body has been read and discarded, never spooled, up to the route's limit listed below.

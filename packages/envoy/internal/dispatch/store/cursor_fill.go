@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -25,8 +26,6 @@ type CursorFill struct {
 const cursorFillProgressEvery = 30 * time.Second
 
 const cursorFillXidPoll = 50 * time.Millisecond
-
-const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
 const fillNextKeysQuery = `
 	select key
@@ -181,7 +180,7 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 }
 
 func lockPriorityMembers(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, lockPriorityMembersQuery); err != nil {
+	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the priority_members lock: %w", err)
 	}
 	return nil

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var ErrSessionClosed = errors.New("the connection was closed before the unlock; its locks go with its session")
@@ -22,27 +23,27 @@ type sessionLockConnection interface {
 	Hijack() *pgx.Conn
 }
 
-func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
-	return FreeSessionLockOn(clock.Real(), conn, unlock, args...)
+func FreeSessionLock(conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	return FreeSessionLockOn(clock.Real(), conn, unlock)
 }
 
-func FreeSessionLockOn(c clock.Clock, conn *pgxpool.Conn, unlock string, args ...any) error {
-	return freeSessionLock(c, conn, nil, unlock, args...)
+func FreeSessionLockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	return freeSessionLock(c, conn, nil, unlock)
 }
 
-func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
-	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
+func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
+	return freeSessionLock(clock.Real(), conn, reset, unlock)
 }
 
-func freeSessionLock(c clock.Clock, conn sessionLockConnection, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
+func freeSessionLock(c clock.Clock, conn sessionLockConnection, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
 	if conn.Conn().IsClosed() {
+		advisorystore.ReportClosed(conn.Conn())
 		conn.Release()
 		return ErrSessionClosed
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
-	freed := false
-	err := conn.QueryRow(ctx, unlock, args...).Scan(&freed)
+	freed, err := unlock.Try(ctx, conn)
 	if err == nil && !freed {
 		err = errLockNotHeld
 	}
@@ -58,7 +59,9 @@ func freeSessionLock(c clock.Clock, conn sessionLockConnection, reset func(conte
 	dead := conn.Hijack()
 	closeCtx, closeCancel := LeaseCallOn(c)
 	defer closeCancel()
-	if closeErr := dead.Close(closeCtx); closeErr != nil {
+	closeErr := dead.Close(closeCtx)
+	advisorystore.ReportClosed(dead)
+	if closeErr != nil {
 		return fmt.Errorf("%w; close its connection: %v", err, closeErr)
 	}
 	return err

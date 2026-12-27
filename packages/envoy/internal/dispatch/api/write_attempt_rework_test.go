@@ -4,6 +4,7 @@ package api
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"regexp"
 	"slices"
@@ -109,6 +110,8 @@ var attemptReadBoundaries = map[guardSite]string{
 	{"api", "server.optionalActor"}:                               "The route middleware resolves and caches the writer's identity before attempts, including the broker's proof check and upstream discovery.",
 	{"routes", "router.browserPrincipal"}:                         "The GitHub link writes resolve and cache the browser principal before attempts (resolveWriteMountPrincipal), including the issuer refresh and discovery that Login can make.",
 	{guardModule + "internal/bus", "Client.DirectSendReceivedAt"}: "A stale accept reads the direct Send's origin and handled records and the stream's id over NATS after rolling back its transaction, under its own bound; the read writes nothing, so an attempt that reads them again changes nothing, and a connection it opens is the client's, not the attempt's.",
+	{guardModule + "internal/cistore", "ClientReader.Head"}:       "Binds a reader to the client's current connection and reads the head's CI records from the leader, as Reader.Head does; a repeat reads the current records again and writes nothing to NATS, Dispatch or CI. The bound reader, the connection's own watches and the late cleanup of a read's reply inbox belong to the client's connection, not to the attempt: they can outlast the read and the request's deadline, and they send no application message. This guard follows no call out of the method; TestSettlerReaderNeedsNoConsumerPermissionAndKeepsRevisionOrder refuses a read that creates a consumer.",
+	{guardModule + "internal/cistore", "Reader.Head"}:             "Reads the head's CI records from the leader, listing the stored keys first for a settler's lookup; a repeat reads the current records again and writes nothing to NATS, Dispatch or CI. The bucket's MaxAge it keeps after the first read, the connection's own watches and the late cleanup of a read's reply inbox belong to the reader's connection, not to the attempt: they can outlast the read and the request's deadline, and they send no application message. This guard follows no call out of the method; TestSettlerReaderNeedsNoConsumerPermissionAndKeepsRevisionOrder refuses a read that creates a consumer.",
 }
 
 const goHandoff = "go statement"
@@ -178,8 +181,17 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 
 var postgresNotify = regexp.MustCompile(`(?i)\bpg_notify\s*\(|^\s*notify\s`)
 
+func unnamedTransactionCallback(call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	literal, ok := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+	return ok && literal.Type.Params != nil && len(literal.Type.Params.List) == 1 && len(literal.Type.Params.List[0].Names) == 0
+}
+
 func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guardSite]string) []guardDiagnostic {
 	var out []guardDiagnostic
+	judge := guardJudge{outside: func(pos token.Pos) bool { return !s.linked[s.packageAt(pos)] }}
 	parent := map[*lockFunction]*lockFunction{}
 	for _, fn := range roots {
 		parent[fn] = nil
@@ -249,6 +261,17 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			}
 		}
 		for _, call := range s.calls[fn] {
+			if !exemptStore(fn.path) {
+				for _, f := range s.symbols(call.Fun) {
+					receiver, begin, callback := s.beginCall(call, f)
+					if !begin || s.readOnlyOptions(call) || callback && unnamedTransactionCallback(call) {
+						continue
+					}
+					if origin, _ := s.rawOrigin(receiver, judge.trace()); origin != nil {
+						out = append(out, guardDiagnostic{fn, call, "a write handler begins a raw transaction: " + f.FullName() + path()})
+					}
+				}
+			}
 			for _, effect := range s.outboundAt(call) {
 				why(call, effect)
 			}
@@ -258,7 +281,10 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			if outside := s.outsideAttempt(call); outside != "" {
 				why(call, "work outside the attempt ("+outside+")")
 			}
-			if op, ok := s.sqlCallBy(call, guardJudge{assignmentsOnly: exemptStore(fn.path)}); ok {
+			if op, ok := s.registrySQLCall(call, guardJudge{}); ok && op.unclassified && !s.registryFormalSend(fn, call) {
+				out = append(out, guardDiagnostic{fn, call, "unclassified sender-taking registry operation " + op.method + path()})
+			}
+			if op, ok := s.sqlCallBy(call, guardJudge{assignmentsOnly: exemptStore(fn.path)}); ok && !s.registryFormalSend(fn, call) {
 				if op.raw && op.method == "CopyFrom" {
 					why(call, "CopyFrom on a separate pool")
 				}

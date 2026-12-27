@@ -171,7 +171,13 @@ test("accept resends the explicit invocation key and first handoff proof after a
     accepted_as: "user_turn",
     accepted_at: new Date().toISOString(),
   });
-  const sent: { method: string; path: string; key: string | null; body: string }[] = [];
+  const sent: {
+    method: string;
+    path: string;
+    key: string | null;
+    body: string;
+    contentType: string | null;
+  }[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -182,6 +188,7 @@ test("accept resends the explicit invocation key and first handoff proof after a
         path: new URL(request.url).pathname,
         key: requestKey,
         body: await request.text(),
+        contentType: request.headers.get("Content-Type"),
       });
       if (sent.length === 1) {
         return new Response("<h1>502 Bad Gateway</h1>", {
@@ -206,7 +213,7 @@ test("accept resends the explicit invocation key and first handoff proof after a
 
   expect(sent).toHaveLength(2);
   for (const { body, ...request } of sent) {
-    expect(request).toEqual({ method: "POST", path, key });
+    expect(request).toEqual({ method: "POST", path, key, contentType: "application/json" });
     expect(JSON.parse(body)).toEqual({ actor, first_handling: token });
   }
   expect(sent[1]?.body).toBe(sent[0]?.body);

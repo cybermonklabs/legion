@@ -170,7 +170,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	titlePID := waitForRenameBehind(t, database, holder)
 	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
 	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, storetest.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, storetest.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -958,7 +958,7 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, storetest.OwnerLockStatement)
 }
 
 func (p *dispatchProcess) renameIssue(key, title string) (int, error) {

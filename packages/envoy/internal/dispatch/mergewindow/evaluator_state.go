@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -234,21 +235,25 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
 	slices.SortFunc(edges, func(a, b StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
 		return a.Lender - b.Lender
 	})
-	if told && slices.Equal(stored, edges) {
-		return nil, nil
+	changed := !told || !slices.Equal(stored, edges)
+	var projects []string
+	if changed {
+		projects, err = broker.LockRepositoryProjects(ctx, tx, repo)
+		if err != nil {
+			return nil, err
+		}
 	}
-	projects, err := events.RepositoryProjects(ctx, tx, repo)
-	if err != nil || len(projects) == 0 {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	if !changed || len(projects) == 0 {
+		return nil, nil
 	}
 	var pass int64
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
@@ -259,7 +264,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
+	_, err := advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx)
+	return err
 }
 
 type repositoryToken struct {
@@ -319,12 +325,12 @@ func staleStack(a conflicts.Answer) bool {
 }
 
 type publicationLease struct {
-	duty.Leases
-	conn *pgxpool.Conn
+	leases *store.LeasePool
+	conn   *pgxpool.Conn
 }
 
 func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	conn, err := l.Leases.Acquire(ctx)
+	conn, err := l.leases.Acquire(ctx)
 	l.conn = conn
 	return conn, err
 }
@@ -426,18 +432,13 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		settled       []int64
 		held          bool
 	}
-	rows, err := j.query(ctx, lease, `select a.head_sha,
-		coalesce(array_agg(a.id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
-		coalesce(array_agg(a.received_run_id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
-		coalesce(array_agg(a.id) filter (where a.received_run_id>0),'{}'::bigint[]),
-		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
-		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
-		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved/*h.check*/
-			and h.received_run_id=0 and h.success_held_until>$3)
-		from merge_window_post_attempts a
-		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
-		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
+	var rows pgx.Rows
+	var err error
+	if j.named() {
+		rows, err = lease.Query(ctx, namedPendingPublicationsSQL, repo, heads, now, publicationReadsPerPass, now.Add(-postSettled), j.checkName)
+	} else {
+		rows, err = lease.Query(ctx, windowPendingPublicationsSQL, repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
+	}
 	if err != nil {
 		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false
@@ -452,8 +453,12 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		return allUnread(heads), false
 	}
 	unread := map[string]bool{}
-	more, err := j.query(ctx, lease, `select distinct head_sha from merge_window_post_attempts
-		where repo=$1 and head_sha=any($2::text[]) and unresolved/*check*/`, repo, heads)
+	var more pgx.Rows
+	if j.named() {
+		more, err = lease.Query(ctx, namedUnreadPublicationsSQL, repo, heads, j.checkName)
+	} else {
+		more, err = lease.Query(ctx, windowUnreadPublicationsSQL, repo, heads)
+	}
 	if err == nil {
 		var head string
 		_, err = pgx.ForEachRow(more, []any{&head}, func() error {

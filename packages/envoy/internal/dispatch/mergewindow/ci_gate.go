@@ -58,10 +58,13 @@ const (
 	labelUnknown = "unknown"
 )
 
-func countedLabelWrite(alias string) string {
-	return fmt.Sprintf("(%[1]s.outcome in ('%[2]s', '%[3]s') or %[1]s.outcome = '%[4]s' and %[1]s.action = 'add')",
-		alias, labelWritten, labelAbsent, labelUnknown)
-}
+const (
+	countedLabelOutcome = ".outcome in ('" + labelWritten + "', '" + labelAbsent + "') or "
+	countedLabelAdd     = ".outcome = '" + labelUnknown + "' and "
+	countedLabelAction  = ".action = 'add')"
+	countedLabelWriteW  = "(w" + countedLabelOutcome + "w" + countedLabelAdd + "w" + countedLabelAction
+	countedLabelWriteL  = "(l" + countedLabelOutcome + "l" + countedLabelAdd + "l" + countedLabelAction
+)
 
 // ParseCIGate reads the CI gate's setting, raw: comma-separated repositories, each trimmed and
 // lowercased as repos, the window's repository list, names it, one of repos and named once. A
@@ -174,7 +177,7 @@ func (e *Evaluator) removeOwnLabels(ctx context.Context, lease *pgxpool.Conn, bu
 	log := e.log()
 	rows, err := lease.Query(ctx, `select w.repo, w.number, w.head from pull_request_heads h
 		cross join lateral (select repo, number, head, action from merge_window_label_writes w
-			where w.repo = lower(h.repo) and w.number = h.number and `+countedLabelWrite("w")+` order by w.id desc limit 1) w
+			where w.repo = lower(h.repo) and w.number = h.number and `+countedLabelWriteW+` order by w.id desc limit 1) w
 		where h.state = 'open' and w.action = 'add' and not (w.repo = any($1::text[])) order by w.repo, w.number`, gated)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window's own labels outside the CI gate", "error", err)

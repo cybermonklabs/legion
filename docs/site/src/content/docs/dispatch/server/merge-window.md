@@ -472,6 +472,9 @@ It discards the observations and deletes the migration record in the same transa
 
 ### The `merge-window` check run
 
+The evaluator and merge bot share the startup reservation named `merge window`.
+Their passes exclude each other.
+
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
 A pull request may land on the default branch where its trunk is the default branch or was not read, or where the default branch was not read (`mergewindow.window.subject`, `mayLandOnDefault`).
 In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that may land on the default branch and is queued or not a draft, approved or not.

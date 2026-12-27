@@ -21,6 +21,29 @@ body: |-
   Short-card holds use the store's class-aware driver while retaining background holds' token
   fences and renewal deadlines. Returning from a scoped session lock joins a running retirement
   watcher before finalizing its connection.
+  Session-lock cleanup accepts typed registry unlocks instead of arbitrary SQL strings.
+  The keyed-write analyzer separately checks every registry unlock statement and rejects
+  writing, unreadable or missing unlock definitions without exempting their callers.
+  Registry lock-order recording retains created-owner and document-room dependencies and includes
+  spec-terms restoration and decision-step paths. Readiness wait proofs retain the registry tracer.
+  Registry release provenance applies only to a direct send of the registry row's unlock field.
+  The advisory-lock analyzer permits bare function-name case labels only in the SQL classifier;
+  executable SQL text and the same names elsewhere remain checked.
+  Keyed-create proofs declare their expected event sequence independently and require delivery to
+  subscribed consumers, including relay receipts, while excluding setup events from each scenario.
+  The settler's CI reader lists stored keys without creating temporary consumers, reads matching
+  values from the leader and folds them in revision order. Its scan retains the watch-pattern
+  preflight and reader-clock bound; leader reads recognize the pinned watcher's expiry markers.
+  Merge-window evaluator passes require an explicit reserved lease pool instead of falling back
+  to the request pool. Label-removal, pruning and publication-read statements use complete
+  compile-time SQL.
+  The delivery-audit runner refuses text transaction controls, transaction-mode changes and
+  unreadable SQL before each send, preserving CSV from earlier statements.
+  Independent raw-handle guards classify transfers, direct sends and unrecognized uses separately.
+  Handler-reached opaque raw-handle transfers and raw transaction begins cannot be excused by
+  retry reasons. Ordinary write guards retain their own refusal checks independently of the audit.
+  Guard sender classification distinguishes SQL senders from result readers; reserved-lease
+  provenance checks the pool's construction, and raw assertions retain their known origins.
 time: 2026-12-02T15:37:54Z
 custom:
     Issue: pr6820

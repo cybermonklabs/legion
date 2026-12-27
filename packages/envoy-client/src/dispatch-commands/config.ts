@@ -135,7 +135,13 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     ) {
       path += `?session=${encodeURIComponent(context.actor.id)}`;
     }
-    const answer = await context.client.sendRoute(method, path, JSON.stringify(body));
+    const answer = await context.client.sendRoute(
+      method,
+      path,
+      method === "DELETE" && (settingName === "proven-sessions" || settingName === "spec-sources")
+        ? undefined
+        : JSON.stringify(body)
+    );
     const noContent = method === "DELETE" && setting.noContentOnDelete === true;
     const payload = "payload" in answer ? answer.payload : null;
     const object = asObject(payload);

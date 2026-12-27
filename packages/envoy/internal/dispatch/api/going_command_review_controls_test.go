@@ -2,18 +2,32 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -895,7 +909,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			}
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() { responses <- reverseCommand(w.alice, path) }()
-			storetest.WaitForSessionBehind(t, w.db, holder, IssuePatchApplicationName, store.OwnerLockStatement)
+			storetest.WaitForSessionBehind(t, w.db, holder, IssuePatchApplicationName, storetest.OwnerLockStatement)
 			if tc.change != "" {
 				if tag, err := holder.Exec(ctx, tc.change, tc.args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("change the waiting caller's authority: %s (%v)", tag, err)
@@ -932,5 +946,206 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 				t.Fatalf("Undo after revocation returned the wrong refusal: %s", res.Body)
 			}
 		})
+	}
+}
+
+func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
+	t.Parallel()
+	reads := &accessCaseReads{}
+	database := storetest.TracedStore(t, storetest.Open(t), reads)
+	f := seedCommandDocument(t, newCookieCommandWitness(t, database, false))
+	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+	path := commandBarRuns + "/" + plan.Run + "/reversal"
+	expired, err := f.server.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: commandWitnessAlice}, "", "An expired header run.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, f.db, "expire the header run", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired.ID)
+	other, err := f.server.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: commandWitnessBob}, "", "Another person's header run.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runWindowAhead(t, f.db, other.ID)
+	send := func(key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []sentStatement) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPut, path, nil)
+		request.Body = body
+		request.AddCookie(f.aliceCookie)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		if run != "" {
+			request.Header.Set(contracts.GoingRunHeader, run)
+		}
+		request = request.WithContext(context.WithValue(t.Context(), accessCaseHandlerStatements{}, true))
+		reads.take()
+		answer := httptest.NewRecorder()
+		f.handler.ServeHTTP(answer, request)
+		return answer, reads.take()
+	}
+	keyStatements := func(sent []sentStatement) []string {
+		var found []string
+		for _, statement := range sent {
+			if strings.Contains(statement.sql, "request_keys") || strings.Contains(statement.sql, "request_key_steps") {
+				found = append(found, statement.sql)
+			}
+		}
+		return found
+	}
+	const retained = "reversal-body-retained"
+	first, sent := send(retained, "", http.NoBody)
+	requireCommandStatus(t, "reverse the stored suggestion", first, http.StatusOK)
+	if len(keyStatements(sent)) == 0 {
+		t.Fatal("the admitted reversal did not reach the request-key SQL observer")
+	}
+	inFlightRequest := httptest.NewRequest(http.MethodPut, path, nil)
+	inFlightRequest.SetPathValue("id", plan.Run)
+	holdRequestKey(t, f.db, heldKey{
+		login: commandWitnessAlice, key: "reversal-body-inflight",
+		request: inFlightRequest, pattern: "/api/v2/going-runs/{id}/reversal",
+	})
+	baseline := databaseFingerprint(t, f.db)
+	for _, header := range []struct{ name, run string }{
+		{"none", ""}, {"malformed", "not-a-run"}, {"missing", uuid.NewString()},
+		{"expired", expired.ID}, {"wrong-author", other.ID},
+	} {
+		t.Run(header.name, func(t *testing.T) {
+			for _, key := range []string{"reversal-body-unused", "reversal-body-inflight", retained} {
+				for _, body := range []string{"null", ""} {
+					answer, sent := send(key, header.run, io.NopCloser(strings.NewReader(body)))
+					if code, _ := refusalOf(t, answer); answer.Code != http.StatusBadRequest ||
+						code != apicode.GoingPlanReviewInput.Name() || replayed(answer) ||
+						answer.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+						t.Errorf("supplied reversal body under key %s: HTTP %d %s replayed=%t, want fresh 400 %s without key echo",
+							key, answer.Code, answer.Body.String(), replayed(answer), apicode.GoingPlanReviewInput.Name())
+					}
+					if queries := keyStatements(sent); len(queries) != 0 {
+						t.Errorf("supplied reversal body read request-key state before refusal: %v", queries)
+					}
+				}
+			}
+		})
+	}
+	unkeyed, sent := send("", expired.ID, io.NopCloser(strings.NewReader("null")))
+	if code, _ := refusalOf(t, unkeyed); unkeyed.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.Name() {
+		t.Fatalf("unkeyed reversal with an expired run: HTTP %d %s, want the existing run refusal", unkeyed.Code, unkeyed.Body.String())
+	}
+	if queries := keyStatements(sent); len(queries) != 0 {
+		t.Errorf("unkeyed refused-run reversal read request-key state: %v", queries)
+	}
+	createProofUnchanged(t, "supplied reversal bodies", baseline, databaseFingerprint(t, f.db))
+	inFlight, sent := send("reversal-body-inflight", "", http.NoBody)
+	if code, _ := refusalOf(t, inFlight); inFlight.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
+		t.Fatalf("absent-body in-flight reversal: HTTP %d %s, want 409 KEY_IN_FLIGHT", inFlight.Code, inFlight.Body.String())
+	}
+	if len(keyStatements(sent)) == 0 {
+		t.Fatal("the absent-body in-flight reversal did not reach the request-key SQL observer")
+	}
+	replay, sent := send(retained, "", http.NoBody)
+	if replay.Code != first.Code || !replayed(replay) || !bytes.Equal(replay.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("authorized absent-body reversal did not replay the first receipt: HTTP %d %s", replay.Code, replay.Body.String())
+	}
+	if len(keyStatements(sent)) == 0 {
+		t.Fatal("the authorized replay did not reach the request-key SQL observer")
+	}
+	createProofUnchanged(t, "absent-body in-flight visibility and replay", baseline, databaseFingerprint(t, f.db))
+}
+
+func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
+	t.Parallel()
+	gate, reads := storetest.NewStatementGate(), &accessCaseReads{}
+	database := storetest.TracedStore(t, storetest.Open(t), multitracer.New(gate, reads))
+	f := seedCommandDocument(t, newCookieCommandWitness(t, database, false))
+	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+	header, err := f.server.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: commandWitnessAlice}, "", "A live header run.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runWindowAhead(t, f.db, header.ID)
+	createProofQuiet(t, &routeTour{database: f.db})
+	baseline := databaseFingerprint(t, f.db)
+	parts := strings.Split(f.aliceCookie.Value, ".")
+	if len(parts) != 5 {
+		t.Fatal("the fixture cookie has no current session shape")
+	}
+	expiry := time.Now().Add(2 * time.Second).Truncate(time.Millisecond)
+	parts[3] = strconv.FormatInt(expiry.UnixMilli(), 10)
+	payload := strings.Join(parts[:4], ".")
+	signature := hmac.New(sha256.New, []byte("signing-key"))
+	_, _ = signature.Write([]byte(payload))
+	cookie := *f.aliceCookie
+	cookie.Value = payload + "." + hex.EncodeToString(signature.Sum(nil))
+	if _, valid := auth.VerifySession(cookie.Value, testSigningKey); !valid {
+		t.Fatal("the fixture cookie must initially verify")
+	}
+	paused := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "select author, now() < ends_at from going_requests")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		paused = true
+		if _, valid := auth.VerifySession(cookie.Value, testSigningKey); !valid {
+			t.Fatal("the cookie expired before the live-header read was reached")
+		}
+		timer := time.NewTimer(time.Until(expiry))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			t.Fatal("the request ended before its cookie expired")
+		}
+		if _, valid := auth.VerifySession(cookie.Value, testSigningKey); valid {
+			t.Fatal("the cookie still verifies at its expiry")
+		}
+	})
+	const key = "reversal-sign-in-expires-during-header"
+	send := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPut, commandBarRuns+"/"+plan.Run+"/reversal", nil)
+		request.AddCookie(cookie)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(contracts.GoingRunHeader, header.ID)
+		answer := httptest.NewRecorder()
+		f.handler.ServeHTTP(answer, request.WithContext(context.WithValue(t.Context(), accessCaseHandlerStatements{}, true)))
+		return answer
+	}
+	reads.take()
+	answer := send(&cookie)
+	if !paused {
+		t.Fatal("the reversal did not reach its admitted live-header read")
+	}
+	if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("expired sign-in after the header read: HTTP %d %s", answer.Code, answer.Body.String())
+	}
+	if echoed := answer.Header().Get(contracts.IdempotencyKeyHeader); echoed != "" {
+		t.Errorf("expired sign-in claimed or echoed its key: %q", echoed)
+	}
+	for _, statement := range reads.take() {
+		if strings.Contains(statement.sql, "request_keys") || strings.Contains(statement.sql, "request_key_steps") {
+			t.Errorf("expired sign-in reached request-key SQL after the header read: %s", statement.sql)
+		}
+	}
+	var heldKeys int
+	if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from request_keys where login = $1 and idempotency_key = $2`, commandWitnessAlice, key).Scan(&heldKeys); err != nil {
+		t.Fatal(err)
+	}
+	if heldKeys != 0 {
+		t.Errorf("expired sign-in left %d stored request-key rows, want none", heldKeys)
+	}
+	createProofUnchanged(t, "expired sign-in after the live-header read", baseline, databaseFingerprint(t, f.db))
+	people := peoplestore.NewPgPeopleStore(f.db.Pool, testSigningKey, nil)
+	if err := people.SignIn(t.Context(), commandWitnessAlice, "fixture-refresh-token", commandWitnessAlice); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := peoplestore.NewPgSessionStore(f.db.Pool).EnsureSession(t.Context(), commandWitnessAlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := http.ParseSetCookie(auth.IssueSessionCookie(commandWitnessAlice, generation, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := send(fresh)
+	requireCommandStatus(t, "the same key after a new sign-in", again, http.StatusOK)
+	if replayed(again) {
+		t.Errorf("the reversal after a new sign-in replayed an answer: %s", again.Body.String())
 	}
 }

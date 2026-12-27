@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -315,5 +317,67 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	}
 	if _, err := kv.NewestFromLeader(ctx, "ses_missing"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("NewestFromLeader(ses_missing) = %v, want %v", err, nats.ErrKeyNotFound)
+	}
+}
+
+func TestLeaderReadsInterpretKnownExpiryMarkersLikeThePinnedWatcher(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_leader_expiry_markers"
+	_, kv := leaderReadBucket(t, bucket)
+	js, err := kv.Streams().Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, operation, reason string
+		want                    nats.KeyValueOp
+	}{
+		{"maxage", "", "MaxAge", nats.KeyValuePurge},
+		{"purge", "", "Purge", nats.KeyValuePurge},
+		{"remove", "", "Remove", nats.KeyValueDelete},
+		{"unknown-reason", "", "Other", nats.KeyValuePut},
+		{"explicit-delete", kvDeleteMarker, "Purge", nats.KeyValueDelete},
+		{"explicit-purge", kvPurgeMarker, "Remove", nats.KeyValuePurge},
+		{"unknown-operation", "Other", "MaxAge", nats.KeyValuePut},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := nats.Header{jetstream.MarkerReasonHeader: []string{row.reason}}
+			if row.operation != "" {
+				header.Set(kvOperationHeader, row.operation)
+			}
+			ack, err := js.PublishMsg(&nats.Msg{Subject: testnats.KVSubject(bucket, row.name), Header: header, Data: []byte("value")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			watcher, err := kv.WatchHandle().Watch(ctx, row.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = watcher.Stop(); DrainWatcher(watcher) }()
+			watched := testwait.Receive(t, "the marker through the pinned watcher", watcher.Updates())
+			if watched == nil || nats.KeyValueOp(watched.Operation()) != row.want {
+				t.Fatalf("pinned watcher operation = %v, want %v", watched, row.want)
+			}
+			newest, err := kv.NewestFromLeader(ctx, row.name)
+			if err != nil || newest.Operation() != row.want || newest.Revision() != ack.Sequence {
+				t.Fatalf("newest leader entry = %v, %v; want operation %v at %d", newest, err, row.want, ack.Sequence)
+			}
+			entry, err := kv.GetFromLeader(ctx, row.name)
+			latest, latestErr := kv.GetLatestFromLeader(ctx, row.name)
+			revision, revisionErr := kv.GetRevisionFromLeader(ctx, row.name, ack.Sequence)
+			if row.want != nats.KeyValuePut {
+				if !errors.Is(err, nats.ErrKeyNotFound) || !errors.Is(latestErr, nats.ErrKeyNotFound) || !errors.Is(revisionErr, nats.ErrKeyNotFound) || latest.Revision != ack.Sequence {
+					t.Errorf("marker reads = %v, %v, %v at %d; want absence at %d", err, latestErr, revisionErr, latest.Revision, ack.Sequence)
+				}
+				classified, err := kv.ReadFromLeader(ctx, row.name)
+				if err != nil || classified.Kind != LeaderMarker || classified.Revision != ack.Sequence {
+					t.Errorf("classified marker = %+v, %v; want LeaderMarker at %d", classified, err, ack.Sequence)
+				}
+			} else if err != nil || latestErr != nil || revisionErr != nil || string(entry.Value()) != "value" || string(revision.Value()) != "value" {
+				t.Errorf("ordinary put reads = %v, %v, %v; want original value", err, latestErr, revisionErr)
+			}
+		})
 	}
 }

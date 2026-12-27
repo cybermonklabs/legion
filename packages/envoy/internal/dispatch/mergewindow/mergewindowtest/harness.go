@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -577,21 +578,22 @@ type headRow struct {
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
 // origin fixture, and a fake GitHub that records what the evaluator posts (Posted).
 type Harness struct {
-	t             *testing.T
-	Store         *store.Store
-	Origin        *Origin
-	GitHub        *GitHub
-	CI            *CIRecords
-	Clock         *clocktest.Fake
-	Evaluator     *mergewindow.Evaluator
-	client        *githubapp.Client
-	work          string
-	mu            sync.Mutex
-	heads         map[int]*headRow
-	reviews       int
-	approvalCheck mergewindow.ApprovalCheck
-	Counter       *githubtest.Counter
-	reader        cievents.Reader
+	t               *testing.T
+	Store           *store.Store
+	Origin          *Origin
+	GitHub          *GitHub
+	CI              *CIRecords
+	Clock           *clocktest.Fake
+	Evaluator       *mergewindow.Evaluator
+	EvaluatorLeases *store.LeasePool
+	client          *githubapp.Client
+	work            string
+	mu              sync.Mutex
+	heads           map[int]*headRow
+	reviews         int
+	approvalCheck   mergewindow.ApprovalCheck
+	Counter         *githubtest.Counter
+	reader          cievents.Reader
 }
 
 // Option configures a Harness NewHarness builds.
@@ -642,7 +644,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
-		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+		Clock: clocktest.Held(), heads: map[int]*headRow{}, EvaluatorLeases: storetest.Leases(t, database.Pool)}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)
@@ -1144,7 +1146,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.Pass(h.t.Context(), h.EvaluatorLeases)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.

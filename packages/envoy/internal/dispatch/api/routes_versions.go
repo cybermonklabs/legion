@@ -233,16 +233,17 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner     bool
-	NoRequestKey           bool
-	NoSession              bool
-	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
-	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
-	ProjectScopedCallers   bool
-	Recovery               recoveryRoute
-	Reread                 keyedReread
-	AnswerHoldsSecret      bool
-	DocumentOwner          documentOwnerKind
+	RefusesClosedOwner      bool
+	NoRequestKey            bool
+	NoSession               bool
+	AuthorizeBeforeGoingRun func(http.ResponseWriter, *http.Request) bool
+	AuthorizeRequestKey     func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess  func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers    bool
+	Recovery                recoveryRoute
+	Reread                  keyedReread
+	AnswerHoldsSecret       bool
+	DocumentOwner           documentOwnerKind
 }
 
 func (row routeRow) handler() http.HandlerFunc {

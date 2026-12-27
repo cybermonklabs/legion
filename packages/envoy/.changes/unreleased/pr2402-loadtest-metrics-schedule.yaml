@@ -1,8 +1,7 @@
 kind: Added
 body: |-
-  The load-test sampler (`packages/envoy/loadtest/`) scrapes `/metrics` every 5 seconds at
-  the address that `DISPATCH_METRICS_ADDR` names. The port is `LOADTEST_METRICS_PORT`
-  (default `10007 + 10k` for the root's port block k). The sampler counts each scrape
+  The load-test sampler (`packages/envoy/loadtest/`) scrapes Dispatch's `/metrics` on its API
+  port every 5 seconds. The sampler counts each scrape
   Dispatch does not answer as a failed read. The Pools and admission table reports pool
   connections in use, waiters, and acquisition p99, plus queued, in-flight, and refused HTTP
   requests. Its metric cells stay empty if Dispatch serves no metrics. The generators count

@@ -317,6 +317,25 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff
 	}
 }
 
+func TestMergeWindowGateOffDoesNotRepeatAnAbsentRemoval(t *testing.T) {
+	t.Parallel()
+	r, labels := gatedRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	r.pass(true)
+	requireWrites(t, "the gated pass", labels, "add "+mergewindowtest.Repo+" #2")
+	requireJournalledLabelWrite(t, r, 2, "add", "written")
+	labelOf(r, 2)
+	r.h.Evaluator.CIGate = nil
+	r.pass(true)
+	requireWrites(t, "the already absent label with the gate off", labels, "remove "+mergewindowtest.Repo+" #2")
+	requireJournalledLabelWrite(t, r, 2, "remove", "absent")
+	r.pass(true)
+	requireWrites(t, "the next pass with the gate off", labels)
+}
+
 func takenSorted(l *heldLabels) []string {
 	taken := l.taken()
 	slices.Sort(taken)

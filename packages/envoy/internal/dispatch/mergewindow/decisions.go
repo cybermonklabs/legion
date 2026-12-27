@@ -239,8 +239,8 @@ func PruneJournal(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if _, err := pool.Exec(ctx, `delete from merge_window_dispatch_changes where changed_at < $1`, now.Add(-dispatchChangeLife)); err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, `delete from merge_window_label_writes w where w.written_at < $1 and (not `+countedLabelWrite("w")+`
-		or exists (select from merge_window_label_writes l where l.repo = w.repo and l.number = w.number and l.id > w.id and `+countedLabelWrite("l")+`))`,
+	_, err := pool.Exec(ctx, `delete from merge_window_label_writes w where w.written_at < $1 and (not `+countedLabelWriteW+`
+		or exists (select from merge_window_label_writes l where l.repo = w.repo and l.number = w.number and l.id > w.id and `+countedLabelWriteL+`))`,
 		now.Add(-labelWriteLife))
 	return err
 }

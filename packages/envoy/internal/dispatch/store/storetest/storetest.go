@@ -112,6 +112,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -206,6 +207,48 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	return write(ctx, database)
 }
 
+// fillThroughStore runs fill, the Fill of the Filled whose key is key, on a store opened on the
+// template databaseURL names, closes every pool of that store, and answers the backend pid of each
+// connection those pools closed and of each connection fill took out of them and closed. Postgres
+// ends a backend a moment after its client closes the connection, so those backends can still be
+// listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
+// them for sessions fill left open.
+//
+// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
+// production configuration, whose BeforeClose (advisorystore.ReportClosed) records nothing, so the
+// store fill is given is a second pool opened from the configuration of throughStore's, with the
+// record added. The pools the given store opens on demand (store.Pool.Rooms and the rest) copy its
+// configuration, record included, as does a pool fill opens from database.Pool.Config(); a pool
+// fill leaves open closes nothing, so its connections are in no record. throughStore's own pool
+// holds only the connection store.Open pinged on, recorded before fill runs, and closes as
+// throughStore returns. A connection no pool closes and the count below does not see is in no
+// record either: one fill opens otherwise and closes itself.
+//
+// A store's Close returns only once every connection acquired from its pools is given back
+// (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
+// close, or a pgxpool.Conn it did not release, held fillThroughStore for good: noSessionLeftOpen
+// never ran, and under MainEager the test binary hung in TestMain until cmd/go killed it, with no
+// word of key. So the configuration also carries a count (heldConnections, a tracer beside the
+// store's own) of the connections acquired from those pools and not yet released, which every
+// pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
+// back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
+// own, after Release has returned, so a fill whose statement was cancelled, which closes that
+// statement's connection, failed though it had given every connection back. A connection
+// store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
+// and never released: it stays in the count, which split reads as closed once fill has closed it,
+// and the record takes its backend, since no pool closes it.
+//
+// Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
+// it answers an error that names key, how many are held and what holds one, joined with fill's own
+// error where fill had one, and closes the store on a goroutine of its own, which returns once
+// whatever holds those connections releases them, so the leak hangs no test. The record is then
+// still being written, which matters to no one: makeFilled checks no session of a Fill that
+// failed. Where none is, it closes the store and waits for the close through testwait
+// (ReceiveInHelper, whose one bound is the binary's deadline less testwait's margin). The close
+// waits for each connection given back that its pool is still destroying, which ends at once, and
+// for any connection no one gave back that the count does not hold open, such as one that broke
+// under a pgx.Rows fill did not close, which never ends: there the wait gives up and the error
+// names key. Once the close has returned the record is whole.
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
 	var held heldConnections
@@ -215,7 +258,17 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 			connection.Release()
 		}
 		config := opened.Pool.Config()
-		config.BeforeClose = closed.record
+		reportClosed := config.BeforeClose
+		config.BeforeClose = func(conn *pgx.Conn) {
+			closed.record(conn)
+			if reportClosed != nil {
+				reportClosed(conn)
+			}
+		}
+		// store.Open's configuration carries the store's own tracer (withArgumentRelease, never
+		// nil), which New keeps under each tracer interface it implements, so the Fill's pools keep
+		// it. held traces only acquires and releases, which pgxpool reads from ConnConfig.Tracer,
+		// so it joins those two lists alone.
 		tracer := multitracer.New(config.ConnConfig.Tracer)
 		tracer.PoolAcquireTracers = append(tracer.PoolAcquireTracers, &held)
 		tracer.PoolReleaseTracers = append(tracer.PoolReleaseTracers, &held)
@@ -1395,6 +1448,8 @@ func connectPostgres(server url.URL, application, what string, end time.Time, bo
 	return conn, nil
 }
 
+// postgresConfig is the configuration of a connection connectPostgres opens, with the advisory-lock
+// registry's tracing and write clock (advisorystore.TraceConn), for a caller that adds to it.
 func postgresConfig(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.ConnConfig, error) {
 	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
 	if err != nil {
@@ -1405,13 +1460,17 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
 	}
 	config.RuntimeParams["application_name"] = application
+	advisorystore.TraceConn(config)
 	return config, nil
 }
 
+// closeWithin closes conn, waiting no more than a second for a server that no longer answers, and
+// reports the end of its advisory holds to the registry (advisorystore.ReportClosed).
 func closeWithin(conn *pgx.Conn) {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }
 
 func adminApplicationName() string {

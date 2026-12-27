@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-func exemptStore(path string) bool { return path == guardStore }
+func exemptStore(path string) bool { return path == guardStore || path == guardRegistry }
 
-func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
+func (s *writeGuardGraph) functionsUsedAsValues() map[*types.Func]bool {
 	called := map[*ast.Ident]bool{}
 	for _, calls := range s.calls {
 		for _, call := range calls {
@@ -35,10 +35,16 @@ func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
 		valued[f.Origin()] = true
 		if recv := f.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
 			for _, body := range s.funcTargets(f) {
-				valued[body.object] = true
+				if body.object != nil {
+					valued[body.object.Origin()] = true
+				}
 			}
 		}
 	}
+	return valued
+}
+
+func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
 	var outside []*types.Interface
 	found := map[*types.Named]bool{}
 	for _, value := range s.info.Types {
@@ -53,7 +59,7 @@ func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
 	}
 	judged := map[*types.Var]bool{}
 	for _, fn := range s.functions {
-		if fn.object == nil || valued[fn.object] {
+		if fn.object == nil || s.valuedFunctions[fn.object.Origin()] {
 			continue
 		}
 		var raw []*types.Var
@@ -287,6 +293,13 @@ func (s *writeGuardGraph) rawOrigin(expr ast.Expr, t *guardTrace) (origin ast.No
 	if !raw && !types.IsInterface(typ) {
 		return nil, false
 	}
+	if assertion, ok := expr.(*ast.TypeAssertExpr); ok {
+		origin, covered := s.rawOrigin(assertion.X, t)
+		if origin != nil || covered || !raw {
+			return origin, covered
+		}
+		return t.made(assertion)
+	}
 	if call, ok := expr.(*ast.CallExpr); ok {
 		return s.rawResult(call, 0, t)
 	}
@@ -391,6 +404,13 @@ func (s *writeGuardGraph) rawResult(call *ast.CallExpr, index int, t *guardTrace
 			continue
 		}
 		for _, ret := range s.allReturns[body] {
+			if len(ret.Results) == 0 && body.sig != nil && index < body.sig.Results().Len() {
+				named := s.heldFlow(body.sig.Results().At(index), t)
+				if flow.add(named.origin, named.covered) {
+					return flow.origin, false
+				}
+				continue
+			}
 			if len(ret.Results) == 1 {
 				if inner, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok {
 					if _, tuple := s.info.TypeOf(inner).(*types.Tuple); tuple {
@@ -642,6 +662,10 @@ func (s *writeGuardGraph) rawEscape(parents []ast.Node, e ast.Expr) (string, ast
 		return "", nil
 	}
 	switch p := parents[i].(type) {
+	case *ast.IndexExpr:
+		if p.Index == child {
+			return "used as a map key", p
+		}
 	case *ast.CallExpr:
 		for index, arg := range p.Args {
 			if arg == child {

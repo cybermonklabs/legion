@@ -159,6 +159,10 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
 		return createdProject{}, false
 	}
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(input.Key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
 	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
 		writeError(w, r, apicode.AssigneeNotAllowed,
