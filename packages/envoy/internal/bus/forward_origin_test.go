@@ -74,6 +74,15 @@ func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t
 		}
 	})
 
+	t.Run("an origin that is no subject a message can be published on is none", func(t *testing.T) {
+		const agent = "notifications.agent.ses_origin_holder"
+		for _, origin := range []string{"notifications.role.EXAMPLE.", "notifications.agent.bad id", "notifications.role..architect", ".notifications.agent.ses_a", "notifications.role.EXAMPLE.*", "notifications.dispatch.agent.EXAMPLE.>"} {
+			if got := KeepOf(agent, stored(origin)).Origin; got != agent {
+				t.Errorf("a copy on %s with origin %q reads origin %q, want the subject it is stored on", agent, origin, got)
+			}
+		}
+	})
+
 	t.Run("a forward names its own origin, every other field as the keep had it", func(t *testing.T) {
 		brought := keep
 		brought.Origin = forged

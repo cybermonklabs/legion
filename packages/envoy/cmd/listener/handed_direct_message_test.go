@@ -127,11 +127,6 @@ func personsMessage(t *testing.T, target, thread, topic string) contracts.Envelo
 		map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""), topic))
 }
 
-// TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames holds a hand-over of a person's
-// direct message of no project, whose payload names the replaced session, on a listener that applies
-// the private-project rule and across an edge listener's relay socket. The copy is the successor's own
-// by the session that its trusted origin names. Without that origin, for another target or thread, for a
-// project the successor does not hold and on a subject where the origin is not trusted, it is withheld.
 func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.T) {
 	t.Parallel()
 	const replaced, between, successor, third = "ses_handed_replaced", "ses_handed_between", "ses_handed_successor", "ses_handed_third"

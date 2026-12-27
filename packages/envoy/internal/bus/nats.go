@@ -2040,6 +2040,10 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
+func concreteSubject(subject string) bool {
+	return validSubject(subject) && !strings.ContainsAny(subject, "*>")
+}
+
 // PublishBound is how long a publish waits for the server's acknowledgement before it answers that
 // none came.
 const PublishBound = 5 * time.Second
