@@ -25,8 +25,6 @@ func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnection
 	}
 }
 
-// rollWithMigrateJobBudgetArgs is a two-replica rolling app whose instance budget holds six pods,
-// the roll's five and a migrate Job, with the lock watch's 1 and the census Job's 2.
 func rollWithMigrateJobBudgetArgs(server int) *gcp.DispatchArgs {
 	budget := exampleConnectionBudget(server, 0)
 	budget.MaxConnections = 3 + 6*perPod + 3

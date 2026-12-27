@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A member whose stored login was retired is no longer confirmed from a refresh that was still in
+  flight when the retirement dropped the token. Membership now refuses a missing or empty refresh
+  token before it joins a shared refresh, so a request that starts after the retirement cannot cache
+  that refresh's answer for the identity cache's five seconds. `whoami` and `GET /api/v2/me` now
+  resolve their caller once per request.
+time: 2026-12-27T16:30:00Z
+custom:
+    Issue: INFRA-7368

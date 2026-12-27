@@ -191,10 +191,6 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-// witnessServerProcessInserts copies each server_processes row inserted from now on into a table of
-// its own, which a later delete of the row leaves standing, and returns how many it holds: a process
-// that registers and deregisters leaves server_processes empty, but its insert notified every
-// serving process.
 func witnessServerProcessInserts(t *testing.T, db *store.Store) func() int {
 	t.Helper()
 	migrateSQL(t, db, `

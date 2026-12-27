@@ -19,12 +19,6 @@ type NamedIssuer struct {
 
 var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// IsIssuerName reports whether name has the form an issuer's name in a named
-// issuer list takes: lowercase letters, digits and hyphens, at most 64.
-func IsIssuerName(name string) bool {
-	return issuerNamePattern.MatchString(name)
-}
-
 func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
 	if value == "" {
 		return nil, nil
@@ -50,7 +44,7 @@ func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
 		if err := IssuerRefusal(entry, issuer); err != nil {
 			return nil, err
 		}
-		if !IsIssuerName(name) || !httpURL(issuer) {
+		if !issuerNamePattern.MatchString(name) || !httpURL(issuer) {
 			return nil, issuerForm(entry)
 		}
 		for j, other := range issuers {

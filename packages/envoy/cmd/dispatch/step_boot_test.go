@@ -497,9 +497,6 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		removeMiddleMigration(t, db)
 		requireReadyz(t, p.url(""), time.Second)
 	})
-	// Until a read finds its prerequisites done, a step-off server's /readyz reads them, and a read
-	// that fails names the database, though the database answers a ping; the next read reads them
-	// again.
 	t.Run("read error before ready", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
@@ -507,7 +504,6 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		delete(env, "DISPATCH_MIGRATE_STEP")
 		p := stepProcess(t, db, env)
 		p.WaitForOutput(t, p.listeningLine())
-		// The read of the document search fill waits on this lock until the handler's bound ends it.
 		lock, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

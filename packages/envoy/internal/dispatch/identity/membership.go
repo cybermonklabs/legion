@@ -50,8 +50,6 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	// Before the flight, not only inside it: a request that finds the token gone, as a retirement
-	// leaves it, must not join and take the answer of a refresh that began before that.
 	if !found || membership.RefreshToken == "" {
 		return 0, ErrNoIdentity
 	}

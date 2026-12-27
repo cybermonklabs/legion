@@ -695,10 +695,6 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
 		}
 	}
-	// heldRefresh holds a cookie's refresh once it has written the person's confirmation, retires
-	// the refresh token while it is held, and sends a second request: the one that began after the
-	// retirement is refused, and the held one, whose refresh confirmed the person first, is answered.
-	// Both requests read path, which reads the person and then the person's viewer (requestViewerOf).
 	heldRefresh := func(path string) func(t *testing.T, p *revocationProcess) {
 		request := func(cookie *http.Cookie) *http.Request {
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
@@ -842,8 +838,6 @@ type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
 
-// heldConfirmation is a sign-in rule whose first confirmation holds the refresh that writes it:
-// once the write has returned it closes wrote, and the refresh returns only once letGo closes.
 type heldConfirmation struct {
 	identity.SignInRule
 	once         sync.Once
@@ -859,23 +853,12 @@ func (r *heldConfirmation) WriteConfirm(ctx context.Context, people auth.PeopleS
 	return err
 }
 
-// refreshWait is a run of frames in the trace of a goroutine that waits on a refresh another
-// request started, each frame's function as the trace names it: Membership.confirm, called from
-// Confirm, joined to the person's refresh in flight in singleflight's Do, waiting on the WaitGroup
-// that the refresh's return releases. The goroutine that runs the refresh calls Do from confirm too,
-// but runs the refresh from it rather than waiting.
 var refreshWait = []string{
 	"sync.(*WaitGroup).Wait",
 	"golang.org/x/sync/singleflight.(*Group).Do",
 	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
 }
 
-// waitsOnARefresh reports whether a goroutine that the goroutine whose id is parent started waits
-// on a refresh another request started (refreshWait), read from one dump of every goroutine. A
-// cookie is read on a goroutine the cache starts for the request (Cache.join), so parent is the
-// request's own, and another test's request waiting the same way is never taken for this one. No
-// state the row can read shows that wait: the request's last statement before it is its read of
-// the membership, which comes before the join.
 func waitsOnARefresh(parent uint64) bool {
 	for _, trace := range api.GoroutinesStartedBy(parent) {
 		var functions []string

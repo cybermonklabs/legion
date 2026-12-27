@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -81,27 +82,22 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
-// requiredBesideTheGroupClause is how a Required line counts the settings that require it: one that
-// is set counts unless it is refused or open for a reason other than a refused setting of its group.
-const requiredBesideTheGroupClause = "not refused or open other than through a refused setting of the same group"
-
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
+
+func refuseRemovedSettings(env settingValues) error {
+	for _, removed := range removedSettings {
+		if removed.isSet(env) {
+			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
+		}
+	}
+	return nil
+}
 
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
-type settingValues struct {
-	values map[string]settingValue
-	view   *judgmentView
-	files  map[string]cachedSettingFile
-}
-
-type cachedSettingFile struct {
-	path  string
-	value string
-	err   *settingFileError
-}
+type settingValues map[string]settingValue
 
 type settingValue struct {
 	value string
@@ -110,13 +106,10 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := settingValues{
-		values: make(map[string]settingValue, len(rows)+len(removedSettings)+len(retiredSettings)),
-		files:  make(map[string]cachedSettingFile),
-	}
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
 	read := func(name string) {
 		value, set := lookup(name)
-		values.values[name] = settingValue{value: value, set: set}
+		values[name] = settingValue{value: value, set: set}
 	}
 	for _, row := range rows {
 		read(row.Name)
@@ -130,7 +123,6 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	read("HOME")
 	return values
 }
 
@@ -138,19 +130,12 @@ func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
 
-func (values settingValues) rawLookup(name string) (string, bool) {
-	value, ok := values.values[name]
+func (values settingValues) lookup(name string) (string, bool) {
+	value, ok := values[name]
 	if !ok {
 		panic(fmt.Sprintf("envoy-dispatch reads %s, which its settings table (cmd/dispatch/settings_*.go) does not list", name))
 	}
 	return value.value, value.set
-}
-
-func (values settingValues) lookup(name string) (string, bool) {
-	if values.view != nil {
-		values.view.read(name)
-	}
-	return values.rawLookup(name)
 }
 
 func (values settingValues) get(name string) string {
@@ -158,41 +143,19 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func (values settingValues) unrecorded() settingValues {
-	values.view = nil
-	return values
-}
-
-func (values settingValues) fact(name string, validate func(string) error) (string, bool) {
-	if values.view != nil {
-		return values.view.fact(name, validate)
-	}
-	value, _ := values.rawLookup(name)
-	return value, validate == nil || validate(value) == nil
-}
-
 func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
-		if cached, ok := env.files[fileVariable]; ok && cached.path == path {
-			return cached.value, cached.err
-		}
-		store := func(value string, err *settingFileError) (string, *settingFileError) {
-			if env.files != nil {
-				env.files[fileVariable] = cachedSettingFile{path: path, value: value, err: err}
-			}
-			return value, err
-		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			class := fileerr.Class(err)
-			return store("", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)})
+			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
 		value := strings.TrimSpace(string(data))
 		if value == "" {
-			return store("", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)})
+			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
-		return store(value, nil)
+		return value, nil
 	}
 	return strings.TrimSpace(env.get(name)), nil
 }
@@ -226,32 +189,13 @@ func writeSettings(w io.Writer) error {
 	return encoder.Encode(map[string]any{"settings": entries})
 }
 
-func mergeWindowRepos(env settingValues) ([]string, error) {
-	return parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
-}
-
-// mergeWindowListRead reports whether a check of the window's repositories reads a list with this
-// refusal. Beside DISPATCH_NATS_DISABLED=1 a list refused by its own form is no read: the only list
-// a repair leaves accepted there is an empty one, so the check judges against no repository.
-func mergeWindowListRead(view settingValues, err error) bool {
-	return err == nil || view.get("DISPATCH_NATS_DISABLED") != "1"
-}
-
-// mergeWindowMembers is the repository list a membership check judges an entry against: a
-// well-formed list as written, and a list refused by its own form as a fact the check waits on,
-// since a repair may name the entry.
-func mergeWindowMembers(view settingValues) []string {
-	repos, err := mergeWindowRepos(view.unrecorded())
-	if mergeWindowListRead(view, err) {
-		view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(string) error { return err })
-	}
-	return repos
-}
-
-func parseMergeWindowRepos(raw string) ([]string, error) {
-	raw = strings.TrimSpace(raw)
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 	if raw == "" {
 		return nil, nil
+	}
+	if natsDisabled {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	var repos []string
 	seen := map[string]bool{}
@@ -306,7 +250,6 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	}
 	return nil
 }
-
 func mergeBotModesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
@@ -344,84 +287,41 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 	return nil
 }
 
-func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) mergewindow.ApprovalCheck {
-	const checkSetting, appIDSetting = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
-	name, appID := strings.TrimSpace(env.get(checkSetting)), strings.TrimSpace(env.get(appIDSetting))
-	check, _, _ := mergewindow.JudgeApprovalCheck(name, appID)
-	for _, setting := range []string{checkSetting, appIDSetting} {
-		problems.judge(env, setting, "invalid", func(env settingValues) error {
-			raw := strings.TrimSpace(env.get(setting))
-			if raw == "" {
-				return nil
-			}
-			checkName, checkID := raw, ""
-			if setting == appIDSetting {
-				checkName, checkID = "", raw
-			}
-			_, nameErr, idErr := mergewindow.JudgeApprovalCheck(checkName, checkID)
-			err := nameErr
-			if setting == appIDSetting {
-				err = idErr
-			}
-			if err != nil {
-				return fmt.Errorf("%s: %w", setting, err)
-			}
-			return nil
-		})
-		problems.judge(env, setting, "invalid", func(env settingValues) error {
-			if strings.TrimSpace(env.get(setting)) == "" {
-				return nil
-			}
-			repos, err := mergeWindowRepos(env.unrecorded())
-			if mergeWindowListRead(env, err) {
-				// A dependency, not a fact: the repair of a list refused for NATS empties it, which refuses this check.
-				env.get("DISPATCH_MERGE_WINDOW_REPOS")
-			}
-			if len(repos) == 0 {
-				return fmt.Errorf("%s: set while the merge window serves no repository", setting)
-			}
-			return nil
-		})
+func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
-	pair := problems.setTogether([]togetherMember{newTogetherMember(checkSetting, name != ""), newTogetherMember(appIDSetting, appID != "")}, nil, func([]string) error {
-		if name == "" {
-			return fmt.Errorf("%s and %s: the App id %q has no approval check: set both or neither", checkSetting, appIDSetting, appID)
-		}
-		return fmt.Errorf("%s and %s: the approval check %q has no App id: set both or neither", checkSetting, appIDSetting, name)
-	})
-	if !pair.whole {
-		return mergewindow.ApprovalCheck{}
-	}
-	return check
+	return check, nil
 }
 
-func mergeWindowWorkerURL(env settingValues, problems *settingProblems) string {
-	const name = "DISPATCH_MERGE_WINDOW_WORKER_URL"
-	var workerURL string
-	problems.judge(env, name, "invalid", func(env settingValues) error {
-		raw := strings.TrimSpace(env.get(name))
-		if raw == "" {
-			return nil
+func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return nil
+}
+
+func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
+	if raw == "" {
+		if len(repos) > 0 {
+			return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker")
 		}
-		var err error
-		workerURL, err = httpURLSetting(name, "the merge window's conflict worker", raw)
-		return err
-	})
-	repos, _ := mergeWindowRepos(env)
-	problems.setTogether([]togetherMember{newTogetherMember(name, strings.TrimSpace(env.get(name)) != "")}, func(accepted func(string) bool) bool {
-		return len(repos) > 0 && accepted("DISPATCH_MERGE_WINDOW_REPOS")
-	}, func([]string) error {
-		return fmt.Errorf("%s is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker", name)
-	})
-	return workerURL
+		return "", nil
+	}
+	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
 }
 
 var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
 
-func mergeGroupCancels(env settingValues) ([]mergecancel.Entry, error) {
+func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
 		return nil, nil
+	}
+	if natsDisabled {
+		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	var cancels []mergecancel.Entry
 	seen := map[mergecancel.Entry]bool{}
@@ -448,51 +348,45 @@ func mergeGroupCancels(env settingValues) ([]mergecancel.Entry, error) {
 	return cancels, nil
 }
 
-func cancelApp(env settingValues, problems *settingProblems) *auth.AppConfig {
-	cancels, _ := mergeGroupCancels(env)
-	clientID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID"))
+var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
+
+func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
+	var unset []string
+	for _, name := range cancelAppSettings {
+		if strings.TrimSpace(env.get(name)) == "" {
+			unset = append(unset, name)
+		}
+	}
+	switch {
+	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
+		return nil
+	case len(unset) == len(cancelAppSettings):
+		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		return nil
+	case len(unset) > 0:
+		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
+	}
 	var id int64
-	problems.judge(env, "DISPATCH_CANCEL_APP_ID", "invalid", func(env settingValues) error {
-		raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-		if raw == "" {
-			return nil
+	var idErr error
+	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
+		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
+			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
 		}
-		var err error
-		id, err = strconv.ParseInt(raw, 10, 64)
-		if err != nil || id <= 0 {
-			return fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		return nil
-	})
+		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
+	}
 	var pem string
-	problems.judge(env, "DISPATCH_CANCEL_APP_PEM_B64", "invalid", func(env settingValues) error {
-		raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-		if raw == "" {
-			return nil
-		}
-		var err error
-		pem, err = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
-		return err
-	})
-	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-	rawPEM := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-	members := []togetherMember{
-		newTogetherMember("DISPATCH_CANCEL_APP_CLIENT_ID", clientID != ""),
-		newTogetherMember("DISPATCH_CANCEL_APP_ID", rawID != ""),
-		newTogetherMember("DISPATCH_CANCEL_APP_PEM_B64", rawPEM != ""),
+	var pemErr error
+	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	}
-	app := problems.setTogether(members, func(accepted func(string) bool) bool {
-		return len(cancels) > 0 && accepted("DISPATCH_MERGE_GROUP_CANCELS")
-	}, func(unset []string) error {
-		if len(cancels) > 0 {
-			return fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(unset, ", "))
-		}
-		return fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
-	})
-	if !app.whole {
+	if len(unset) > 0 || idErr != nil || pemErr != nil {
 		return nil
 	}
-	return &auth.AppConfig{ID: id, ClientID: clientID, PEM: pem}
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
 }
 
 func httpURLSetting(setting, what, raw string) (string, error) {

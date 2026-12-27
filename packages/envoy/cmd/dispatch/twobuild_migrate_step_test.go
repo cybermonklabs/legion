@@ -300,15 +300,8 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	return askStated{opened: opened.At, marked: marked.At, started: started}
 }
 
-// tickCadenceSlack is what the gap between two of the candidate's ticks may exceed one
-// docs.BlockIndexReconcileInterval by: runEvery's sleep overshooting and the scheduler starting the
-// next tick late.
 const tickCadenceSlack = time.Second
 
-// requireStatedByTheNextTick fails unless the tick that stated the ask started no later than the
-// candidate's first tick to start after the earlier build's 201, and no later than one
-// docs.BlockIndexReconcileInterval, with tickCadenceSlack, after the last tick that started before
-// the write. The first holds the ask to the next tick, the second holds that tick to the cadence.
 func requireStatedByTheNextTick(t *testing.T, output, ask string, stated askStated, answered time.Time) {
 	t.Helper()
 	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)

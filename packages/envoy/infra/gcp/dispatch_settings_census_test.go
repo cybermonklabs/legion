@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
-// not other constants or strings in the source that could mention a variable which no setting reads.
-// A row names its variable with a string literal or with a string constant that one of the same
-// settings_*.go files declares, the only Go files of cmd/dispatch in this test's Bazel data.
 func dispatchServerSettingNames(t *testing.T, files []*ast.File) map[string]bool {
 	t.Helper()
 	return dispatchSettingRowNames(t, files, dispatchSettingConstants(t, files))
@@ -43,7 +39,6 @@ func dispatchSettingsSources(t *testing.T) []*ast.File {
 	return files
 }
 
-// dispatchSettingConstants is every string constant the files declare with a literal value.
 func dispatchSettingConstants(t *testing.T, files []*ast.File) map[string]string {
 	t.Helper()
 	constants := map[string]string{}
@@ -71,8 +66,6 @@ func dispatchSettingConstants(t *testing.T, files []*ast.File) map[string]string
 	return constants
 }
 
-// dispatchSettingRowNames is the variable of each row the files declare, with its _FILE form for a
-// row that has one.
 func dispatchSettingRowNames(t *testing.T, files []*ast.File, constants map[string]string) map[string]bool {
 	t.Helper()
 	names := map[string]bool{}
@@ -101,8 +94,6 @@ func dispatchSettingRowNames(t *testing.T, files []*ast.File, constants map[stri
 	return names
 }
 
-// declaredSettingRows is the Settings slice of a var declared by declareSettingGroup, or nil for any
-// other var.
 func declaredSettingRows(t *testing.T, decl *ast.ValueSpec) *ast.CompositeLit {
 	t.Helper()
 	if len(decl.Values) == 0 {
@@ -163,9 +154,8 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 	t.Parallel()
 	names := dispatchServerSettingNames(t, dispatchSettingsSources(t))
 	for _, row := range []struct {
-		name string
-		args func() *gcp.DispatchArgs
-		// renders is what the row's inputs must render, so that the row reaches its branch.
+		name    string
+		args    func() *gcp.DispatchArgs
 		renders []string
 	}{
 		{"defaults", dispatchArgs, nil},
@@ -219,7 +209,6 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
 		{"connection budget", func() *gcp.DispatchArgs {
-			// roles.server holds the roll's five pods and the migrate Job, so both step rows take it.
 			return rollWithMigrateJobBudgetArgs(6 * perPod)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 	} {
@@ -296,9 +285,6 @@ func TestTheLegacyChatBranchRendersOnlyServerSettingsOrRetiredOnes(t *testing.T)
 	}
 }
 
-// dispatchRetiredSettingNames is each name of retiredSettings, which a settings_*.go file declares:
-// the variables a current server ignores with a warning. Its rows give Name by key or in the
-// struct's field order.
 func dispatchRetiredSettingNames(t *testing.T, files []*ast.File) map[string]bool {
 	t.Helper()
 	var list *ast.CompositeLit
@@ -364,8 +350,6 @@ func dispatchRetiredSettingNames(t *testing.T, files []*ast.File) map[string]boo
 	return names
 }
 
-// renderedDispatchVariables is each DISPATCH_ variable a container of the app's Deployments or its
-// migrate Job renders, with the resource and container that render it.
 func renderedDispatchVariables(m *pulumitest.Mocks) map[string]string {
 	rendered := map[string]string{}
 	for _, r := range m.Registrations() {

@@ -96,7 +96,6 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	for _, row := range rows {
 		var problems settingProblems
 		got := collectConnectionBudget(envGetter(row.values), &problems)
-		problems.settle()
 		err := problems.first()
 		if row.refusal == nil {
 			if err != nil || got != row.want {

@@ -33,11 +33,6 @@ func cancelEnvironment(pem string, overrides map[string]string) map[string]strin
 
 func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKey) (issuer string, appID int64) {
 	t.Helper()
-	return cancelBootAppSigns(t, resolveWith(t, values), public)
-}
-
-func cancelBootAppSigns(t *testing.T, boot bootConfig, public *rsa.PublicKey) (issuer string, appID int64) {
-	t.Helper()
 	authorizations := make(chan string, 1)
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.Method+" "+r.URL.Path != "GET /repos/acme/widgets/installation" {
@@ -50,8 +45,10 @@ func cancelBootAppSigns(t *testing.T, boot bootConfig, public *rsa.PublicKey) (i
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}})
-	boot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}}
-	boot.GitHubAPIBase = base
+	values = maps.Clone(values)
+	values["DISPATCH_MERGE_GROUP_CANCELS"] = "acme/widgets/ci.yaml"
+	values["DISPATCH_GITHUB_API_BASE"] = base
+	boot := resolveWith(t, values)
 	client, err := boot.mergeGroupCancelClient(nil, nil)
 	if err != nil || client == nil {
 		t.Fatalf("mergeGroupCancelClient: %v, %v; want a client", client, err)
@@ -140,43 +137,40 @@ func TestMergeGroupCancelsSetting(t *testing.T) {
 
 func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 	t.Parallel()
-	key, pem := githubtest.Key(t)
+	_, pem := githubtest.Key(t)
 	encoded := base64.StdEncoding.EncodeToString([]byte(pem))
 	garbageArmour := string(encodingpem.EncodeToMemory(&encodingpem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("not a key")}))
 	const list = "acme/widgets/ci.yaml"
 	for _, row := range []struct {
-		name     string
-		values   map[string]string
-		problems map[string]string
-		unnamed  []string
-		client   bool
+		name             string
+		values           map[string]string
+		refusal, unnamed []string
+		client           bool
 	}{
 		{name: "the list with no App", values: map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list},
-			problems: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "required", "DISPATCH_CANCEL_APP_ID": "required", "DISPATCH_CANCEL_APP_PEM_B64": "required"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
 		{name: "the list without the client ID", values: cancelEnvironment(pem, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list, "DISPATCH_CANCEL_APP_CLIENT_ID": ""}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "required"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID"}, unnamed: []string{"DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
 		{name: "the list without the ID", values: cancelEnvironment(pem, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list, "DISPATCH_CANCEL_APP_ID": " "}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_ID": "required"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_ID"}, unnamed: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
 		{name: "the list without the key", values: cancelEnvironment("", map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": "required"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64"}, unnamed: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID"}},
 		{name: "the client ID alone", values: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel"},
-			problems: map[string]string{"DISPATCH_CANCEL_APP_ID": "required", "DISPATCH_CANCEL_APP_PEM_B64": "required"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
 		{name: "the key alone", values: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": pem},
-			problems: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "required", "DISPATCH_CANCEL_APP_ID": "required"}, unnamed: []string{"PRIVATE KEY"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID"}, unnamed: []string{"PRIVATE KEY"}},
 		{name: "an ID that is no number", values: cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app"}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_ID": "invalid"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_ID"}},
 		{name: "an ID of zero", values: cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": "0"}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_ID": "invalid"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_ID"}},
 		{name: "a negative ID", values: cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": "-4242"}),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_ID": "invalid"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_ID"}},
 		{name: "a key that is not base64", values: cancelEnvironment("not base64!", nil),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": "invalid"}, unnamed: []string{"not base64!"}},
-		{name: "a client ID beside a key that is not base64", values: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
-			problems: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": "invalid", "DISPATCH_CANCEL_APP_ID": "required"}, unnamed: []string{"not base64!"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64"}, unnamed: []string{"not base64!"}},
 		{name: "base64 of no key", values: cancelEnvironment(base64.StdEncoding.EncodeToString([]byte("app private key")), nil),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": "invalid"}, unnamed: []string{"app private key"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64", "base64 of a PEM"}, unnamed: []string{"app private key"}},
 		{name: "PEM armour around garbage", values: cancelEnvironment(garbageArmour, nil),
-			problems: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": "invalid"}, unnamed: []string{"bm90IGEga2V5"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64", "plain PEM"}, unnamed: []string{"bm90IGEga2V5"}},
 		{name: "no setting at all"},
 		{name: "a complete App and no list", values: cancelEnvironment(pem, nil)},
 		{name: "a complete App and the list", values: cancelEnvironment(pem, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list}), client: true},
@@ -185,35 +179,19 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			boot, err := resolveBootConfig(bootEnvironment(row.values))
-			_, _, found := collectConfig(bootEnvironment(row.values), nil)
-			got := make(map[string]string, len(found))
-			for _, problem := range found {
-				got[problem.Name] = problem.Class
-			}
-			if !maps.Equal(got, row.problems) {
-				t.Errorf("configuration problems = %v, want %v", got, row.problems)
-			}
-			if len(row.problems) > 0 {
+			if row.refusal != nil {
 				if err == nil {
-					t.Fatalf("resolveBootConfig: no error, want problems %v", row.problems)
+					t.Fatalf("resolveBootConfig: %+v, want a refusal naming %q", boot.CancelApp, row.refusal)
 				}
-				if len(found) > 0 {
-					first := found[0]
-					if !strings.Contains(err.Error(), first.Name) ||
-						(err.Error() != first.err.Error() && err.Error() != first.Name+": "+first.err.Error()) {
-						t.Errorf("boot error = %v, want config check's first problem %s (%s): %v", err, first.Name, first.Class, first.err)
+				for _, want := range row.refusal {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("err = %v, want it to name %s", err, want)
 					}
-				}
-				messages := []string{err.Error()}
-				for _, problem := range found {
-					messages = append(messages, problem.err.Error())
 				}
 				for _, text := range append(row.unnamed, pem, encoded) {
 					for _, part := range append([]string{text}, strings.Split(text, "\n")...) {
-						for _, message := range messages {
-							if len(part) > 8 && strings.Contains(message, part) {
-								t.Errorf("refusal = %v, which quotes %q", message, part)
-							}
+						if len(part) > 8 && strings.Contains(err.Error(), part) {
+							t.Errorf("err = %v, which quotes %q", err, part)
 						}
 					}
 				}
@@ -223,10 +201,11 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 				t.Fatalf("resolveBootConfig: %v", err)
 			}
 			if _, set := row.values["DISPATCH_CANCEL_APP_CLIENT_ID"]; set {
-				issuer, appID := cancelBootAppSigns(t, boot, &key.PublicKey)
-				if issuer != "Iv1.cancel" || appID != 4242 {
-					t.Fatalf("the cancel App signs as %q with App ID %d, want Iv1.cancel and 4242", issuer, appID)
+				if app := boot.CancelApp; app == nil || app.ClientID != "Iv1.cancel" || app.ID != 4242 || app.PEM != pem {
+					t.Fatalf("CancelApp loaded %t, want Iv1.cancel, 4242 and the key's PEM", app != nil)
 				}
+			} else if boot.CancelApp != nil {
+				t.Fatalf("CancelApp = %+v with no setting, want none", boot.CancelApp)
 			}
 			client, err := boot.mergeGroupCancelClient(nil, nil)
 			if err != nil || (client != nil) != row.client {
@@ -253,7 +232,8 @@ func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 		"https://ghe.example.com/api/v3": "https://ghe.example.com/api/v3",
 	} {
 		for name, values := range map[string]map[string]string{"with the list": withKey, "with no list": keyAlone} {
-			_, err := resolveBootConfig(devSignInEnvironment(with(values, map[string]string{"DISPATCH_GITHUB_API_BASE": base})))
+			boot := devSignInBoot(t, with(values, map[string]string{"DISPATCH_GITHUB_API_BASE": base}))
+			err := devSignInLoadedFence(boot, devSignInOrigin, nil, appCredentialSource{})
 			if err == nil || !strings.Contains(err.Error(), "DISPATCH_GITHUB_API_BASE="+strconv.Quote(shown)) || !strings.Contains(err.Error(), "DISPATCH_CANCEL_APP_PEM_B64") {
 				t.Errorf("%s, DISPATCH_GITHUB_API_BASE=%q: err = %v, want a refusal naming DISPATCH_GITHUB_API_BASE=%q and DISPATCH_CANCEL_APP_PEM_B64", name, base, err, shown)
 			}

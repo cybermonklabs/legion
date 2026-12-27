@@ -185,8 +185,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	}
 }
 
-// Issue writes in both processes use api.IssuePatchApplicationName, so pg_stat_activity cannot
-// identify the process that owns a backend.
 type backendRelay struct {
 	url  string
 	mu   sync.Mutex
@@ -195,7 +193,6 @@ type backendRelay struct {
 
 func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
 	t.Helper()
-	// Neither parser's error is printed: each, or the error it wraps, can quote the URL's password.
 	database, err := pgconn.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatal("the database URL does not parse")
@@ -270,7 +267,6 @@ func (r *backendRelay) backends() []int32 {
 	return slices.Collect(maps.Keys(r.pids))
 }
 
-// The relay negotiates TLS upstream because it must read the messages that follow in plaintext.
 func dialBackend(database *pgconn.Config) (net.Conn, error) {
 	request, err := (&pgproto3.SSLRequest{}).Encode(nil)
 	if err != nil {
@@ -328,8 +324,6 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 		shape func(t *testing.T, target *url.URL, query url.Values)
 	}{
 		{"a URL with no port", func(t *testing.T, target *url.URL, query url.Values) {
-			// pgx puts the port in the name of a unix socket, so a URL that names this socket's
-			// directory and no port reaches it only at the port pgx reads by default.
 			socket := testtmp.Socket(t, ".s.PGSQL.5432")
 			listener, err := net.Listen("unix", socket)
 			if err != nil {
