@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -1221,6 +1222,7 @@ func TestTheApplyOrderTestLimitsNamedRowInputSlots(t *testing.T) {
 	if array == 0 || domain == 0 {
 		t.Fatal("fixture array or domain type is missing")
 	}
+	oid := func(value uint32) json.Number { return json.Number(strconv.FormatUint(uint64(value), 10)) }
 	for _, row := range []struct {
 		name, key string
 		value     any
@@ -1230,12 +1232,12 @@ func TestTheApplyOrderTestLimitsNamedRowInputSlots(t *testing.T) {
 		{"OUT", "proargmodes", []any{"i", "o"}, false},
 		{"TABLE", "proargmodes", []any{"i", "t"}, false},
 		{"variadic", "proargmodes", []any{"v", "i"}, false},
-		{"all arguments", "proallargtypes", []any{float64(inputs[0]), float64(inputs[1])}, false},
+		{"all arguments", "proallargtypes", []any{oid(inputs[0]), oid(inputs[1])}, false},
 		{"unknown argument modes", "proargmodes", nil, true},
 		{"unknown all arguments", "proallargtypes", nil, true},
 		{"aggregate", "prokind", "a", false},
-		{"array", "proargtypes", []any{float64(array), float64(inputs[1])}, false},
-		{"domain", "proargtypes", []any{float64(domain), float64(inputs[1])}, false},
+		{"array", "proargtypes", []any{oid(array), oid(inputs[1])}, false},
+		{"domain", "proargtypes", []any{oid(domain), oid(inputs[1])}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			candidate := applyLayoutObject{}
