@@ -610,6 +610,8 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 	}
 
 	t.Run("whole_file", func(t *testing.T) {
+		repo := t.TempDir()
+		testrepo.Git(t, repo, "init", "-q", "--bare")
 		module := "module(name = \"legion\")\n\ngo_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n\n"
 		repos := module + `use_repo(
     go_deps,
@@ -762,6 +764,21 @@ def bun_test(
 		}
 		goFiles := func(exclude string) string {
 			return "def all_files():\n    if not native.existing_rule(\"go_files\"):\n        native.filegroup(\n            name = \"go_files\",\n            srcs = native.glob([\"**/*.go\"], exclude = " + exclude + ", allow_empty = True),\n            visibility = [\"//visibility:public\"],\n        )\n"
+		}
+		consumers := func(directives string) string {
+			return "go_deps.gazelle_override(\n    directives = " + directives + ",\n    path = \"example.com/outside\",\n)\ngo_deps.gazelle_override(\n    directives = " + directives + ",\n    path = \"example.com/other\",\n)\n"
+		}
+		shared := func(entries string) string {
+			return module + "PROTO_DIRECTIVES = [\n    \"gazelle:proto disable\",\n" + entries + "]\n\n" + consumers("PROTO_DIRECTIVES")
+		}
+		bunBuild := func(origin string) string {
+			return "load(\"" + origin + "\", \"bun_script_test\", \"bun_test\")\n\nbun_script_test(\n    name = \"lint\",\n    bun_args = [\n        \"--diagnostic-level=warn\",\n        \"--max-diagnostics=none\",\n        \"--config-path=biome.json\",\n    ],\n    data = glob([\"**\"]),\n)\n\nbun_script_test(\n    name = \"verify_build\",\n    bun_args = [\"../../../claude-envoy-built.tar\"],\n    data = [\"//packages/pi-shared:srcs\"],\n    script = \"verify-build\",\n)\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"tests/build-inputs.test.ts\"],\n    env = {\"LEGION_E2E\": \"1\"},\n)\n"
+		}
+		part := func(statement string) string {
+			return load + "\ndef go_test(name, data = [], **kwargs):\n    _go_test(\n        name = name,\n        data = data + [\":all_files\", \"//:bazel_pins\"],\n        **kwargs\n    )\n\n_PART_INHERITS = [\"env\", \"env_inherit\", \"x_defs\", \"gc_goopts\", \"size\", \"timeout\", \"tags\"]\n\ndef go_test_part(name, of, args, data = None, **kwargs):\n    base = native.existing_rule(of)\n    if not base:\n        fail(\"go_test_part %s: no go_test %s is written before it in this package\" % (name, of))\n    for attr in _PART_INHERITS:\n        if attr not in kwargs and base.get(attr):\n            kwargs[attr] = base[attr]\n" + statement + "    common = dict(\n        name = name,\n        srcs = base[\"srcs\"],\n        embed = base.get(\"embed\", []),\n        embedsrcs = base.get(\"embedsrcs\", []),\n        deps = base.get(\"deps\", []),\n        args = args,\n        **kwargs\n    )\n    if data == None:\n        _go_test(data = base[\"data\"], **common)\n    else:\n        go_test(data = data, **common)\n"
+		}
+		bound := func(inner, mode string) string {
+			return load + "\ndef go_test(name, data = [], **kwargs):\n    inner = " + inner + "\n    mode = " + mode + "\n    _go_test(\n        name = inner,\n        data = data + [\":all_files\", \"//:bazel_pins\"],\n        args = [mode],\n        **kwargs\n    )\n"
 		}
 		for _, tc := range []struct {
 			name, file, before, after string
@@ -965,11 +982,47 @@ def bun_test(
 			{"context_receiver_aliased_rules_go", "packages/daemon/internal/launcher/BUILD.bazel", goTestFrom("@rules_go//go:def.bzl", "launcher_test", "    env_inherit = [\"HOME\"],\n"), goTestFrom("@rules_go//go:def.bzl", "launcher_test", "    env_inherit = [\"HOME\", \"TMPDIR\"],\n"), true, 0},
 			{"context_receiver_renamed_alias", "packages/daemon/internal/launcher/BUILD.bazel", "load(\"//bazel/go:defs.bzl\", launcher_test = \"go_test\")\n\nlauncher_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\"],\n)\n", "load(\"//bazel/go:defs.bzl\", launcher_test = \"go_test\")\n\nlauncher_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\", \"TMPDIR\"],\n)\n", true, 0},
 			{"context_receiver_unloaded_go_test", "packages/daemon/internal/launcher/BUILD.bazel", "go_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\"],\n)\n", "go_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\", \"TMPDIR\"],\n)\n", false, 3},
+			{"residual_setdefault_data", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.setdefault(\"data\", [\"all_files\"])\n"), false, 9},
+			{"residual_setdefault_outside_data_and_option", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.setdefault(\"data\", [\"@example//:runtime\"])\n    kwargs.setdefault(\"gc_goopts\", [\"-N\"])\n"), true, 0},
+			{"residual_comprehension_data", "bazel/bun/defs.bzl", bun("[]", `"test"`), strings.Replace(bun("[]", `"test"`), "for label in data + _PINS", "for label in data + [\"package.json\"] + _PINS", 1), false, 25},
+			{"residual_comprehension_outside_layout", "bazel/bun/defs.bzl", bun("[]", `"test"`), strings.Replace(bun("[]", `"test"`), "{label: None for label in data + _PINS + (_INSTALL if install else [])}.keys()", "{\n            label: None\n            for label in data + [\"@example//:runtime.json\"] + _PINS + (_INSTALL if install else [])\n        }.keys()", 1), true, 0},
+			{"residual_comprehension_test_string", "bazel/bun/defs.bzl", bun("[]", `"test"`), strings.Replace(bun("[]", `"test"`), "(_INSTALL if install else [])}.keys()", "(_INSTALL if install else []) if label != \"package.json\"}.keys()", 1), true, 0},
+			{"residual_indexed_visibility_clear", "bazel/go/defs.bzl", indexed(""), indexed("    if \"visibility\" in kwargs:\n        kwargs[\"visibility\"].clear()\n"), false, 10},
+			{"residual_indexed_env_clear", "bazel/go/defs.bzl", indexed(""), indexed("    if \"env\" in kwargs:\n        kwargs[\"env\"].clear()\n"), true, 0},
+			{"residual_shared_directive_self", "MODULE.bazel", module + consumers(`["gazelle:proto disable"]`), shared("    \"gazelle:go_visibility @@//packages/envoy:__subpackages__\",\n"), false, 7},
+			{"residual_shared_directive_proto_only", "MODULE.bazel", module + consumers(`["gazelle:proto disable"]`), shared(""), true, 0},
+			{"residual_shared_directive_outside", "MODULE.bazel", module + consumers(`["gazelle:proto disable"]`), shared("    \"gazelle:go_visibility @example//:visible\",\n    \"gazelle:resolve go example.com/clock //clock:clock\",\n"), true, 0},
+			{"residual_positional_name", "bazel/bun/defs.bzl", bun("[]", `"test"`), strings.Replace(bun("[]", `"test"`), "_runner_test(name, command + bun_args", "_runner_test(name + \"_test\", command + bun_args", 1), false, 53},
+			{"residual_positional_string_argument", "bazel/bun/defs.bzl", bun("[]", `"test"`), strings.Replace(bun("[]", `"test"`), "_runner_test(name, command + bun_args", "_runner_test(name, command + [\"--only-failures\"] + bun_args", 1), true, 0},
+			{"residual_bun_wrapper_args", "packages/claude-envoy/BUILD.bazel", bunBuild("//bazel/bun:defs.bzl"), strings.Replace(bunBuild("//bazel/bun:defs.bzl"), "--diagnostic-level=warn", "--diagnostic-level=error", 1), true, 0},
+			{"residual_bun_wrapper_script", "packages/claude-envoy/BUILD.bazel", bunBuild("//bazel/bun:defs.bzl"), strings.Replace(bunBuild("//bazel/bun:defs.bzl"), "script = \"verify-build\"", "script = \"typecheck\"", 1), true, 0},
+			{"residual_bun_wrapper_env", "packages/claude-envoy/BUILD.bazel", bunBuild("//bazel/bun:defs.bzl"), strings.Replace(bunBuild("//bazel/bun:defs.bzl"), "\"LEGION_E2E\": \"1\"", "\"LEGION_E2E\": \"0\"", 1), true, 0},
+			{"residual_bun_wrapper_srcs", "packages/claude-envoy/BUILD.bazel", bunBuild("//bazel/bun:defs.bzl"), strings.Replace(bunBuild("//bazel/bun:defs.bzl"), "tests/build-inputs.test.ts", "tests/pack-check.test.ts", 1), false, 22},
+			{"residual_bun_wrapper_opaque_origin", "packages/claude-envoy/BUILD.bazel", bunBuild("@example//:defs.bzl"), strings.Replace(bunBuild("@example//:defs.bzl"), "--diagnostic-level=warn", "--diagnostic-level=error", 1), false, 6},
+			{"residual_part_env_inherit", "bazel/go/defs.bzl", part(""), part("    kwargs[\"env_inherit\"] = [\"HOME\"]\n"), true, 0},
+			{"residual_part_label_attribute", "bazel/go/defs.bzl", part(""), part("    kwargs[\"pgoprofile\"] = \"default.pgo\"\n"), false, 24},
+			{"residual_more_indexed_data_append", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"data\"].append(\"all_files\")\n"), false, 9},
+			{"residual_more_setdefault_data_append", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.setdefault(\"data\", []).append(\"all_files\")\n"), false, 9},
+			{"residual_more_append_outside_and_option", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.setdefault(\"gc_goopts\", []).append(\"-N\")\n    kwargs[\"data\"].append(\"@example//:runtime\")\n"), true, 0},
+			{"residual_more_binding_name", "bazel/go/defs.bzl", bound(`name + "_inner"`, `"-test.v"`), bound(`name + "_x"`, `"-test.v"`), false, 9},
+			{"residual_more_binding_string", "bazel/go/defs.bzl", bound(`name + "_inner"`, `"-test.v"`), bound(`name + "_inner"`, `"-test.short"`), true, 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				dir := testrepo.Init(t, map[string]string{tc.file: tc.before})
+				dir := t.TempDir()
+				git := func(args ...string) string {
+					t.Helper()
+					cmd := testrepo.Command(dir, "git", append([]string{"--git-dir=" + repo, "--work-tree=" + dir}, args...)...)
+					cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+filepath.Join(dir, "case.index"))
+					out, err := testrepo.TryCommand(cmd)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				testrepo.Write(t, dir, map[string]string{tc.file: tc.before})
+				git("add", "--", tc.file)
 				testrepo.Write(t, dir, map[string]string{tc.file: tc.after})
-				diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--no-renames", "--unified=1000000") + "\n"
+				diff := git("diff", "--full-index", "--no-ext-diff", "--no-renames", "--unified=1000000") + "\n"
 				problems := nativeClockPatchProblems(diff)
 				if got := len(problems) == 0; got != tc.allowed {
 					t.Fatalf("patch allowed = %v, want %v; problems: %v\n%s", got, tc.allowed, problems, diff)

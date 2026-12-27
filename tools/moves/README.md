@@ -701,6 +701,7 @@ It compares the ordered protected items and their owners, refusing the first dif
 These items are folded module paths, carried labels including bare labels and Gazelle resolve labels, BUILD and `.bzl` names and visibility, the root module declaration, the pinned `go_deps` extension binding, and module-file `module`, `replace` and `tool` entries.
 Literal label defaults, `exports_files` inputs and mutations of name or visibility fields have the same protection.
 Gazelle directives use their label-valued arguments: resolution targets, visibility, compiler targets and mapped-kind load files.
+Known macro parameters and shared literal constants retain those roles through positional forwarding, containers and field operations.
 Explicit references to this repository remain carried labels inside outside-module Gazelle override directives.
 Typed configuration strings, dictionary lookup keys, glob patterns and the reserved `select` default key are not carried labels.
 Layout changes pass when the items, their order and their owners stay unchanged.
