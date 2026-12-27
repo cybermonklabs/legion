@@ -104,6 +104,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
   "document_search",
@@ -335,6 +336,8 @@ const kept: Readonly<Record<string, string>> = {
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
     "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
+  file_text_backlog_turn:
+    "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,

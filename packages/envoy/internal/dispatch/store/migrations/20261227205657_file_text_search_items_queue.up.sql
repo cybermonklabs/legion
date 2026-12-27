@@ -2,7 +2,7 @@
 --
 -- Owes the search table (20261201082431's search_items) the item of each file whose file text
 -- changes (20261224024523's file_text), as 20261201082432 owes it each document whose
--- document_search row changes (INFRA-9261 R1, R3).
+-- document_search row changes.
 --
 -- file_text_search_items_queue runs after each insert or delete of a file_text row, and after each
 -- update that changes its state or its text, and queues the file as a document item

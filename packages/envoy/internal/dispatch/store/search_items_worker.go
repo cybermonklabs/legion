@@ -24,7 +24,7 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 // ids: whether the search items worker has yet to write it. api's file text extractor reads it
 // before each batch of its backlog lane, for the file its last batch wrote, so the backlog keeps
 // at most one item of its own in the queue, whatever the people's writes beside it. The queue has
-// no index on item_id, and the worker empties it every second, so this reads the few rows it holds.
+// no index on item_id: the worker empties it within seconds, so this reads the few rows it holds.
 func (s *Store) DocumentItemsQueued(ctx context.Context, ids []string) (bool, error) {
 	var queued bool
 	if err := s.Pool.QueryRow(ctx,

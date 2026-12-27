@@ -104,13 +104,13 @@ func insertFileVersionAsThePreviousBuild(t *testing.T, database *store.Store, me
 	}
 }
 
-// TestSearchSkipsFilesThatAreNotText (INFRA-9261's check c-not-text): a file with a phrase and
-// then, after byte 512, a NUL byte, and one with a phrase and a Latin-1 byte, are each stored,
-// their downloads answer the bytes uploaded, their file text is not_text, and a search finds
-// neither by its phrase. A 2 MiB text file's file text is its first 1 MiB: a search finds it by a
-// word of that MiB and not by a word only after it. That of a file whose character crosses the 1
-// MiB point stops before that character, and a search finds it by no word after the point. With
-// every upload's bytes in its row, and beside a file store.
+// TestSearchSkipsFilesThatAreNotText: a file with a phrase and then, after byte 512, a NUL byte,
+// and one with a phrase and a Latin-1 byte, are each stored, their downloads answer the bytes
+// uploaded, their file text is not_text, and a search finds neither by its phrase. A 2 MiB text
+// file's file text is its first 1 MiB: a search finds it by a word of that MiB and not by a word
+// only after it. That of a file whose character crosses the 1 MiB point stops before that
+// character, and a search finds it by no word after the point. With every upload's bytes in its
+// row, and beside a file store.
 func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 	t.Parallel()
 	firstMiB := strings.Repeat("a first MiB phrase ", filetext.TextLimit/19+1)[:filetext.TextLimit]
@@ -169,12 +169,12 @@ func (g *gatedFileStore) Get(ctx context.Context, sha string) (*files.Object, er
 	return g.Memory.Get(ctx, sha)
 }
 
-// TestSearchReadsTheLatestFileVersionOnly (INFRA-9261's check c-latest): version 1 of data.txt
-// holds one word and version 2 another, and the file text and a search follow each; version 3 is
-// binary, its file text is not_text, and a search finds data.txt by neither word. An extractor
-// that claimed a version 2 the previous build inserted, and read its bytes, before an upload of a
-// binary version 3, then writes its result: the file text is still version 3's not_text, and a
-// search finds the file by no word of version 2.
+// TestSearchReadsTheLatestFileVersionOnly: version 1 of data.txt holds one word and version 2
+// another, and the file text and a search follow each; version 3 is binary, its file text is
+// not_text, and a search finds data.txt by neither word. An extractor that claimed a version 2 the
+// previous build inserted, and read its bytes, before an upload of a binary version 3, then writes
+// its result: the file text is still version 3's not_text, and a search finds the file by no word
+// of version 2.
 func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	t.Parallel()
 	gated := &gatedFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{}), release: make(chan struct{})}
@@ -387,8 +387,8 @@ func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 	issue := fileIssue(t, handler)
 	var other string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, heartbeat_at)
-		values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour') returning instance::text`).Scan(&other); err != nil {
+		insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&other); err != nil {
 		t.Fatalf("register a process of the release before: %v", err)
 	}
 	backlog, _ := uploadFileVersion(t, handler, issue, "backlog.log", "text/plain", []byte("version one\n"))
@@ -483,13 +483,13 @@ func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 	})
 }
 
-// TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted (INFRA-9261's check
-// c-existing, through the server): the worker the server runs (RunFileTextExtractor) writes the
-// text of a version the release before this one inserted, which writes none, from its row and from
-// the file store, with no search or other read asking for it, and a search then finds the file by
-// a phrase of that version. The search items worker runs beside it, as the boot runs both: the
-// version may be owed before the extractor's lanes start, and the backlog lane claims its next row
-// only once that worker has written the item of the file it last wrote.
+// TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted: the worker the server
+// runs (RunFileTextExtractor) writes the text of a version the release before this one inserted,
+// which writes none, from its row and from the file store, with no search or other read asking for
+// it, and a search then finds the file by a phrase of that version. The search items worker runs
+// beside it, as the boot runs both: the version may be owed before the extractor's lanes start, and
+// the backlog lane claims its next row only once that worker has written the item of the file it
+// last wrote.
 func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *testing.T) {
 	t.Parallel()
 	for _, withStore := range []bool{false, true} {

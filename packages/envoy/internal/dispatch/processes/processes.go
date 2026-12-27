@@ -154,18 +154,6 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-// OtherBuild answers the first process of live that serves a commit other than commit, and whether
-// there is one: during a roll, a process of the release before or after. An empty commit is one
-// build with every other empty commit.
-func OtherBuild(live []Process, commit string) (Process, bool) {
-	for _, process := range live {
-		if process.Commit != commit {
-			return process, true
-		}
-	}
-	return Process{}, false
-}
-
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
@@ -281,8 +269,8 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 // other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
 // that mixes stamped and unstamped processes does not. A step whose effect a process of another
 // build would undo or misread waits while this answers false: the check states settler's backlog
-// (api's checkStatesSettler.pass) and the move of the parent pull requests
-// (delivery.Reconcile.ReadParentPullRequests).
+// (api's checkStatesSettler.pass), the file text extractor's backlog lane (api's awaitOneBuild) and
+// the move of the parent pull requests (delivery.Reconcile.ReadParentPullRequests).
 func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
 	live, err := Live(ctx, db)
 	if err != nil {

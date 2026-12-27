@@ -27,12 +27,11 @@ func searchFileHit(t *testing.T, handler http.Handler, phrase, artifactID string
 	return displaymodel.SearchResult{}, false
 }
 
-// TestSearchFindsAnUploadedTextFile (INFRA-9261 c-text-found): an issue's .sql file declared
-// application/x-sql, an issue's .jsonl file declared application/octet-stream, and a project's
-// .txt file are each found by a phrase of their text, as a document hit: the file's name, a
-// snippet from the file, and the artifact's link. A file and a Markdown document holding the same
-// 900 KB of distinct words are found, or not, alike by a word near the start, one in the middle
-// and one near the end.
+// TestSearchFindsAnUploadedTextFile: an issue's .sql file declared application/x-sql, an issue's
+// .jsonl file declared application/octet-stream, and a project's .txt file are each found by a
+// phrase of their text, as a document hit: the file's name, a snippet from the file, and the
+// artifact's link. A file and a Markdown document holding the same 900 KB of distinct words are
+// found, or not, alike by a word near the start, one in the middle and one near the end.
 func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})

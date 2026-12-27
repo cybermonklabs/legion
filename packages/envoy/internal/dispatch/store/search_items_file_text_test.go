@@ -30,9 +30,9 @@ func readSearchItemOf(t *testing.T, store *Store, artifactID string) (text, vect
 }
 
 // TestATextFilesTextIsADocumentItemOfTheSearchTable: a text file's file text reaches the search
-// table as the item of a document (INFRA-9261 R1): its text the file's name, its slug and its file
-// text, and its vector the vector a document's text gets, search_vector over search_document_text.
-// A new version that is not text takes the item out (R2, R3), and the oracle the table is held to
+// table as the item of a document: its text the file's name, its slug and its file text, and its
+// vector the vector a document's text gets, search_vector over search_document_text. A new version
+// that is not text takes the item out, and the oracle the table is held to
 // (searchtest.ExpectedItemsQuery) expects the same rows.
 func TestATextFilesTextIsADocumentItemOfTheSearchTable(t *testing.T) {
 	t.Parallel()

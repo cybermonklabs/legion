@@ -566,8 +566,12 @@ func (s *DecisionStep) anotherBuildLive(ctx context.Context, q store.Queryer) (b
 	if err != nil {
 		return false, err
 	}
-	_, other := processes.OtherBuild(live, s.commit)
-	return other, nil
+	for _, process := range live {
+		if process.Commit != s.commit {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // kept for one release: decisions-step

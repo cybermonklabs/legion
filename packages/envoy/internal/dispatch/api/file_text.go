@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// fileTextExtractorInterval is how often each lane of the extractor claims its owed rows of
-// file_text: a quarter of the search items worker's second, so a version the release before this
-// one inserted, which writes no file text, reaches the search table within the fresh lane's
-// quarter second and the worker's second after it, under the 2 s at p95 every write is held to
-// (INFRA-9261 R5; TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency). At a second the
-// two waits in a row came to 1.95 s at p95. A claim that finds nothing owed reads the partial index
-// file_text_pending, which holds only the owed rows.
+// fileTextExtractorInterval is a quarter of the search items worker's gap: a version the release
+// before this one inserted waits for the fresh lane and then for the worker, and the two waits in a
+// row stay under the 2 s at p95 every search write is held to.
 const fileTextExtractorInterval = 250 * time.Millisecond
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
@@ -33,9 +29,8 @@ const fileTextExtractorInterval = 250 * time.Millisecond
 // so the file store serves this process at most two reads at once. After a batch that wrote a
 // file's text the backlog lane waits for the search items worker to write that file's item, and
 // pauses by the text it wrote (extractFileTexts), so the backlog's search items do not hold up a
-// person's write. objects
-// is the file store a row with no bytes is read from, nil where none is configured. The boot
-// starts it in every process (cmd/dispatch/startup_store_loops.go).
+// person's write. objects is the file store a row with no bytes is read from, nil where none is
+// configured. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It takes no lease. A lease is a session lock held on one connection for the whole pass
 // (duty.Exclusive), and this pass waits on the network for as long as each read of the file store
@@ -44,18 +39,17 @@ const fileTextExtractorInterval = 250 * time.Millisecond
 // process (store.LeasePoolSize, whose headroom is zero). Nothing here needs one. Each batch, of
 // either lane, claims its rows in one short statement (claimed_at, for a minute, `for update skip
 // locked`), so two lanes and two processes read no file twice within a minute and a claim a stopped
-// process left lapses on its
-// own; it holds no transaction and no connection while it reads a file; and each write is made
-// only while the row still owes the version read, so even two reads of one row write one right
-// answer. That is the search items worker's shape (RunSearchItemsWorker): unleased in every
-// process, its batches kept apart by the database itself.
+// process left lapses on its own; it holds no transaction and no connection while it reads a file;
+// and each write is made only while the row still owes the version read, so even two reads of one
+// row write one right answer. That is the search items worker's shape (RunSearchItemsWorker):
+// unleased in every process, its batches kept apart by the database itself.
 //
-// The backlog lane starts only once no process of another build than commit serves
-// (processes.Live, read every fileTextRollCheckInterval), and then first owes the item of every
-// file in state text that the search table lacks (store.OweFileSearchItemsMissing). During a roll
-// the release before's search items worker, which reads no file, takes a file's queue row and
-// deletes its item, so a file the extractor or an upload wrote then would stay out of search; once
-// that build is gone, the owed table brings each such file back, one at a time.
+// The backlog lane starts only once every live process serves commit (processes.EveryLiveServes,
+// read every fileTextRollCheckInterval), and then first owes the item of every file in state text
+// that the search table lacks (store.OweFileSearchItemsMissing). During a roll the release before's
+// search items worker, which reads no file, takes a file's queue row and deletes its item, so a
+// file the extractor or an upload wrote then would stay out of search; once that build is gone,
+// the owed table brings each such file back, one at a time.
 //
 // A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
 // loop stops and is no failure.
@@ -87,29 +81,22 @@ func RunFileTextExtractor(ctx context.Context, database *store.Store, objects fi
 	lanes.Wait()
 }
 
-// fileTextRollCheckInterval is how often the backlog lane reads the live processes while a
-// process of another build serves (awaitOneBuild). A roll ends within the app Deployment's
-// progress deadline, minutes, so a read every 10 s starts the backlog soon after it and costs
-// one small read.
 const fileTextRollCheckInterval = 10 * time.Second
 
-// awaitOneBuild waits until processes.Live lists no process serving a commit other than commit,
-// reading it every fileTextRollCheckInterval, and answers false when ctx ends first. An empty
-// commit is one build with every other empty commit. It logs once that it waits, naming the other
-// build, so a backfill held by a process that stays live (a stuck pod of the release before) says
-// why it has not started.
+// awaitOneBuild answers false when ctx ends first. It logs once that it waits, so a backfill held
+// by a process that stays live, such as a stuck pod of the release before, says why it has not
+// started.
 func awaitOneBuild(ctx context.Context, database *store.Store, commit string) bool {
 	for logged := false; ; {
-		live, err := processes.Live(ctx, database.Pool)
-		peer, other := processes.OtherBuild(live, commit)
-		if err == nil && !other {
+		uniform, err := processes.EveryLiveServes(ctx, database.Pool, commit)
+		if err == nil && uniform {
 			return true
 		}
 		if !logged && ctx.Err() == nil {
 			if err != nil {
 				slog.Error("dispatch: the file text extractor's backlog lane could not read the live processes; it reads them again", "error", err)
 			} else {
-				slog.Info("dispatch: the file text extractor's backlog lane waits until no process of another build serves", "other", peer.Build())
+				slog.Info("dispatch: the file text extractor's backlog lane waits until no process of another build serves", "commit", commit)
 			}
 			logged = true
 		}
@@ -121,8 +108,7 @@ func awaitOneBuild(ctx context.Context, database *store.Store, commit string) bo
 	}
 }
 
-// fileTextLanesStart reads the database's clock that splits the lanes (store.FileTextLaneStart),
-// again every fileTextExtractorInterval while a read fails, and answers false when ctx ends first.
+// fileTextLanesStart answers false when ctx ends before a read of the database's clock succeeds.
 func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, bool) {
 	tick := time.NewTicker(fileTextExtractorInterval)
 	defer tick.Stop()
@@ -143,28 +129,15 @@ func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, 
 	}
 }
 
-// fileTextBacklogPausePerMiB is how long the backlog waits after a batch for each MiB of text it
-// wrote, before any process's backlog lane runs its next one. A file's search item holds the
-// search items lock, which every search write's item waits for, in proportion to its text: a
-// 1 MiB service log about 0.5 s on the loaded test box, and about 1.1 s once #10045's
-// slash-words trigger on search_items (migration 20261217015906, not yet on main) parses its
-// paths; 1 MiB of prose, which holds no `/`, about 0.45 s either way. The backlog is thousands
-// of files at once. The pause keeps the backlog to a few percent of that lock's time, so a
-// person's write rarely meets a backlog item in the worker's batch.
-// TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds the writes to 2 s at p95
-// while the extractors read 1 MiB logs. On main, with a worker and an extractor in each of two
-// processes, as production's two app pods run them, the backfill's writes reached the table at
-// p95 1.17 and 1.04 s at 30 s a MiB and 1.69 and 1.63 s at 10 s a MiB. On main with #10045's
-// trigger, with one worker and two extractors, 10 s a MiB missed the bound (2.26 and 2.55 s).
-// 30 s keeps the margin for that trigger. The pause is set on the turn every process's backlog
-// lane shares (store.EndFileTextBacklogTurn): with a pause of each process's own, production's
-// two app pods doubled the share. Moving that trigger's parse out of the lock would need a
-// per-row skip in its search_items_add_words, which parses every text that holds a `/`; with
-// one, the pause could shrink toward the hold of the insert alone.
+// fileTextBacklogPausePerMiB keeps the backlog, thousands of files at once, to a few percent of the
+// search items lock's time. The worker writes a file's item under that lock, which every search
+// write's item waits for, and holds it in proportion to the text, whose words the triggers of
+// search_items count twice: about 0.7 s for 1 MiB of prose, 1.3 s for 1 MiB of a service log or of
+// JSON, and 3.5 s for 1 MiB of words no two alike, on a pod of two CPUs. The pause is set on the turn
+// every process's backlog lane shares (store.EndFileTextBacklogTurn), since a pause of each process's
+// own would double the share with two app pods.
 const fileTextBacklogPausePerMiB = 30 * time.Second
 
-// runFileTextLane runs lane's batches every fileTextExtractorInterval until ctx ends, and waits
-// first for the pause a backlog batch answers (extractFileTexts).
 func runFileTextLane(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane) {
 	tick := time.NewTicker(fileTextExtractorInterval)
 	defer tick.Stop()
@@ -191,8 +164,7 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 // batch only once the search items worker has written the items of queued, the text files its last
 // batch wrote (store.DocumentItemsQueued), so the backlog keeps at most one text file's item of its
 // own in the queue, and people's writes beside it neither wait behind a queue of backlog items nor
-// hold the
-// backlog back; and only on the turn the backlog lanes of every process share
+// hold the backlog back; and only on the turn the backlog lanes of every process share
 // (store.TakeFileTextBacklogTurn), which it ends the batch's pause ahead
 // (fileTextBacklogPausePerMiB, store.EndFileTextBacklogTurn). A backlog batch first queues the
 // item of one file whose text was written before migration 20261227205657
