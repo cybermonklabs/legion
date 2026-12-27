@@ -140,7 +140,11 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if len(s.monitorNamespaces) > 0 {
 		ingress = append(ingress, ingressFrom(monitorPort, namespacePeers(s.monitorNamespaces)))
 	}
-	return append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
+	ingress = append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
+	if s.floorCensus != nil {
+		ingress = append(ingress, ingressFrom(clusteredHubFloorCensusPort, namespacePeers(s.floorCensus.Namespaces)))
+	}
+	return ingress
 }
 
 func clusteredHubMetricRelabeling() pulumi.Array {
@@ -201,6 +205,11 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
+	if s.floorCensus != nil {
+		podTemplate["patch"] = pulumi.Array{pulumi.Map{
+			"op": pulumi.String("add"), "path": pulumi.String("/spec/containers/-"), "value": clusteredHubFloorCensusReader(s.floorCensus.Image),
+		}}
+	}
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}

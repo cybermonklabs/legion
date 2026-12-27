@@ -1,0 +1,17 @@
+[
+  {
+    "package": "@sjawhar/pi-envoy",
+    "version": "33.1.3",
+    "integrity": "sha512-a7jICumMk39cfkutOJO3oKYtQRG/i7E4/tPjKRni4vSjwJJzWSsCMl0BtCs/wPQU5RFmiDxO9Mhgd2PfqjCUcw=="
+  },
+  {
+    "package": "@sjawhar/claude-envoy",
+    "version": "18.1.3",
+    "integrity": "sha512-o9DHt0fQ1d8adEcn1fSSBWRLLBUGePXGnULCZXkEufmRdao8NIwm8+ue/0xXXFJ75tZU7jSELg4tCg9N97kFLA=="
+  },
+  {
+    "package": "@sjawhar/codex-envoy",
+    "version": "18.1.3",
+    "integrity": "sha512-3/NCyOLbDNvvYY3J8mGlIgXRhc0SlFSsx4YtZfPnhHwuMrwzsMug3szJ4+zGn/hyqhn/eunua9YgP5kRrzPsJQ=="
+  }
+]
