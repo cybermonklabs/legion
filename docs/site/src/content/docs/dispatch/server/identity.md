@@ -32,7 +32,7 @@ This overlap lets a process accept cookies from peers still on the preceding ste
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.
 Removing a signing key revokes no refresh token at the issuer.
-After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access to their linked GitHub accounts: a holder of a backup and the old key can still use the tokens sealed under it until they expire or are revoked.
+After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access to their linked GitHub accounts: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
 
 With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.
 An IAP assertion carries no `email_verified`; Google's guide says to use its `email` in place of the unsigned header.

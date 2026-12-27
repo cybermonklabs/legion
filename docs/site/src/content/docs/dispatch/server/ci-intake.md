@@ -11,7 +11,7 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-These writes of the CI intake need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+These writes of the CI record and its lane need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy`, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
@@ -67,7 +67,7 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
-The hub's auth service refuses it, also under a hold, where the broker runs with `BROKER_NATS_HOLD_READ` unset or the hub has a layout step.
+The hub's auth service refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.
 It removes every copy below its cutoff:
 `--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.

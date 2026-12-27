@@ -743,7 +743,7 @@ const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
   "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +
@@ -756,7 +756,7 @@ const CHECK_BRANCHES_RULE =
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::. ' +
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::, or a longer fence than any in the prompt. ' +
   "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =
@@ -1937,7 +1937,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
-      "Dispatch refuses removal or retyping of open ask blocks. A session also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
       "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
@@ -3437,7 +3437,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
+      "Under Claude Code and Codex, a JSON response above the output limit is cut and written whole to the file it names. Raw bodies print in full. " +
       "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
@@ -3445,7 +3445,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "\n\nA sent write may have taken effect after an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
-      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses. " +
+      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses and a refused session move. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +
       "\n\nWhen no session host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
       "For broker authentication, set DISPATCH_SESSION_ID or use AGENT_SECRETS_SESSION as the fallback.",

@@ -153,7 +153,7 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 		"a replaced identity":                                           {row: Recorded{Version: 2, Identity: earlier}},
 		"a version with no file":                                        {row: Recorded{Version: 7, Identity: other}},
 		"another name": {row: Recorded{Version: 2, Identity: other}, refused: []string{"version 2 is recorded as " + other.String(), "file of version 2 is " + own.String(), "after the replaces lines it has", "-- replaces: " + other.String(),
-			"or an edited schema migration, reset it", "safe only when the edit changes no schema", "a database that ran an edited schema migration is reset instead"}},
+			"or an edited schema migration, reset it", "safe only when the edit changes no schema", "otherwise put the landed file back"}},
 		"the replaced name, other text":                                 {row: Recorded{Version: 2, Identity: Identity{Name: own.Name, Checksum: strings.Repeat("3", 64)}}, refused: []string{"whose replaces lines name only " + earlier.String()}},
 		"the first identity, applied from the file's own text":          {row: Recorded{Version: 2, Identity: earlier, Applied: own.Checksum}},
 		"the first identity, applied from a text a replaces line names": {row: Recorded{Version: 2, Identity: earlier, Applied: earlier.Checksum}},

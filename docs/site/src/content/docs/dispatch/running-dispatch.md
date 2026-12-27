@@ -134,10 +134,7 @@ same address, as when a Workspace admin gives a deleted account's address to a n
 ends every session of the address before it signs the new account in, and the hourly confirmation
 ends them should the refreshed sign-in name another account. Through a Cognito pool there is no
 such record: the old holder of a reassigned address keeps the sessions they already have until
-their cookie expires, 30 days after it was issued, unless the pool user is removed from
-`DISPATCH_SIGNIN_GROUP` or disabled. Before that user is let back in, for the new holder, end the
-old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`,
-with the address in lower case; on `UPDATE 0`, check its spelling.
+their cookie expires, 30 days after it was issued, unless the pool user is removed from `DISPATCH_SIGNIN_GROUP` or disabled, or someone signed in to the address logs out.
 
 Moving a deployment from the Cognito pool to a domain needs no session-generation bump: the first
 sign-in under the domain records a subject the address's row did not hold before, which ends
@@ -277,12 +274,12 @@ organization's primary Workspace domain, and a person is admitted when the asser
 domain and it names a Google account, named by the assertion's `email`, lowercased. The other
 `DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's, so a person's request that bypasses IAP, or carries an
+well; Dispatch's own check stands behind IAP's, so a person's API request that carries no token and bypasses IAP, or carries an
 assertion for another backend service, is refused.
 
 IAP signs a fresh assertion for every request, so Dispatch keeps no session for it: a person IAP or
 the domain stops admitting is refused from their next request, and Dispatch's logout signs nobody
-out of IAP. A person's request with no valid assertion, or one for a person the domain does not admit, is
+out of IAP. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
 answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
 `503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
 page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
@@ -429,7 +426,7 @@ Sign in, then open **Settings**:
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the recorded merges and deploy runs.
-  The five-minute pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
+  The five-minute pass lists the separate pull-request checks workflow and, once after a save, fills gaps in its last 28 days.
   Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
@@ -598,7 +595,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour (below).
+  the hour and that no push has owed another (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -630,11 +627,10 @@ nothing and waits on nothing.
 
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network. A cause never carries the body of a `2xx` answer, because that body can be
+on a private network. A cause carries of a `2xx` answer only the type and message of a GraphQL error, because that body can be
 the data the request asked for, such as an installation token.
 
-A failed write of the record logs at ERROR and leaves the preceding attempt in `github`, so read the
-server log as well.
+A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
 The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
 at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
@@ -666,10 +662,10 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: a project's default repository without a live App installation (looked for once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
+- The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for once an hour), or a rate limit ends the repair, also one already in force when it
+  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
   starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
@@ -741,7 +737,7 @@ rather than sent, labelled `holder_state` with the state its holder was in: `unr
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
 session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
 session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
-the holder keeps its claim, and the event is retried until the session answers - so it is counted
+the holder keeps its claim, and the event is retried until the session answers or is gone - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's

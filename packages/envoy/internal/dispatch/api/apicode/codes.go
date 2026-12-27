@@ -115,10 +115,11 @@ var (
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
-	// DocNewerContent can come from a newer build serving the same database during a release.
-	// Retry in one minute; replacing or rebuilding the document would lose the unknown element. A
-	// document that also holds a known element in a broken shape answers this and not [DocSchema],
-	// whose repair would delete the unknown element.
+	// DocNewerContent can come from a newer build serving the same database during a release. Retry
+	// in one minute, or after a rollback serve a build that knows the element; replacing or
+	// rebuilding the document would lose the unknown element. A document that also holds a known
+	// element in a broken shape can answer [DocSchema] instead, whose repair deletes the unknown
+	// element.
 	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	// DocServiceUnavailable usually calls for a retry, not the destructive rebuild used for
 	// [DocumentUnloadable].
@@ -149,13 +150,11 @@ var (
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
-	// FindCrossesSpan protects formatting and links from an edit that would change more than
-	// its find names.
-	// If find spells a link's markup and removes that link whole, keep its current URL and
-	// title because another writer may have changed them.
-	// Replace a bare address whole so its text cannot disagree with its target.
-	// Move boundary spaces out of bold or italic spans when Markdown cannot represent the
-	// remainder.
+	// FindCrossesSpan protects formatting and links from an edit that would change more than its
+	// find names. If find spells a link's markup and removes that link whole, give its current URL
+	// and title in find because another writer may have changed them. Replace a bare address whole
+	// so its text cannot disagree with its target. Move boundary spaces out of bold or italic spans
+	// when Markdown cannot represent the remainder.
 	FindCrossesSpan       = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
 	FollowerForbidden     = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
 	FollowerInput         = both("FOLLOWER_INPUT", http.StatusBadRequest)
@@ -563,8 +562,8 @@ var (
 
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 
-	// MachineLoginApprovalInFlight can refuse a removal from an access list while an approval of one
-	// of the person's machine logins is being relayed to the secrets broker: try the removal again.
+	// MachineLoginApprovalInFlight refuses a removal from an access list while another access write
+	// for the same person runs: try the removal again under a new Idempotency-Key.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)
@@ -794,8 +793,8 @@ var (
 
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable leave the result unjudged;
-	// the job can write it again.
+	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable leave the result unjudged; the job
+	// can write it again, once the GitHub App can read the repository.
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)

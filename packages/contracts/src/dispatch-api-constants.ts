@@ -35,7 +35,7 @@ import { outage } from "./http-status";
  *  `model.ScopeApprove`, `model.ScopeP0`, `model.ScopeSettings` and `model.ScopeIssueCreate` and
  *  the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
- *  dashboard, but a person's pod's token makes none of the person's own decisions. `approve`
+ *  dashboard, but a person's pod's token cannot answer, decline or hand over an ask. `approve`
  *  settles what a person settles, such as a change of a project's
  *  access, a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -125,8 +125,7 @@ export const DISPATCH_TOKEN_SCOPES = [
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
- * session past the listener's live window but inside its gone horizon has missed heartbeats, not
- * ended, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
+ * session past the listener's live window but inside its gone horizon has missed heartbeats and may still run, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
  * release without the `person` scope, while the holder was last seen no longer ago than this, so a
  * stalled session keeps the issue it is working; a person still forces the claim (`force`), which
  * is the escape this grace leaves open.
@@ -163,7 +162,7 @@ export const MAX_ISSUE_BLOCKERS = 20;
 export const MAX_ISSUE_ADVANCES = 20;
 
 /**
- * The most labels one issue holds beside its own imported `repo:` label, and so
+ * The most labels one issue holds beside the `repo:` label of a GitHub issue it links, and so
  * the most one `labels_add` input names, or one `labels` input beside that label, before duplicates, which differ in case alone,
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
@@ -179,7 +178,7 @@ export const MAX_ISSUE_LABELS = 20;
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
- * held to at boot; the issue tools' labels take it as each item's bound.
+ * held to at boot and in the settings; the issue tools' labels take it as each item's bound.
  */
 export const ISSUE_LABEL_MAX = 40;
 
@@ -323,7 +322,7 @@ export const ASK_TURNS = ["human", "agent"] as const;
  *  fields of each are optional on `MyReplyRow`, and `kind` is the open string the Go field
  *  carries - so a surface that reads a field only one kind has can narrow here rather than widen
  *  itself. A `kind` this build does not know
- *  reads as a Reply row, which is what every surface already draws for one. */
+ *  reads as a Reply row. */
 export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgentRow {
   return row.kind === "agent" ? (row as MyReplyAgentRow) : (row as MyReplyThreadRow);
 }
@@ -463,7 +462,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing
  * again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
- * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * asks again after. A 5xx, 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
  * given once it has begun to record the definition, so a repeat can receive that answer or the
@@ -720,7 +719,7 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
-/** The causes whose send may already have reached the recipient, so that re-sending a targeted
+/** Causes whose send may already have reached the recipient, so that re-sending a targeted
  * message in another
  * mode delivers it a second time: the one list the dashboard keys that warning on. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
@@ -804,7 +803,7 @@ export function everyBuildReadsSearch(request: object): boolean {
   );
 }
 
-/** The code of the `401` Dispatch itself answers a caller it cannot resolve to a person - no
+/** The code of the `401` Dispatch itself answers a caller with no bearer that it cannot resolve to a person - no
  *  session cookie, one it cannot read, one whose generation it has revoked, or a membership the
  *  sign-in issuer no longer confirms (`identity.WriteError`). A `401` without it may have come from
  *  something in front of Dispatch, an authenticating proxy among them, and says nothing about
@@ -816,9 +815,7 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch refuses the token on such a route, on
- * `GET /api/v2/agents/{session_id}/stream/history`, on `GET /ws/live` and on
- * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
+  * Dispatch refuses the token on such a route, on `GET /ws/live` and on `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
  * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie
  * to the token's person (on the first request of its session in the process, when the token
@@ -859,13 +856,13 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
- * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
+ * answers such a token as of its cut, whatever valid `as_of` the request sends. `GET /api/v1/whoami` and
  * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
  * answer with no cut. Of the
  * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
  * and names the cut rather than answering with the present. Outside the read class and the
  * caller-introspection routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on
- * `GET /ws/live` and
+ * `GET /auth/whoami`, `GET /ws/live` and
  * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
@@ -880,7 +877,7 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
  * connects again. A process that switches block schema closes every document socket it holds with this
  * code and `DOCUMENT_SCHEMA_CLOSE_REASON` too. The websocket also closes with this code, with the
  * reason "the document was rebuilt after this page loaded it", a read-write browser whose update
- * hands back the history a rebuild of the document replaced, which needs that same fresh copy; a
+ * hands back the history that an upload's or an edit's rebuild of the document replaced, which needs that same fresh copy; a
  * change to how the dashboard reads this code keeps that. Generated into Go as
  * `contracts.DocumentSchemaCloseCode`.
  */
@@ -920,7 +917,7 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry: a
- * page address, a `dispatch://` reference or a dashboard address, or a route that takes
+ * page address, a `dispatch://` reference or a dashboard address (but in the batch read of reference targets), or a route that takes
  * an id in its path (INFRA-869). `candidates` then lists the items it names, at most ten, in id
  * order, for the caller to write more of the id or to choose one. Generated into Go as
  * `contracts.IDAmbiguous`.

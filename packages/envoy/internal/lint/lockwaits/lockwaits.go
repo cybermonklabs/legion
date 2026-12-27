@@ -89,9 +89,9 @@ const (
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
 // module-relative file and then by location: a function, a package-level value, or value.field
 // (site). Each claim is checked from the source, but for a value that is not text, such as
-// ownerLockExclusive, whose statement a field holds: review and its package's lock-wait test hold
-// that claim. A lock builder in a field is followed in its own package alone, so keep such a field
-// unexported.
+// ownerLockExclusive, or a text that only a field holds, such as ownersLock: review and its
+// package's lock-wait test hold that claim. A lock builder in a field is followed in its own
+// package alone, so keep such a field unexported.
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},

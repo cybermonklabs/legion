@@ -24,37 +24,37 @@ const LockTimeout = 5 * time.Second
 const FirstLockTimeout = 2 * time.Second
 
 // IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
-// build or drop, and of the drop of the INVALID index an earlier build left
-// (ExecNonTransactional): it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as
-// a ShareLock on a virtualxid, for every transaction in its database whose snapshot is older than
-// its own, and a DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock
-// on its table. Serving pods run search statements of up to 15 s all the time
-// (searchStatementBound in internal/dispatch/api/search.go), and production records statements of
-// up to 165.2 s (max_exec_time in pg_stat_statements), so the bound is five minutes, above both.
-// It does not bound a transaction: one that runs several statements, or one of the serving
-// process's loops whose transactions no statement_timeout bounds, can outlast it, and the build
-// then gives up.
-// It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
-// UPDATE EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last
-// ACCESS EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE
-// UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
-// that table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits
-// more than once (for the table's writers, then for older snapshots), and an attempt that follows
-// a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
+// build or drop, and of the drop of the INVALID index an earlier build left (ExecNonTransactional):
+// it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
+// virtualxid, for every transaction in its database whose snapshot is older than its own, and a
+// DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
+// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
+// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
+// bound a transaction: one that runs several statements, or one of the serving process's loops
+// whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
+// blocks no read or write: while it waits, a concurrent build or drop holds only SHARE UPDATE
+// EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last ACCESS
+// EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE UPDATE
+// EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on that
+// table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits more
+// than once (for the table's writers, then for older snapshots), and an attempt that follows a
+// timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
 // more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
 // next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
 // for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
 // snapshots is not cancelled once its attempt would take the run past the budget: the build still
 // makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
-// each up to IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s
-// progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed,
-// and a drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
-// that is longer than what is left of the app container's startup probe of 30 minutes
-// (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: pgx's
-// cancel request can then end the statement and leave the index INVALID, or the backend runs it on.
+// each up to IndexBuildLockTimeout unless the index is deferred. Nothing stops a build or drop of a
+// boot at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build
+// or drop runs past it as failed, and a drop goes on up to its statement_timeout
+// (buildStatementTimeout: the bound the migration declares, else IndexBuildStatementTimeout), a
+// build until it ends (indexBuildSettings). Where that is longer than what is left of the app
+// container's startup probe of 30 minutes (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the
+// container first: pgx's cancel request can then end the statement and leave the index INVALID, or
+// the backend runs it on.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,

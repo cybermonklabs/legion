@@ -382,8 +382,7 @@ Each five-minute pass repeats the line on either check failure while its parent 
 Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failed or refused publish, or first refused CI record, in each listener task, and neither counts a CI record that fails without a refusal: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal alone does not fail its
+`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery pages once per task as failed and once as refused, and again after a restart. A held CI refusal alone does not fail its
 delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
 envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
 is logged with the `redelivery` prefix and not counted. A later delivery that the same record

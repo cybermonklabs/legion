@@ -60,7 +60,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A sweep keeps a resume position of its own, which it moves on after each window it finished as the watermark moves: to the oldest run it saw and did not finish, or, where it finished every run, to the end of that window; the position is never before 72 days ago, so a sweep that saw a re-run still running past its run's 30 days goes on listing it until it completes.
   A sweep that the pass's bound, a rate limit or the cap cut short, or that left a run pending or unread after a failed read, goes on in the next pass from that position, before the runs from the watermark; the sweep is done only once its position reaches the watermark, and the next sweep is due a day after that.
-  A sweep's reads are spaced as the pass's are, and count in the pass's bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
+  A sweep's reads are spaced by `delivery.CIResultsRequestPace`, as the pass's are, and count in the pass's bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
 
 - The watermark, the sweep's position and the time of the last sweep are the process's memory alone, so a process's first pass sweeps the 72 days, also where the `delivery-reconcile` lease has just come to that process: a restart costs a listing of 72 days of runs, and no read of a run whose read is recorded.
 

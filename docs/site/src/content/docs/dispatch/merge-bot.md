@@ -72,7 +72,7 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
   change list that fails holds the write until a later step reads it. A ref delete takes
-  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's staging pushes and fetches for the bot go through the proxy too; the bot reads the
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
@@ -160,8 +160,7 @@ first, so that pull request is not ready.
 
 In every mode but off, the window judges each open pull request that is not a draft and lands on
 the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
-change or a close whose event was lost reaches the verdict at the next pass that reads the whole repository. An unqueued pull request holds
-others by its rank only while the bot would take it at its current head: every fact of this
+change or a close whose event was lost reaches the verdict at the next pass that reads the whole repository. An unqueued pull request holds others by its rank only while the window counts on the bot to take it at its current head: every fact of this
 section holds there, and the bot did not exclude that head. A member of a group the bot tests or
 merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
 that the window cannot read, such as an issue's results or design gate whose read failed, leaves
@@ -182,8 +181,7 @@ A pull request is Legion if its head branch is its issue's Legion branch, `legio
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
 an ancestor of the current head and that every added commit not contained in the judged base
-history is a two-parent merge with a parent in that history, whatever tree the merge records: a
-clean merge, a conflict's resolution or a merge that adds an edit. A merge whose base parent its
+history is a two-parent merge with a parent in that history, whatever tree the merge records (an older worker's answer proves clean merges alone): a clean merge, a conflict's resolution or a merge that adds an edit. A merge whose base parent its
 other parent already holds brings in no base commit, and counts only where it records that other
 parent's tree, so it hides no edit. The proof uses the pull
 request's own base branch, including a lower layer's branch in a stack. An own change does not
@@ -197,7 +195,7 @@ A missing required pass produces `issue_acceptance_not_passed`, separately from
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
 In every mode but `off`, the bot and the window use the issue whose external link is the pull request's own URL, else the one that a standalone `Dispatch: KEY` line in its body names.
 An issue mentioned elsewhere does not count.
-If that line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
+If that line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves out that pull request and the stack layers above it.
 The verdict is `dispatch_claim_unknown_issue` for both keys.
 Fix the issue key in the pull request body, or, for an issue of another repository, add the pull request's URL as an external link on the Dispatch issue (`dispatch issue-update --issue KEY --external-link URL`).
 A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
@@ -518,8 +516,7 @@ Setup classification uses known workflow
 step identities, plus that job's artifact evidence. They include the runner's own steps, which no
 workflow names: `Set up job`, in a split run `Initialize containers` (where it starts the job's services and logs in to their
 image registry) and `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
-of a setup step. They also include the upload of evidence earlier steps wrote, which GitHub's artifact service fails. A job failed in
-setup when its first failed step is a setup step. When the job's work ran before that step, as a
+of a setup step. They also include the upload of evidence earlier steps wrote, which GitHub's artifact service fails. A job failed in setup when its first failed step is a setup step and it uploaded no evidence of its work. When the job's work ran before that step, as a
 Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
 only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,
 its own result, and the group splits rather than runs again. Setup
@@ -876,7 +873,7 @@ it with, for the issues the caller may see, oldest first. These routes write not
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
-did not hold; `failed` for a write GitHub refused or one that failed before it was sent; or `unknown` for one with no
+did not hold; `failed` for a write that GitHub or a rate limit refused; or `unknown` for one with no
 answer that tells whether it landed). The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.

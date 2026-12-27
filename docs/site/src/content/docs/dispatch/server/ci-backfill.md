@@ -81,6 +81,7 @@ jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jso
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
+Leave out the days on which a backfill ran.
 Count the `core_used` of the lines of this second query too, by the same rule:
 
 ```
@@ -122,6 +123,6 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
-  Run the backfill again while `<h>` is not 0, unless only heads with a cut status list (`<p>`) are left.
+  Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it: a head whose status list is cut stays held on every run.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

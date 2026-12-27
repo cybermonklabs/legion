@@ -38,7 +38,7 @@ Measure with durability on and memory pinned, and record these settings beside e
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
 **What the seeded documents do not carry.**
-A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` without `as_of` answers an empty markdown and no token for it.
+A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
 For write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
 
 ### Expert press corpus
