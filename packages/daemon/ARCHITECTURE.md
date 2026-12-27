@@ -178,7 +178,8 @@ A fact passes through one pipeline:
 
 ### The pure cores and their runner
 
-- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
+  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
@@ -268,9 +269,11 @@ A fact passes through one pipeline:
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
-- An admitted issue's pod is not released for idle time.
-  The child's own close queues its pod's removal after its roles stop, unless an open retrospective or production check still needs the pod.
-  Pod deletion and replacement use no checkout inspection or consent.
+- No pod is released for idle time.
+  How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
+  The child's own close queues its pod's removal after its roles stop,
+  unless an open retrospective or production check still needs the pod.
+  The daemon does not inspect the worker sandbox when it deletes or replaces a pod.
   Durable work belongs in pushed commits or Dispatch.
   A Sandbox-owned microVM volume can outlive the pod, but not deletion of the Sandbox.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
