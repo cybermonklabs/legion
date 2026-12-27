@@ -214,6 +214,7 @@ type callHeaders struct {
 	key         string
 	ifNoneMatch string
 	userAgent   string
+	trees       bool
 }
 
 func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
@@ -266,6 +267,9 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 	}
 	if headers.key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
+	}
+	if headers.trees {
+		req.Header.Set("Dispatch-Trees", "1")
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := a.client.Do(req)

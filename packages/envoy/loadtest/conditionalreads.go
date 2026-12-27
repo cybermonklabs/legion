@@ -14,6 +14,7 @@ const (
 	conditionalMethod           = "GET-IF"
 	conditionalAgent            = "dispatch-loadgen-conditional"
 	conditionalUnvalidatedAgent = "dispatch-loadgen-conditional-unvalidated"
+	treesAgent                  = "dispatch-loadgen-trees"
 )
 
 type conditionalKey struct {
@@ -51,12 +52,16 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 
 func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who) (callResult, bool) {
 	if !rt.Conditional {
-		return a.call(ctx, http.MethodGet, path, reader, nil), false
+		headers := callHeaders{trees: rt.Trees}
+		if rt.Trees {
+			headers.userAgent = treesAgent
+		}
+		return a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers), false
 	}
 	key := conditionalKey{route: rt.Name, path: path, reader: reader}
-	headers := callHeaders{userAgent: conditionalUnvalidatedAgent}
+	headers := callHeaders{userAgent: conditionalUnvalidatedAgent, trees: rt.Trees}
 	if etag := a.conditional.validator(key); etag != "" {
-		headers = callHeaders{ifNoneMatch: etag, userAgent: conditionalAgent}
+		headers = callHeaders{ifNoneMatch: etag, userAgent: conditionalAgent, trees: rt.Trees}
 	}
 	res := a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers)
 	a.conditional.retain(key, res)

@@ -27,12 +27,16 @@ type route struct {
 	Caller      string
 	Identity    identity
 	Conditional bool
+	Trees       bool
 	Template    string
 	holes       []string
 	lits        []string
 	need        loopNeed
 	clock       clock.Clock
 }
+
+// treesWord ends a route line that sends Dispatch-Trees: 1, the web app's ask for display trees.
+const treesWord = "trees"
 
 type identity string
 
@@ -142,8 +146,11 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent|token> <GET|GET-IF> <path template>", len(f))
+		if len(f) != 5 && len(f) != 6 {
+			return fail("has %d fields, want 5 or 6: <weight> <caller> <person|agent|token> <GET|GET-IF> <path template> [trees]", len(f))
+		}
+		if len(f) == 6 && f[5] != treesWord {
+			return fail("%q after the path template is not %s", f[5], treesWord)
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -167,7 +174,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			return fail("%v", err)
 		}
 		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident,
-			Conditional: f[3] == conditionalMethod, Template: f[4], holes: holes, lits: lits, need: need}
+			Conditional: f[3] == conditionalMethod, Trees: len(f) == 6, Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
