@@ -215,9 +215,6 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 	awaitPublishing(t, runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) }))
 }
 
-// awaitPublishing returns once relay holds the publisher hold. A relay stopped while it takes the
-// hold can leave the hold's row live with nobody behind it, and a caller that reads no live row
-// starts a second relay, which gets no hold while the first runs.
 func awaitPublishing(t *testing.T, relay *outbox.Outbox) {
 	t.Helper()
 	testwait.Until(t, "the relay beside the test to hold the publisher hold", func() (bool, bool) {

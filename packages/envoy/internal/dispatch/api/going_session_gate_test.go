@@ -233,8 +233,6 @@ func requireGoingGateEffects(t *testing.T, database *store.Store, run, issue str
 	}
 }
 
-// holdGoingCanonical replaces the handler that an approved row's write goes to. Call it before
-// w.propose: that starts the agent listener, whose goroutines read the handler.
 func holdGoingCanonical(t *testing.T, served *server) (<-chan struct{}, func(), *atomic.Int32) {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})

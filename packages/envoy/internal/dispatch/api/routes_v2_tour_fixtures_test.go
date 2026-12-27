@@ -47,6 +47,19 @@ type routeTour struct {
 	keys                        atomic.Int32
 }
 
+func (tour *routeTour) withoutProjectScope(as tourCaller) tourCaller {
+	tour.brokerAnswersMu.Lock()
+	answer, held := tour.brokerAnswers[as.Token]
+	tour.brokerAnswersMu.Unlock()
+	if !held || answer.ProjectScope != ciphertoken.ProjectScopeNamed {
+		return as
+	}
+	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNone, nil
+	as.Token += "-without-project-scope"
+	tour.brokerSays(as.Token, answer)
+	return as
+}
+
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
 	tour.brokerTokens.Says(token, answer)
 	tour.brokerAnswersMu.Lock()

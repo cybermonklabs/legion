@@ -143,17 +143,22 @@ func execSimple(ctx context.Context, conn *pgx.Conn, sql string) error {
 }
 
 func unprepared(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQuery) []string {
+	ended := endedChild(ctx)
 	var cold []string
 	for _, q := range statements {
-		cold = appendUnprepared(ctx, conn, cold, q.SQL)
+		cold = appendUnprepared(ended, conn, cold, q.SQL)
 	}
 	return cold
 }
 
-func appendUnprepared(ctx context.Context, conn *pgx.Conn, cold []string, sql string) []string {
+func endedChild(ctx context.Context) context.Context {
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	return ended
+}
+
+func appendUnprepared(ended context.Context, conn *pgx.Conn, cold []string, sql string) []string {
 	if !slices.Contains(cold, sql) {
-		ended, cancel := context.WithCancel(ctx)
-		cancel()
 		if _, err := conn.Prepare(ended, sql, sql); err != nil {
 			cold = append(cold, sql)
 		}

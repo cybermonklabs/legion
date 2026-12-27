@@ -71,6 +71,7 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 				unborn := issues.key(t, projectOfKey(t, request.Path[param]))
 				request.Path = maps.Clone(request.Path)
 				request.Path[param] = unborn
+				request.As = tour.withoutProjectScope(request.As)
 				row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
 				for _, missing := range step.Missing {
 					if missing.Param == param {

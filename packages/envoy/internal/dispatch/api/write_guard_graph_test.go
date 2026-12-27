@@ -59,8 +59,6 @@ func (s *writeGuardGraph) undeclared(sites iter.Seq[guardSite]) []guardSite {
 	return out
 }
 
-// declareFunctionFields adds to declared the site fieldSite gives each field of a struct type that
-// source declares and that holds a function.
 func (s *writeGuardGraph) declareFunctionFields(source moduleSource, declared map[guardSite]bool) {
 	pkg := strings.TrimPrefix(source.importPath, guardDispatch)
 	ast.Inspect(source.file, func(n ast.Node) bool {

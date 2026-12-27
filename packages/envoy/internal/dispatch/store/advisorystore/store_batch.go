@@ -184,9 +184,10 @@ func (p *BatchPlan) ColdStatements(ctx context.Context, conn *pgx.Conn, wait int
 	if !preparesApart(conn) {
 		return nil
 	}
+	ended := endedChild(ctx)
 	var cold []string
 	for _, sql := range p.waits[wait].texts {
-		cold = appendUnprepared(ctx, conn, cold, sql)
+		cold = appendUnprepared(ended, conn, cold, sql)
 	}
 	return cold
 }
