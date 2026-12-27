@@ -420,6 +420,20 @@ filegroup(
 
 # keep
 filegroup(
+    name = "rig_test_files",
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
     name = "launch_adapter_frames",
     srcs = glob(["testdata/launch-adapter/*.json"]),
     visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],

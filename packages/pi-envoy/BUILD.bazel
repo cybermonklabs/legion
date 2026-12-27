@@ -362,6 +362,12 @@ exports_files(
 )
 
 filegroup(
+    name = "reads_controller_p0",
+    srcs = ["extensions/envoy.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],

@@ -164,6 +164,13 @@ filegroup(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "reads_controller_p0",
+    srcs = ["nats.go"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 go_test(
     name = "testnats_test",
     size = "small",

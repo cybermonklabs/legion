@@ -69,6 +69,29 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = glob(
+        ["test/*"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "src/git-lock.ts",
+        "src/handoff-record.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_controller_p0_scored_run",
+    srcs = glob(
+        ["src/*"],
+        exclude = ["**/*.test.ts"],
+    ),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],

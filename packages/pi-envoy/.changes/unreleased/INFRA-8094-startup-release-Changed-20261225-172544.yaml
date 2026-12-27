@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `ENVOY_CARD_WAKE_RECORD_FILE` also receives a `startupReleased` record when a sent startup-turn mark expires. Its `sentAt`, `capMs` and `at` fields report the mark's send time, the effective cap and the release decision time in milliseconds.
+time: 2026-12-25T17:25:44Z
+custom:
+    Issue: INFRA-8094

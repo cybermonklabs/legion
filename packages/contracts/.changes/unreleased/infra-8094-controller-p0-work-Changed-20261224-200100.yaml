@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    `files_all` is visible to `packages/pi-legion`, whose `rig_plugins` packs pi-envoy and pi-legion
+    from it in Bazel, as the daemon's plugin pack does. `reads_controller_p0` and
+    `reads_controller_p0_scored_run` hold the daemon API fixtures pi-legion's controller-p0 cases read.
+time: 2026-12-24T20:01:00Z
+custom:
+    Issue: INFRA-8094

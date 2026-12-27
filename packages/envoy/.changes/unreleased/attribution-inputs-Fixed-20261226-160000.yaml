@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch reads pull-request attribution through the public `attributiontext` package,
+  which shares the webhook normalizer's parser and preserves versioned body inputs.
+  Consumed pull-request-head row-lock reads keep the ordinary statement timeout.
+time: 2026-12-26T16:00:00Z
+custom:
+    Issue: attribution-inputs
