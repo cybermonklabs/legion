@@ -588,6 +588,8 @@ class CredentialProof:
             "BROKER_NATS_ISSUER_SEED_FILE": "/tmp/nats-keys/issuer.seed",
             "BROKER_NATS_XKEY_SEED_FILE": "/tmp/nats-keys/xkey.seed",
             "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
+            "BROKER_NATS_LEGION_PROJECTS": "EXAMPLE",
+            "BROKER_NATS_LISTENER_MACHINE_IDS": "credential-proof",
         }
         self.broker = self.helper("broker", "broker", [], environment=environment)
         memory = self.write_private("memory-secrets.json", '{"secrets":[]}\n')
@@ -746,6 +748,7 @@ class CredentialProof:
         require(len(mounts) == 1 and mounts[0].get("Type") == "bind" and mounts[0].get("Source") == source and mounts[0].get("RW") is False, "Docker did not install the resolved read-only NATS bind")
         listener_mounts = [mount for mount in inspected.get("Mounts", []) if mount.get("Destination") == "/run/envoy-listener/token"]
         require(len(listener_mounts) == 1 and listener_mounts[0].get("Source") == self.listener_token_file and listener_mounts[0].get("RW") is False, "Docker did not install the separate listener-identity file bind")
+        self.docker("running a command in Dispatch's container", "exec", container, "/bin/true")
         raw = self.docker("reading PID 1's private environment", "exec", container, "/bin/cat", "/proc/1/environ", private=True).stdout
         environment = dict(entry.split("=", 1) for entry in raw.split("\0") if "=" in entry)
         require(environment.get("DATABASE_URL") == self.dispatch_dsn, "the real Compose env-file reader changed the effective Dispatch DSN")
