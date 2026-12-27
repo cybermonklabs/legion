@@ -1949,7 +1949,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		if !slices.Contains(dispatchDatabaseVersions, *args.DatabaseVersion) {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q is none of %s. "+
-				"Dispatch's migrations need cloudsql.enable_pg_textsearch, which the component sets on its instance and Cloud SQL offers on POSTGRES_17 and later, "+
+				"Dispatch ranks keyword search with the extension that cloudsql.enable_pg_textsearch loads, "+
+				"which the component sets on its instance and Cloud SQL offers on POSTGRES_17 and later, "+
 				"and Dispatch's capability check calls Postgres built-ins that were read against those majors alone. "+
 				"Set one of them (a major-version upgrade of an existing instance), or leave it unset for %s",
 				*args.DatabaseVersion, strings.Join(dispatchDatabaseVersions, " and "), defaultDispatchDatabaseVersion)
