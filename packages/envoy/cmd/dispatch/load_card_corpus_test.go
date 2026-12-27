@@ -288,6 +288,7 @@ func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
 			delete(env, "DISPATCH_MIGRATE_STEP")
 			p := stepProcess(t, db, env)
 			waitReadyz(t, p)
+			p.WaitForOutput(t, taskRunStartsEndedLine)
 			var reported []string
 			for _, line := range strings.Split(p.Output.String(), "\n") {
 				if strings.Contains(line, "ERROR") && strings.Contains(line, "artifact="+document) {

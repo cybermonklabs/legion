@@ -42,8 +42,6 @@ var readinessCases = []struct {
 	{name: "issue last event receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'issue-last-event-fill'`, missing: "pass issue-last-event-fill"},
 	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
-	{name: "task run starts receipt absent", change: `delete from release_pass_receipts where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
-	{name: "task run starts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
 	{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
 	{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
 	{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
@@ -156,7 +154,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

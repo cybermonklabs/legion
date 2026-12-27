@@ -19,15 +19,15 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bool {
+		runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bootRepairOutcome {
 			if job.name != "retire-plain-refresh-tokens" {
-				return true
+				return bootRepairOutcome{finished: true}
 			}
 			select {
 			case attempted <- struct{}{}:
 			case <-ctx.Done():
 			}
-			return false
+			return bootRepairOutcome{}
 		})
 	}()
 	t.Cleanup(func() {
@@ -44,6 +44,47 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 		}
 		clk.Set(deadline)
 		testwait.Receive(t, "the next failed repair attempt", attempted)
+	}
+}
+
+func TestABootRepairThatProgressedIsTriedAgainAfterTheFirstWait(t *testing.T) {
+	t.Parallel()
+	const retry = time.Millisecond
+	clk := clocktest.New(time.Time{})
+	ctx, cancel := context.WithCancel(t.Context())
+	progressed := []bool{false, false, true, false, false}
+	attempted := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var pass int
+		runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bootRepairOutcome {
+			if job.name != "fill-task-run-starts" {
+				return bootRepairOutcome{finished: true}
+			}
+			select {
+			case attempted <- struct{}{}:
+			case <-ctx.Done():
+			}
+			outcome := bootRepairOutcome{progressed: pass < len(progressed) && progressed[pass]}
+			pass++
+			return outcome
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "boot repairs to stop", done)
+	})
+
+	testwait.Receive(t, "the fill's first pass", attempted)
+	for i, multiplier := range []time.Duration{1, 2, 1, 2, 4} {
+		deadline := clk.AwaitArmed(t, "the wait before the fill's next pass", 1)[0]
+		base := multiplier * retry
+		if got := deadline.Sub(clk.Now()); got < base || got > base+base/10 {
+			t.Fatalf("wait after pass %d (progressed %t) = %v, want between %v and %v", i+1, progressed[i], got, base, base+base/10)
+		}
+		clk.Set(deadline)
+		testwait.Receive(t, "the fill's next pass", attempted)
 	}
 }
 

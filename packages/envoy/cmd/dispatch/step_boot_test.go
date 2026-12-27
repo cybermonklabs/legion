@@ -496,7 +496,57 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	})
 }
 
-func TestAStepOffServerBackfillsTaskRunStartsBeforeServing(t *testing.T) {
+const taskRunStartsEndedLine = `msg="dispatch: no stored document version owes its task run starts"`
+
+func taskRunStartsOwed(t *testing.T, db *store.Store) bool {
+	t.Helper()
+	owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owed
+}
+
+func TestAStepOnServerIsReadyAndMigrateEndsWhileTheTaskRunStartsFillIsOwed(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedReleaseFill(t, db, 1)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "1", "100ms"
+	ctx := testwait.Context(t)
+	hold, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `select from task_run_starts_fill for update`); err != nil {
+		t.Fatalf("hold the task run starts fill's position: %v", err)
+	}
+
+	releaseResult(t, env, 0, "", "migrate")
+	if !taskRunStartsOwed(t, db) {
+		t.Fatal("migrate filled the task run starts: the fill is no release pass, and migrate ends with it owed")
+	}
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	if !taskRunStartsOwed(t, db) {
+		t.Fatal("the task run starts fill ended while its position was held")
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.WaitForOutput(t, taskRunStartsEndedLine)
+	if taskRunStartsOwed(t, db) {
+		t.Error("the serving process logged the fill's end with a version still owed")
+	}
+	if got := migrateRead[string](t, db, `
+		select f.task_run_starts::text from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = '00000000-0000-0000-0000-000000000001' and v.number = 1`); got != `{}` {
+		t.Errorf("the seeded version holds %s once the background fill ended, want an empty value", got)
+	}
+}
+
+func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	seedReleaseFill(t, db, 1)
@@ -512,13 +562,14 @@ func TestAStepOffServerBackfillsTaskRunStartsBeforeServing(t *testing.T) {
 	delete(env, "DISPATCH_MIGRATE_STEP")
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	p.WaitForOutput(t, taskRunStartsEndedLine)
 	got := migrateRead[string](t, db, `
 		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
 		where v.artifact_id = $1`, doc)
 	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "6": {"review": 6}}`
 	if got != want {
-		t.Errorf("step-off Dispatch served with stored task run starts %s, want %s", got, want)
+		t.Errorf("step-off Dispatch's background fill stored task run starts %s, want %s", got, want)
 	}
 }
 
@@ -558,6 +609,7 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	delete(env, "DISPATCH_MIGRATE_STEP")
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	p.WaitForOutput(t, taskRunStartsEndedLine)
 
 	got := migrateRead[string](t, db, `
 		select jsonb_object_agg(v.number, f.task_run_starts is not null)::text
@@ -648,7 +700,7 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill} {
 		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
 			t.Fatal(err)
 		}

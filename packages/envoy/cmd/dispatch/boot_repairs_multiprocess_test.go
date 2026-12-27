@@ -177,6 +177,8 @@ const bootRepairTwoIssues = migrateProject + `
 	insert into issues (key, project_key, number, title, created_by, rank)
 	values ('REL-2', 'REL', 2, 'Later issue', '{"kind":"session","id":"old"}', 'V');`
 
+const bootRepairPlan = "00000000-0000-0000-0000-000000000001"
+
 var bootRepairTakeovers = []struct {
 	name        string
 	seed        func(*testing.T, *store.Store)
@@ -221,6 +223,28 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,
 		lock:     `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
 		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
+	},
+	{
+		name: "fill-task-run-starts", first: 128,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, migrateProject+`
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ('`+bootRepairPlan+`', 'REL-1', 'REL', 'plan', 'plan.md', 'doc', false, '{"kind":"session","id":"old"}');`)
+			migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown)
+				select $1::uuid, n, $2 from generate_series(1, 129) n`, bootRepairPlan, ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n")
+			migrateSQL(t, db, `insert into artifact_version_forms (version_id) select id from artifact_versions where artifact_id = $1`, bootRepairPlan)
+		},
+		triggers: `create trigger repair_count after update of task_run_starts on artifact_version_forms for each row execute function record_boot_repair_update('version_id');`,
+		lock: `select pg_backend_pid() from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = '` + bootRepairPlan + `' and v.number = 129 for no key update of f`,
+		done: `select count(*) from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = '` + bootRepairPlan + `' and f.task_run_starts is not null`,
+		after: func(t *testing.T, db *store.Store, survivor *dispatchProcess) {
+			survivor.WaitForOutput(t, taskRunStartsEndedLine)
+			if owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool); err != nil || owed {
+				t.Errorf("TaskRunStartsOwed after the survivor's end = %t, %v; want false", owed, err)
+			}
+		},
 	},
 	{
 		name: "issue-ask-repair", first: 1,

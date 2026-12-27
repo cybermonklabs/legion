@@ -586,9 +586,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
-//     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings,
+//     fill-review-content-hashes and fill-task-run-starts: the five sequential boot repairs
+//     (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
