@@ -151,7 +151,7 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 	step := commentOwnScope + `, ` + scope.documentAvailable("own") + `,
 			c.reply_to, cs.id, case when c.reply_to is null and ` + commentOwnScope + ` is null then ` + scope.documentAvailable("cs") + ` end,
 			` + scope.commentBlocked() + `, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
-	readable := ` and ` + scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
+	readable := ` and ` + scope.itemReadable("c")
 	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, blocked,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
