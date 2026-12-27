@@ -209,13 +209,14 @@ capped=(--junit --case-cap-checker check - _main/bazel/bun/case-caps.ts --)
 budget budget-run "$clock" TEST_TIMEOUT=30 "${capped[@]}" bun test budget.test.ts > "$scratch/budget-run.log" 2>&1
 grep -F 'budget: 1028 --timeout=25000' "$scratch/budget-run.log"
 
-# A wait on Bun's fake clock ends at the end of the target's budget in real time, whether the row
-# has advanced the fake clock past that end or held it while real time ran. Each wait is timed
-# from outside Bun, by date, since the fake clock holds every clock inside it. The row names its
-# own --timeout, so Bun's kill of it comes long after that end.
+# Each wait on Bun's fake clock ends at the end of the target's budget in real time, whether the
+# row has advanced the fake clock past that end or held it while real time ran: turnsUntil and
+# settledInRealTime, the two callers of realTimeDeadline. Each is timed from outside Bun, by date,
+# since the fake clock holds every clock inside it. The row names its own --timeout, so Bun's kill
+# of it comes long after that end.
 cat > "$runfiles/_main/held/held-clock.test.ts" <<'EOF'
 import { jest, test } from 'bun:test';
-import { turnsUntil } from '../packages/test-fixtures/src/fake-clock';
+import { settledInRealTime, turnsUntil } from '../packages/test-fixtures/src/fake-clock';
 const end = Number(process.env.LEGION_DEADLINE_END) * 1_000;
 function gaveUp(wait: Promise<unknown>): Promise<string> {
   return wait.then(
@@ -229,6 +230,7 @@ test('waits on the held clock', async () => {
   else Bun.sleepSync(2_500);
   const waits = Object.entries({
     turnsUntil: gaveUp(turnsUntil('a fact that never holds', () => false)),
+    settledInRealTime: gaveUp(settledInRealTime('a fact that never holds', new Promise(() => {}))),
   });
   for (const [name, wait] of waits) console.log(`held clock ${name}: ${await wait}`);
   jest.useRealTimers();
@@ -237,7 +239,7 @@ EOF
 for held in advanced held; do
   budget "held-$held" TEST_TIMEOUT=10 HELD_CLOCK=$held "${capped[@]}" bun test --timeout 60000 held-clock.test.ts > "$scratch/held-$held.log" 2>&1
   grep "^held clock " "$scratch/held-$held.log"
-  for wait in turnsUntil; do
+  for wait in turnsUntil settledInRealTime; do
     from=$(sed -n "s/^held clock $wait: \(-\{0,1\}[0-9]*\) ms from the end: $wait gave up waiting for a fact that never holds, at the end of the target's budget .*/\1/p" "$scratch/held-$held.log")
     if [ -z "$from" ] || ((from < -100 || from > 1000)); then
       printf '%s on the %s fake clock gave up %s ms from the end of the target, not at it\n' "$wait" "$held" "${from:-UNKNOWN}" >&2
