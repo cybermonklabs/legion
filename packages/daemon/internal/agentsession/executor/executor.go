@@ -73,6 +73,11 @@ type Log interface {
 	ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error)
 	// AbortLaunchTicket closes a right with the proof that no fork followed it.
 	AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error
+	// HandoffLaunchTicket closes the reaper's own right against the child it became, binding
+	// every inside right of that generation to the child's identity rather than to the
+	// executor's, which is the process that consumed the reaper's right before the reaper
+	// existed.
+	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File

@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -49,7 +50,13 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("executor: %w", err)
 	}
-	socket := filepath.Join(dir, "reap.sock")
+	// A unix socket path is limited to about 108 bytes, which a session directory under a long
+	// root can exceed on its own. The socket therefore sits in one short directory named by the
+	// first bytes of the session, not under the session's own path.
+	socket, err := socketPath(e.cfg.Dir, session, generation)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// A reaper of this generation may already be listening: this executor restarted and its
 	// children outlived it. Reattaching is the whole point of the reaper being its own program.
@@ -127,3 +134,30 @@ func (e *Executor) launchToolwrap(gen *generation, attempt uuid.UUID, argv []str
 }
 
 var _ = toolwrap.ModeNamespace
+
+// socketPath is a short path for this generation's socket. A unix socket address holds about 108
+// bytes, which a record directory under a long root exceeds on its own, so the socket cannot
+// live beside the records. It lives in a directory named by a digest of the record directory
+// instead: short, private to this executor's records, and the same after a restart, so a reaper
+// that outlived its executor is found again rather than started twice.
+func socketPath(root string, session uuid.UUID, generation int64) (string, error) {
+	digest := sha256.Sum256([]byte(root))
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("legion-reaper-%x", digest[:6]))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("executor: %w", err)
+	}
+	// The directory must be this executor's own: a shared one would let another process put a
+	// socket where this executor looks for its reaper.
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("executor: %w", err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		return "", fmt.Errorf("executor: the reaper socket directory %s is mode %04o, not 0700", dir, info.Mode().Perm())
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%x-%d.sock", session[:6], generation))
+	if len(path) >= 100 {
+		return "", fmt.Errorf("executor: the reaper socket path %s is too long for a unix socket", path)
+	}
+	return path, nil
+}

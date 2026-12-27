@@ -30,6 +30,7 @@ type Prepared struct {
 	locks       []lockedDirectory
 	recordDirID uuid.UUID
 	hostRef     string
+	pod         *sessionlog.PodPlacement
 	evidence    string
 	reasons     []string
 	done        bool
@@ -54,7 +55,7 @@ func PrepareRegistration(ctx context.Context, cfg Config) (*Prepared, error) {
 	if prepared.recordDirID, err = recordDirectoryID(cfg.Dir); err != nil {
 		return release(err)
 	}
-	if prepared.hostRef, err = hostReference(); err != nil {
+	if prepared.hostRef, prepared.pod, err = hostReference(); err != nil {
 		return release(err)
 	}
 	prepared.evidence, prepared.reasons = evidenceKind(&cfg)
@@ -72,6 +73,7 @@ func (p *Prepared) Registration() sessionlog.Registration {
 		Evidence:        p.evidence,
 		EvidenceReasons: p.reasons,
 		RecordDirID:     p.recordDirID,
+		Pod:             p.pod,
 	}
 }
 
@@ -129,22 +131,44 @@ func recordDirectoryID(dir string) (uuid.UUID, error) {
 	return id, nil
 }
 
-// hostReference names the machine this executor runs on. In a pod it is the pod's own UID; on a
-// host it is the machine id with the kernel's boot id, so a reboot is a different host reference
-// and a record from before it cannot be taken for one from after.
-func hostReference() (string, error) {
-	if uid := strings.TrimSpace(os.Getenv("LEGION_POD_UID")); uid != "" {
-		return "pod:" + uid, nil
+// hostReference names the machine this executor runs on. In a pod it is the pod's own UID with
+// the placement the log needs to verify the pod has gone; on a host it is the machine id with
+// the kernel's boot id, so a reboot is a different host reference and a record from before it
+// cannot be taken for one from after.
+//
+// A pod executor that can name only part of its placement is refused here rather than registered
+// half-complete: the log requires the namespace and name for a pod host reference, and the
+// container to match a termination message, so a partial registration cannot succeed and a
+// refusal at preparation says why.
+func hostReference() (string, *sessionlog.PodPlacement, error) {
+	uid := strings.TrimSpace(os.Getenv("LEGION_POD_UID"))
+	namespace := strings.TrimSpace(os.Getenv("LEGION_POD_NAMESPACE"))
+	name := strings.TrimSpace(os.Getenv("LEGION_POD_NAME"))
+	container := strings.TrimSpace(os.Getenv("LEGION_CONTAINER_NAME"))
+	if uid != "" || namespace != "" || name != "" || container != "" {
+		var missing []string
+		for _, field := range []struct{ env, value string }{
+			{"LEGION_POD_UID", uid}, {"LEGION_POD_NAMESPACE", namespace},
+			{"LEGION_POD_NAME", name}, {"LEGION_CONTAINER_NAME", container},
+		} {
+			if field.value == "" {
+				missing = append(missing, field.env)
+			}
+		}
+		if len(missing) > 0 {
+			return "", nil, fmt.Errorf("executor: this is a pod executor but names no %s, so its placement cannot be registered", strings.Join(missing, ", "))
+		}
+		return "pod:" + uid, &sessionlog.PodPlacement{Namespace: namespace, Name: name, Container: container}, nil
 	}
 	machine, err := os.ReadFile("/etc/machine-id")
 	if err != nil {
-		return "", fmt.Errorf("executor: read this machine's id: %w", err)
+		return "", nil, fmt.Errorf("executor: read this machine's id: %w", err)
 	}
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		return "", fmt.Errorf("executor: read this boot's id: %w", err)
+		return "", nil, fmt.Errorf("executor: read this boot's id: %w", err)
 	}
-	return "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot)), nil
+	return "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot)), nil, nil
 }
 
 // evidenceKind is the evidence this executor can actually produce, which is a fact about this
