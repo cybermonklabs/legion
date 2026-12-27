@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -134,5 +135,40 @@ func TestARoundOverAPodThatCanRunNoRoleWaitsForNoLauncher(t *testing.T) {
 				t.Fatalf("the Sandbox names %q for its round, want %s recorded", named, recorded)
 			}
 		})
+	}
+}
+
+// TestARoundOverAControllerSandboxReplacesNothingAndAnswersItIsNoRoundsPod reads PodGone as "the
+// pod this round names is not one a round may replace", which is what the answer means here: the
+// controller's pod stands, and the round writes nothing over it. A round mark on a controller's
+// Sandbox would be read by no launch, since a controller's launch is not covered by a round
+// (roundCovers), so the pod would carry a decision nothing carries out.
+func TestARoundOverAControllerSandboxReplacesNothingAndAnswersItIsNoRoundsPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := controllerSpec(t)
+	loc := g.spawn(spec)
+	name := loc.Sandbox.Name
+	g.clearActions()
+	asked := 0
+	mark, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &loc}, func(context.Context) error {
+		asked++
+		return nil
+	})
+	if err != nil || mark != runtime.PodGone {
+		t.Fatalf("the round over the controller's own Sandbox = %s, %v; want %s: its pod is no round's to replace", mark, err, runtime.PodGone)
+	}
+	if asked != 0 {
+		t.Fatalf("the round asked %d times whether it was still due, want none: it decides nothing over a controller's pod", asked)
+	}
+	if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != "" || s.Annotations[displacedAnnotation] != "" {
+		t.Fatalf("the round named %q for its round and %q displaced on the controller's Sandbox, want nothing written",
+			s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation])
+	}
+	if wrote := sandboxWrites(g, name); len(wrote) > 0 {
+		t.Fatalf("the round wrote %v to the controller's Sandbox, want nothing", wrote)
+	}
+	if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Fatalf("the round left the controller's pod %v, want %s untouched", pod, loc.Sandbox.PodUID)
 	}
 }
