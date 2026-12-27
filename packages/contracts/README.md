@@ -340,8 +340,7 @@ A run that the record holds and the listing leaves out is not replaced by that: 
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
 A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; only a changed result always moves `snapshot`.
-The runs that the listener marks as the merge window's or the merge bot's own are the exception.
-In place of no run of its name, or of an earlier marked one, such a run moves no `snapshot`; a result of the merge bot's settles nothing again, and neither does a late run of either that was already replaced.
+The merge window's and the merge bot's own runs are the exception: a result of theirs need not move `snapshot`, and one of the merge bot's need not settle the commit again.
 Unchanged redelivery, label-only improvements, and later news of a superseded run that the record already holds and no name-level field shows create no new settlement.
 A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
 A settlement lists what one record of its commit holds, and a record expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
@@ -351,7 +350,7 @@ The existing record and settlement bounds refuse overflow rather than truncating
 A settlement reports the one record stored under the repository name in `repo`, letter case included.
 A commit can have a second record, under another name of its repository, and each settles alone on the topic of its own name: one can lack a failure that the other holds, or hold an older result of the same run id, and neither names the other.
 That happens where the repository or its owner is renamed, or the repository moves to another owner, between two results of the commit, a change of letter case alone included, and where the repository's name has a capital letter and Dispatch stored the commit's statuses under the lower-case name before the commit had a check suite.
-With `ENVOY_CI_VERIFY` on, Dispatch reads the commit from GitHub into the record that is about to settle, so its settlement includes each failure that GitHub lists, except where the snapshot is the one last verified, which settles again with no new read; with it off, a record without the failure can settle as all passed.
+With `ENVOY_CI_VERIFY` on, Dispatch reads the commit from GitHub into the record before that record settles, but an unchanged snapshot that was already verified settles again with no new read; with it off, a record without the failure can settle as all passed.
 A subscriber hears only the name that it asks for.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
@@ -369,11 +368,12 @@ The payload's `check_runs` names the latest run of each check that has a run id,
 It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
 `app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`).
 It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
-A consumer shows a check by its word and decides the policy of that one check name by the groups, not by the word; it reads the commit's result from `check_run_details`:
+A consumer shows a check by its word and decides the policy of that one check name by the groups, not by the word:
 the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
 `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:
 a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word.
 A listener of an earlier release puts a `neutral` run in `passed`.
+The commit's check-run result is in `check_run_details`, and its commit statuses are in `statuses`.
 
 The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name.
 A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result.

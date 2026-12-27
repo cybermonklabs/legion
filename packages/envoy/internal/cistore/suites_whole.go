@@ -99,7 +99,7 @@ func owesCount(st State, verdictApp string, gaps []suiteGap) bool {
 }
 
 func publishable(st State, verdictApp string) bool {
-	return readyWithRuns(st, observedRuns(st)) && len(membershipGaps(st, verdictApp)) == 0
+	return readyWithRuns(st, observedRuns(st, currentRuns(st))) && len(membershipGaps(st, verdictApp)) == 0
 }
 
 func suiteGaps(st State) []suiteGap {

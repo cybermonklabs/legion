@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,6 +39,7 @@ const (
 	stepExpiry          orderStep = "the record's expiry"
 	publishedDuring               = "a publication during "
 	reportedApp                   = "57789"
+	orderedWindowApp              = "5341305"
 	orderedRun          uint64    = 101
 	replacingRun        uint64    = 111
 	replacingActionsRun uint64    = 201
@@ -59,6 +61,7 @@ type reportOrder struct {
 	t       *testing.T
 	r       *missedRig
 	h       head
+	check   string
 	steps   []orderStep
 	github  []contracts.CIObservation
 	before  contracts.CIObservation
@@ -83,6 +86,7 @@ func resultOf(run contracts.CIObservation) storedResult {
 
 type orderStart struct {
 	name    string
+	check   string
 	longest int
 	plain   bool
 	runs    func(h head) []contracts.CIObservation
@@ -92,14 +96,14 @@ func orderStarts() []orderStart {
 	const ended = "2026-11-19T15:35:00Z"
 	first := func(app, suite, ended string) func(h head) contracts.CIObservation {
 		return func(h head) contracts.CIObservation {
-			run := actionsRun(h, "test", orderedRun, suite, "2026-11-19T15:20:00Z", ended)
+			run := actionsRun(h, "", orderedRun, suite, "2026-11-19T15:20:00Z", ended)
 			run.AppID = app
 			return run
 		}
 	}
 	second := func(id uint64, conclusion, started string) func(h head) contracts.CIObservation {
 		return func(h head) contracts.CIObservation {
-			run := actionsRun(h, "test", id, "501", started, "2026-11-19T15:36:00Z")
+			run := actionsRun(h, "", id, "501", started, "2026-11-19T15:36:00Z")
 			run.Conclusion = conclusion
 			return run
 		}
@@ -115,24 +119,31 @@ func orderStarts() []orderStart {
 	}
 	passed := first(contracts.GithubActionsAppID, "500", ended)
 	cancelledWhileQueued := func(h head) contracts.CIObservation {
-		run := actionsRun(h, "test", orderedRun, "500", "2026-11-19T15:10:00Z", "2026-11-19T15:12:00Z")
+		run := actionsRun(h, "", orderedRun, "500", "2026-11-19T15:10:00Z", "2026-11-19T15:12:00Z")
 		run.Conclusion = "cancelled"
 		return run
 	}
+	windowsRun := func(h head) contracts.CIObservation {
+		run := actionsRun(h, "", 102, "", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z")
+		run.AppID = orderedWindowApp
+		return run
+	}
 	return []orderStart{
-		{"run 101 passed", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"run 101 still runs", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"Actions run 101 below a skipped run", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
-		{"Actions run 101 alone, cancelled while it was queued", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
-		{"Actions run 101 beside an earlier run that began while it was queued", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
-		{"Actions run 101 beside a later run that began while it was queued", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
+		{"run 101 passed", "test", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"run 101 still runs", "test", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 below a skipped run", "test", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
+		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
+		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder - 1, false, runs(first(reportedApp, "", ended), windowsRun)},
 	}
 }
 
 func newReportOrder(t *testing.T, r *missedRig, number int, start orderStart) *reportOrder {
 	h := head{recordRunsOwner, recordRunsRepo, strconv.Itoa(number), fmt.Sprintf("%040x", number)}
-	o := &reportOrder{t: t, r: r, h: h, stored: map[uint64]storedResult{}}
+	o := &reportOrder{t: t, r: r, h: h, check: start.check, stored: map[uint64]storedResult{}}
 	for _, run := range start.runs(h) {
+		run.CheckName = start.check
 		o.delivered(run)
 	}
 	return o
@@ -319,8 +330,8 @@ func (o *reportOrder) take(step orderStep) bool {
 	switch step {
 	case stepNewRun:
 		more := []contracts.CIObservation{
-			actionsRun(o.h, "test", replacingRun, "", "2026-11-19T15:46:00Z", "2026-11-19T15:47:00Z"),
-			actionsRun(o.h, "test", replacingActionsRun, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"),
+			actionsRun(o.h, o.check, replacingRun, "", "2026-11-19T15:46:00Z", "2026-11-19T15:47:00Z"),
+			actionsRun(o.h, o.check, replacingActionsRun, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"),
 		}
 		more[0].AppID = reportedApp
 		if o.added == len(more) {
@@ -421,6 +432,26 @@ func (o *reportOrder) wantNothingLost(what string, sum Summary, stored map[uint6
 	}
 }
 
+func (o *reportOrder) wantTold(told toldReport, now Summary) {
+	o.t.Helper()
+	results := func(sum Summary) map[uint64]string {
+		listed := map[uint64]string{}
+		for _, run := range sum.CheckRunDetails {
+			listed[run.ID] = orderedResult(run.Status, run.Conclusion)
+		}
+		return listed
+	}
+	last := results(told.sum)
+	for _, id := range told.sum.SupersededRunIDs {
+		last[id] = told.stored[id].result
+	}
+	for id, held := range results(now) {
+		if last[id] != held {
+			o.t.Errorf("%q: the settled record reports run %d as %q, and its last settlement said %q", o.steps, id, held, last[id])
+		}
+	}
+}
+
 func (o *reportOrder) run() (ran bool) {
 	o.t.Helper()
 	told := 0
@@ -443,8 +474,8 @@ func (o *reportOrder) run() (ran bool) {
 		if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
 			o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
 		}
-		if st.SettledEmitted && !o.doubt {
-			o.wantNothingLost("the settled record's last settlement", o.told[len(o.told)-1].sum, o.stored, false)
+		if st.SettledEmitted {
+			o.wantTold(o.told[len(o.told)-1], SummaryOf(st))
 		}
 	}
 	return true
@@ -494,7 +525,7 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 	const atOnce = 32
 	for _, tc := range orderStarts() {
 		t.Run(tc.name, func(t *testing.T) {
-			settling, passing := newMissedRig(t), newMissedRig(t)
+			settling, passing := newMissedRig(t, WithMergeWindowApp(orderedWindowApp)), newMissedRig(t, WithMergeWindowApp(orderedWindowApp))
 			start := newReportOrder(t, passing, 1, tc)
 			seeded, _ := start.record()
 			ended := orderPublishers{}

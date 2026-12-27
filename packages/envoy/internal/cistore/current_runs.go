@@ -66,7 +66,10 @@ func projectRuns(st State) runView {
 	return projectedOf(st, distinctRuns(st))
 }
 
-func observedRuns(st State) []projectedRun {
+func observedRuns(st State, current []projectedRun) []projectedRun {
+	if len(looseRuns(st)) == 0 {
+		return current
+	}
 	return projectedOf(st, storedRuns(st)).runs
 }
 
@@ -131,7 +134,7 @@ func looseRuns(st State) []Check {
 	var loose []Check
 	for name := range st.names() {
 		for _, run := range rowRuns(st, name) {
-			held, listed := st.listed(name, run.CheckRunID)
+			held, listed := st.listed(run.CheckRunID)
 			if listed && !newerResult(run, held) || slices.ContainsFunc(loose, func(kept Check) bool { return kept.CheckRunID == run.CheckRunID }) {
 				continue
 			}
@@ -142,12 +145,9 @@ func looseRuns(st State) []Check {
 	return loose
 }
 
-func (s State) listed(name string, id checkRunID) (held Check, found bool) {
-	if own := s.Checks[name]; own.CheckRunID == id {
-		held, found = own, true
-	}
-	for _, run := range s.Runs[name] {
-		if run.CheckRunID == id && (!found || newerResult(run, held)) {
+func (s State) listed(id checkRunID) (held Check, found bool) {
+	for run := range s.eachRun() {
+		if run.CheckRunID == id && (!found || checkOrder(run, held) > 0) {
 			held, found = run, true
 		}
 	}
@@ -155,7 +155,7 @@ func (s State) listed(name string, id checkRunID) (held Check, found bool) {
 }
 
 func newerResult(run, held Check) bool {
-	return (run.Status != held.Status || run.Conclusion != held.Conclusion) &&
+	return (run.Status != held.Status || run.Conclusion != held.Conclusion || held.Name != "" && run.Name != held.Name) &&
 		observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) &&
 		!observationMayReplace(held.ObservedAt, run.ObservedAt, held.Status, run.Status)
 }
@@ -353,7 +353,7 @@ func hasCheckRunID(runs []projectedRun) bool {
 
 func hashCurrentRuns(h hash.Hash, st State, runs []projectedRun) {
 	for _, run := range runs {
-		if mergeRun(st, run.Check) || (!run.unresolved && hashedByName(st, run.Check)) {
+		if hiddenMergeRun(st, run.Check) || (!run.unresolved && hashedByName(st, run.Check)) {
 			continue
 		}
 		disposition := dispositionCurrent
@@ -364,15 +364,15 @@ func hashCurrentRuns(h hash.Hash, st State, runs []projectedRun) {
 	}
 }
 
-func mergeRun(st State, run Check) bool {
+func hiddenMergeRun(st State, run Check) bool {
 	if run.MergeWindow || run.MergeBot {
 		return true
 	}
-	if run.Name != checknames.MergeWindowCheck && run.Name != checknames.MergeBotCheck || run.AppID == "" || run.AppID == contracts.GithubActionsAppID {
+	if run.Name != checknames.MergeWindowCheck && run.Name != checknames.MergeBotCheck || run.AppID == "" || run.AppID == st.Checks[run.Name].AppID {
 		return false
 	}
 	_, held := st.ChecksByApp[run.Name][run.AppID]
-	return !held && run.CheckRunID != st.Checks[run.Name].CheckRunID
+	return !held
 }
 
 func hashedByName(st State, run Check) bool {

@@ -486,7 +486,7 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
-	runs := observedRuns(st)
+	runs := observedRuns(st, currentRuns(st))
 	for _, check := range runs {
 		switch classify(check.Check) {
 		case catRunning, catQueued:

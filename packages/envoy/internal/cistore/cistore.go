@@ -344,7 +344,7 @@ func Key(owner, repo, number, sha string) string {
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
 // merge bot's (Check.MergeBot), and one of theirs in State.Runs that has no such mark yet
-// (mergeRun), so that gaining the mark moves nothing: the snapshot is the CI runs a verify answer verified,
+// (hiddenMergeRun), so that gaining the mark moves nothing: the snapshot is the CI runs a verify answer verified,
 // apart from the runs the window and the bot post about them, so such a run moves
 // neither the snapshot nor, through sealRecord, the Generation, and a record with no
 // such run hashes as it did before the record marked them.
@@ -1974,7 +1974,7 @@ func (st *State) keepLost(name string, rows []Check) {
 func (st *State) keepRows(name string, rows []Check) bool {
 	changed := false
 	for _, run := range rows {
-		if held, listed := st.listed(name, run.CheckRunID); !listed || newerResult(run, held) {
+		if held, listed := st.listed(run.CheckRunID); !listed || newerResult(run, held) {
 			changed = st.keepRun(name, run) || changed
 		}
 	}
@@ -2939,7 +2939,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.unverify()
 			}
-			if mergeWindowResult(*state, currentRuns(*state)) != mergeWindowResult(published, currentRuns(published)) {
+			if s.mergeWindowResult(currentRuns(*state)) != s.mergeWindowResult(currentRuns(published)) {
 				rearm(state)
 			}
 		}
@@ -2949,10 +2949,14 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-func mergeWindowResult(st State, current []projectedRun) windowResult {
+func (s *Store) mergeRun(run Check) bool {
+	return run.MergeWindow || run.MergeBot || run.AppID != "" && run.AppID == s.ownCheckApp(run.Name)
+}
+
+func (s *Store) mergeWindowResult(current []projectedRun) windowResult {
 	var newest windowResult
 	for _, run := range current {
-		if run.Name == checknames.MergeWindowCheck && mergeRun(st, run.Check) && run.CheckRunID >= newest.id {
+		if run.Name == checknames.MergeWindowCheck && s.mergeRun(run.Check) && run.CheckRunID >= newest.id {
 			newest = windowResult{id: run.CheckRunID, status: run.Status, conclusion: run.Conclusion}
 		}
 	}

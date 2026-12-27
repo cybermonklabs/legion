@@ -1943,7 +1943,7 @@ func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
 				if run := listedRuns(SummaryOf(st))[300]; run.Conclusion != "failure" || strconv.FormatInt(int64(run.AppID), 10) != app {
 					t.Fatalf("run 300 is listed as %+v, want its failure and App %s", run, app)
 				}
-				if run, listed := st.listed("merge-window", 300); listed && run.Conclusion != "failure" {
+				if run, listed := st.listed(300); listed && run.Conclusion != "failure" {
 					t.Fatalf("the run list, which Dispatch reads alone, holds run 300 as %+v, want its newer failure", run)
 				}
 			})
@@ -1999,6 +1999,125 @@ func TestAMarkOnAStoredRunIsNoNews(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestARenamedRunCountsUnderItsNewestNameAlone(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	of := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
+		run := appRun(h, name, id, conclusion)
+		run.ObservedAt, run.CompletedAt = "2026-11-19T"+at+":00Z", "2026-11-19T"+at+":00Z"
+		return run
+	}
+	otherApp := of("test", 103, "success", "15:31")
+	otherApp.AppID = "57789"
+
+	t.Run("a queued run of the old name holds the commit", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.record(of("test", 102, "success", "15:30"), otherApp)
+		r.record(of("lint", 102, "success", "15:35"))
+		rewriteAsEarlierBuild(t, r.store, func(*State) {})
+		queued := of("test", 101, "", "15:20")
+		queued.Status, queued.CompletedAt = "queued", ""
+		r.record(queued)
+		awaitRowAtStored(t, r.store, h)
+		if got := r.settle(h); got != 0 {
+			t.Fatalf("beside queued run 101 of test the head published %d settlements, the last with runs %+v; want none, since run 102 is now named lint", got, r.settled().CheckRunDetails)
+		}
+	})
+
+	t.Run("an unchanged result under its new name leaves the old name's failure", func(t *testing.T) {
+		r := newMissedRig(t)
+		other, failed := of("lint", 103, "success", "15:31"), of("test", 101, "failure", "15:10")
+		other.AppID = otherApp.AppID
+		r.record(of("test", 102, "success", "15:20"))
+		r.record(of("lint", 102, "success", "15:30"), other)
+		rewriteAsEarlierBuild(t, r.store, func(*State) {})
+		if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{failed, other}}); err != nil {
+			t.Fatal(err)
+		}
+		awaitRowAtStored(t, r.store, h)
+		if got := r.settle(h); got != 1 || listedRuns(r.settled())[101].Conclusion != "failure" {
+			t.Fatalf("the head published %d settlements, the last with runs %+v and %v replaced; want failed run 101 of test, since run 102 is now named lint", got, r.settled().CheckRunDetails, r.settled().SupersededRunIDs)
+		}
+	})
+
+	t.Run("a late delivery under its old name changes nothing", func(t *testing.T) {
+		r := newMissedRig(t)
+		running, queued, failed := of("test", 102, "", "15:30"), of("test", 102, "", "15:20"), of("lint", 102, "failure", "15:40")
+		running.Status, running.CompletedAt, queued.Status, queued.CompletedAt = "in_progress", "", "queued", ""
+		r.record(running, otherApp)
+		r.record(failed)
+		rewriteAsEarlierBuild(t, r.store, func(*State) {})
+		if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{failed, otherApp}}); err != nil {
+			t.Fatal(err)
+		}
+		awaitRowAtStored(t, r.store, h)
+		first := r.settle(h)
+		r.record(queued)
+		awaitRowAtStored(t, r.store, h)
+		sum := SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha))
+		if got := r.settle(h); first != 1 || got != 1 || saysIncomplete(sum) || listedRuns(sum)[102].Conclusion != "failure" {
+			t.Fatalf("the settlements went from %d to %d and run 102 is listed as %+v, incomplete %t; want one settlement and its failure, as lint", first, got, listedRuns(sum)[102], saysIncomplete(sum))
+		}
+	})
+
+	t.Run("a newer result under its new name outlasts the old name's row", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.record(of("test", 102, "success", "15:20"), otherApp)
+		r.record(of("lint", 102, "success", "15:40"))
+		r.put(h, func(st *State) {
+			row := st.ChecksByApp["test"]["271000"]
+			row.CheckRunID, row.Status, row.Conclusion, row.ObservedAt = 102, "completed", "failure", "2026-11-19T15:30:00Z"
+			st.ChecksByApp["test"] = map[string]AppRun{"271000": row}
+		})
+		sum := SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha))
+		if saysIncomplete(sum) || listedRuns(sum)[102].Conclusion != "success" {
+			t.Fatalf("run 102 is listed as %+v, incomplete %t; want its newest result, as lint", listedRuns(sum)[102], saysIncomplete(sum))
+		}
+	})
+
+	t.Run("the newest of its other names decides", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.record(of("lint", 102, "success", "15:20"))
+		r.record(of("test", 102, "failure", "15:30"), otherApp)
+		r.record(of("vet", 102, "success", "15:40"))
+		rewriteAsEarlierBuild(t, r.store, func(*State) {})
+		r.put(h, func(st *State) { st.RunsWhole = true })
+		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if st.ChecksByApp["test"]["271000"].CheckRunID != 102 {
+			t.Fatalf("the rows of test are %+v, want run 102 in one, or this case tests nothing", st.ChecksByApp["test"])
+		}
+		for range 32 {
+			if sum := SummaryOf(st); saysIncomplete(sum) || listedRuns(sum)[102].Conclusion != "success" {
+				t.Fatalf("run 102 is listed as %+v, incomplete %t; want its newest result, as vet", listedRuns(sum)[102], saysIncomplete(sum))
+			}
+		}
+	})
+}
+
+func TestALateOlderRunOfAnotherAppIsNewsUnderAnyName(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	for _, name := range []string{"test", "merge-window", "merge-bot"} {
+		for _, erased := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, after an earlier build's write %t", name, erased), func(t *testing.T) {
+				r := newMissedRig(t, WithMergeWindowApp("5341305"), WithMergeBotApp("5341240"))
+				r.record(passedAppRun(h), appRun(h, "lint", 103, "success"), appRun(h, name, 400, "success"))
+				if erased {
+					rewriteAsEarlierBuild(t, r.store, func(*State) {})
+				}
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("the head published %d settlements, want 1", got)
+				}
+				late := appRun(h, name, 350, "failure")
+				for range 2 {
+					r.record(late)
+					if got := r.settle(h); got != 2 || erased && listedRuns(r.settled())[350].Conclusion != "failure" || !erased && !slices.Contains(r.settled().SupersededRunIDs, 350) {
+						t.Fatalf("after run 350 of the same App failed late the head published %d settlements in all, the last with runs %+v and %v replaced, want one more that names it", got, r.settled().CheckRunDetails, r.settled().SupersededRunIDs)
+					}
+				}
+			})
 		}
 	}
 }
