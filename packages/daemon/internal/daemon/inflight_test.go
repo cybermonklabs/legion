@@ -949,7 +949,6 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	rt := &bootReconcileStall{stallingRuntime: newStallingRuntime(t, fake.NewRuntime(), false), reconciling: make(chan struct{}, 1)}
 	rec := &built{}
 	o := fakeRuntime(rt, rec)
-	o.stopBudget = time.Second
 	cancel, done, logs := runLogging(t, cfg, o)
 	select {
 	case <-rt.reconciling:
@@ -971,7 +970,7 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	_, stopLog := stopRun(t, cancel, done, logs, stopBound(o.stopBudget))
+	_, stopLog := stopRun(t, cancel, done, logs, stopBound(stopBudget))
 
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
