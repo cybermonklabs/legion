@@ -2,9 +2,12 @@ kind: Added
 body: |-
   The envelope takes an optional `holder_epoch`, a positive whole number: the holder epoch of the
   role claim whose holder a role message was forwarded to. The listener writes it on each role
-  message it stores for a holder on the holder's own agent subject, and leaves it out of every
-  other envelope. A reader that does not know the field drops it and reads every other field as
-  before.
+  message it stores for a holder on the holder's own agent subject, and on the notice it sends in
+  place of such a message too large to relay, and leaves it out of every other envelope. A reader
+  that does not know the field drops it and reads every other field as before. Go's envelope
+  reader (`Envelope.Validate`, and so `DecodeEnvelope`) refuses a `holder_epoch` below 1, as the
+  schema does, and ignores a key that differs from `holder_epoch` only in case, as it ignores one
+  that differs from `format`, so it reads the epoch as the native and TypeScript readers do.
 time: 2026-12-03T19:48:53Z
 custom:
     Issue: INFRA-7348

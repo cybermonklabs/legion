@@ -187,6 +187,27 @@
       "name": "invalid body 9",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":null}",
       "status": "malformed"
+    },
+    {
+      "name": "invalid holder_epoch 0",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"holder_epoch\":0}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid holder_epoch -1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"holder_epoch\":-1}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid holder_epoch 0 beside a HOLDER_EPOCH key of 1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"holder_epoch\":0,\"HOLDER_EPOCH\":1}",
+      "status": "malformed"
+    },
+    {
+      "name": "holder_epoch 1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"holder_epoch\":1}",
+      "format": 1,
+      "status": "supported"
     }
   ],
   "sender_base": [
@@ -339,6 +360,11 @@
     {
       "name": "invalid body 9",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":null}",
+      "sender": ""
+    },
+    {
+      "name": "invalid holder_epoch 0 beside a HOLDER_EPOCH key of 1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"holder_epoch\":0,\"HOLDER_EPOCH\":1}",
       "sender": ""
     },
     {
