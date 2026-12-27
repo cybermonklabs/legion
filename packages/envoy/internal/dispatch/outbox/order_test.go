@@ -1060,7 +1060,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 	return c.Queryer.Query(ctx, sql, args...)
 }
 
-func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
+func TestABatchThatAsksEveryLookupKindRunsFourteenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1068,9 +1068,7 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "claimant"})
 	seedSecondIssue(t, database, "T-2")
 	seedSpec(t, database, "T-2", model.Actor{Kind: "session", ID: "primary-author"})
-	// Seven events of each index and the one reply on the second issue below: at most batchSize, so
-	// one batch reads them all whatever batchSize is.
-	const each = (batchSize - 1) / 7
+	const each = (batchSize - 1) / 10
 	var seeded []model.Event
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for index := range each {
@@ -1122,6 +1120,22 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 			IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString(), "body": "On the second issue"},
 		})
+		approval := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("approval-asker-%d", index)}, "Approve it?")
+		seedFollower(t, database, approval, fmt.Sprintf("approval-follower-%d", index))
+		seeded = append(seeded, model.Event{
+			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
+			Payload: map[string]any{"id": approval, "question": "Approve it?", "kind": "approval"},
+		})
+		seeded = append(seeded, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+			Payload: model.CommentEventPayload{
+				Comment: model.Comment{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Agreed", ReplyTo: &root, Answers: &root},
+			},
+		})
+		seeded = append(seeded, model.Event{
+			IssueKey: new("T-1"), Type: contracts.DispatchChildStatus, Actor: alice,
+			Payload: map[string]any{contracts.DispatchChildKeyField: "TT-2", "from": "todo", "to": "in_progress"},
+		})
 	}
 	// A reply on the second issue to a message there: the message authors are a kind the first
 	// issue's events ask too, so a scan that read the lookups once per owner would run it twice.
@@ -1129,6 +1143,21 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
+	})
+	otherApproval := seedAsk(t, database, "T-2", model.Actor{Kind: "session", ID: "other-approval-asker"}, "Approve it?")
+	seedFollower(t, database, otherApproval, "other-approval-follower")
+	otherRoot := seedComment(t, database, "T-2", model.Actor{Kind: "session", ID: "other-writer"}, "Draft", nil)
+	seeded = append(seeded, model.Event{
+		IssueKey: new("T-2"), Type: "ask.answered", Actor: alice,
+		Payload: map[string]any{"id": otherApproval, "question": "Approve it?", "kind": "approval"},
+	}, model.Event{
+		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Agreed", ReplyTo: &otherRoot, Answers: &otherRoot},
+		},
+	}, model.Event{
+		IssueKey: new("T-2"), Type: contracts.DispatchChildStatus, Actor: alice,
+		Payload: map[string]any{contracts.DispatchChildKeyField: "TT-3", "from": "todo", "to": "done"},
 	})
 	seeded = appendEvents(t, database, broker, seeded...)
 
@@ -1157,8 +1186,8 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 11 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 11: one per kind, two for the mention read, the delivery intents of its events and its issues' architects (loadLookups)", len(seeded), counted.statements)
+	if counted.statements != 14 {
+		t.Fatalf("the batch of %d events ran %d lookup statements, want 14: one per kind, two for the mention read (loadLookups)", len(seeded), counted.statements)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1174,11 +1203,18 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 	if _, ok := counted.sql[mentionFallbackHoldsQuery]; !ok {
 		t.Fatalf("loadLookups ran no read of comment_fallback_copies (mentionFallbackHoldsQuery), so the scan's count below cannot see it")
 	}
-	if _, ok := counted.sql[issueArchitectRoutesSQL]; !ok {
-		t.Fatalf("loadLookups ran no read of the issues' architects (issueArchitectRoutesSQL), though the batch's comments and edits on both issues ask it")
+	for _, read := range []struct{ name, query string }{
+		{"the issues' architects (issueArchitectRoutesSQL)", issueArchitectRoutesSQL},
+		{"the carried approval answers (carriedApprovalAnswersQuery)", carriedApprovalAnswersQuery},
+		{"the answered comments' authors (answeredCommentAuthorsQuery)", answeredCommentAuthorsQuery},
+		{"the child facts' private projects (privateArchitectProjectsQuery)", privateArchitectProjectsQuery},
+	} {
+		if _, ok := counted.sql[read.query]; !ok {
+			t.Fatalf("loadLookups ran no read of %s, though the batch's events ask it", read.name)
+		}
 	}
-	if scanned != 11 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 11: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if scanned != 14 {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want 14: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 
@@ -1196,20 +1232,10 @@ func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 			claimant++
 		}
 	}
-	// Each comment reply whose mention failed reaches its thread's author, each resolution its
-	// thread root's author, each ask answer its two followers, each message reply its parent's
-	// sender, each person's edit the edited document's author, and each comment on the unclaimed
-	// issue its spec's author, and the one reply on it its parent's sender; and every reply,
-	// resolution, answer, message and comment on the claimed issue - a person's - reaches the
-	// claimant, which an edit, no claimant event, does not. Each comment on a document of the
-	// claimed issue reaches that document's author no
-	// more: on an issue a session claims, the credits of a document are no second reason to
-	// deliver what the claimant already hears on its own topic (addAuthorRoutes). The read of
-	// those credits is made all the same, so the statement count above is unchanged.
-	if want := each * 5; claimant != want {
+	if want := each * 7; claimant != want {
 		t.Fatalf("the batch reached the claimant %d times, want %d", claimant, want)
 	}
-	if want := each/2 + each*6 + each*5 + 1; agents != want {
+	if want := each/2 + each*9 + each*7 + 5; agents != want {
 		t.Fatalf("the batch reached %d sessions' own subjects, want %d", agents, want)
 	}
 }

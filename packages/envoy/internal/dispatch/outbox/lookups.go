@@ -399,22 +399,24 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	return found, nil
 }
 
+const carriedApprovalAnswersQuery = `
+	select answer.id
+	from events answer
+	where answer.id = any($1::bigint[]) and exists (
+		select 1 from events review
+		where review.created_at = answer.created_at and review.id > answer.id
+		  and review.type = 'artifact.approved' and review.payload->>'carries_version' is not null
+		  and review.payload->>'ask_id' = answer.payload->>'id'
+		  and review.actor = answer.actor
+		  and review.payload->>'reason' is not distinct from answer.payload #>> '{answer,text}'
+	)
+`
+
 func loadCarriedApprovalAnswers(ctx context.Context, db store.Queryer, ids []int64, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		select answer.id
-		from events answer
-		where answer.id = any($1::bigint[]) and exists (
-			select 1 from events review
-			where review.created_at = answer.created_at and review.id > answer.id
-			  and review.type = 'artifact.approved' and review.payload->>'carries_version' is not null
-			  and review.payload->>'ask_id' = answer.payload->>'id'
-			  and review.actor = answer.actor
-			  and review.payload->>'reason' is not distinct from answer.payload #>> '{answer,text}'
-		)
-	`, ids)
+	rows, err := db.Query(ctx, carriedApprovalAnswersQuery, ids)
 	if err != nil {
 		return fmt.Errorf("read carried approval answers: %w", err)
 	}
@@ -576,11 +578,13 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	return nil
 }
 
+const answeredCommentAuthorsQuery = `
+	select id::text, coalesce(author->>'id', '')
+	from comments where id = any($1::text[]::uuid[]) and author->>'kind' = 'session'
+`
+
 func loadAnsweredCommentAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string]string, error) {
-	rows, err := db.Query(ctx, `
-		select id::text, coalesce(author->>'id', '')
-		from comments where id = any($1::text[]::uuid[]) and author->>'kind' = 'session'
-	`, ids)
+	rows, err := db.Query(ctx, answeredCommentAuthorsQuery, ids)
 	if err != nil {
 		return nil, fmt.Errorf("load answered comment authors: %w", err)
 	}

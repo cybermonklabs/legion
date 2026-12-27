@@ -90,13 +90,15 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 	return byIssue, nil
 }
 
+const privateArchitectProjectsQuery = `select key from projects where key = any($1::text[]) and visibility = 'private'`
+
 func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes map[childArchitectScope]struct{}) (map[string]bool, error) {
 	keys := make(map[string]struct{}, len(scopes))
 	for scope := range scopes {
 		parent, _ := contracts.IssueProject(scope.issue)
 		keys[parent], keys[scope.childProject] = struct{}{}, struct{}{}
 	}
-	rows, err := db.Query(ctx, `select key from projects where key = any($1::text[]) and visibility = 'private'`, slices.Collect(maps.Keys(keys)))
+	rows, err := db.Query(ctx, privateArchitectProjectsQuery, slices.Collect(maps.Keys(keys)))
 	if err != nil {
 		return nil, fmt.Errorf("read private projects for architect notices: %w", err)
 	}
