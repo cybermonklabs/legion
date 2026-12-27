@@ -156,6 +156,14 @@ type parsedFile struct {
 	err  error
 }
 
+func (r *runner) listRun(mod module, build goBuild, step string, importPaths []string) (*goRun, string) {
+	return r.goListRun(mod, build, step, []string{"-test", "-deps", "-export", "-compiled"}, listFields, importPaths)
+}
+
+func (b goBuild) needsWorkspace() bool {
+	return slices.Contains(strings.Split(b.tags, ","), "odatrace")
+}
+
 func (r *runner) list(mod module, build goBuild, step string, importPaths []string) *listing {
 	started := time.Now()
 	goarch := build.goarch
@@ -165,24 +173,14 @@ func (r *runner) list(mod module, build goBuild, step string, importPaths []stri
 	l := &listing{r: r, mod: mod, build: build, logs: build.logPrefix(step), goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
 	activity := r.activity("loading", l.where(), 0)
 	defer activity.end()
-	env := build.env()
-	args := []string{"list", "-e", "-test", "-deps", "-export", "-compiled"}
-	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
-		prepared := r.forcedOrder(mod)
-		if prepared.problem != "" {
-			l.incomplete("%s", prepared.problem)
-			l.unlisted = true
-			r.progress("listing %s: not run, as its workspace is not ready, in %s", l.where(), r.lap("listing", started))
-			return l
-		}
-		env = append(env, prepared.env...)
-		args = append(args, prepared.flags...)
+	run, problem := r.listRun(mod, build, step, importPaths)
+	if problem != "" {
+		l.incomplete("%s", problem)
+		l.unlisted = true
+		r.progress("listing %s: not run, as its workspace is not ready, in %s", l.where(), r.lap("listing", started))
+		return l
 	}
-	if build.tags != "" {
-		args = append(args, "-tags="+build.tags)
-	}
-	args = append(append(args, "-json="+listFields), importPaths...)
-	stdout, exit := r.runLogged(mod, l.logs, append([]string{r.goWork(mod)}, env...), "go", args)
+	stdout, exit := r.runLogged(mod, l.logs, run.env, "go", run.args)
 	if exit != 0 {
 		l.incomplete("go list -test -deps -export -compiled, which lists the tests, exited %d (logs/%s)", exit, r.logName(l.logs, mod, "err"))
 	}

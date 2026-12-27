@@ -422,6 +422,9 @@ Each phase-end line is followed by the process's peak resident size so far (`eve
 The line before the last, `calls the binaries' fixpoints reach that reach no callee: N (base M)`, counts the calls the binaries' fixpoints reach that reach no callee, at the head and at the base.
 Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check`, `ssa` (each listing's SSA build, with the indexing of each body and its constraints), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's walks, and then its per-test fixpoints, took running at once), and then the process's peak resident size and the memory limit of the cgroup it runs in, from cgroup v2's `memory.max` or else cgroup v1's `memory.limit_in_bytes` (`; peak resident N, of a memory limit of M`, where M is `unknown` if neither file can be read and `max` if there is no limit).
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
+The selection listings start together, up to `GOMAXPROCS` at a time, and the listings that compile start after them, one at a time in the order the inventory reads them, while the analysis goes on; so `selection` and `listing` hold the time the runner waited for a listing, not the time the listing took.
+A listing of an `odatrace` build, an extended build or the logic packages starts when the inventory reaches it.
+A listing that started ahead with another command than the one the inventory reaches stops the run as a runner defect.
 
 ### Against the base
 

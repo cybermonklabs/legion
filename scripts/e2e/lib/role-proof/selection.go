@@ -131,6 +131,10 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 	return r.inventoryOf(l, roots, only)
 }
 
+func inOrder[V any](builds map[goBuild]V) []goBuild {
+	return slices.SortedFunc(maps.Keys(builds), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
+}
+
 func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 	out := map[module]map[goBuild]map[string][]string{}
 	for _, file := range r.tree.sources {
@@ -165,20 +169,17 @@ func (r *runner) declaredBuild(file string) (module, goBuild, bool) {
 	return mod, fb.build, true
 }
 
-func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
-	started := time.Now()
-	picked, excluded := map[string]string{}, map[string]bool{}
-	where := buildWhere(mod, build)
-	activity := r.activity("selection", where, 0)
-	defer activity.end()
-	env := build.env()
-	args := []string{"list", "-e", "-deps", "-test"}
-	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
+func (r *runner) linkingRun(mod module, build goBuild, step string, patterns ...string) (*goRun, string) {
+	return r.goListRun(mod, build, step, []string{"-deps", "-test"}, "ImportPath,Dir,Deps,Error,DepsErrors", patterns)
+}
+
+func (r *runner) goListRun(mod module, build goBuild, step string, flags []string, fields string, patterns []string) (*goRun, string) {
+	env := append([]string{r.goWork(mod)}, build.env()...)
+	args := append([]string{"list", "-e"}, flags...)
+	if build.needsWorkspace() {
 		prepared := r.forcedOrder(mod)
 		if prepared.problem != "" {
-			r.incompleteAt(where, prepared.problem)
-			r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
-			return picked, excluded
+			return nil, prepared.problem
 		}
 		env = append(env, prepared.env...)
 		args = append(args, prepared.flags...)
@@ -186,9 +187,23 @@ func (r *runner) linking(mod module, build goBuild, step string, patterns ...str
 	if build.tags != "" {
 		args = append(args, "-tags="+build.tags)
 	}
-	args = append(append(args, "-json=ImportPath,Dir,Deps,Error,DepsErrors"), patterns...)
-	prefix := build.logPrefix(step)
-	stdout, exit := r.runLogged(mod, prefix, append([]string{r.goWork(mod)}, env...), "go", args)
+	return &goRun{mod: mod, prefix: build.logPrefix(step), env: env, args: append(append(args, "-json="+fields), patterns...)}, ""
+}
+
+func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
+	started := time.Now()
+	picked, excluded := map[string]string{}, map[string]bool{}
+	where := buildWhere(mod, build)
+	activity := r.activity("selection", where, 0)
+	defer activity.end()
+	run, problem := r.linkingRun(mod, build, step, patterns...)
+	if problem != "" {
+		r.incompleteAt(where, problem)
+		r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
+		return picked, excluded
+	}
+	prefix := run.prefix
+	stdout, exit := r.runLogged(mod, prefix, run.env, "go", run.args)
 	if exit != 0 {
 		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))
 	}

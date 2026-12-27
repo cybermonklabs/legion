@@ -610,9 +610,20 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 	for _, bin := range bins {
 		add(bin.importPath, bin.build)
 	}
-	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
+	mods := slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) })
+	var ahead []*goRun
+	for _, mod := range mods {
+		for _, build := range inOrder(builds[mod]) {
+			if !build.needsWorkspace() {
+				run, _ := r.listRun(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build])))
+				ahead = append(ahead, run)
+			}
+		}
+	}
+	r.runAhead(ahead, 1)
+	for _, mod := range mods {
 		r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(roots[mod])), goBuild{}.logPrefix("logic")), roots[mod])
-		for _, build := range slices.SortedFunc(maps.Keys(builds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
+		for _, build := range inOrder(builds[mod]) {
 			r.inventoryOf(r.list(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build]))), builds[mod][build], nil)
 		}
 	}

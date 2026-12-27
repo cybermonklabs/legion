@@ -172,18 +172,62 @@ func (r *runner) testInventory(changes []change) []testEntry {
 	}
 	fileBuilds := r.testFileBuilds()
 	r.declared = fileBuilds
+	var ahead []*goRun
+	for _, mod := range r.tree.modules {
+		for _, build := range append([]goBuild{{}}, inOrder(fileBuilds[mod])...) {
+			if !build.needsWorkspace() {
+				run, _ := r.linkingRun(mod, build, "rdeps", "./...")
+				ahead = append(ahead, run)
+			}
+		}
+	}
+	r.runAhead(ahead, runtime.GOMAXPROCS(0))
+	type buildRoots struct {
+		build    goBuild
+		roots    map[string]string
+		only     map[string]bool
+		excluded map[string]bool
+	}
+	type moduleRoots struct {
+		roots, selected map[string]string
+		builds          []*buildRoots
+	}
+	planned := map[module]*moduleRoots{}
+	ahead = nil
+	for _, mod := range r.tree.modules {
+		roots, _ := r.linking(mod, goBuild{}, "rdeps", "./...")
+		plan := &moduleRoots{roots: roots, selected: maps.Clone(roots)}
+		planned[mod] = plan
+		maps.Copy(roots, changedRoots[mod])
+		if len(roots) > 0 {
+			run, _ := r.listRun(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots)))
+			ahead = append(ahead, run)
+		}
+		for _, build := range inOrder(fileBuilds[mod]) {
+			picked, excluded := r.linking(mod, build, "rdeps", "./...")
+			maps.Copy(plan.selected, picked)
+			plan.builds = append(plan.builds, &buildRoots{build: build, roots: map[string]string{}, only: map[string]bool{}, excluded: excluded})
+		}
+		for _, b := range plan.builds {
+			for dir, files := range fileBuilds[mod][b.build] {
+				if _, ok := plan.selected[dir]; !ok && !extensible(fileBuilds[mod], b.build, dir) {
+					continue
+				}
+				b.roots[dir] = importPathOf(mod, dir)
+				for _, file := range files {
+					b.only[file] = true
+				}
+			}
+			if len(b.roots) > 0 && !b.build.needsWorkspace() {
+				run, _ := r.listRun(mod, b.build, "deps", slices.Sorted(maps.Values(b.roots)))
+				ahead = append(ahead, run)
+			}
+		}
+	}
+	r.runAhead(ahead, 1)
 	var entries []testEntry
 	for _, mod := range r.tree.modules {
-		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
-		roots, _ := r.linking(mod, goBuild{}, "rdeps", "./...")
-		selected := maps.Clone(roots)
-		maps.Copy(roots, changedRoots[mod])
-		excluded := map[goBuild]map[string]bool{}
-		for _, build := range builds {
-			var picked map[string]string
-			picked, excluded[build] = r.linking(mod, build, "rdeps", "./...")
-			maps.Copy(selected, picked)
-		}
+		roots, selected := planned[mod].roots, planned[mod].selected
 		if len(roots) > 0 {
 			l := r.list(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots)))
 			for _, dir := range slices.Sorted(maps.Keys(roots)) {
@@ -192,28 +236,17 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			entries = append(entries, r.inventoryOf(l, roots, nil)...)
 		}
 		extended := map[goBuild]*extendedRoots{}
-		for _, build := range builds {
-			dirRoots := map[string]string{}
-			only := map[string]bool{}
-			for dir, files := range fileBuilds[mod][build] {
-				if _, ok := selected[dir]; !ok && !extensible(fileBuilds[mod], build, dir) {
-					continue
-				}
-				dirRoots[dir] = importPathOf(mod, dir)
-				for _, file := range files {
-					only[file] = true
-				}
-			}
-			if len(dirRoots) == 0 {
+		for _, b := range planned[mod].builds {
+			if len(b.roots) == 0 {
 				continue
 			}
-			extra := r.list(mod, build, "deps", slices.Sorted(maps.Values(dirRoots)))
-			r.extend(extra, dirRoots, only, selected, excluded[build], extended)
-			if len(dirRoots) > 0 {
-				entries = append(entries, r.inventoryOf(extra, dirRoots, only)...)
+			extra := r.list(mod, b.build, "deps", slices.Sorted(maps.Values(b.roots)))
+			r.extend(extra, b.roots, b.only, selected, b.excluded, extended)
+			if len(b.roots) > 0 {
+				entries = append(entries, r.inventoryOf(extra, b.roots, b.only)...)
 			}
 		}
-		for _, build := range slices.SortedFunc(maps.Keys(extended), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
+		for _, build := range inOrder(extended) {
 			entries = append(entries, r.inventoryExtended(mod, build, extended[build], selected)...)
 		}
 	}

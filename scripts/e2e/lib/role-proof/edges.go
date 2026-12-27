@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 type edge struct {
@@ -175,7 +176,55 @@ func (r *runner) goWork(mod module) string {
 	return "GOWORK=off"
 }
 
+type goRun struct {
+	mod            module
+	prefix         string
+	env, args      []string
+	done           chan struct{}
+	stdout, stderr []byte
+	exit           int
+}
+
+func (r *runner) runAhead(runs []*goRun, workers int) {
+	for _, run := range runs {
+		run.done = make(chan struct{})
+		r.ahead[r.logName(run.prefix, run.mod, "args")] = run
+	}
+	var next atomic.Int64
+	for range min(workers, len(runs)) {
+		go func() {
+			for i := next.Add(1) - 1; i < int64(len(runs)); i = next.Add(1) - 1 {
+				run := runs[i]
+				run.stdout, run.stderr, run.exit = r.execute(run.mod, run.env, "go", run.args)
+				close(run.done)
+			}
+		}()
+	}
+}
+
 func (r *runner) runLogged(mod module, prefix string, env []string, name string, args []string) ([]byte, int) {
+	var stdout, stderr []byte
+	var exit int
+	key := r.logName(prefix, mod, "args")
+	if run := r.ahead[key]; run != nil {
+		delete(r.ahead, key)
+		if name != "go" || !slices.Equal(run.env, env) || !slices.Equal(run.args, args) {
+			defect("the command of logs/%s was run ahead as go %s with %s, and it is %s %s with %s", key, strings.Join(run.args, " "), strings.Join(run.env, " "), name, strings.Join(args, " "), strings.Join(env, " "))
+		}
+		<-run.done
+		stdout, stderr, exit = run.stdout, run.stderr, run.exit
+	} else {
+		stdout, stderr, exit = r.execute(mod, env, name, args)
+	}
+	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, r.treeMark)
+	r.writeLog(key, []byte(shown))
+	r.writeLog(r.logName(prefix, mod, "out"), stdout)
+	r.writeLog(r.logName(prefix, mod, "err"), stderr)
+	r.writeLog(r.logName(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
+	return stdout, exit
+}
+
+func (r *runner) execute(mod module, env []string, name string, args []string) ([]byte, []byte, int) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
 	cmd.Env = append(os.Environ(), env...)
@@ -191,12 +240,7 @@ func (r *runner) runLogged(mod module, prefix string, env []string, name string,
 			exit = exitErr.ExitCode()
 		}
 	}
-	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, r.treeMark)
-	r.writeLog(r.logName(prefix, mod, "args"), []byte(shown))
-	r.writeLog(r.logName(prefix, mod, "out"), stdout.Bytes())
-	r.writeLog(r.logName(prefix, mod, "err"), stderr.Bytes())
-	r.writeLog(r.logName(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
-	return stdout.Bytes(), exit
+	return stdout.Bytes(), stderr.Bytes(), exit
 }
 
 func (r *runner) logName(prefix string, mod module, kind string) string {
