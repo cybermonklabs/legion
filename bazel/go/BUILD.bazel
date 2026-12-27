@@ -78,8 +78,17 @@ test_suite(
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
+# //bazel/go:lint_choice.bzl says why the choice stands in a repository of its own, and what a
+# target selection that hashes an unconfigured query then sees.
 alias(
     name = "nogo",
+    actual = "@legion_lint//:nogo",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "nogo_by_race",
     actual = select({
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",

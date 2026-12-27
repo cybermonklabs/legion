@@ -73,6 +73,13 @@ go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license
 
 go_sdk_license(name = "image_go_sdk_license")
 
+lint_choice_repository = use_repo_rule("//bazel/go:lint_choice.bzl", "lint_choice_repository")
+
+# The lint program every Go target is checked by, behind a repository so that a pull request's
+# target selection does not read every analyzer's source as an input of every Go package
+# (//bazel/go:lint_choice.bzl).
+lint_choice_repository(name = "legion_lint")
+
 go_sdk.nogo(
     includes = [
         "//packages/daemon:__subpackages__",
