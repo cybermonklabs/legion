@@ -650,35 +650,97 @@ func TestACallersOperationOutlivesARestart(t *testing.T) {
 
 // TestARoundWhoseSandboxReadIsRefusedAnswersTheRefusal holds that a refusal the API server will give
 // again is the caller's to see: the round answers the refusal itself, not the wait for its pod's
-// round, so it is not retried for ever with no signal. It runs no apply and writes nothing.
+// round, so it is not retried for ever with no signal. Forbidden and Unauthorized are each held:
+// the Sandbox read's rules class Forbidden as permanent and leave Unauthorized unclassed
+// (fault/kubernetes.go:59,70), which is Transient. It runs no apply and writes nothing.
 func TestARoundWhoseSandboxReadIsRefusedAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refusal func(sandboxName string) error
+		is      func(error) bool
+	}{
+		"forbidden": {
+			refusal: func(sandboxName string) error {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}, sandboxName,
+					errors.New(`the daemon's service account may not get sandboxes`))
+			},
+			is: apierrors.IsForbidden,
+		},
+		"unauthorized": {
+			refusal: func(string) error {
+				return apierrors.NewUnauthorized("the daemon's service account token is not valid")
+			},
+			is: apierrors.IsUnauthorized,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			g.connectEveryRole(sandboxName)
+			var refusing atomic.Bool
+			g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.(k8stesting.GetAction).GetName() != sandboxName || !refusing.Load() {
+					return false, nil, nil
+				}
+				return true, nil, tc.refusal(sandboxName)
+			})
+			g.clearActions()
+			refusing.Store(true)
+			applied := false
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, _ bool) error {
+				applied = true
+				return write()
+			})
+			refusing.Store(false)
+			var awaiting *runtime.AwaitingPodRound
+			if mark != 0 || !tc.is(err) || errors.As(err, &awaiting) || applied {
+				t.Fatalf("the round whose Sandbox read the API server refused = %s, %v, applied %t; want no mark and the refusal itself, not a wait, before any apply", mark, err, applied)
+			}
+			if wrote := sandboxWrites(g, sandboxName); len(wrote) > 0 {
+				t.Fatalf("the round whose Sandbox read was refused wrote %v, want nothing", wrote)
+			}
+		})
+	}
+}
+
+// TestARoundWhoseSandboxDoesNotDecodeAnswersTheFailure holds that a Sandbox the runtime cannot
+// decode is the caller's to see, as a refusal is: the same object fails the same way on every read,
+// so a wait would retry the round for ever with no signal. It runs no apply and writes nothing.
+func TestARoundWhoseSandboxDoesNotDecodeAnswersTheFailure(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.connectEveryRole(sandboxName)
-	var refusing atomic.Bool
+	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, sandboxName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	undecodable := stored.(*unstructured.Unstructured).DeepCopy()
+	undecodable.Object["spec"] = "not a Sandbox's spec"
+	var serving atomic.Bool
 	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if a.(k8stesting.GetAction).GetName() != sandboxName || !refusing.Load() {
+		if a.(k8stesting.GetAction).GetName() != sandboxName || !serving.Load() {
 			return false, nil, nil
 		}
-		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}, sandboxName,
-			errors.New(`the daemon's service account may not get sandboxes`))
+		return true, undecodable.DeepCopy(), nil
 	})
 	g.clearActions()
-	refusing.Store(true)
+	serving.Store(true)
 	applied := false
 	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, _ bool) error {
 		applied = true
 		return write()
 	})
-	refusing.Store(false)
+	serving.Store(false)
 	var awaiting *runtime.AwaitingPodRound
-	if mark != 0 || !apierrors.IsForbidden(err) || errors.As(err, &awaiting) || applied {
-		t.Fatalf("the round whose Sandbox read the API server refused = %s, %v, applied %t; want no mark and the refusal itself, not a wait, before any apply", mark, err, applied)
+	if mark != 0 || err == nil || errors.As(err, &awaiting) || applied {
+		t.Fatalf("the round whose Sandbox does not decode = %s, %v, applied %t; want no mark and the failure itself, not a wait, before any apply", mark, err, applied)
 	}
 	if wrote := sandboxWrites(g, sandboxName); len(wrote) > 0 {
-		t.Fatalf("the round whose Sandbox read was refused wrote %v, want nothing", wrote)
+		t.Fatalf("the round whose Sandbox does not decode wrote %v, want nothing", wrote)
 	}
 }
 
