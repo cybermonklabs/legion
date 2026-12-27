@@ -2916,7 +2916,8 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ notSent: false, details: { status: 503 } });
     expect((error as Error).message).toBe(
-      `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
+      "envoy: the message bus did not answer: context deadline exceeded; the retry failed: " +
+        `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
         "stored the message."
     );
   });
@@ -2971,6 +2972,144 @@ describe("EnvoyClient", () => {
     expect(control.calls).toBe(1);
     expect(control.error).toMatchObject({ reason: "unclaimed", details: { status: 404 } });
     expect(control.error?.message).toBe("no holder for role reviewer (reason: unclaimed)");
+  });
+
+  describe("a publish that may be stored keeps that answer when its retry ends in", () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const answer = (status: number, body: Record<string, unknown>) => () =>
+      Response.json(body, { status });
+    const retries: {
+      name: string;
+      retry: () => Response;
+      ends: string;
+      answered?: Record<string, unknown>;
+    }[] = [
+      {
+        name: "404",
+        retry: answer(404, { error: "no holder for role reviewer", reason: "unclaimed" }),
+        ends: "the retry was refused: no holder for role reviewer",
+        answered: { reason: "unclaimed", details: { status: 404 } },
+      },
+      {
+        name: "408",
+        retry: answer(408, { error: "upstream request timeout" }),
+        ends: "the retry failed: upstream request timeout",
+        answered: { details: { status: 408 } },
+      },
+      {
+        name: "429",
+        retry: answer(429, { error: "too many messages", reason: "sender_rate_limited" }),
+        ends: "the retry was refused: too many messages",
+        answered: { reason: "sender_rate_limited", details: { status: 429 } },
+      },
+      {
+        name: "500",
+        retry: answer(500, { error: "internal error" }),
+        ends: "the retry failed: internal error",
+        answered: { details: { status: 500 } },
+      },
+      {
+        name: "503 not sent",
+        retry: notSent,
+        ends: `the retry failed: ${NOT_SENT_ERROR}`,
+        answered: { notSent: false, details: { status: 503 } },
+      },
+      {
+        name: "504 delivery_failed",
+        retry: answer(504, {
+          error: "role reviewer: event e1 was not stored for its holder ses_a within 4s",
+          reason: "delivery_failed",
+        }),
+        ends: "the retry failed: role reviewer: event e1 was not stored for its holder ses_a within 4s",
+        answered: { reason: "delivery_failed", details: { status: 504 } },
+      },
+      {
+        name: "no answer in time",
+        retry: () => {
+          throw new DOMException("The operation timed out.", "TimeoutError");
+        },
+        ends: "the retry failed: ",
+      },
+      {
+        name: "never reached",
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        ends: "the retry failed: ",
+      },
+    ];
+    test.each(retries)("$name", async ({ retry, ends, answered }) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? answer(503, { error: maybe, code: "maybe_stored" })() : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(`${maybe}; ${ends}`);
+      expect(mayHaveReachedListener(error)).toBe(true);
+      expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
+    });
+  });
+
+  describe("a publish refused by a full stream whose retry may be stored reports the retry when it ends in", () => {
+    const full = "envoy: the message bus refused the message because its stream is full";
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const publish = async (retry: () => Response) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? Response.json({ error: full }, { status: 503 }) : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      return error;
+    };
+
+    test("503 maybe_stored", async () => {
+      const error = await publish(() =>
+        Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+      );
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(maybe);
+    });
+
+    test("no answer in time", async () => {
+      const error = await publish(() => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      });
+      expect(error).toBeInstanceOf(EnvoyUnansweredError);
+      expect(mayHaveReachedListener(error)).toBe(true);
+    });
+
+    test("control: a full stream again, where the first answer stands", async () => {
+      const error = await publish(() =>
+        Response.json({ error: `${full}: again` }, { status: 503 })
+      );
+      expect((error as EnvoyApiError).code).toBeUndefined();
+      expect(error?.message).toBe(`${full}; the retry failed: ${full}: again`);
+    });
   });
 
   test("a publish whose retry never reaches the listener keeps the answer that it may be stored", async () => {

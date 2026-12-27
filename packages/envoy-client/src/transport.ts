@@ -147,6 +147,7 @@ const PublishResponseSchema = /* @__PURE__ */ lazySchema("PublishResponseSchema"
 
 const READS_HEADER = "Envoy-Reads";
 const READS_KEY_TAKEN = "key-taken";
+const MAYBE_STORED = "maybe_stored";
 
 const KeyTakenWireSchema = /* @__PURE__ */ lazySchema("KeyTakenWireSchema", () =>
   z.object({
@@ -723,7 +724,9 @@ export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
   return error instanceof EnvoyApiError ? error : undefined;
 }
 
-function outlasting(earlier: unknown, retry: "failed" | "was refused", error: unknown): unknown {
+type RetryEnd = "failed" | "was refused";
+
+function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown {
   if (earlier instanceof Error) {
     earlier.message += `; the retry ${retry}: ${messageFor(error)}`;
     earlier.cause = error;
@@ -886,11 +889,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let sent = false;
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
+    let saidMaybeStored = false;
     let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
       const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
+      const ended = (retry: RetryEnd, end: () => unknown): (() => unknown) =>
+        standing === undefined ? end : () => outlasting(standing(), retry, end());
       const outcome = await attemptOnce(
         url,
         init,
@@ -905,6 +911,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
+      let saysMaybeStored = "unanswered" in outcome;
       if ("unanswered" in outcome) {
         unanswered = true;
         options.onUnanswered?.();
@@ -914,20 +921,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         end = () => {
           options.onNotSent?.();
           if (busUnanswered !== undefined) return busUnanswered;
-          const error = noAnswer(
+          return noAnswer(
             init.method,
             url,
             outcome.reachedNothing,
             unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
           );
-          return standing === undefined ? error : outlasting(standing(), "failed", error);
         };
       } else if ("notSent" in outcome) {
         end = () => {
           options.onNotSent?.();
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
-          if (standing !== undefined) return outlasting(standing(), "failed", notSent);
           return unanswered
             ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
             : notSent;
@@ -953,8 +958,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           }
         );
         if (!mayHaveReachedServer(response.status)) {
-          throw standing === undefined ? error : outlasting(standing(), "was refused", error);
+          throw ended("was refused", () => error)();
         }
+        saysMaybeStored = error.code === MAYBE_STORED;
         if (!error.notSent) {
           unanswered = true;
           options.onUnanswered?.();
@@ -963,7 +969,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
-      lastEnd = end;
+      lastEnd = saysMaybeStored && !saidMaybeStored ? end : ended("failed", end);
+      saidMaybeStored ||= saysMaybeStored;
       if (!lastAttempt) {
         await waitForRetry(
           Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
@@ -971,7 +978,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         );
         continue;
       }
-      throw end();
+      throw lastEnd();
     }
     throw new Error("Envoy request exhausted retries");
   };

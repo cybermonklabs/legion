@@ -2169,6 +2169,7 @@ var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, 
 func sendUnanswered(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
+		errors.Is(err, nats.ErrInvalidJSAck) ||
 		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
 }
 

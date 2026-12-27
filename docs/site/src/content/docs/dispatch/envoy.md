@@ -569,7 +569,7 @@ While a kept message has at least 20 minutes of its hour left and no live sessio
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
-`unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+`unclaimed` or `holder_lapsed`. A keep that is known to have stored nothing returns the same refusal, except in the cases below.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
@@ -585,10 +585,13 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-A failed keep is not a `404` in three cases. A keep that is too large is the `413`. A keep that may
+A failed keep is not a `404` in these cases. A keep that is too large is the `413`. A keep of a
+message that the stream already knows, when the listener cannot read the copy, or cannot keep a new
+one after that copy has ended, is the `503` with `Retry-After: 1` that says so: send it again under
+the same key. A keep that may
 have stored the copy, because its publish was not acknowledged or an earlier attempt of it is still
 in process, is the `503` with code `maybe_stored`, also when a later attempt of it was denied: send
-it again under the same key. The third is a keep while
+it again under the same key. The last is a keep while
 the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a
 hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener

@@ -285,7 +285,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if notSent(err) || keepUnanswered(err) || leavesStoreUnsettled(err) {
+		if keepUnanswered(err) || !keepStoredNothing(err) {
 			s.record.charge.keepFailed(err)
 			s.keepFailed(err)
 			return
@@ -318,6 +318,7 @@ func (s *roleSend) shownRecipient(id string) string {
 }
 
 func (s *roleSend) keepFailed(err error) {
+	err = s.unreadAfterForward(err)
 	s.refuse(err, func() {
 		s.record.refuseBusUnavailable(s.w, err)
 		s.settle(sendFailed)
@@ -371,10 +372,15 @@ func (s *roleSend) unresolved(err error) {
 	s.settle(sendFailed)
 }
 
-func (s *roleSend) refused(err error) {
+func (s *roleSend) unreadAfterForward(err error) error {
 	if errors.Is(err, errStoredCopyUnread) && len(s.unsettled) > 0 {
-		err = mayBeOwnUnread{err}
+		return mayBeOwnUnread{err}
 	}
+	return err
+}
+
+func (s *roleSend) refused(err error) {
+	err = s.unreadAfterForward(err)
 	s.refuse(err, func() {
 		s.record.holder = s.holder
 		s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
@@ -447,6 +453,10 @@ func forwardMayHaveStored(err error) bool {
 		return false
 	}
 	return true
+}
+
+func forwardUnsettled(err error) bool {
+	return leavesStoreUnsettled(err) || !forwardRefused(err) && forwardMayHaveStored(err)
 }
 
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
@@ -624,7 +634,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			send.unanswered = true
 			if earlierAttemptInProcess(err) {
 				send.leaveForwardUnsettled(msgID, send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err))
-			} else if leavesStoreUnsettled(err) || forwardMayHaveStored(err) {
+			} else if forwardUnsettled(err) {
 				send.leaveForwardUnsettled(msgID, fmt.Errorf("%w: role %s: event %s may be stored: the stream did not acknowledge an earlier forward of it: %w",
 					bus.ErrUnacknowledged, role, item.EventID, send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)))
 			}

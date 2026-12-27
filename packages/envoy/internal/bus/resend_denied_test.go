@@ -46,6 +46,36 @@ func TestAResendNATSDeniesStillSaysTheFirstSendMayBeStored(t *testing.T) {
 	}
 }
 
+func TestAReplyThatIsNoStreamAnswerLeavesThePublishUnacknowledged(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	subject := contracts.AgentSubject(contracts.NoProject, "ses_foreign_reply")
+	relay := testnats.StartUnansweredRelayOn(t, url, subject)
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const elsewhere = "answered.by.no.stream"
+	responder := testnats.Connect(t, url)
+	if _, err := responder.Subscribe(elsewhere, func(msg *nats.Msg) { _ = msg.Respond([]byte("no stream answer")) }); err != nil {
+		t.Fatalf("subscribe the responder: %v", err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatalf("flush the responder: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	defer cancel()
+	relay.Misdirect(0, 1, elsewhere)
+	_, err = client.PublishStoredAck(ctx, subject, contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "foreign-reply"}, "foreign-reply")
+	if !errors.Is(err, nats.ErrInvalidJSAck) || !errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish answered by a reply that is no stream answer ended with %v, want nats.ErrInvalidJSAck and ErrUnacknowledged", err)
+	}
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("the client sent the publish %d times, want once: a reply that is no stream answer starts no resend", sent)
+	}
+}
+
 func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
