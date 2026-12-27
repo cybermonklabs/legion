@@ -33,7 +33,7 @@ type Attempt struct {
 	AttemptedAt time.Time
 	CommentID   *int64
 	CommentedAt *time.Time
-	Status      string
+	status      string
 	CloseSent   bool
 }
 
@@ -41,8 +41,7 @@ type Attempt struct {
 type AttemptStart string
 
 const (
-	// StartReady is an attempt the pass goes on with.
-	StartReady AttemptStart = ""
+	startReady AttemptStart = ""
 	// StartRefused is an attempt a later pass takes up again.
 	StartRefused AttemptStart = "refused"
 	// StartDropped is an attempt no pass takes up again.
@@ -58,12 +57,12 @@ func (s *Store) insertAttempt(ctx context.Context, row *Candidate, start Attempt
 		row.Repo, row.Number, row.Issue, row.Rule, row.EntryEvent, row.IdleSince, row.EnteredAt, row.Status, string(start),
 	).Scan(&row.Attempt.ID, &row.Attempt.AttemptedAt)
 	if err == nil {
-		row.Attempt.Status = row.Status
+		row.Attempt.status = row.Status
 	}
 	return err
 }
 
-// RecordUnwritable records an attempt GitHub cannot take now, once.
+// RecordUnwritable records, once, an attempt that the pass does not send to GitHub.
 func (s *Store) RecordUnwritable(ctx context.Context, row *Candidate, start AttemptStart) error {
 	err := s.insertAttempt(ctx, row, start)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -75,7 +74,7 @@ func (s *Store) RecordUnwritable(ctx context.Context, row *Candidate, start Atte
 // RecordAttempt records an attempt, or reads the one recorded before into row. eligible is false for a
 // finished one.
 func (s *Store) RecordAttempt(ctx context.Context, row *Candidate) (eligible, inserted bool, err error) {
-	err = s.insertAttempt(ctx, row, StartReady)
+	err = s.insertAttempt(ctx, row, startReady)
 	if err == nil {
 		return true, true, nil
 	}
@@ -88,7 +87,7 @@ func (s *Store) RecordAttempt(ctx context.Context, row *Candidate) (eligible, in
 		from pull_request_closes where repo = $1 and number = $2 and issue_key = $3 and rule = $4
 			and entry_event is not distinct from $5 and idle_since is not distinct from $6`,
 		row.Repo, row.Number, row.Issue, row.Rule, row.EntryEvent, row.IdleSince,
-	).Scan(&row.Attempt.ID, &row.Attempt.Status, &row.EnteredAt, &row.Attempt.AttemptedAt, &row.Attempt.CommentID, &row.Attempt.CommentedAt, &finished)
+	).Scan(&row.Attempt.ID, &row.Attempt.status, &row.EnteredAt, &row.Attempt.AttemptedAt, &row.Attempt.CommentID, &row.Attempt.CommentedAt, &finished)
 	return err == nil && !finished, false, err
 }
 
@@ -115,7 +114,7 @@ func (s *Store) DropAttempt(ctx context.Context, id int64) error {
 func (s *Store) MarkCloseSent(ctx context.Context, row *Candidate) error {
 	_, err := s.pool.Exec(ctx, `update pull_request_closes set close_sent_at = now(), status = $2 where id = $1`, row.Attempt.ID, row.Status)
 	if err == nil {
-		row.Attempt.Status = row.Status
+		row.Attempt.status = row.Status
 	}
 	return err
 }
@@ -168,7 +167,7 @@ func (s *Store) RecordClose(ctx context.Context, row Candidate, commentURL strin
 		IssueKey: &row.Issue, Type: PullRequestClosedEventType,
 		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
 		Payload: IssuePullRequestClosedEventPayload{
-			Repo: row.Repo, Number: row.Number, URL: row.URL, Rule: row.Rule, Status: row.Attempt.Status, Since: row.EnteredAt.UTC(),
+			Repo: row.Repo, Number: row.Number, URL: row.URL, Rule: row.Rule, Status: row.Attempt.status, Since: row.EnteredAt.UTC(),
 			CommentID: *row.Attempt.CommentID, CommentURL: commentURL,
 		},
 	})

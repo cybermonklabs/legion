@@ -1,4 +1,4 @@
-// Package prclosestore stores Dispatch's closes of the pull requests whose issues ended.
+// Package prclosestore stores Dispatch's closes of stale pull requests.
 package prclosestore
 
 import (
@@ -105,8 +105,8 @@ from candidates
 order by (refused_at is not null), refused_at, (id is null), (rule = 'idle'), entered_at desc, repo, number, id`
 
 // Candidates lists the pull requests to close, unfinished attempts among them. An issue in backlog
-// counts from backlogBefore on, and one whose pull request has not changed since idleBefore only
-// where idle asks for it.
+// counts if it entered backlog by backlogBefore. A pull request of an open issue that advances a
+// priority counts if idle is true and it last changed before idleBefore.
 func (s *Store) Candidates(ctx context.Context, backlogBefore, idleBefore time.Time, idle bool) ([]Candidate, error) {
 	rows, err := s.pool.Query(ctx, candidateStatement, backlogBefore, idleBefore, idle)
 	if err != nil {
@@ -120,7 +120,7 @@ func (s *Store) Candidates(ctx context.Context, backlogBefore, idleBefore time.T
 		var attemptedAt *time.Time
 		if err := rows.Scan(&row.Repo, &row.Number, &row.Issue, &row.Rule, &row.URL, &row.StoredHeadState,
 			&row.EntryEvent, &row.EnteredAt, &row.IdleSince,
-			&id, &row.Attempt.CommentID, &row.Attempt.CommentedAt, &attemptedAt, &row.Attempt.CloseSent, &row.Attempt.Status); err != nil {
+			&id, &row.Attempt.CommentID, &row.Attempt.CommentedAt, &attemptedAt, &row.Attempt.CloseSent, &row.Attempt.status); err != nil {
 			return nil, fmt.Errorf("scan a pull request close candidate: %w", err)
 		}
 		if id != nil {
@@ -189,7 +189,8 @@ func (s *Snapshot) IdleIssue(ctx context.Context, row *Candidate) (advances bool
 }
 
 // StatusIssue reads the project, status and claim of row's issue into row. It answers the event
-// that put the issue in its status and when.
+// that put the issue in its status, nil where there is none, and when: without that event, the time
+// the issue closed or last changed.
 func (s *Snapshot) StatusIssue(ctx context.Context, row *Candidate) (entry *int64, enteredAt time.Time, err error) {
 	err = s.tx.QueryRow(ctx, statusIssueStatement, row.Issue).Scan(&row.Project, &row.Status, &row.Claim, &entry, &enteredAt)
 	return entry, enteredAt, issueError(err)
