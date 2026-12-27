@@ -1577,7 +1577,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "an agent's comment on an issue",
 			event: model.Event{
-				ID: 1, IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
+				ID: 1, Project: "TT", IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
 				Payload: map[string]any{"id": "comment-9", "body": "Slice 3 is pushed."},
 			},
 			quiet: false,
@@ -1585,7 +1585,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "the delivery receipt of that comment",
 			event: model.Event{
-				ID: 2, IssueKey: new("T-1"), Type: "comment.delivery", Actor: agent,
+				ID: 2, Project: "TT", IssueKey: new("T-1"), Type: "comment.delivery", Actor: agent,
 				Payload: map[string]any{"id": "comment-9", "state": "delivered"},
 			},
 			quiet: true,
@@ -1593,7 +1593,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "a person's write to T-1 moving the resolved priority of T-2, as the outbox scanned it",
 			event: model.Event{
-				ID: 3, IssueKey: new("T-2"), Type: "issue.updated", Actor: person,
+				ID: 3, Project: "TT", IssueKey: new("T-2"), Type: "issue.updated", Actor: person,
 				Payload: map[string]any{
 					"key": "T-2", "priority": nil, "resolved_priority": 0, "priority_from": "T-1",
 					"changed": []any{"resolved_priority", "priority_from"},

@@ -1609,7 +1609,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 		{
 			name: "plain comment reply",
 			event: model.Event{
-				ID: 1, IssueKey: new("T-1"), Type: "comment.answered", CreatedAt: fixtureTime,
+				ID: 1, Project: "TT", IssueKey: new("T-1"), Type: "comment.answered", CreatedAt: fixtureTime,
 				Payload: map[string]any{"reply_to": "00000000-0000-0000-0000-000000000010"},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000010",
@@ -1617,7 +1617,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 		{
 			name: "ask reply wins over comment parent",
 			event: model.Event{
-				ID: 2, IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
+				ID: 2, Project: "TT", IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
 				Payload: map[string]any{
 					"reply_to": "00000000-0000-0000-0000-000000000010", "ask_id": "00000000-0000-0000-0000-000000000020",
 				},

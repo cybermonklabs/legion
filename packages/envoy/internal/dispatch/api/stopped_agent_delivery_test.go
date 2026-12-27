@@ -128,8 +128,9 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 					"event_id": "delivered-" + strconv.Itoa(count), "topic": topic, "holder": "woken", "holder_state": "live",
 				})
 			case listener.publishAnswer.Load() == http.StatusNotFound:
+				claim, _ := contracts.RoleClaimOf(strings.TrimPrefix(topic, contracts.RoleTopicPrefix))
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(topic, contracts.RoleTopicPrefix) +
+				_, _ = w.Write([]byte(`{"error":"no holder for role ` + claim.Key +
 					`","reason":"unclaimed","claim_revision":0}`))
 			case topic == contracts.RoleSubject(contracts.RoleProject(handedOffRole), handedOffRole) && !listener.notAnswering.Load():
 				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", stoppedNewest))

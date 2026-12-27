@@ -979,7 +979,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		}
 		stopped, stop := context.WithCancel(context.Background())
 		stop()
-		if _, err := publishBatch(stopped, deps, unfenced{}, holder, pending, false); err != nil {
+		if _, err := publishBatch(stopped, windowed(deps), unfenced{}, holder, pending, false); err != nil {
 			t.Fatalf("publish the batch: %v", err)
 		}
 		assertReleased(t, database, replied, commented, message)
@@ -1006,7 +1006,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		}
 		stopped, stop := context.WithCancel(context.Background())
 		stop()
-		if _, err := publishBatch(stopped, deps, unfenced{}, holder, pending, false); err != nil {
+		if _, err := publishBatch(stopped, windowed(deps), unfenced{}, holder, pending, false); err != nil {
 			t.Fatalf("publish the batch: %v", err)
 		}
 		assertReleased(t, database, replied)

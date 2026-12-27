@@ -437,7 +437,7 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	batches, blockedAt, woke := 0, 0, 0
 	for range maxBatches {
 		before := wakes
-		result, err := publishBatch(ctx, deps, unfenced{}, holder, stage(), false)
+		result, err := publishBatch(ctx, windowed(deps), unfenced{}, holder, stage(), false)
 		if err != nil {
 			t.Fatalf("publish the batch: %v", err)
 		}

@@ -21,7 +21,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 				name  string
 				event model.Event
 			}{
-				{name: "on an issue", event: model.Event{ID: 1, IssueKey: new("T-1")}},
+				{name: "on an issue", event: model.Event{ID: 1, Project: "TT", IssueKey: new("T-1")}},
 				{name: "on a document", event: model.Event{
 					ID: 2, Project: "TEST", ArtifactID: new("00000000-0000-0000-0000-000000000040"),
 				}},
