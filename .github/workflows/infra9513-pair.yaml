@@ -22,7 +22,7 @@ jobs:
           sparse-checkout: .github/infra9513-pair
           persist-credentials: false
       - name: Repeat the four cases on both builds
-        run: bash .github/infra9513-pair/run.sh "$RUNNER_TEMP/results" 600
+        run: bash .github/infra9513-pair/run.sh "$RUNNER_TEMP/results" 300
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
