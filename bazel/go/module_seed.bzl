@@ -21,8 +21,10 @@ from the same labels. `seedcache exec` fails an action that took nothing.
 The action builds that test twice, the second time in another directory and from the seed, and keeps
 what the second build took and does not name the first one's directory (`seedcache keep`): go keys
 some of its entries by the paths of the build that wrote them, which no later action can take, and
-writes such a path into the source it generates for a package with cgo. So two builds of a seed give
-the same bytes.
+writes such a path into the source it generates for a package with cgo. Both builds reach the SDK
+through their own directory, so that this holds for the standard library's packages too. So two
+builds of a seed give the same bytes, also in two output bases; the action fails where an entry it
+keeps names the execution root, the SDK or Zig by its path.
 
 go does not check an entry's content when it reads it: whoever can write the remote cache can change
 what these actions build, as with every other action of Bazel.
@@ -57,7 +59,9 @@ export PATH="$work/bin:$PATH" CC=zig-cc.sh CGO_CFLAGS="-O2 -g0" CGO_ENABLED=1 LE
 
 _BUILD = """
 set -euo pipefail
+root=$PWD
 go=$(readlink -f "$1")
+sdk=${go%/bin/go}
 proxy=$PWD/$2
 module_files=$3
 packages=$PWD/$4
@@ -80,6 +84,8 @@ use() {
 }
 mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
 tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
+ln -s "$sdk" "$first/sdk"
+go=$first/sdk/bin/go
 use "$first"
 export GOCACHE=$out
 mkdir module_seed
@@ -91,10 +97,15 @@ mkdir module_seed
 "$go" test "$@" -c -o /dev/null ./module_seed
 
 mv -- "$first" "$first.moved"
-ln -s "${go%/bin/go}" "$first.moved/sdk"
 go=$first.moved/sdk/bin/go
 use "$first.moved"
 "$seedcache" keep "$out" "${first##*/}" "$go" test "$@" -c -o /dev/null ./module_seed
+paths=("$root" "$sdk" ${zig:+"$(dirname "$(readlink -f "$zig")")"})
+named=$(grep -rlaF "${paths[@]/#/--regexp=}" -- "$out") || [ $? = 1 ]
+if [ -n "$named" ]; then
+  echo "go_module_seed: $(wc -l <<<"$named") files of the seed name one of ${paths[*]}, which lie elsewhere in another output base, so another build gives other bytes: ${named%%$'\\n'*}" >&2
+  exit 1
+fi
 echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" | cut -f1) MB, of $(($(wc -l <module_seed/seed_test.go) - 2)) packages and what they import" >&2
 """
 
