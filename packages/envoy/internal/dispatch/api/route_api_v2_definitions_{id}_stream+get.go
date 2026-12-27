@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: callerRule{Kind: callerPerson},
 		Sight: sightOwn,
 		Read:  readNoHistory,
 		Description: "A person's own Define draft, as server-sent events. A draft frame carries the meanings so far " +
@@ -22,8 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		OAuthScopes: v2PersonScope,
-		IDs:         &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		IDs:      &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })

@@ -34,6 +34,8 @@ bun_test(
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
+    timeout = "moderate",
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",
@@ -74,7 +76,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")
 

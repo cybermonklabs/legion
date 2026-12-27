@@ -163,6 +163,10 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
+		{"workflow runs of a head commit", repoPath + "/actions/runs", `{"workflow_runs":[{"id":1,"check_suite_id":11,"event":"push"}]}`, `{"workflow_runs":[{"id":2,"check_suite_id":12,"event":"pull_request"}]}`, func(c *Client) (int, error) {
+			items, err := c.HeadWorkflowRuns(ctx, "token", "acme", "widgets", "c0ffee", 10, nil)
+			return len(items), err
+		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
 		}},
@@ -233,8 +237,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(messages), err
 		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"commit":{"message":"one"}}]`, `[{"commit":{"message":"two"}}]`, func(c *Client) (int, error) {
-			items, _, err := c.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
-			return len(items), err
+			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(list.Messages), err
+		}},
+		{"compared commits", repoPath + "/compare/main...c0ffee", `{"commits":[{"commit":{"message":"one"}}]}`, `{"commits":[{"commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
+			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(list.Messages), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
 			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)

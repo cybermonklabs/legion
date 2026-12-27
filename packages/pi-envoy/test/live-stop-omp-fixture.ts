@@ -70,7 +70,20 @@ export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
     startSession: (options?: { readonly extensions?: readonly string[] }) =>
       startSession(setup, cleanup, options),
     close: async () => {
-      for (const step of cleanup.splice(0).reverse()) await step();
+      const failures: unknown[] = [];
+      for (const step of cleanup.splice(0).reverse()) {
+        try {
+          await step();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+          cause: failures[0],
+        });
+      }
     },
   };
 }
@@ -191,6 +204,7 @@ async function openSession<H>(
   const written: SessionAnswer[] = [];
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
+  const pluginAccept = new Map<string, number>();
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -226,7 +240,11 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      if (!accepted.has(accept[1])) accepted.set(accept[1], performance.now());
+      if (!accepted.has(accept[1])) {
+        accepted.set(accept[1], performance.now());
+        const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
+        if (Number.isFinite(receiptToAccept)) pluginAccept.set(accept[1], receiptToAccept);
+      }
       return Response.json({
         message_id: accept[1],
         body: message,
@@ -341,6 +359,7 @@ async function openSession<H>(
     accepted,
     frames,
     host,
+    pluginAccept,
     requests,
     observe,
     root,

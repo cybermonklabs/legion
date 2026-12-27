@@ -163,7 +163,6 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 		server.name = memberName(i)
 		cluster.Servers[i] = server
 	}
-	t.Cleanup(cluster.dropInterest)
 	launches := make([]*launching, n)
 	defer func() {
 		for i, launch := range launches {
@@ -184,6 +183,8 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 		server.finish(t, launches[i]).write(t, server.id)
 		members[i].Store(server)
 	}
+	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(cluster.dropInterest)
 	cluster.campaignMeta(t)
 	return cluster
 }

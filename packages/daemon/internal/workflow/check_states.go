@@ -38,6 +38,9 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			}
 		}
 	}
+	if err := e.store.RaiseCheckStatesSerial(ctx, tx, fact.Key, fact.Mark.Seq, fact.Serial); err != nil {
+		return intake.Result{}, err
+	}
 	if changed {
 		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
 			"state", fact.State, "reason", fact.Reason)
