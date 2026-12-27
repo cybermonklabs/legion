@@ -87,14 +87,12 @@ func Run(m *testing.M) int {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	setAlarm(flag.Lookup("test.timeout").Value)
-	return m.Run()
-}
-
-func setAlarm(timeout flag.Value) {
+	timeout := flag.Lookup("test.timeout").Value
 	current := timeout.(flag.Getter).Get().(time.Duration)
 	if end, bounded := OuterDeadline(); bounded {
-		current = alarmSpan(current, time.Until(end))
+		if span, shorter := alarmSpan(current, time.Until(end)); shorter {
+			current = span
+		}
 	}
 	if err := timeout.Set(current.String()); err != nil {
 		panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", current, err))
@@ -102,6 +100,7 @@ func setAlarm(timeout flag.Value) {
 	if current = timeout.(flag.Getter).Get().(time.Duration); current > 0 {
 		alarm = time.Now().Add(current)
 	}
+	return m.Run()
 }
 
 var alarm time.Time
@@ -110,10 +109,10 @@ func AlarmDeadline() (time.Time, bool) {
 	return alarm, !alarm.IsZero()
 }
 
-func alarmSpan(current, left time.Duration) time.Duration {
+func alarmSpan(current, left time.Duration) (time.Duration, bool) {
 	span := max(left.Truncate(time.Millisecond), time.Millisecond)
 	if current > 0 && current <= span {
-		return current
+		return current, false
 	}
-	return span
+	return span, true
 }
