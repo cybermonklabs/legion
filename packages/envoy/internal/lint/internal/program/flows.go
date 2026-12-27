@@ -18,7 +18,6 @@ const (
 	storePackage   = report.ModulePath + "/internal/dispatch/store"
 	clockPackage   = report.ModulePath + "/clock"
 	legionPackage  = report.ModulePath + "/internal/dispatch/legion"
-	pgxPackage     = "github.com/jackc/pgx/v5"
 	requestContext = "(*net/http.Request).Context"
 )
 

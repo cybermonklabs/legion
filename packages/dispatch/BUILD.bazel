@@ -531,6 +531,25 @@ _E2E_UNREAD = [
     "legacy-web-dist.tgz",
 ]
 
+tool_harness_test(
+    name = "browser_cover_operator_test",
+    size = "small",
+    src = "e2e/tools/browser-cover/run.test.sh",
+    data = [
+        "e2e/tools/browser-cover/all.sh",
+        "e2e/tools/browser-cover/job.template.yaml",
+        "e2e/tools/browser-cover/plant/assemble.py",
+        "e2e/tools/browser-cover/pod.sh",
+        "e2e/tools/browser-cover/render.sh",
+        "e2e/tools/browser-cover/run.sh",
+    ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
+    tools = [
+        "jq",
+        "tar",
+        "yq",
+    ],
+)
+
 filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
@@ -588,7 +607,6 @@ filegroup(
     name = "e2e_group_inputs",
     srcs = [
         "bunfig.toml",
-        "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
         "e2e/tsconfig.json",
         "package.json",
@@ -617,6 +635,17 @@ filegroup(
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "e2e/harness-processes.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds-pair.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 filegroup(
@@ -813,6 +842,7 @@ filegroup(
 )
 
 _REAL_BROWSER_DATA = [
+    "e2e/dispatch-browser-ports.py",
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
@@ -1737,6 +1767,16 @@ filegroup(
         "e2e/loopback-listener.ts",
         "e2e/playwright-argv.ts",
         "package.json",
+        ":pg_url",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "pg_url",
+    srcs = [
+        "e2e/package.json",
+        "e2e/pg-url.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
