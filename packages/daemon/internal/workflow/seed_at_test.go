@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,14 +15,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-func seedAt(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) {
+type seedOption bool
+
+const withNoDispatchAnswer seedOption = true
+
+func unanswered(opts []seedOption) bool {
+	return slices.Contains(opts, withNoDispatchAnswer)
+}
+
+func seedAt(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase, opts ...seedOption) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		seeded, err := recordtest.SeedAt(t.Context(), tx, record.NewStore(), issue, at)
 		if err != nil {
 			return err
 		}
-		if err := standsAsSeeded(t.Context(), tx, seeded); err != nil {
+		if err := standsAsSeeded(t.Context(), tx, seeded); err != nil || unanswered(opts) {
 			return err
 		}
 		return answerEligible(t.Context(), tx, issue)

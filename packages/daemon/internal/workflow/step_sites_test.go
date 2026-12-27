@@ -55,11 +55,11 @@ func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, ge
 	return root
 }
 
-func stepRootIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+func stepRootIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64, opts ...seedOption) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
 		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	seedIssue(t, pool, root)
+	seedIssue(t, pool, root, opts...)
 	seedTreeLifecycle(t, pool, root.Key)
 	return root
 }

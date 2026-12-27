@@ -155,7 +155,8 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 	if !record.OpenChildHolds(to) || record.IssueMerged(pr) || issue.WaitsOnChildren() || !unboundChildrenHold(stored) {
 		return nil, nil
 	}
-	return e.childrenOpen(ctx, tx, issue, nil)
+	open, err := e.childrenOpen(ctx, tx, issue, nil)
+	return record.HoldingChildren(issue, "", open), err
 }
 
 func unboundChildrenHold(stored *record.StoredPlan) bool {

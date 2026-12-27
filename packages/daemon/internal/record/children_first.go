@@ -70,17 +70,39 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, err
 	}
-	return waitsOf(waits, candidates), waitsOf(waits, parents), nil
+	byKey := make(map[string]Issue, len(pass.issues))
+	for _, issue := range pass.issues {
+		byKey[issue.Key] = issue
+	}
+	return waitsOf(waits, candidates, byKey), waitsOf(waits, parents, byKey), nil
 }
 
-func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {
+func waitsOf(waits map[string]ChildWait, parents []string, issues map[string]Issue) map[string]ChildWait {
 	picked := make(map[string]ChildWait, len(parents))
 	for _, parent := range parents {
-		if wait, open := waits[parent]; open {
+		wait, open := waits[parent]
+		if !open {
+			continue
+		}
+		recorded := issues[parent]
+		var owner string
+		if recorded.ChildrenWait != nil {
+			owner = recorded.ChildrenWait.Owner.String()
+		}
+		if wait.Open = HoldingChildren(recorded, owner, wait.Open); len(wait.Open) > 0 {
 			picked[parent] = wait
 		}
 	}
 	return picked
+}
+
+// HoldingChildren is the open children that hold task's work on parent: a child's next change holds
+// it only when parent's children wait names that child and is task's own.
+func HoldingChildren(parent Issue, task string, open []OpenChild) []OpenChild {
+	wait := parent.ChildrenWait
+	return slices.DeleteFunc(slices.Clone(open), func(child OpenChild) bool {
+		return child.NextChange && (wait == nil || wait.Owner.String() != task || !slices.Contains(wait.Children, child.Key))
+	})
 }
 
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
@@ -123,6 +145,16 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
+// FinishedMember says whether recorded is a member that delivered its work: done in its record and in
+// phase done, or running a next change it opened after that delivery (OnNextChange); neither a tree
+// root nor handed over. A later copy row of such a member is its next change.
+func FinishedMember(recorded Issue) bool {
+	if recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false
+	}
+	return recorded.Status == DoneStatus && recorded.Phase == phase.Done || OnNextChange(recorded)
+}
+
 func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
@@ -141,7 +173,8 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child)})
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),
+				NextChange: child != nil && FinishedMember(*child)})
 		}
 		if len(open) > 0 {
 			waits[key] = ChildWait{Parent: key, Open: open}

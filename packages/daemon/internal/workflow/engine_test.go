@@ -635,7 +635,7 @@ func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {
 	}
 }
 
-func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
+func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue, opts ...seedOption) {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
 	if err != nil {
@@ -648,7 +648,9 @@ func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit seed issue: %v", err)
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error { return answerEligible(t.Context(), tx, issue) })
+	if !unanswered(opts) {
+		seedRecord(t, pool, func(tx pgx.Tx) error { return answerEligible(t.Context(), tx, issue) })
+	}
 }
 
 func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {

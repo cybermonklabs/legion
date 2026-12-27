@@ -375,7 +375,7 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 		return err
 	}
 	for _, child := range open {
-		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status})
+		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, NextChange: child.NextChange})
 	}
 	slices.SortFunc(s.OpenChildren, func(x, y workflow.OpenChild) int { return cmp.Compare(x.Key, y.Key) })
 	members, err := c.store.TreeIssues(ctx, tx, issue.Tree)

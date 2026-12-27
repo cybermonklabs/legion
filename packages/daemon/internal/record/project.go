@@ -411,10 +411,14 @@ type ChildWait struct {
 	Open   []OpenChild
 }
 
+// OpenChild is a child that holds its parent. NextChange marks the next change of a member that
+// delivered its work (FinishedMember): that later work interrupts no current task of the parent
+// (R22) and holds only the task whose own explicit wait names it (R10) and the parent's close (R41).
 type OpenChild struct {
-	Key      string
-	Status   string
-	Released bool
+	Key        string
+	Status     string
+	Released   bool
+	NextChange bool
 }
 
 func treeRoots(issues []Issue) []string {

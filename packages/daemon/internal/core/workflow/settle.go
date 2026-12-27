@@ -92,12 +92,12 @@ func (st *stepping) returnLacking() {
 }
 
 func (st *stepping) settleSignOffs() {
-	if st.s.Lingers || signOffHeld(st.s) {
+	if st.s.Lingers {
 		return
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		if !SignedOff(st.s, t) {
+		if !SignedOff(st.s, t) || signOffHeld(st.s, t) {
 			continue
 		}
 		step, _ := stepAt(t, t.At)
@@ -110,8 +110,8 @@ func (st *stepping) settleSignOffs() {
 	}
 }
 
-func signOffHeld(s State) bool {
-	_, _, holds := acceptanceHoldOf(s)
+func signOffHeld(s State, t Task) bool {
+	_, _, holds := acceptanceHoldOf(s, t)
 	return holds
 }
 
