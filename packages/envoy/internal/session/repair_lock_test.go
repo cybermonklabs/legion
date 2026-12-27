@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +46,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
 				client := setupNATS(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))...)
+				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionRetry(time.Hour, time.Hour))...)
 				if err != nil {
 					t.Fatalf("open the known-session store: %v", err)
 				}
@@ -72,6 +73,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					WithKnownSessionReplicas(1),
 					WithKnownSessionOpenWait(50*time.Millisecond),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+					WithKnownSessionTimers(clocktest.New(time.Now())),
 					withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)

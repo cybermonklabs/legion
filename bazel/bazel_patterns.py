@@ -1,15 +1,17 @@
 """Native Bazel graph queries and the readers of their answers.
 
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
-ordered target patterns as one query, path_of reads a source label as a file's path, flag_value
-reads a scalar flag of a test's args, Graph reads target patterns against labels already queried,
-values reads a rule's attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
+ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
+tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
+test's args, Graph reads target patterns against labels already queried, values reads a rule's
+attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
 what in the main repository from one query of every rule.
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from collections import defaultdict, namedtuple
@@ -150,6 +152,33 @@ def manifest_of(path, text) -> tuple:
     if isinstance(workspaces, dict):
         data = {**data, "workspaces": workspaces["packages"]}
     return (data, None)
+
+
+LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+
+
+def bazel_args(args) -> list:
+    """Tokenize a rule's `args` with Bazel's Bourne-shell quoting, preserving label expansions.
+    Raises ValueError on unreadable quoting."""
+    words = []
+    for argument in args:
+        if argument and not any(character in argument for character in "'\"\\ \t"):
+            words.append(argument)
+            continue
+        variables = [match[0] for match in LABEL_VARIABLE.finditer(argument)]
+        protected = argument
+        for index, variable in enumerate(variables):
+            protected = protected.replace(variable, f"\x00{index}\x00", 1)
+        lexer = shlex.shlex(protected, posix=True)
+        lexer.whitespace = " \t"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+        for token in tokens:
+            for index, variable in enumerate(variables):
+                token = token.replace(f"\x00{index}\x00", variable)
+            words.append(token)
+    return words
 
 
 def flag_value(args, flag):

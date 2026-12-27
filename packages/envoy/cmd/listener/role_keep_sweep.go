@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -46,18 +47,22 @@ func newKeptRoleSweep() *keptRoleSweep {
 }
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	last, ok := sweep.begin(ctx, cfg)
-	if !ok {
+	last, err := sweep.begin(ctx, cfg)
+	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 		return
 	}
-	walk, err := walkKeptCopies(ctx, cfg.client, sweep.from, last)
-	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
 	walked := err == nil
-	if err != nil && ctx.Err() == nil {
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
-			slog.Uint64("from", sweep.from),
-			slog.Int("read", walk.copies),
-			slog.String("error", err.Error()))
+	var walk keptCopyWalk
+	if walked {
+		walk, err = walkKeptCopies(ctx, cfg.client, sweep.from, last)
+		cfg.roleKeptSweepWalked.Add(int64(walk.copies))
+		walked = err == nil
+		if err != nil && ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
+				slog.Uint64("from", sweep.from),
+				slog.Int("read", walk.copies),
+				slog.String("error", err.Error()))
+		}
 	}
 	taken := takenRoles(ctx, cfg)
 	roleNames := make([]string, 0, len(walk.lanes)+len(taken))
@@ -291,7 +296,7 @@ func (s *keptRoleSweep) reset() {
 	s.from, s.mark = 0, walkedKeptCopy{}
 }
 
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, error) {
 	stream, last, err := cfg.client.StreamIDAndLastSequence(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStreamID):
@@ -299,19 +304,19 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.Uint64("from", s.from))
 		s.reset()
 		s.stream = ""
-		return last, true
+		return last, nil
 	case err != nil:
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
 				slog.String("error", err.Error()))
 		}
-		return 0, false
+		return 0, err
 	case stream != s.stream:
 		s.reset()
 		s.stream = stream
-		return last, true
+		return last, nil
 	case s.from == 0:
-		return last, true
+		return last, nil
 	}
 	stands, err := readBackStands(ctx, cfg.client, s.mark)
 	if err != nil {
@@ -320,7 +325,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.Uint64("sequence", s.mark.seq),
 				slog.String("error", err.Error()))
 		}
-		return 0, false
+		return 0, err
 	}
 	if !stands {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
@@ -329,7 +334,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.String("stream", stream))
 		s.reset()
 	}
-	return last, true
+	return last, nil
 }
 
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopyWalk, hold keptSweepHold) {
@@ -422,11 +427,11 @@ func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 
 func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[string][]bus.StoredTakeoverRecord {
 	records, err := passRecords(ctx, cfg, "")
-	if err != nil {
-		if ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the takeover records",
-				slog.String("error", err.Error()))
-		}
+	if err != nil && ctx.Err() == nil {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the takeover records",
+			slog.String("error", err.Error()))
+	}
+	if len(records) == 0 {
 		return nil
 	}
 	taken := map[string][]bus.StoredTakeoverRecord{}
@@ -478,11 +483,11 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+		if item := frame.Envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
 			return true, nil
 		}
 	}
