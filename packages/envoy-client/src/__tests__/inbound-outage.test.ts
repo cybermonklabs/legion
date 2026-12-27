@@ -533,17 +533,21 @@ describe("one registration", () => {
     let clock = 0;
     const told: string[] = [];
     const cards: string[] = [];
+    const written: string[] = [];
     const outage = inboundUnavailable(
       (unavailable, telling) => {
         told.push(`unavailable at ${clock}`);
-        if (telling.writes)
-          cards.push(inboundUnavailableNoticeText(unavailable, undefined, telling));
+        if (!telling.writes) return;
+        cards.push(inboundUnavailableNoticeText(unavailable, undefined, telling));
+        written.push(`unavailable ${unavailable.kind}`);
       },
       {
         now: () => clock,
         restored: ({ kind }, telling) => {
           told.push(`restored at ${clock}`);
-          if (telling.writes) cards.push(inboundRestoredNoticeText(kind));
+          if (!telling.writes) return;
+          cards.push(inboundRestoredNoticeText(kind));
+          written.push(`restored ${kind}`);
         },
       }
     );
@@ -556,7 +560,7 @@ describe("one registration", () => {
       clock += 30_000;
       outage.accepted();
     };
-    return { outage, told, cards, at, flap };
+    return { outage, told, cards, written, at, flap };
   }
 
   test("of a flapping listener's outages the first unavailable and restored pair is written for the model, the rest of the hour's are told but not written, and the next card after the hour counts every outage since the first", () => {
@@ -612,17 +616,31 @@ describe("one registration", () => {
     report.at(6);
     report.outage.accepted();
 
-    expect(report.cards.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
+    expect(report.written).toEqual([
+      "unavailable unrecorded",
+      "unavailable refused",
+      "restored refused",
     ]);
-    expect(report.cards[0]).toContain("not recorded for certain");
-    expect(report.cards[1]).toContain("so it receives none");
     expect(report.cards[1]).not.toContain("times since");
-    expect(report.cards[2]).toContain(
-      "What the stream stored while it received nothing arrives now"
-    );
+  });
+
+  test("one outage that passes through GitHub topics withheld on its way to a refusal is counted once in each family", () => {
+    const report = cardsOnClock();
+    report.at(0);
+    report.outage.refused(unrecorded());
+    report.at(3);
+    report.outage.refused(unrecorded());
+    report.at(4);
+    report.outage.refused(repositoriesUnknown());
+    report.at(5);
+    report.outage.refused(noGrant());
+
+    expect(report.written).toEqual([
+      "unavailable unrecorded",
+      "unavailable github_withheld",
+      "unavailable refused",
+    ]);
+    for (const card of report.cards) expect(card).not.toContain("times since");
   });
 
   test("GitHub topics withheld inside the hour of an inbound card get a card of their own, and a count of their own", () => {

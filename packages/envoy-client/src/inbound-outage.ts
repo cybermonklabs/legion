@@ -117,7 +117,7 @@ export function inboundUnavailableNoticeText(
     detail:
       telling === undefined || telling.count < 2
         ? kindDetail
-        : `${kindDetail} ${COUNTED[OUTAGE_FAMILY[kind]]} ${telling.count} times since ${new Date(telling.since).toISOString().slice(0, 16)}Z; each one is logged, and this card comes at most once an hour.`,
+        : `${kindDetail} ${COUNTED[OUTAGE_FAMILY[kind]]} ${telling.count} times since ${new Date(telling.since).toISOString().slice(0, 16)}Z; each one is logged, and a later card comes only where none came in the hour before or the outage worsened.`,
   });
 }
 
@@ -146,7 +146,6 @@ export interface InboundUnavailable {
 export interface InboundUnavailableOptions {
   readonly now?: () => number;
   readonly firstOpenBoundMs?: number;
-  readonly cardAgainMs?: number;
   readonly restored?: (told: InboundOutage, telling: InboundOutageTelling) => void;
   readonly held?: (relayMissing: string | undefined) => void;
   readonly stopping?: () => boolean;
@@ -158,22 +157,26 @@ interface FamilyTellings {
   written: number | undefined;
 }
 
+interface CurrentOutage {
+  told: InboundOutage;
+  written: boolean;
+  counted: Set<OutageFamily>;
+}
+
 export function inboundUnavailable(
   tell: (outage: InboundOutage, telling: InboundOutageTelling) => void,
   {
     now = () => Date.now(),
     firstOpenBoundMs = INBOUND_FIRST_OPEN_BOUND_MS,
-    cardAgainMs = INBOUND_CARD_AGAIN_MS,
     restored,
     held,
     stopping = () => false,
   }: InboundUnavailableOptions = {}
 ): InboundUnavailable {
-  let told: InboundOutage | undefined;
+  let current: CurrentOutage | undefined;
   let everAccepted = false;
   let heldSince: number | undefined;
   let unansweredSince: number | undefined;
-  let writtenThisOutage = false;
   const fresh = (): FamilyTellings => ({ count: 0, since: 0, written: undefined });
   const families: Record<OutageFamily, FamilyTellings> = {
     inbound: fresh(),
@@ -185,30 +188,33 @@ export function inboundUnavailable(
   };
   const due = (kind: InboundOutageKind, at: number): boolean => {
     const { written } = families[OUTAGE_FAMILY[kind]];
-    return written === undefined || at - written >= cardAgainMs;
+    return written === undefined || at - written >= INBOUND_CARD_AGAIN_MS;
   };
-  const write = (outage: InboundOutage, writes: boolean, at: number) => {
+  const write = (outage: CurrentOutage, writes: boolean, at: number) => {
     if (writes) {
-      families[OUTAGE_FAMILY[outage.kind]].written = at;
-      writtenThisOutage = true;
+      families[OUTAGE_FAMILY[outage.told.kind]].written = at;
+      outage.written = true;
     }
-    tell(outage, telling(outage, writes));
+    tell(outage.told, telling(outage.told, writes));
   };
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
     const at = now();
-    if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) {
-      if (!writtenThisOutage && due(told.kind, at)) write(told, true, at);
+    if (current !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[current.told.kind]) {
+      if (!current.written && due(current.told.kind, at)) write(current, true, at);
       return;
     }
-    const before = told;
-    told = { kind, why: messageFor(error) };
-    const family = families[OUTAGE_FAMILY[kind]];
-    if (before === undefined || OUTAGE_FAMILY[before.kind] !== OUTAGE_FAMILY[kind]) {
-      family.count += 1;
-      if (family.count === 1) family.since = at;
+    const writtenBefore = current?.written === true;
+    const told = { kind, why: messageFor(error) };
+    current ??= { told, written: false, counted: new Set() };
+    current.told = told;
+    const family = OUTAGE_FAMILY[kind];
+    if (!current.counted.has(family)) {
+      current.counted.add(family);
+      families[family].count += 1;
+      if (families[family].count === 1) families[family].since = at;
     }
-    write(told, (before !== undefined && writtenThisOutage) || due(kind, at), at);
+    write(current, writtenBefore || due(kind, at), at);
   };
   return {
     noRelay(error, relayMissing) {
@@ -235,19 +241,18 @@ export function inboundUnavailable(
     accepted() {
       everAccepted = true;
       unansweredSince = undefined;
-      const last = told;
+      const last = current;
       if (last === undefined || stopping()) return;
-      told = undefined;
-      const writes = writtenThisOutage;
-      writtenThisOutage = false;
-      restored?.(last, telling(last, writes));
+      current = undefined;
+      restored?.(last.told, telling(last.told, last.written));
     },
     newSession() {
       families.inbound = fresh();
       families.github = fresh();
-      writtenThisOutage = false;
-      if (told !== undefined)
-        families[OUTAGE_FAMILY[told.kind]] = { count: 1, since: now(), written: undefined };
+      if (current === undefined) return;
+      const family = OUTAGE_FAMILY[current.told.kind];
+      current = { told: current.told, written: false, counted: new Set([family]) };
+      families[family] = { count: 1, since: now(), written: undefined };
     },
   };
 }

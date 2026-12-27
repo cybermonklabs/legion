@@ -92,7 +92,7 @@ export class NoSessionNamedError extends LoggableError {
 
 export const TRADE_DEADLINE_MS = 20_000;
 
-export const RENEWAL_HANDBACK_MS = 2_000;
+const RENEWAL_HANDBACK_MS = 2_000;
 
 export const RENEWAL_DEADLINE_MS = TRADE_ATTEMPT_MS + RENEWAL_HANDBACK_MS;
 
@@ -520,8 +520,8 @@ export function keepNatsCredential(
     if (failures === 0) failingSince = Date.now();
     failures += 1;
     const text = `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live (${failures} renewal${failures === 1 ? "" : "s"} failed since ${new Date(failingSince).toISOString()})`;
-    if (credential.expiresAt().getTime() <= Date.now() && renewal.warn(text)) return;
-    log(text);
+    const lapsed = credential.expiresAt().getTime() <= Date.now();
+    if (!lapsed || !renewal.warn(text)) log(text);
   };
   const renew = async () => {
     let landed = Date.now();

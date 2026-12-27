@@ -125,6 +125,8 @@ function standIn(
   };
 }
 
+const quiet = () => {};
+
 describe("keepNatsCredential", () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -147,7 +149,7 @@ describe("keepNatsCredential", () => {
       fake.connection,
       credential,
       (text) => warnings.push(text),
-      () => {}
+      quiet
     );
     try {
       jest.advanceTimersByTime(999);
@@ -178,12 +180,7 @@ describe("keepNatsCredential", () => {
     credential.authenticator("nonce-1");
     const lapses = credential.expiresAt().getTime();
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       jest.advanceTimersByTime(499);
       expect(asked).toEqual([]);
@@ -223,12 +220,7 @@ describe("keepNatsCredential", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    keepNatsCredential(fake.connection, credential, quiet, quiet);
     fake.close();
     await turnsUntil("the keeper's status reader stopped", () => fake.readerStopped());
     jest.advanceTimersByTime(60_000);
@@ -246,12 +238,7 @@ describe("keepNatsCredential", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       fake.closeQuietly();
       jest.advanceTimersByTime(60_000);
@@ -348,12 +335,7 @@ describe("keepNatsCredential", () => {
       tokenGeneration: () => 0,
       tokenSession: () => "ses_stand_in",
     });
-    const stop = keepNatsCredential(
-      fakeConnection(() => {}).connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, quiet, quiet);
     try {
       for (let step = 0; step < 200 && expiresAt === lapses && Date.now() < lapses; step++) {
         jest.advanceTimersToNextTimer();
@@ -389,7 +371,7 @@ describe("keepNatsCredential", () => {
       fakeConnection(() => {}).connection,
       credential,
       (text) => warnings.push(text),
-      () => {}
+      quiet
     );
     try {
       jest.advanceTimersByTime(300_000);
@@ -426,12 +408,7 @@ describe("keepNatsCredential", () => {
       tokenGeneration: () => 0,
       tokenSession: () => "ses_stand_in",
     });
-    const stop = keepNatsCredential(
-      fakeConnection(() => {}).connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, quiet, quiet);
     try {
       jest.advanceTimersByTime(250_000 - 1);
       await turn();
@@ -748,7 +725,7 @@ describe("keepNatsCredential with a refused live token", () => {
       fake.connection,
       credential,
       (text) => warnings.push(text),
-      () => {}
+      quiet
     );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -825,7 +802,7 @@ describe("keepNatsCredential with a refused live token", () => {
       fake.connection,
       credential,
       (text) => warnings.push(text),
-      () => {}
+      quiet
     );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -878,7 +855,7 @@ describe("keepNatsCredential with a refused live token", () => {
       fake.connection,
       credential,
       (text) => warnings.push(text),
-      () => {}
+      quiet
     );
     try {
       fake.push("error", "PERMISSIONS_VIOLATION");
@@ -942,12 +919,7 @@ describe("keepNatsCredential with a refused live token", () => {
   test("a drop while a renewal is in flight renews again the moment that one lands", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 600_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -974,12 +946,7 @@ describe("keepNatsCredential with a refused live token", () => {
   test("a drop's renewal replaces the renewal that was due, rather than adding one", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 2_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -1002,12 +969,7 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       broker.state.down = true;
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -1030,12 +992,7 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -1072,12 +1029,7 @@ describe("keepNatsCredential with a refused live token", () => {
   test("one refusal of a token and one of the token after it drop neither", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 600_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
@@ -1103,12 +1055,7 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      () => {},
-      () => {}
-    );
+    const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
       for (let refusal = 0; refusal < 20; refusal += 1) {
         fake.push("error", "AUTHORIZATION_VIOLATION");
