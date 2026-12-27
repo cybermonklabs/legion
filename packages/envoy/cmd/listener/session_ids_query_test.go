@@ -79,7 +79,7 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	register(t, d, "z_live", session.SessionEntry{MachineID: "test-machine", Title: "reviewer", Dir: "/test/work", Projects: []string{"OTHER"}})
 	register(t, d, "not_named", session.SessionEntry{MachineID: "test-machine", Title: "writer", Dir: "/elsewhere", Projects: []string{"OUT"}})
 
-	handler := sessionsHandler(&listenerDeps{registry: d.registry, sessions: d.sessions, clock: d.clock})
+	handler := sessionsHandler(d)
 	check := func(requestPath string, want ...string) []listenerwire.SessionInfo {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -152,7 +152,7 @@ func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *t
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	handler := sessionsHandler(&listenerDeps{registry: d.registry, sessions: d.sessions})
+	handler := sessionsHandler(d)
 	get := func(path string) *http.Response {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

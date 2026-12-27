@@ -94,7 +94,7 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	d, sessionClock := stalledSessionsRigOn(t, uri)
 	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
-	sessions := sessionsHandler(&listenerDeps{registry: d.registry, sessions: d.sessions})
+	sessions := sessionsHandler(d)
 	const seed = 8474
 	stream := 11 + walkNumber
 	t.Logf("filtered query seed: PCG(%d, %d)", seed, stream)
