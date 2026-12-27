@@ -469,6 +469,9 @@ test("question-map requests for each event, by event class, and the entry chunk 
       },
     };
     console.log(`question-map-load ${JSON.stringify(line)}`);
+    expect
+      .soft(line.load, "the load's reads by document and by source")
+      .toEqual({ document_reads: 1, source_reads: 0 });
     expect.soft(line.entry_chunk.content_encoding, `${entry}'s content-encoding`).toBe("br");
     expect
       .soft(

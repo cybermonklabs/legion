@@ -920,8 +920,15 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 				if read.ambiguousKind != "" {
 					v1MemberRequireCandidates(t, read.ambiguousKind, strict, raw)
 				}
-				if read.name == "block-links" {
+				switch read.name {
+				case "block-links":
 					v1MemberRequireBlockLinks(t, f, strict, raw, graphKinds["block-links"])
+				case "comment-blocks":
+					v1MemberRequireItem(t, f, "comment", f.comment, strict, raw)
+				case "message-blocks":
+					v1MemberRequireItem(t, f, "message", f.message, strict, raw)
+				case "issue-proposed":
+					v1MemberRequireProposed(t, f, strict, raw)
 				}
 				if read.operation == "GET /api/v1/references" {
 					v1MemberGraphKinds(t, raw, graphKinds["references"])
@@ -1076,7 +1083,18 @@ func v1MemberGraphKinds(t *testing.T, raw []byte, seen map[string]bool) {
 	walk(answer)
 }
 
-func v1MemberRequireNode(t *testing.T, raw json.RawMessage, kind, id, parentKind, parentID string, strict bool) {
+func v1MemberNodeDocument(f *v1MemberFixture, kind, id string) string {
+	switch kind {
+	case "artifact":
+		return strconv.Quote(id)
+	case "ask", "block", "comment", "message":
+		return strconv.Quote(f.spec)
+	default:
+		return "null"
+	}
+}
+
+func v1MemberRequireNode(t *testing.T, f *v1MemberFixture, raw json.RawMessage, kind, id, parentKind, parentID string, strict bool) {
 	t.Helper()
 	var node struct {
 		Kind   string `json:"kind"`
@@ -1094,10 +1112,44 @@ func v1MemberRequireNode(t *testing.T, raw json.RawMessage, kind, id, parentKind
 	if node.Kind != kind || node.ID != id || node.Parent == nil || node.Parent.Kind != parentKind || node.Parent.ID != parentID {
 		t.Fatalf("graph node = %s; want %s %s with %s parent %s", raw, kind, id, parentKind, parentID)
 	}
-	nodeNamesDocument := kind == "artifact" || kind == "ask" || kind == "comment" || kind == "message"
-	if strict && (nodeNamesDocument && len(node.QuestionDocument) == 0 || len(node.Parent.QuestionDocument) == 0) {
-		t.Fatalf("graph node or parent omits %s: %s", v1MemberQuestion, raw)
+	if !strict {
+		return
 	}
+	nodeNamesDocument := kind == "artifact" || kind == "ask" || kind == "comment" || kind == "message"
+	if want := v1MemberNodeDocument(f, kind, id); nodeNamesDocument && string(node.QuestionDocument) != want {
+		t.Fatalf("graph node %s %s has %s %q; want %s: %s", kind, id, v1MemberQuestion, node.QuestionDocument, want, raw)
+	}
+	if want := v1MemberNodeDocument(f, parentKind, parentID); string(node.Parent.QuestionDocument) != want {
+		t.Fatalf("parent %s %s of graph node %s %s has %s %q; want %s: %s",
+			parentKind, parentID, kind, id, v1MemberQuestion, node.Parent.QuestionDocument, want, raw)
+	}
+}
+
+func v1MemberRequireItem(t *testing.T, f *v1MemberFixture, kind, id string, strict bool, raw []byte) {
+	t.Helper()
+	var answer struct {
+		Item json.RawMessage `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	v1MemberRequireNode(t, f, answer.Item, kind, id, "issue", f.issue, strict)
+}
+
+func v1MemberRequireProposed(t *testing.T, f *v1MemberFixture, strict bool, raw []byte) {
+	t.Helper()
+	var answer struct {
+		Nodes []struct {
+			Node json.RawMessage `json:"node"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Nodes) != 1 {
+		t.Fatalf("the issue's proposed nodes are %d, want the proposed ask: %s", len(answer.Nodes), raw)
+	}
+	v1MemberRequireNode(t, f, answer.Nodes[0].Node, "ask", f.ask, "issue", f.issue, strict)
 }
 
 func v1MemberRequireBlockLinks(t *testing.T, f *v1MemberFixture, strict bool, raw []byte, seen map[string]bool) {
@@ -1114,8 +1166,8 @@ func v1MemberRequireBlockLinks(t *testing.T, f *v1MemberFixture, strict bool, ra
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		t.Fatal(err)
 	}
-	v1MemberRequireNode(t, answer.From, "artifact", f.graphDocument, "issue", f.issue, strict)
-	v1MemberRequireNode(t, answer.To, "artifact", f.spec, "issue", f.issue, strict)
+	v1MemberRequireNode(t, f, answer.From, "artifact", f.graphDocument, "issue", f.issue, strict)
+	v1MemberRequireNode(t, f, answer.To, "artifact", f.spec, "issue", f.issue, strict)
 	if len(answer.Links) != 2 {
 		t.Fatalf("block-links holds %d links, want the block and moved-target ask: %s", len(answer.Links), raw)
 	}
@@ -1130,17 +1182,17 @@ func v1MemberRequireBlockLinks(t *testing.T, f *v1MemberFixture, strict bool, ra
 		if !strings.HasPrefix(from.ID, f.issue+"/"+f.graphSlug+"#") {
 			t.Fatalf("block-links source is not a block of the graph document: %s", link.From)
 		}
-		v1MemberRequireNode(t, link.From, "block", from.ID, "artifact", f.graphDocument, strict)
+		v1MemberRequireNode(t, f, link.From, "block", from.ID, "artifact", f.graphDocument, strict)
 		var to struct{ Kind, ID string }
 		if err := json.Unmarshal(link.To, &to); err != nil {
 			t.Fatal(err)
 		}
 		switch to.Kind {
 		case "block":
-			v1MemberRequireNode(t, link.To, "block", f.issue+"/spec#kept", "artifact", f.spec, strict)
+			v1MemberRequireNode(t, f, link.To, "block", f.issue+"/spec#kept", "artifact", f.spec, strict)
 			reachedBlock = true
 		case "ask":
-			v1MemberRequireNode(t, link.To, "ask", f.blockAsk, "artifact", f.spec, strict)
+			v1MemberRequireNode(t, f, link.To, "ask", f.blockAsk, "artifact", f.spec, strict)
 			reachedAsk = true
 		default:
 			t.Fatalf("unexpected block-links target: %s", link.To)
@@ -1161,19 +1213,19 @@ func v1MemberRequireReference(t *testing.T, f *v1MemberFixture, name string, str
 	}
 	switch name {
 	case "references":
-		v1MemberRequireNode(t, answer.Node, "artifact", f.graphDocument, "issue", f.issue, strict)
+		v1MemberRequireNode(t, f, answer.Node, "artifact", f.graphDocument, "issue", f.issue, strict)
 	case "references-issue-parent":
-		v1MemberRequireNode(t, answer.Node, "artifact", f.spec, "issue", f.issue, strict)
+		v1MemberRequireNode(t, f, answer.Node, "artifact", f.spec, "issue", f.issue, strict)
 	case "references-session-parent":
-		v1MemberRequireNode(t, answer.Node, "artifact", f.sessionFile, "session", v1MemberSession, strict)
+		v1MemberRequireNode(t, f, answer.Node, "artifact", f.sessionFile, "session", v1MemberSession, strict)
 	case "references-component-parent":
-		v1MemberRequireNode(t, answer.Node, "component", v1MemberProject+"/child", "component", v1MemberProject+"/parent", strict)
+		v1MemberRequireNode(t, f, answer.Node, "component", v1MemberProject+"/child", "component", v1MemberProject+"/parent", strict)
 	case "references-document-parent":
-		v1MemberRequireNode(t, answer.Node, "block", f.issue+"/spec#kept", "artifact", f.spec, strict)
+		v1MemberRequireNode(t, f, answer.Node, "block", f.issue+"/spec#kept", "artifact", f.spec, strict)
 	case "references-block-parent":
-		v1MemberRequireNode(t, answer.Node, "comment", f.commentReply, "block", "comment/"+f.comment+"#b1", strict)
+		v1MemberRequireNode(t, f, answer.Node, "comment", f.commentReply, "block", "comment/"+f.comment+"#b1", strict)
 	case "references-moved-ask":
-		v1MemberRequireNode(t, answer.Node, "ask", f.blockAsk, "artifact", f.spec, strict)
+		v1MemberRequireNode(t, f, answer.Node, "ask", f.blockAsk, "artifact", f.spec, strict)
 	default:
 		t.Fatalf("no graph assertion for %s", name)
 	}

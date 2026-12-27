@@ -198,7 +198,7 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 `--output <dir>`.
 
 `e2e/question-map-load.e2e.ts` runs five real-server rows in the ordinary `chromium` project.
-Its event-class row checks map reads per event and document, hidden-page reads, the shown-map and link guards, and the entry chunk's Brotli encoding and `Vary: Accept-Encoding`.
+Its event-class row checks the load's one document read and no source read, map reads per event and document, hidden-page reads, the shown-map and link guards, and the entry chunk's Brotli encoding and `Vary: Accept-Encoding`.
 It checks exact links at load for the first `FIRST_CARDS` turns by their loaded list position.
 Only after the event and hidden/shown windows close does it visit a later turn first, check every current settled link on screen, and require no additional direct or carried map read through the full refresh window.
 Its Conversation page-load row starts with an empty query cache, disables HTTP caching, and counts each map request against the document its answer names.
