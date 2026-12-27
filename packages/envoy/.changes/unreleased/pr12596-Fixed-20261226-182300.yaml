@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The task-run-starts rollback keeps its NOWAIT lock and column removal in one statement, including when applied outside an explicit transaction. Deferred-index tests observe the backend under its exact advisory key without changing migration locking or checkpoint behavior.'
+time: 2026-12-26T18:23:00Z
+custom:
+    Issue: pr12596

@@ -918,17 +918,8 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 
-	leases := storetest.Leases(t, f.database.Pool)
-	loopCtx, stopLoop := context.WithCancel(ctx)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
-	}()
-	defer func() {
-		stopLoop()
-		<-loopDone
-	}()
+	wake, stop := runBlockIndexes(t, f.database, f.documents)
+	defer stop()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
 		var indexed *int
 		var owed int
@@ -937,6 +928,9 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 			       (select count(*) from document_block_versions where version is null)
 		`, issue.PrimaryArtifactID).Scan(&indexed, &owed); err != nil {
 			t.Fatalf("read the block index: %v", err)
+		}
+		if indexed == nil || owed != 0 {
+			wake()
 		}
 		if indexed == nil {
 			return fmt.Sprintf("not indexed, %d owed", owed), false
@@ -975,6 +969,28 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 			t.Fatalf("%s resolves to %#v, found %v (%v), want block %s", reference, node, found, err, block.ID)
 		}
 	}
+}
+
+func runBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) (wake, stop func()) {
+	t.Helper()
+	leases := storetest.Leases(t, database.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	done, wakes := make(chan struct{}), make(chan struct{}, 1)
+	go func() {
+		defer close(done)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wakes)
+	}()
+	wake = func() {
+		select {
+		case wakes <- struct{}{}:
+		default:
+		}
+	}
+	stop = func() {
+		cancel()
+		<-done
+	}
+	return wake, stop
 }
 
 func awaitOwedSettlement(t *testing.T, database *store.Store, document string) {
