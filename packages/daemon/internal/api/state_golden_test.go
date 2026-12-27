@@ -577,6 +577,10 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
+	golden(t, "stale-plugin-refusals.json", map[string]claim.Refusal{
+		"stale":      claim.StalePluginContract(426, 427),
+		"unrecorded": claim.StalePluginContract(0, 427),
+	})
 }
 
 func operatorClaim() OperatorClaim {
