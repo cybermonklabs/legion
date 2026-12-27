@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,11 @@ const (
 	dispatchAccount  = "system:serviceaccount:example-ns:example-dispatch"
 	dispatchAudience = "agent-secrets"
 )
+
+var defaultSigningKey struct {
+	once sync.Once
+	key  *oidctest.Key
+}
 
 type rig struct {
 	url          string
@@ -116,7 +122,12 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	t.Cleanup(srv.Close)
 
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "signing-key")
+	defaultSigningKey.once.Do(func() { defaultSigningKey.key = oidctest.NewKey(t, "signing-key") })
+	key := defaultSigningKey.key
+	if key == nil {
+		t.Fatal("the test issuer's signing key could not be generated")
+	}
+	issuer.Publish(key)
 	signInConfig := ciphertest.SignIn(issuer, key)
 
 	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}, requests.PendingEnder{})
