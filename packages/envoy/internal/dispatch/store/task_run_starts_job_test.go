@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -193,7 +192,7 @@ func fillRunStarts(t *testing.T, ctx context.Context, db *store.Store) (store.Ta
 
 func TestATaskRunStartsFillKilledInABatchRedoesOnlyThatBatch(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 
 	killed := func(marker string) *runStartsTrace {
@@ -201,7 +200,7 @@ func TestATaskRunStartsFillKilledInABatchRedoesOnlyThatBatch(t *testing.T) {
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		trace := &runStartsTrace{marker: marker, killAt: 2, kill: cancel}
-		if _, err := fillRunStarts(t, ctx, storetest.TracedStore(t, db, trace)); !errors.Is(err, context.Canceled) {
+		if _, err := fillRunStarts(t, ctx, store.TracedTestStoreForTest(t, db, trace)); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the fill killed at its second committed batch returned %v, want context.Canceled", err)
 		}
 		return trace
@@ -226,7 +225,7 @@ func TestATaskRunStartsFillKilledInABatchRedoesOnlyThatBatch(t *testing.T) {
 	}
 
 	trace := &runStartsTrace{}
-	fill, err := fillRunStarts(t, testwait.Context(t), storetest.TracedStore(t, db, trace))
+	fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace))
 	if err != nil || !fill.Ended {
 		t.Fatalf("the fill after the kills returned %+v, %v; want its end", fill, err)
 	}
@@ -266,11 +265,11 @@ func TestATaskRunStartsFillKilledInABatchRedoesOnlyThatBatch(t *testing.T) {
 
 func TestTheTaskRunStartsFillRefillsAVersionWrittenBehindItsPosition(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	_, err := fillRunStarts(t, ctx, storetest.TracedStore(t, db, &runStartsTrace{marker: runStartsValueWrite, killAt: 2, kill: cancel}))
+	_, err := fillRunStarts(t, ctx, store.TracedTestStoreForTest(t, db, &runStartsTrace{marker: runStartsValueWrite, killAt: 2, kill: cancel}))
 	cancel()
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the fill killed at its second committed batch returned %v, want context.Canceled", err)
@@ -287,14 +286,14 @@ func TestTheTaskRunStartsFillRefillsAVersionWrittenBehindItsPosition(t *testing.
 			stopAtRefill.kill()
 		}
 	}
-	_, _ = fillRunStarts(t, ctx, storetest.TracedStore(t, db, stopAtRefill))
+	_, _ = fillRunStarts(t, ctx, store.TracedTestStoreForTest(t, db, stopAtRefill))
 	cancel()
 	if !runStartsOwed(t, db) {
 		t.Fatal("TaskRunStartsOwed reads false with a version written behind the walk's position still without its value")
 	}
 
 	trace := &runStartsTrace{}
-	fill, err := fillRunStarts(t, testwait.Context(t), storetest.TracedStore(t, db, trace))
+	fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace))
 	if err != nil || !fill.Ended {
 		t.Fatalf("the fill returned %+v, %v; want its end", fill, err)
 	}
@@ -309,14 +308,14 @@ func TestTheTaskRunStartsFillRefillsAVersionWrittenBehindItsPosition(t *testing.
 
 func TestTheTaskRunStartsFillFillsAVersionWrittenAfterItsEnd(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 	if fill, err := fillRunStarts(t, testwait.Context(t), db); err != nil || !fill.Ended {
 		t.Fatalf("the first fill returned %+v, %v; want its end", fill, err)
 	}
 
 	idle := &runStartsTrace{}
-	fill, err := fillRunStarts(t, testwait.Context(t), storetest.TracedStore(t, db, idle))
+	fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, idle))
 	if err != nil || !fill.Ended || fill.Batches != 0 {
 		t.Fatalf("a start after the end returned %+v, %v; want its end with no batch", fill, err)
 	}
@@ -331,7 +330,7 @@ func TestTheTaskRunStartsFillFillsAVersionWrittenAfterItsEnd(t *testing.T) {
 		t.Fatal("TaskRunStartsOwed reads false with a version written after the end without its value")
 	}
 	trace := &runStartsTrace{}
-	fill, err = fillRunStarts(t, testwait.Context(t), storetest.TracedStore(t, db, trace))
+	fill, err = fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace))
 	if err != nil || !fill.Ended || fill.Filled != 1 {
 		t.Fatalf("the fill after the new version returned %+v, %v; want its end with one version filled", fill, err)
 	}
@@ -369,7 +368,7 @@ func requireOnlyDocumentRead(t *testing.T, statements []pgx.TraceQueryStartData,
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the report of the unreadable version.
 func TestAnUnreadableVersionIsReadOnceReportedOnceAndNotOwed(t *testing.T) {
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
@@ -393,7 +392,7 @@ func TestAnUnreadableVersionIsReadOnceReportedOnceAndNotOwed(t *testing.T) {
 	}
 
 	trace := &runStartsTrace{}
-	fill, err = fillRunStarts(t, testwait.Context(t), storetest.TracedStore(t, db, trace))
+	fill, err = fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace))
 	if err != nil || !fill.Ended || fill.Batches != 0 {
 		t.Fatalf("a later start returned %+v, %v; want its end with no batch", fill, err)
 	}
@@ -409,7 +408,7 @@ func TestAnUnreadableVersionIsReadOnceReportedOnceAndNotOwed(t *testing.T) {
 
 func TestATaskRunStartsBatchWhoseReadsAreSlowCommitsWhatItReadBeforeThePassEnds(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 	runStartsExec(t, db, `update task_run_starts_fill set plans_artifact_id = $1, plans_number = 3, plans_done = true`, runStartsBroken)
 	runStartsExec(t, db, `insert into task_run_starts_fill_plans (artifact_id) values ($1), ($2), ($3)`, runStartsFirst, runStartsPlan, runStartsBroken)
@@ -427,7 +426,7 @@ func TestATaskRunStartsBatchWhoseReadsAreSlowCommitsWhatItReadBeforeThePassEnds(
 				fake.Advance(read)
 			}
 		}}
-		fill, err := store.FillTaskRunStartsBatches(ctx, storetest.TracedStore(t, db, trace).Pool, fake.Now, deadline)
+		fill, err := store.FillTaskRunStartsBatches(ctx, store.TracedTestStoreForTest(t, db, trace).Pool, fake.Now, deadline)
 		return trace, fill, err
 	}
 
@@ -462,7 +461,7 @@ func TestATaskRunStartsBatchWhoseReadsAreSlowCommitsWhatItReadBeforeThePassEnds(
 
 func TestTaskRunStartsOwedCountsAVersionWithTextAndNoValue(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStarts(t, db)
 	if !runStartsOwed(t, db) {
 		t.Fatal("TaskRunStartsOwed reads false over versions that hold no value")
