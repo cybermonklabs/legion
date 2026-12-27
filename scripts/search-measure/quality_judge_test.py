@@ -860,5 +860,146 @@ class KeptJudgmentsTest(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [path])
 
 
+class JudgmentBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock, patch
+
+        from quality_dispatch import ItemReads, SetArtifacts
+        from quality_score_test import FixtureReads
+
+        prompt = JudgePrompt.parse(PROMPT)
+        self.primary = Judge(SET_MODEL, prompt)
+        self.second = Judge("kimi-k3.1-pro", prompt)
+        self.files = {}
+        self.artifacts = Mock(spec=SetArtifacts, issue=ISSUE)
+        self.artifacts.read_document.return_value = PROMPT
+        self.artifacts.read_sample.return_value = None
+        self.artifacts.read_judgments.side_effect = lambda name: self.files.get(name, (b"", None))
+        self.items = ItemReads(FixtureReads({
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "First parcel"},
+            "/api/v1/issues/acme-3": {"status": "todo", "title": "Third parcel"},
+        }), self.enterContext(tempfile.TemporaryDirectory()))
+
+        def upload(issue, name, path, *, token, quiet):
+            self.assertEqual((issue, name, quiet), (ISSUE, self.second.filename, True))
+            self.assertEqual(token, self.files.get(name, (b"", None))[1])
+            self.files[name] = path.read_bytes(), "sha256:uploaded"
+
+        self.enterContext(patch("quality_judge._gateway_settings"))
+        self.grade = self.enterContext(patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)))
+        self.upload = self.enterContext(patch("quality_judge.write_artifact", side_effect=upload))
+
+    def _set(self, *rows):
+        meta = header(3) | {"judge_prompt_hash": self.primary.prompt.hash}
+        return read_set(data(*(sourced(row) for row in rows), meta=meta), ISSUE)
+
+    def _saved_second(self, key, grade, **reason):
+        row = {"query": "A003", "item": key, "grade": grade, **reason, "model": self.second.model,
+               "prompt": self.second.prompt.hash, "at": STAMP}
+        self.files[self.second.filename] = json_lines(row), "sha256:published"
+        return row
+
+    def _judge(self, query_set, *, offline=False):
+        setup = quality_judge.check_judging(query_set, self.artifacts, models_under_test=(), blind_gate=True,
+                                            second_judge=self.second.model, no_judge=offline, workers=1)
+        setup = quality_judge.prepare_judgments(setup, b"")
+        if offline:
+            return quality_judge.read_known_grades(query_set, setup)
+        candidates = {(query.id, key): None for query in query_set.queries for key in query.pool}
+        return quality_judge.grade_runs(query_set, self.items, candidates, setup)
+
+    def _selected_set(self):
+        from quality_gate import gate_scoring_set
+
+        original = self._set(agent("A001", pool={ITEM: 1}), agent("A003", pool={ITEM: 3}), person("P003"))
+        self._saved_second(ITEM, 3)
+        return gate_scoring_set(original, frozenset({"A001"}))
+
+    def test_v3_excluded_numeric_sample_is_not_redrawn_offline_or_active(self):
+        selected = self._selected_set()
+        self.artifacts.read_sample.return_value = json_lines(
+            {"pair": f"A001|{ITEM}", "model": self.second.model, "score": 1})
+        for offline in (True, False):
+            with self.subTest(offline=offline):
+                self.artifacts.read_judgments.reset_mock()
+                result = self._judge(selected, offline=offline)
+                self.assertEqual(result.grades, {("A003", ITEM): 3, ("P003", ITEM): 2})
+                reads = [call.args[0] for call in self.artifacts.read_judgments.call_args_list]
+                self.assertEqual((result.agreement, result.agreement_pairs, reads, result.calls, self.grade.call_count),
+                                 ("linear weighted kappa n/a over 0 pairs", frozenset(), [self.primary.filename], 0, 0))
+                self.upload.assert_not_called()
+
+    def test_v3_numeric_sample_keeps_only_surviving_pairs_offline_and_active(self):
+        selected = self._selected_set()
+        self.artifacts.read_sample.return_value = json_lines(
+            {"pair": f"A001|{ITEM}", "model": self.second.model, "score": 1},
+            {"pair": f"P003|{ITEM}", "model": self.second.model, "score": 0})
+        for offline in (True, False):
+            with self.subTest(offline=offline):
+                self.artifacts.read_judgments.reset_mock()
+                result = self._judge(selected, offline=offline)
+                self.assertIn("over 1 pairs", result.agreement)
+                if offline:
+                    self.assertEqual(result.agreement_pairs, {("P003", ITEM)})
+                self.artifacts.read_judgments.assert_called_once_with(self.primary.filename)
+                self.grade.assert_not_called()
+                self.upload.assert_not_called()
+
+    def test_v3_absent_sample_uses_saved_second_grades_and_fills_only_missing_pairs(self):
+        selected = self._selected_set()
+        known = self._judge(selected, offline=True)
+        self.assertEqual(known.agreement_pairs, {("A003", ITEM), ("P003", ITEM)})
+        self.assertIn("over 1 pairs", known.agreement)
+        self.grade.assert_not_called()
+        self.upload.assert_not_called()
+        active = self._judge(selected)
+        self.assertEqual(active.agreement, "linear weighted kappa 1.000 over 2 pairs")
+        self.grade.assert_called_once()
+        self.assertEqual(self.grade.call_args.args[0], self.second)
+        self.upload.assert_called_once()
+
+    def test_v3_append_preserves_lowercase_second_refusal_and_reports_canonical_key(self):
+        key, reason = "issue:acme-3", "synthetic private refusal"
+        query_set = self._set(agent("A003", pool={key: 1, ITEM: 3}))
+        saved = self._saved_second(key, None, refused=reason)
+        result = self._judge(query_set)
+        self.upload.assert_called_once()
+        rows = list(map(json.loads, self.files[self.second.filename][0].splitlines()))
+        self.assertIn(saved, rows)
+        self.assertCountEqual([(row["item"], row["grade"]) for row in rows], [(key, None), (ITEM, 2)])
+        self.assertEqual(result.refused, {(self.second.model, "A003", key): reason})
+        with redirect_stdout(output := io.StringIO()):
+            result.report(query_set, structured_tuning=True)
+        report = output.getvalue()
+        self.assertIn(f"refused tuning pair A003|issue:ACME-3 ({self.second.model})", report)
+        prefix = "Tuning judgment: "
+        self.assertEqual([json.loads(line.removeprefix(prefix)) for line in report.splitlines()
+                          if line.startswith(prefix)], [
+            {"result": "refused", "judge": self.second.model, "query_id": "A003", "item_key": "issue:ACME-3"},
+        ])
+        self.assertNotIn(reason, report)
+        self.assertNotIn(key, report)
+
+    def test_v3_new_lowercase_second_grade_reuses_the_original_lookup_key(self):
+        key = "issue:acme-3"
+        query_set = self._set(agent("A003", pool={key: 1}))
+        first = self._judge(query_set)
+        self.assertEqual(first.calls, 1)
+        self.assertIn("Issue acme-3 ", self.grade.call_args.args[1])
+        [row] = map(json.loads, self.files[self.second.filename][0].splitlines())
+        self.assertEqual((row["query"], row["item"], row["grade"]), ("A003", key, 2))
+        replay = self._judge(query_set)
+        self.assertEqual(replay.calls, 0)
+        self.assertIn("over 1 pairs", replay.agreement)
+        self.grade.assert_called_once()
+        self.upload.assert_called_once()
+
+    def test_v3_append_still_rejects_non_item_text_in_saved_judgments(self):
+        self._saved_second("issue:acme-3 private text", 1)
+        with self.assertRaises(quality_judge.OutputRefused):
+            self._judge(self._set(agent("A003", pool={ITEM: 3})))
+        self.upload.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

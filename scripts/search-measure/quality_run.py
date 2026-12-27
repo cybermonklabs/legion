@@ -24,6 +24,7 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
+DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
 
 
 class RunRefused(ValueError):
@@ -97,10 +98,12 @@ def ranking_reference(row, *, framed=False):
     return {"id": identifier, "kind": kind, "owner": owner, "block_id": None} | block_reference(row, framed=framed)
 
 
-def write_comparison_run(path, run, label):
-    """Write the ranking transport using a public header and explicitly selected ranking fields."""
-    source = run.header
-    header = fields(label=label, mode=choice(run.mode, MODES), set_version=source["set_version"])
+def bounded_number(value):
+    return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+
+
+def _comparison_header(source, label):
+    header = fields(label=label, mode=choice(source["mode"], MODES), set_version=source["set_version"])
     for name in ("started_at", "ended_at"):
         if name in source:
             header.update({choice(name, ("started_at", "ended_at")): public_token(source[name], name, "timestamp")})
@@ -115,22 +118,27 @@ def write_comparison_run(path, run, label):
         if name in source:
             header.update({choice(name, ("limit", "pace_s")): source[name]})
 
-    def number(value):
-        return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+    return PublicOutput().record(header)
 
-    def request(row):
-        receipt = {"status": number(row.get("status")), "wall_ms": number(row.get("wall_ms")),
-                   "took_ms": number(row.get("took_ms")), "degraded": bool(row.get("degraded"))}
-        if row.get("at") is not None:
-            receipt["at"] = public_token(row["at"], "request timestamp", "timestamp")
-        return receipt
+
+def _comparison_request(row):
+    receipt = {"status": bounded_number(row.get("status")), "wall_ms": bounded_number(row.get("wall_ms")),
+               "took_ms": bounded_number(row.get("took_ms")), "degraded": bool(row.get("degraded"))}
+    if row.get("at") is not None:
+        receipt["at"] = public_token(row["at"], "request timestamp", "timestamp")
+    return receipt
+
+
+def write_comparison_run(path, run, label):
+    """Write the ranking transport using a public header and explicitly selected ranking fields."""
+    header = _comparison_header(run.header, label)
 
     def result(row, rank):
-        return ranking_reference(row) | {"rank": rank, "score": number(row.get("score"))}
+        return ranking_reference(row) | {"rank": rank, "score": bounded_number(row.get("score"))}
 
-    lines = [{"id": saved_query_reference(line["id"]), "requests": [request(row) for row in line["requests"]],
+    lines = [{"id": saved_query_reference(line["id"]), "requests": [_comparison_request(row) for row in line["requests"]],
               "results": [result(row, rank) for rank, row in enumerate(line["results"], 1)]} for line in run.lines]
-    write_saved_run(path, PublicOutput().record(header), lines)
+    write_saved_run(path, header, lines)
 
 
 def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run") -> SavedRun:
@@ -139,6 +147,8 @@ def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run"
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
         raise with_diagnostics(RunRefused("saved run header: expected a saved_run object with a mode and set_version"),
                                Diagnostic(source, "expected a saved run header with mode and set_version", row=1))
+    if blind_gate:
+        _comparison_header(header, None)
     aliases = {}
     if header["set_version"] >= 3 and query_set is not None:
         known_ids = {query.id for query in query_set.queries} | query_set.excluded_query_ids
@@ -184,13 +194,19 @@ def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run"
             continue
         if (not isinstance(results, list) or any(
                 not isinstance(row, dict) or not isinstance(row.get("id"), str)
-                or not isinstance(row.get("kind"), str) or row.get("rank") != rank
+                or not isinstance(row.get("kind"), str) or type(row.get("rank")) is not int or row["rank"] != rank
                 for rank, row in enumerate(results, 1))):
             raise with_diagnostics(RunRefused(f"saved run query {display_id}: expected results in rank order"),
                                    Diagnostic(source, "expected results in rank order", row=number, query_id=qid))
         if results and standing_request(line) is None:
             raise with_diagnostics(RunRefused(f"saved run query {display_id}: results without a 200 answer"),
                                    Diagnostic(source, "results without a 200 answer", row=number, query_id=qid))
+        if blind_gate:
+            saved_query_reference(qid)
+            for request in requests:
+                _comparison_request(request)
+            for result in results:
+                ranking_reference(result)
         lines.append(line)
     if invalid_statuses:
         raise with_diagnostics(RunRefused("\n".join(invalid_statuses)), *diagnostics)
@@ -427,6 +443,11 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     if version >= 3:
         for qid, _, _ in queries:
             public_token(qid, "query id", "query_id")
+        try:
+            label = public_token(label, "saved run label", "answer_label")
+        except OutputRefused:
+            label = f"run-{mode}"
+        settings = None
     dispatch = _SearchDispatch(base_url, token)
     header = {"label": label, "set_version": version, "mode": mode,
               "program_version": SEARCH_QUALITY_VERSION, "started_at": _now(),
@@ -473,6 +494,11 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
                                    Diagnostic("search", "request failed", row=row,
                                               query_id=worker_query_marker(qid), http_status=status))
         if version >= 3:
+            for attempt in requests:
+                attempt["took_ms"] = bounded_number(attempt["took_ms"])
+                degraded = attempt["degraded"]
+                if degraded is not None and degraded not in DEGRADED_REASONS:
+                    attempt["degraded"] = bool(degraded)
             for hit in results:
                 reference = ranking_reference(hit)
                 score = hit["score"]

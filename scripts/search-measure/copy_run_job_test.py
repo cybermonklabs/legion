@@ -14,17 +14,24 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
-from quality_dispatch import read_seeded_items
-from quality_run import read_saved_run, write_saved_run
+from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec, write_seeded_items
+from quality_dispatch import ItemReads, read_seeded_items
+from quality_gate import GATE_RECORD
+from quality_gate_test import CHANGE
+from quality_judge_test import OTHER_MODEL, PROMPT
+from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
+from quality_score_test import FixtureReads, answer
+from quality_set import REFERENCE_SET_ISSUE
+from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
+from score_set import main as score_main
 
 HERE = Path(__file__).resolve().parent
 
@@ -547,6 +554,194 @@ class ScoringJoinTest(JobFixture):
         with self.assertRaisesRegex(job.JobError, "only on a seeded run"):
             run.emit("items", items=[{"text": "not for the log"}])
         self.assertEqual(self.records(), [])
+
+
+class SeededExcerptTest(unittest.TestCase):
+    excerpts = {
+        "introduction": "SYNTHETIC_DOCUMENT_INTRODUCTION",
+        "kept": "SYNTHETIC_RETAINED_MATCH",
+        "excluded-good": "SYNTHETIC_EXCLUDED_SUPPORT",
+        "excluded-bad": "SYNTHETIC_EXCLUDED_CONTRADICTION",
+    }
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        agents = (qid for n in range(100) if held_out(qid := f"A{n:03d}"))
+        self.excluded, self.retained = next(agents), next(agents)
+        self.rows = [
+            sourced(agent(self.excluded, text="old route", pool={ITEM: 3})),
+            sourced(agent(self.retained, text="parcel routing", pool={ITEM: 3})),
+            sourced(person("P003")),
+        ]
+        self.gateway_token = self.root / "gateway-token"
+        self.gateway_token.write_text("fixture-token\n", encoding="utf-8")
+
+    def write_seed(self, set_path, runs, routes):
+        output = io.StringIO()
+        writer = FrameWriter(output)
+        plan = {"source": {"kind": "seeded"}, "test": {}, "tool_commit": "a" * 40,
+                "blind_gate": True, "builds": []}
+        worker = job.CopyJob(plan, writer, set_path.parent, tool_tree=self.root)
+        self.addCleanup(worker.close)
+        with patch.object(job, "ReadOnlyDispatch", return_value=FixtureReads(routes)):
+            worker.seeded_items(set_path, runs, "http://127.0.0.1:1")
+        writer.end()
+        frames = read_frames(output.getvalue().splitlines())
+        return write_seeded_items(frames, set_path.parent / "seeded-items.jsonl", seeded=True)
+
+    def document_routes(self):
+        path = f"/api/v1/artifacts/{DOC.split(':', 1)[1]}"
+        markdown = ("\n\n" + "Unrelated text. " * 150 + "\n\n").join(self.excerpts.values())
+        blocks = [{"id": block, "from": markdown.index(text), "to": markdown.index(text) + len(text)}
+                  for block, text in self.excerpts.items()]
+        return {
+            path: {"name": "Parcel handbook", "issue_key": "ACME-1"},
+            path + "/text": {"markdown": markdown},
+            path + "/blocks": blocks,
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Parcel label"},
+        }
+
+    def gate(self, name, *, excluded_block="excluded-good", retained_block="kept",
+             reverse_saved=False, reverse_queries=False):
+        root = self.root / name
+        root.mkdir()
+        set_path = root / "set.jsonl.gz"
+        rows = self.rows[::-1] if reverse_queries else self.rows
+        set_path.write_bytes(data(*rows, meta=header(3)))
+        commit = "b" * 40
+        args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
+                "--aim", "short", "--model-under-test", "none", "--judge-workers", "1",
+                "--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(self.gateway_token),
+                "--cache", str(root / "gate-cache")]
+        runs = []
+        for side, side_commit in (("main", "a" * 40), ("change", commit)):
+            for mode, suffix in zip(MODES, ("full", "keywords"), strict=True):
+                lines = []
+                for row in (self.rows[::-1] if reverse_saved else self.rows):
+                    qid = row["id"]
+                    block = {self.excluded: excluded_block, self.retained: retained_block}.get(qid)
+                    if side == "change" and block is not None:
+                        line = answer(qid, DOC, ITEM)
+                        line["results"][0]["block_sha256"] = hashlib.sha256(block.encode()).hexdigest()
+                    else:
+                        line = answer(qid, ITEM)
+                    lines.append(line)
+                path = root / f"{side}-{mode}.jsonl.gz"
+                write_saved_run(path, {"label": f"{side}-{mode}", "mode": mode,
+                                      "set_version": 3, "commit": side_commit}, lines)
+                runs.append(read_saved_run(path, blind_gate=True))
+                args.extend((f"--{side}-{suffix}", str(path)))
+        args.extend(("--items", str(self.write_seed(set_path, runs, self.document_routes()))))
+
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        prior = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        ruling = "/api/v1/issues/INFRA-8556/artifacts"
+        client = FixtureReads({
+            f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+            f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
+            f"/api/v1/issues/{CHANGE}/artifacts": [],
+            index: [
+                {"kind": "file", "slug": "set-v3-jsonl-gz", "versions": [{"number": 1}]},
+                {"kind": "file", "slug": "judge2-sample-v3-jsonl", "versions": [{"number": 1}]},
+                {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            ],
+            f"{index}/set-v3-jsonl-gz/versions/1": set_path.read_bytes(),
+            f"{index}/judge2-sample-v3-jsonl/versions/1": (json.dumps(
+                {"pair": f"{self.retained}|{ITEM}", "model": OTHER_MODEL, "score": 3}) + "\n").encode(),
+            "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT},
+            prior: [{"kind": "file", "slug": "set-v2-jsonl-gz", "versions": [{"number": 1}]}],
+            f"{prior}/set-v2-jsonl-gz/versions/1": data(
+                agent(self.excluded, text="prior manifest", context=context()),
+                *(agent(f"PRIOR{n:03d}", text=f"archived manifest {n}", context=context()) for n in range(299)),
+                meta=header(2)),
+            ruling: [{"kind": "file", "name": "ruling-search-cases.json", "slug": "ruling-search-cases-json",
+                      "versions": [{"number": 1}]}],
+            f"{ruling}/ruling-search-cases-json/versions/1": json.dumps({"cases": [
+                {"id": "S1", "queries": [{"q": f"Unrelated ruling query {n}"} for n in range(104)]}
+            ]}).encode(),
+        })
+        uploads, prompts = {}, []
+
+        def upload(issue, artifact, path, **_):
+            uploads[issue, artifact] = Path(path).read_bytes()
+
+        def judge(_judge, prompt, _url, _token):
+            prompts.append(prompt)
+            [block] = [block for block, marker in self.excerpts.items() if marker in prompt]
+            return {"grade": 0 if block == "excluded-bad" else 3}, 1
+
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.write_artifact", side_effect=upload),
+              patch("quality_gate.write_artifact", side_effect=upload),
+              patch("quality_judge.write_artifact", side_effect=upload),
+              patch("quality_judge._gateway_grade", side_effect=judge),
+              redirect_stdout(out), redirect_stderr(err)):
+            status = score_main(args)
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn((CHANGE, GATE_RECORD), uploads, out.getvalue())
+        [judgment] = [json.loads(line) for (issue, artifact), payload in uploads.items()
+                      if issue == ISSUE and artifact.startswith("judgments-") for line in payload.splitlines()]
+        self.assertEqual((judgment["query"], judgment["item"]), (self.retained, DOC))
+        return status, uploads[CHANGE, GATE_RECORD], judgment, prompts
+
+    def test_v3_gate_seeded_scores_ignore_excluded_block_and_input_order(self):
+        status, expected, judgment, prompts = self.gate("control")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn(self.excerpts["kept"], prompts[0])
+        record = json.loads(expected)
+        self.assertEqual((status, record["verdict"], judgment["grade"]), (0, "pass", 3))
+        leave_out = record["numbers"]["leave_out"]
+        self.assertEqual((leave_out["left_out"], leave_out["scored"]["by_part"]), (1, {"a": 1, "b": 1}))
+        for name, order in (
+            ("excluded-block-only", {}),
+            ("reverse-saved-rows", {"reverse_saved": True}),
+            ("reverse-set-queries", {"reverse_queries": True}),
+            ("reverse-both", {"reverse_saved": True, "reverse_queries": True}),
+        ):
+            with self.subTest(name=name):
+                status, artifact, judgment, prompts = self.gate(name, excluded_block="excluded-bad", **order)
+                self.assertEqual(artifact, expected)
+                self.assertEqual((status, judgment["grade"]), (0, 3))
+                self.assertEqual(len(prompts), 1)
+                self.assertIn(self.excerpts["kept"], prompts[0])
+
+        status, artifact, judgment, _ = self.gate("retained-block-only", retained_block="excluded-bad")
+        self.assertEqual((status, json.loads(artifact)["verdict"], judgment["grade"]), (1, "fail", 0))
+
+    def test_v3_gate_seeded_missing_exact_block_is_unjudged(self):
+        status, artifact, judgment, prompts = self.gate(
+            "missing-block", retained_block="missing-block", reverse_saved=True)
+        record = json.loads(artifact)
+        self.assertEqual((status, record["verdict"]), (1, "fail"))
+        self.assertEqual((judgment["grade"], judgment["unjudged"]), (None, "item unavailable"))
+        stats = record["numbers"]["judge_stats"]
+        self.assertEqual((stats["calls"], stats["unjudged"], prompts), (0, 1, []))
+
+    def test_seeded_issue_comment_message_and_ask_text_and_owner_round_trip(self):
+        comment = "00000000-0000-4000-8000-000000000001"
+        message = "00000000-0000-4000-8000-000000000002"
+        ask = "00000000-0000-4000-8000-000000000003"
+        keys = (ITEM, f"comment:{comment}", f"message:{message}", f"ask:{ask}")
+        body = {"issue_key": "ACME-1", "author": {"kind": "person"}}
+        routes = {
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Seeded issue title"},
+            f"/api/v1/comments/{comment}": {"comment": body | {"body": "Seeded comment body"}},
+            f"/api/v1/messages/{message}": {"message": None, "replies": [
+                body | {"id": message, "body": "Seeded message reply"}]},
+            f"/api/v1/asks/{ask}": {"ask": body | {"state": "answered", "question": "Seeded ask question",
+                                                 "answer": {"text": "Seeded ask answer"}}},
+        }
+        set_path = self.root / "set.jsonl.gz"
+        set_path.write_bytes(data(*self.rows, meta=header(3)))
+        row = answer(self.retained, *keys)
+        items = self.write_seed(set_path, [SavedRun({"mode": "full", "set_version": 3}, [row])], routes)
+        reader = ItemReads(FixtureReads({}), self.root / "unavailable", read_seeded_items(items))
+        expected = ("Seeded issue title", "Seeded comment body", "Seeded message reply", "Seeded ask answer")
+        for key, hit, marker in zip(keys, row["results"], expected, strict=True):
+            with self.subTest(item=key):
+                self.assertEqual(reader.owner(key), "ACME-1")
+                self.assertIn(marker, reader.ranked_text(key, hit))
 
 
 class GuardedWorkerTest(JobFixture):

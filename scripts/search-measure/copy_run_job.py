@@ -163,7 +163,6 @@ PUBLIC_STEPS = (
     "seed-postgres", "seeded-items", "source", "stop",
 )
 ITEM_KINDS = quality_run.ITEM_KINDS
-QUALITY_SETTINGS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
 
 
 def public_frame(kind, **row):
@@ -374,7 +373,7 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise OutputRefused("invalid saved request duration")
             if attempt["degraded"] is not None and type(attempt["degraded"]) is not bool:
-                choice(attempt["degraded"], QUALITY_SETTINGS, "saved degraded status")
+                choice(attempt["degraded"], quality_run.DEGRADED_REASONS, "saved degraded status")
             if attempt["error"] is not None:
                 if status is not None and attempt["error"] == f"HTTPError {status}":
                     continue
@@ -1410,23 +1409,25 @@ class CopyJob:
             rows = iter(jsonl_object_lines(stream, "set", JobError))
             next(rows)
             pooled = {key for _, row in rows for key in row.get("pool", [])}
-        returned = set()
-        top = {}
+        blocks = {key: set() for key in pooled}
         for saved in runs:
             for row in saved.lines:
                 for result in row["results"]:
+                    if result["rank"] > quality_score.TOP:
+                        continue
                     key = item_key(result["kind"], result["id"])
-                    returned.add(key)
-                    if result["rank"] <= quality_score.TOP:
-                        top.setdefault(key, result)
+                    digests = blocks.setdefault(key, set())
+                    if result["kind"] == "document":
+                        digest = quality_run.block_reference(result).get("block_sha256")
+                        if digest:
+                            digests.add(digest)
         reader = ItemReads(ReadOnlyDispatch(base=url, token=self.bearer), self.work / "item-reads")
         items = []
-        for key in sorted(top.keys() | (pooled - returned)):
+        for key, digests in sorted(blocks.items()):
             self.check()
             prefix, identifier = key.split(":", 1)
-            hit = top.get(key, {})
-            owner = hit.get("owner") or reader.owner(key)
-            text = reader.ranked_text(key, hit)
+            owner = reader.owner(key)
+            text = reader.text(key)
             if not owner or text is None:
                 raise JobError(f"Seeded item {key} has no owner or text in the read API")
             kind = "document" if prefix == "doc" else prefix
@@ -1435,7 +1436,11 @@ class CopyJob:
                 if not isinstance(owner, str) or not isinstance(text, str) or key != item_key(kind, identifier):
                     raise OutputRefused("invalid seeded item")
                 token(identifier, "seeded item identifier", "issue" if kind == "issue" else "uuid")
-            items.append({"item": key, "kind": kind, "id": identifier, "owner": owner, "text": text})
+            item = {"item": key, "kind": kind, "id": identifier, "owner": owner, "text": text}
+            if digests:
+                item["excerpts"] = {digest: excerpt for digest in sorted(digests)
+                                    if (excerpt := reader.text(key, block_sha256=digest)) is not None}
+            items.append(item)
         if self.public:
             public = public_frame("items", build=self.active_build) if self.active_build else public_frame("items")
             self.writer.write(public | {"items": items})

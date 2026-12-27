@@ -126,6 +126,7 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 `--limit N` collects from 1 to 50 results per query; the default is 50.
 `--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
+From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason as a boolean and a nonnumeric server time as `null`.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -177,8 +178,9 @@ If the stored second judge shares the run judge's family, the command names both
 Use `--second-judge` to name a judge from another family in that case.
 
 Every scoring run reports linear weighted kappa and the number of pairs compared.
-The command reuses the stored sample's pairs and grades when the run uses the set's judge and the second judge matches the sample model.
-Otherwise, it draws up to 200 pool pairs with a fixed seed.
+When the run uses the set's judge and the second judge matches the sample model, the command reuses only the selected pairs and grades from the stored sample.
+If exclusions remove them all, it reports zero pairs without drawing replacements or reading the second judge's judgments.
+Without a matching sample it draws up to 200 pool pairs with a fixed seed.
 If the second judge matches the set's model and prompt hash, the command uses pool grades for that judge without a gateway call.
 For other judges it uses their judgments document for the run's prompt.
 Under `--no-judge`, kappa covers only pairs both judges graded, even if the second judge's document is missing or incomplete.
@@ -226,9 +228,9 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
 In tuning mode it uploads only selected answer lines and marks the saved-run header `half: "tuning"`, without rewriting the input answer file.
-In all-half mode it uploads the original file.
+In all-half mode it uploads all answer lines, with the protected fields described below from set version 3.
 It does not upload the baseline.
-Judgment uploads retain the complete authoritative history, including judgments outside the selection; only working grades are scoped.
+Judgment uploads retain the complete authoritative history and original item keys, including judgments outside the selection. Reports use canonical keys, such as `issue:ACME-3` for `issue:acme-3`.
 With `--no-save` it uploads nothing at all: the grades it pays the judge for are kept in `<cache>/judgments/<set issue>/` under the judgments file's own name instead of a new version of that file on the set's issue.
 The next `--no-save` run with the same `--cache` reads them with the grades on the set's issue, so it asks the judge only for what is still ungraded; where both hold a grade for a pair, the issue's grade wins.
 A run that saves, `gate`, `production` and `outcome` never read the kept grades.
@@ -241,7 +243,7 @@ Answers uploads create new versions without a precondition token.
 
 `gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
 A dry run also checks that its record issue exists before uploading any answers.
-Both commands grade and score the whole change and all steps before uploading the original run files.
+Both commands grade and score the whole change and all steps before uploading the runs.
 They upload the runs before saving the record.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
@@ -279,6 +281,7 @@ Refused and unjudged tuning pairs retain their attribution, and reports omit the
 `read-set --show-prompt` reports only the prompt hash for an allowed v3 tuning query and refuses a held-out query.
 The worker emits checked status and coordinate fields for search failures. Protected bootstrap failures report the phase and exit status.
 Ranking files retain the data needed to reproduce a score, including the selected query IDs and ranked items. They have checked headers, omit raw labels, and are distinct from public summary records.
+The scorer validates protected headers and ranked references before judging, including the answers excluded from a gate's scores.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
@@ -650,7 +653,8 @@ A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON li
 Each line carries `result`, `judge`, `query_id`, and `item_key`.
 Saved answers go to the set's issue and carry checked item identifiers and ranks.
 In protected comparisons, `block_sha256` preserves block identity for matching without retaining the user-supplied block ID.
-The judge uses that digest to find the matched block in the document's existing block read.
+The judge matches that digest against the document's blocks or, if Dispatch cannot supply the document, the seeded excerpts for that document.
+The worker saves each distinct matched passage under its block digest, separately from the document opening. A missing match stays unjudged.
 Protected comparison uploads keep supported query IDs verbatim. A malformed ID from an existing saved answer becomes a `query-sha256:` reference. The scorer resolves it against the selected set when reading the upload.
 
 The command prints the name of the JSON run record on `record_issue`.
