@@ -417,6 +417,7 @@ fn main() {
         // The kernel refuses each of these here. What counts is that the recorder sees that it was tried.
         "try" => unsafe {
             let call = match s(1) {
+                "mount" => SYS_mount,
                 "umount2" => SYS_umount2,
                 "pivot_root" => SYS_pivot_root,
                 "move_mount" => SYS_move_mount,

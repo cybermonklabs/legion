@@ -258,8 +258,9 @@ impl Spans {
         if let Some((_, began)) = mem::process(who) {
             self.programs.insert(who, began);
         }
+        // Only the process itself and what is below it are of another family now.
         if self.by_family {
-            self.lines.clear();
+            self.lines.retain(|_, line| !line.chain.contains(&who));
         }
     }
 

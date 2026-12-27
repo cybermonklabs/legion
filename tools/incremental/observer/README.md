@@ -52,7 +52,11 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got. `plug-in` is for a program that only
+  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
+  is written as in the record.
+  Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
+  numbers of the container, so without that no record of a Go program holds in another container. `plug-in` is for a program that only
   hands out the work (above).
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
@@ -63,7 +67,7 @@ one read it.
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call |
+| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that

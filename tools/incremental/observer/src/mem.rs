@@ -276,6 +276,15 @@ pub fn parents(tid: i32) -> Vec<i32> {
     chain
 }
 
+/// Whether a thread has ended, also where nobody has buried it yet.
+pub fn is_dead(tid: i32) -> bool {
+    let state = |text: String| text[text.rfind(')')? + 1..].split_ascii_whitespace().next().map(str::to_owned);
+    match std::fs::read_to_string(format!("/proc/{tid}/stat")) {
+        Ok(text) => matches!(state(text).as_deref(), Some("Z" | "X")),
+        Err(_) => true,
+    }
+}
+
 /// Whether a process is alive.
 pub fn alive(pid: i32) -> bool {
     pid > 0 && (unsafe { kill(pid, 0) } == 0 || errno() == EPERM)

@@ -382,3 +382,21 @@ fn what_moved_and_is_accepted_by_its_name_is_no_question() {
         worker.end();
     }
 }
+
+#[test]
+fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
+    let (scratch, mut settings) = ready("not-compared");
+    // A path, and not the start of one: `b` is not `b.txt`.
+    settings.accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup"].map(str::to_owned).to_vec();
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read a.txt", "read b.txt", "read /proc/self/cgroup", "end one"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert_eq!(files(&one.asked), ["b.txt"]);
+    // No name of the scratch directory: the record holds where the project is at another place.
+    let accepted: Vec<&str> = one.accepted.iter().map(String::as_str).collect();
+    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt"]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}

@@ -290,16 +290,18 @@ impl State {
         self.answers.len() - 1
     }
 
-    /// The names that this span made new or took away in the directories that these list, before the listing or after it. They
+    /// The names that this span made new or took away in these directories, before the listing or after it. They
     /// are no part of the question for the names: what was made was not there, and what was taken away has its own question.
-    fn own_names(&self, items: &[Item], target: usize) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
+    fn own_names(&self, dirs: &HashSet<&[u8]>, target: usize) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
         let mut own: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
-        if items.iter().any(|item| matches!(item, Item::Path(_, NAMES))) {
+        if !dirs.is_empty() {
             let made = self.made.iter().filter(|(_, made)| made.new).map(|(path, made)| (path, made.by));
             let taken = self.taken.iter().map(|(path, by)| (path, *by));
             for (path, _) in made.chain(taken).filter(|(_, by)| self.spans.is_own(*by, target)) {
                 let (dir, name) = split(path);
-                own.entry(dir.to_vec()).or_default().push(name.to_vec());
+                if dirs.contains(dir) {
+                    own.entry(dir.to_vec()).or_default().push(name.to_vec());
+                }
             }
             for names in own.values_mut() {
                 names.sort_unstable();
@@ -904,19 +906,19 @@ impl World {
             Ok(None) => return,
             // As a pipe from there. There are such families only where the client answers for what they hand over.
             Ok(Some(by)) if state.spans.is_family(by) => {
-                let what = format!("it talks to a program that the plug-in started, at {}", peer.text());
+                let what = format!("it talks to a program that the plug-in started, at {}", self.named_peer(&peer));
                 return state.spans.gap(target, crate::PLUG_IN, b"", what);
             }
             Ok(Some(_)) => "another unit of this process started it, and what it holds is in no record".to_owned(),
             Err(why) => why,
         };
-        state.spans.gap(target, "network", b"", format!("{}: {why}", peer.text()));
+        state.spans.gap(target, "network", b"", format!("{}: {why}", self.named_peer(&peer)));
     }
 
     /// The recorder could not read the call's memory. EFAULT is the call's own fault: the kernel refuses it too, so the
-    /// call asked nothing.
+    /// call asked nothing. Nor did that of a thread that has died since, for which the kernel can give any other error too.
     fn unread(&self, call: &Call, error: i32) {
-        if error != EFAULT && error != ESRCH {
+        if error != EFAULT && error != ESRCH && !mem::is_dead(call.tid) {
             let what = format!("error {error} at a read of a process's memory, at call {}", call.nr);
             self.gap(call.tid, "process", what);
         }
@@ -1336,6 +1338,15 @@ impl World {
         }
     }
 
+    /// An address in words.
+    fn named_peer(&self, peer: &Peer) -> String {
+        match peer {
+            Peer::Unix(path) => format!("unix {}", self.named(path)),
+            Peer::Abstract(name) => format!("unix @{}", answer::text(name)),
+            Peer::Inet(address) => address.to_string(),
+        }
+    }
+
     /// The name that the engine uses for a path: its path from the root, or the whole path where it is outside.
     fn named(&self, path: &[u8]) -> String {
         let root = self.settings.root.as_os_str().as_encoded_bytes();
@@ -1353,7 +1364,14 @@ impl World {
         let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
         let now = look_again(&state.answers, items);
-        let own_names = state.own_names(items, target);
+        let listed: HashSet<&[u8]> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Path(place, NAMES) => Some(&state.answers[*place].path[..]),
+                _ => None,
+            })
+            .collect();
+        let own_names = state.own_names(&listed, target);
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -1384,8 +1402,14 @@ impl World {
             let had = &state.answers[place];
             // What the client accepts by its name is named and is no question. What the kernel makes up is another one at each
             // read, so that never is one then, also where it was the same by chance.
-            let mut is_question = |has_moved: bool, what: &str| {
-                let is_named = self.accepts_by_name("moved", &format!("{}: {what}", answer::text(&path)));
+            let name = self.named(&path);
+            let mut is_question = |kind: &'static str, has_moved: bool, what: &str| {
+                // The client does not want this very one compared.
+                if self.is_left_out(kind, &name) {
+                    moved.push(Gap { kind, at: path.clone(), what: String::new() });
+                    return false;
+                }
+                let is_named = self.accepts_by_name("moved", &format!("{name}: {what}"));
                 let has_moved = has_moved || (is_named && answer::is_made_up(&path));
                 if has_moved {
                     moved.push(Gap { kind: "moved", at: path.clone(), what: what.to_owned() });
@@ -1400,7 +1424,7 @@ impl World {
                     let has_moved = got == Got::Unknown
                         || had.moved
                         || (!is_fresh && now.is_some_and(|(end, _)| !is_same_file(had, &got, end)));
-                    if is_question(has_moved, "its content changed while the work ran, or can not be read") {
+                    if is_question("file", has_moved, "its content changed while the work ran, or can not be read") {
                         facts.push((Ask::File(self.named(&path)), got));
                     }
                 }
@@ -1409,7 +1433,7 @@ impl World {
                         continue;
                     };
                     let has_moved = had.moved || now.is_some_and(|(_, at)| got != answer::link(&path, at));
-                    if is_question(has_moved, "what is at the path changed while the work ran") {
+                    if is_question("link", has_moved, "what is at the path changed while the work ran") {
                         facts.push((Ask::Link(self.named(&path)), got));
                     }
                 }
@@ -1426,13 +1450,19 @@ impl World {
                     let without = own_names.get(&path).map_or(&[][..], Vec::as_slice);
                     let kept: Vec<_> = names.into_iter().filter(|(name, _)| !without.contains(name)).collect();
                     let left_out = without.iter().map(|name| answer::text(name)).collect();
-                    if is_question(has_moved, "its list of names changed while the work ran") {
+                    if is_question("dir", has_moved, "its list of names changed while the work ran") {
                         facts.push((Ask::Dir(self.named(&path), left_out), Got::Found(answer::list(&kept))));
                     }
                 }
             }
         }
         (facts, moved)
+    }
+
+    /// Whether the client named this path, or a directory above it, as one that is not to be compared.
+    fn is_left_out(&self, kind: &str, name: &str) -> bool {
+        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
+        named.into_iter().any(|(one, path)| one == kind && below(name.as_bytes(), path.as_bytes()))
     }
 
     /// The same, where the client named this very one, or the start of its text, and not only its kind.
@@ -1518,7 +1548,11 @@ impl World {
             if is_result || parts.iter().any(|part| below(&at, part)) {
                 continue;
             }
-            let what = if at.is_empty() { what } else { format!("{}: {what}", answer::text(&at)) };
+            let what = match (at.is_empty(), what.is_empty()) {
+                (true, _) => what,
+                (_, true) => self.named(&at),
+                _ => format!("{}: {what}", self.named(&at)),
+            };
             if self.accepts(kind, &what) {
                 seen.accepted.insert(format!("{kind}: {what}"));
             } else if times > 1 {
@@ -1637,15 +1671,5 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
             Some(Peer::Inet(SocketAddr::new(ip.to_canonical(), port(address)?)))
         }
         _ => None, // AF_UNSPEC undoes a connection
-    }
-}
-
-impl Peer {
-    fn text(&self) -> String {
-        match self {
-            Peer::Unix(path) => format!("unix {}", answer::text(path)),
-            Peer::Abstract(path) => format!("unix @{}", answer::text(path)),
-            Peer::Inet(address) => address.to_string(),
-        }
     }
 }

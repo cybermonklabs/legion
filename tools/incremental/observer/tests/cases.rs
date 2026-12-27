@@ -213,6 +213,13 @@ fn cases() -> Vec<Case> {
         // The five kinds of input, in their plain form.
         odd("a file read", &["read", "{d}/a"], changed("file a")).setup(old()).change(new()),
         odd("a file read, same size", &["read", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
+        odd("a file read, same size, its time put back", &["read", "{d}/a"], changed("file a")).setup(old()).change(
+            |d| {
+                let time = fs::metadata(d.join("a")).unwrap().modified().unwrap();
+                write(d.join("a"), "dlo");
+                fs::File::options().write(true).open(d.join("a")).unwrap().set_modified(time).unwrap();
+            },
+        ),
         odd("a file looked for and absent", &["read", "{d}/a"], changed("file a: was nothing")).change(old()),
         odd("a directory entry added", &["list", "{d}/s"], changed("names in s"))
             .setup(file("s/a", "old"))
@@ -350,7 +357,7 @@ fn cases() -> Vec<Case> {
             .change(file("a", "dlo")),
         odd("the same, by its link", &["link", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
         // What comes from outside the files is a gap.
-        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: {d}/a"))
+        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: a"))
             .setup(old())
             .during(once_ready(new())),
         odd(
@@ -364,8 +371,7 @@ fn cases() -> Vec<Case> {
         odd("its own server on a port that the kernel picked", &["port-closed"], Want::Same),
         odd("a UDP server of its own", &["udp-own"], Want::Same),
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
-        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix {d}/sock"))
-            .setup(|d| serve(d.join("sock"))),
+        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(|d| serve(d.join("sock"))),
         odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing"))
             .change(|d| serve(d.join("sock"))),
         odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
@@ -375,8 +381,13 @@ fn cases() -> Vec<Case> {
                 // Its own server there has closed by then.
                 once_ready(move |_| hold(std::net::TcpListener::bind(&again).unwrap()))
             }),
-        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
-        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
+        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
+        odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
+            let held = fs::File::create(d.join("l")).unwrap();
+            held.lock().unwrap();
+            hold(held);
+        }),
+        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
         odd("a try for a lock of its own", &["lock-try", "{d}/l"], Want::Same).change(remove("l")).leaves(),
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
@@ -483,7 +494,8 @@ fn cases() -> Vec<Case> {
             assert!(set.status.success(), "{set:?}");
         })));
     }
-    for call in ["umount2", "pivot_root", "move_mount", "fsmount"] {
+    // A container can refuse a real mount, also in a user namespace of the work's own.
+    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
@@ -507,7 +519,7 @@ fn cases() -> Vec<Case> {
     input.input = Input::File("a");
     all.extend([own_net, pipe, input]);
     all.push(
-        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: {d}/p"))
+        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: p"))
             .setup(|d| assert!(Command::new("/usr/bin/mkfifo").arg(d.join("p")).status().unwrap().success()))
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );

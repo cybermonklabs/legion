@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 const GET_NOTIF_SIZES: c_ulong = 3;
 const RECV: c_ulong = 0xc050_2100;
 const SEND: c_ulong = 0xc018_2101;
+const SET_FLAGS: c_ulong = 0x4008_2104;
+const SYNC_WAKE_UP: c_ulong = 1;
 const CONTINUE: u32 = 1;
 /// How long a process of the work may still take to end once the first one ended.
 const LINGER: Duration = Duration::from_millis(500);
@@ -57,8 +59,12 @@ fn wake() -> c_int {
 
 extern "C" fn nothing(_: c_int) {}
 
-/// Serves the stops at this listener.
-pub fn watch(listener: i32, world: &Arc<World>, threads: usize) -> Watching {
+/// Serves the stops at this listener. With `hand_over`, a stopped thread gives its processor to the one that serves it, and
+/// gets it back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
+pub fn watch(listener: i32, world: &Arc<World>, threads: usize, hand_over: bool) -> Watching {
+    if hand_over {
+        unsafe { ioctl(listener, SET_FLAGS as _, SYNC_WAKE_UP) };
+    }
     unsafe {
         let mut action: sigaction = std::mem::zeroed();
         action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
