@@ -24,6 +24,8 @@ type Presence struct {
 type Mark struct {
 	// Stands is Unknown if the mark cannot be read, or can be missing because its store was lost.
 	Stands Answer
+	// ID names a mark that stands. No two marks have the same one.
+	ID string
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
 }

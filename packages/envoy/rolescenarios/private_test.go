@@ -146,7 +146,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 
 	r.clock.Pass(301 * time.Second)
 	r.pass()
-	for _, lane := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), rolestoretest.MarkLane} {
+	for _, lane := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*")} {
 		if got := r.stored(lane); len(got) != 0 {
 			t.Errorf("mail of a private role leaves %d messages on %s", len(got), lane)
 		}

@@ -18,7 +18,6 @@ var compared = []string{
 	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
 	"push: to the holder", "push: none",
 	"pass: writes the key", "pass: leaves the key unwritten", "pass: the key that it writes", "pass: key is old", "pass: key stays",
-	"none waits: yes", "none waits: no",
 	"end: expired", "end: recipient_refused",
 	"a key alone: claim", "a key alone: holderCall", "a key alone: send", "a key alone: dropKey",
 }
@@ -89,7 +88,7 @@ func (r *replay) ask(f rolelease.Facts, was, is step) {
 		what := "pass: leaves the key unwritten"
 		if writes {
 			what = "pass: writes the key"
-			r.same("pass: the key that it writes", fmt.Sprint(micros(begun.Number), begun.Mark), fmt.Sprint(key.Epoch, key.Mark))
+			r.same("pass: the key that it writes", fmt.Sprint(micros(begun.Number), markID(begun.Mark)), fmt.Sprint(key.Epoch, key.Mark))
 		}
 		r.same(what, writes, tidy == rolelease.Write && key.Session == is.Picks.S)
 	case "dropKey":
@@ -97,10 +96,7 @@ func (r *replay) ask(f rolelease.Facts, was, is step) {
 		goes := tidy == rolelease.Delete || tidy == rolelease.Write && key.Session != was.Now.Key.Session
 		r.same("pass: "+is.Said, is.Said == "key is old", goes)
 	case "nextWrite":
-		switch is.Picks.A.Todo[0] {
-		case answerOwner:
-			r.noneWaits(was, is)
-		case recordEnded:
+		if is.Picks.A.Todo[0] == recordEnded {
 			r.end(was, is)
 		}
 	}
@@ -171,36 +167,13 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	if x.Outcome != "none" || is.Said == rolelease.SendRefused {
 		return
 	}
-	nudges := rolelease.Nudges(f, []rolelease.Unread{{ID: m, First: f.Now, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
-	pushes := len(nudges) == 1 && nudges[0].Kind == rolelease.NudgePush &&
-		nudges[0].Session == was.Now.Lease.Holder && nudges[0].Epoch == f.Lease.Epoch
+	n := rolelease.NudgeFor(f, []rolelease.Unread{{ID: m, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
+	pushes := n != nil && n.Kind == rolelease.NudgePush && n.Session == was.Now.Lease.Holder && n.Epoch == f.Lease.Epoch
 	what := "push: none"
 	if is.Said == rolelease.SendDelivered {
 		what = "push: to the holder"
 	}
 	r.same(what, is.Said == rolelease.SendDelivered, pushes)
-}
-
-func (r *replay) noneWaits(was, is step) {
-	a := is.Picks.A
-	s := was.Now.Suspended[a.Of]
-	if s.Mark != a.Mark || !s.Runs || s.Kept {
-		return
-	}
-	var mail []rolelease.Unread
-	for m, x := range was.Now.Mail {
-		if x.Copy {
-			mail = append(mail, rolelease.Unread{ID: m, Mentions: sending(rolelease.Facts{}, m).Copy.Mentions})
-		}
-	}
-	says, rules := "no", "no"
-	if !is.Now.Suspended[a.Of].Runs {
-		says = "yes"
-	}
-	if rolelease.NoneWaits(standing(s.Mark), mail, private) == rolelease.Yes {
-		rules = "yes"
-	}
-	r.same("none waits: "+says, says, rules)
 }
 
 func (r *replay) end(was, is step) {

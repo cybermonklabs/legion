@@ -24,11 +24,8 @@ import (
 )
 
 const (
-	passLane     = "notifications.envoy.ownerwake.owner-1"
 	senderNotice = "notice.role."
-	ownerWake    = "envoy-roles:wake:"
 	roleWake     = "legion.wake.role."
-	noneWaits    = "envoy-roles:nonewaits:"
 )
 
 func acme(name string) rolelease.Role { return rolelease.Role{Project: "ACME", Name: name} }
@@ -86,11 +83,9 @@ func (s *passScene) releases(role, session, mode string, epoch uint64) {
 	}
 }
 
-func (s *passScene) marks(session string, number uint64) {
+func (s *passScene) marks(session string) {
 	s.world.Gone(session, "p")
-	s.world.Mark(session, rolelease.Mark{
-		Stands: rolelease.Yes, Number: number, Actor: "actor-1", Lane: passLane, Sees: native.Visibility{Known: true, Projects: []string{"ACME"}},
-	})
+	s.world.Mark(session, standing)
 }
 
 func randomID(text string) string {
@@ -177,13 +172,14 @@ func record(t *testing.T, bucket roleservice.Bucket, key string) roleservice.Rec
 	return got
 }
 
-func TestAPassWakesTheOwnerOfARoleThatOnlyAKeyKeeps(t *testing.T) {
+// A wake would start a second agent beside the suspended one.
+func TestAPassWakesNobodyForARoleThatOnlyAKeyKeeps(t *testing.T) {
 	s := newPassScene(t)
 	suspendedByKey(s)
 	s.stores("reviewer", "m1")
 	s.pass()
-	if owner, role := s.stored(ownerWake, ""), s.stored(roleWake, ""); owner != 1 || role != 0 {
-		t.Errorf("%d wakes of the owner and %d of the role, want 1 and 0", owner, role)
+	if stored := s.world.Notices(); len(stored) != 0 {
+		t.Errorf("%+v is stored, want no wake", stored)
 	}
 }
 
@@ -215,7 +211,6 @@ func TestThePassesReadEachCopyOnce(t *testing.T) {
 	if hidden != 0 || seen != 1 {
 		t.Errorf("%d pushes for copies that the holder may not see, and %d once it may see the last one; want 0 and 1", hidden, seen)
 	}
-	s.marks("ses_a", 1)
 	if _, third := pass(); first != copies-1 || second != 1 || third != 0 {
 		t.Errorf("three passes read %d, %d and %d copies, want the %d there, the new one, and none", first, second, third, copies-1)
 	}
@@ -266,18 +261,10 @@ func busy(t *testing.T) (*passScene, []work) {
 		s.stores(fmt.Sprint("mail", i), "young")
 		role, session := fmt.Sprint("suspended", i), fmt.Sprint("ses_s", i)
 		epochs[role] = s.claims(role, session, native.RoleClaimModeSoft)
-		s.marks(session, 5)
-		all = append(all, work{role, func() bool {
-			return record(t, &s.world.Links, "suspended.ACME."+role).Found && s.stored(noneWaits, session) == 1
-		}})
+		s.marks(session)
+		all = append(all, work{role, func() bool { return record(t, &s.world.Links, "suspended.ACME."+role).Found }})
 	}
-	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
-		Role: acme("suspended0"), Session: "ses_s0", Process: "p", Principal: "person-1", Epoch: epochs["suspended0"], Mark: 5,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, &s.world.Links, "suspended.ACME.suspended0", string(key))
+	suspend(t, s.world, agent("ses_s0"), "suspended0", epochs["suspended0"])
 	lease := record(t, &s.world.Leases, "ACME.suspended0")
 	if landed, err := s.world.Leases.Delete(t.Context(), "ACME.suspended0", lease.Revision); err != nil || !landed {
 		t.Fatalf("lose a lease: %t (%v)", landed, err)

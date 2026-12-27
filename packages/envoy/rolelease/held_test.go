@@ -32,7 +32,7 @@ func storeAge(age time.Duration) func(*rolelease.Facts) {
 func noPresenceAnswer(f *rolelease.Facts) { f.Presence = rolelease.Presence{} }
 
 func suspended(f *rolelease.Facts) {
-	f.Mark = rolelease.Mark{Stands: rolelease.Yes}
+	f.Mark = rolelease.Mark{Stands: rolelease.Yes, ID: "mark-5"}
 }
 
 func markUnknown(f *rolelease.Facts) { f.Mark = rolelease.Mark{} }
@@ -46,7 +46,7 @@ func handedBack(age time.Duration) func(*rolelease.Lease) {
 }
 
 func keyOfS1(f *rolelease.Facts) {
-	f.Key = &rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch + 3}
+	f.Key = &rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch + 3, Mark: "mark-5"}
 }
 
 const live = 300 * time.Second

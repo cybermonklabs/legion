@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -15,6 +16,7 @@ const (
 	unreadableSeries = "envoy_role_service_unreadable_copies"
 	oldestSeries     = "envoy_role_service_oldest_unread_seconds"
 	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
+	liveSeries       = "envoy_role_service_live_oldest_unread_seconds"
 	clockSeries      = "envoy_role_service_clock_difference_seconds"
 	sideSeries       = "envoy_role_service_group_side"
 	endedSeries      = "envoy_role_service_messages_ended_total"
@@ -60,6 +62,29 @@ func TestTheSignalsOfWaitingMail(t *testing.T) {
 	s.wants(oldestSeries, 0)
 	s.wants(suspendedSeries, 0)
 	s.wants(endedSeries+`{how="age"}`, 3)
+}
+
+func TestTheSignalOfMailThatALiveHolderLeaves(t *testing.T) {
+	s := newPassScene(t)
+	s.world.Private("OTHER", rolelease.No)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.stores("author", "of nobody's role")
+	s.stores("reviewer", "hidden", "OTHER")
+	hours := func(want float64) {
+		t.Helper()
+		s.pass()
+		s.wants(liveSeries, want*3600)
+		s.world.Pass(time.Hour)
+		s.world.Seen("ses_a", "p")
+	}
+	hours(0)
+	s.stores("reviewer", "m1")
+	hours(0)
+	s.stores("reviewer", "m2")
+	hours(1)
+	s.world.Gone("ses_a", "p")
+	hours(0)
+	hours(3)
 }
 
 func TestTheSignalsOfAHolder(t *testing.T) {

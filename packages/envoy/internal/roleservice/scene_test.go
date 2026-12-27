@@ -17,10 +17,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const (
-	sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
-	ownerLane                    = "notifications.envoy.ownerwake.owner1"
-)
+const sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
 
 // start is the time of every scene, so that the epochs of two runs are the same.
 var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
@@ -30,10 +27,11 @@ var (
 	sender   = agent("ses_sender")
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
+	standing = rolelease.Mark{Stands: rolelease.Yes, ID: "mark-1"}
 )
 
 func agent(session string) rolelease.Caller {
-	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Projects: []string{"ACME"}}
+	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Owner: "owner-1", Projects: []string{"ACME"}}
 }
 
 type sent struct {
@@ -136,15 +134,14 @@ func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
 	return answer
 }
 
-// suspend leaves a session as its owner's answer does: with its mark and the key of its role.
+// suspend leaves a session as its owner does: with its mark and, after a pass, the key of its role.
 func (s *scene) suspend(by rolelease.Caller) {
-	suspend(s.T, s.world, by, "p", s.epochOf(by).HolderEpoch)
+	suspend(s.T, s.world, by, "reviewer", s.epochOf(by).HolderEpoch)
 	s.mark(by)
 }
 
 func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Binding: 3, Lane: ownerLane,
-		Sees: native.Visibility{Known: true, Projects: by.Projects}})
+	s.world.Mark(by.Session, standing)
 	s.world.Gone(by.Session, "p")
 	s.marked = by.Session
 }
@@ -258,28 +255,40 @@ func eventOn(issue, kind, payload string) string {
 
 const suspendedKey = "suspended.ACME.reviewer"
 
-func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, process string, epoch uint64) {
+// suspend sets the mark of a holder and writes the key of its role.
+func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role string, epoch uint64) {
 	t.Helper()
-	world.Mark(holder.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7})
+	world.Mark(holder.Session, standing)
 	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
-		Role: rolelease.Role{Project: "ACME", Name: "reviewer"}, Session: holder.Session, Process: process,
-		Principal: holder.Principal, Epoch: epoch, Mark: 7,
+		Role: acme(role), Session: holder.Session, Process: "p", Principal: holder.Principal,
+		Owner: holder.Owner, Sees: native.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if landed, err := world.Links.Write(t.Context(), suspendedKey, key, 0); err != nil || !landed {
-		t.Fatalf("write the key: %t (%v)", landed, err)
-	}
+	put(t, &world.Links, rolelease.SuspendedKey(acme(role)), string(key))
 }
 
 func keyStands(t *testing.T, world *storetest.World) bool {
 	t.Helper()
-	record, err := world.Links.Read(t.Context(), suspendedKey)
+	return record(t, &world.Links, suspendedKey).Found
+}
+
+// holderOf is the holder that the lease of the role names, zero for none.
+func holderOf(t *testing.T, world *storetest.World) rolelease.Holder {
+	t.Helper()
+	got := record(t, &world.Leases, "ACME.reviewer")
+	if !got.Found {
+		return rolelease.Holder{}
+	}
+	lease, err := rolelease.DecodeLease(acme("reviewer"), got.Value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return record.Found
+	if lease.Holder == nil {
+		return rolelease.Holder{}
+	}
+	return *lease.Holder
 }
 
 type unreadable struct{ roleservice.Bucket }

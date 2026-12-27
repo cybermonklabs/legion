@@ -17,11 +17,12 @@ var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListe
 
 // Signals are the series of the role service, which its engines share.
 type Signals struct {
-	wholePass, marksRead          *metrics.FloatGauge
-	unreadable, oldest, suspended *metrics.FloatGauge
-	clock                         *metrics.FloatGauge
-	side                          *metrics.FixedGauge
-	passedOver, ended             *metrics.FixedCounter
+	wholePass, marksRead    *metrics.FloatGauge
+	unreadable              *metrics.FloatGauge
+	oldest, suspended, live *metrics.FloatGauge
+	clock                   *metrics.FloatGauge
+	side                    *metrics.FixedGauge
+	passedOver, ended       *metrics.FixedCounter
 }
 
 // NewSignals registers the series. A process calls it once.
@@ -37,6 +38,8 @@ func NewSignals(registry *metrics.Registry) *Signals {
 			"Age of the oldest unread role message in the last minute pass, 0 for none"),
 		suspended: registry.NewFloatGauge("envoy_role_service_suspended_oldest_unread_seconds",
 			"Age of the oldest unread role message of a suspended agent in the last minute pass, 0 for none"),
+		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
+			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
 			"How far this replica's clock and the store's were apart in the last minute pass"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",

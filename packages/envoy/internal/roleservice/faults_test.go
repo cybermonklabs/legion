@@ -30,8 +30,8 @@ type actRow struct {
 	// after looks at what else has to hold after the repeat and one minute pass.
 	after func(s *scene)
 	// ofSuspended is an act on a role that a suspended session keeps. It also runs without a repeat, and a
-	// third session's soft claim then does not get the role, also if the leases are lost once the owner
-	// has heard that no mail waits.
+	// third session's soft claim then does not get the role, also if the leases are lost once its key
+	// stands.
 	ofSuspended bool
 }
 
@@ -77,7 +77,11 @@ func theActs() []actRow {
 			}
 		}
 	}
-	const ownerWake = "envoy-roles:wake:"
+	storesNothing := func(s *scene) {
+		if stored := s.world.Notices(); len(stored) != 0 {
+			s.fails("%+v is stored while the holder is suspended", stored)
+		}
+	}
 	ends := func(s *scene) any {
 		if err := s.engine.Pass(s.Context()); err != nil {
 			return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable}
@@ -116,11 +120,11 @@ func theActs() []actRow {
 				}
 			}},
 		{name: "a send to a role that nobody holds", act: sends(sender, nil), want: "stored", after: stored("notifications.legion.wake", "legion.wake.role.")},
-		{name: "a send to a suspended holder", before: suspended(false), act: sends(sender, nil), want: "stored", after: stored(ownerLane, ownerWake)},
+		{name: "a send to a suspended holder", before: suspended(false), act: sends(sender, nil), want: "stored", after: storesNothing},
 		{name: "a send of Dispatch", before: holds(sessionA), act: sends(dispatch, nil), want: "delivered", unsure: []string{"stored"}},
 		{name: "a daemon's send to a role that nobody holds", act: sends(daemon, nil), want: "refused"},
 		{name: "a daemon's send to a suspended holder", before: suspended(false),
-			act: sends(daemon, func(ask *roleservice.SendRequest) { ask.KnowsStored = true }), want: "stored", after: stored(ownerLane, ownerWake)},
+			act: sends(daemon, func(ask *roleservice.SendRequest) { ask.KnowsStored = true }), want: "stored", after: storesNothing},
 		{name: "a page", before: mailFor(sessionA), act: func(s *scene) any { return s.page(agent(sessionA), 0) }, want: "page", unsure: []string{"page"}},
 		{name: "a receipt", before: mailFor(sessionA), act: func(s *scene) any { return s.receipt(agent(sessionA)) }, want: "done"},
 		{name: "a refusal", before: mailFor(sessionA), act: func(s *scene) any { return s.refuse(agent(sessionA)) }, want: "done",
@@ -141,10 +145,15 @@ func theActs() []actRow {
 					s.fails("the holder's page after the end = %+v, want a gap and no copy", got)
 				}
 			}},
-		{name: "the answer that no mail waits", before: func(s *scene) {
+		{name: "the pass that writes the key of a suspended role", before: func(s *scene) {
 			s.holds(agent(sessionS))
 			s.mark(agent(sessionS))
-		}, act: ends, want: "done", after: stored(ownerLane, "envoy-roles:nonewaits:"), ofSuspended: true},
+		}, act: ends, want: "done", ofSuspended: true,
+			after: func(s *scene) {
+				if !keyStands(s.T, s.world) {
+					s.fails("the suspended role has no key after the pass")
+				}
+			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
 			answer, err := s.engine.ReadHolder(s.Context(), agent(sessionA), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
 			if err != nil {
@@ -180,7 +189,7 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 						s.breaks(nth, fault)
 						row.act(s)
 						s.revive()
-						if slices.ContainsFunc(s.world.Notices(), func(n storetest.Notice) bool { return n.Subject == ownerLane }) {
+						if holderOf(t, s.world).Session == sessionS && keyStands(t, s.world) {
 							s.world.Leases.Lose()
 						}
 						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); got.Result == native.RoleClaimResultHeld {

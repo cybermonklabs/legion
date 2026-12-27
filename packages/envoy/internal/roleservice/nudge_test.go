@@ -47,23 +47,6 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
-func TestAWakeOfTheOwnerNamesTheSessionAndTheTimeAlone(t *testing.T) {
-	s := plainScene(t)
-	s.holds(agent(sessionS))
-	s.suspend(agent(sessionS))
-	s.world.Pass(time.Minute)
-	s.send(sender, "m-1", nil)
-	since := s.world.Now()
-	stored := s.world.Notices()
-	if len(stored) != 1 || stored[0].Subject != ownerLane || !strings.HasPrefix(stored[0].ID, "envoy-roles:wake:") {
-		t.Fatalf("stored = %+v, want one wake on %s", stored, ownerLane)
-	}
-	got, err := native.DecodeLaneMessage(stored[0].Body)
-	if err != nil || got.MarkedMail == nil || got.MarkedMail.Session != sessionS || !got.MarkedMail.OldestWaitingAt.Equal(since) {
-		t.Errorf("the owner is told %s (%v)", stored[0].Body, err)
-	}
-}
-
 // Every daemon reads the two public subjects, so none of them may name the role of a private project.
 func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.acme.wake"

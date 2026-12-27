@@ -75,15 +75,16 @@ Where a time does not matter to the model, such as the presence of a suspended s
 | A claim | `Claim` |
 | A read, a receipt or a refusal | `MayAct` |
 | A release or a hand-back | `MayAct` and `Release` |
-| A send | `Send`, and `Nudges` for a message that is stored |
+| A send | `Send`, and `NudgeFor` for a message that is stored |
 | The pass writes a key or deletes one | `TidyKey` |
-| The look into the mailbox for the owner | `NoneWaits` |
 | The outcome of a message that ended | `EndOutcome` |
+
+The model's look into the mailbox and its answer to the owner have no code yet. They come with the store of the suspend marks, so the replay passes over those steps.
 
 The replay leaves two functions to the tables of `rolelease`, because the model has no step for them:
 
 - `TidyLease`: no lease of the model ends by its age.
-- `Nudges`, except for one thing: a message that the model calls `delivered` gives one push to the holder and nothing else, and no other message does. The model has no wakes.
+- `NudgeFor`, except for one thing: a message that the model calls `delivered` gives one push to the holder and nothing else, and no other message does. The model has no wakes.
 
 The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roleservice_test`, so that the model's target stays within a minute.
 
