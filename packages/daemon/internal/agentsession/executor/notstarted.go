@@ -30,3 +30,18 @@ func (e *Executor) writeNotStarted(ctx context.Context, session uuid.UUID, call 
 	}
 	return nil
 }
+
+// refuseStart ends a call the log refused before anything could fork. Every such refusal is
+// definitive — the fork happens only after a granted consume — so the call is removed, a durable
+// not_started result is written through the executor's own door, and the error satisfies
+// errors.Is(err, ErrNotStarted) with the cause still in the chain.
+//
+// A driver can then settle the call without asking for reconciliation, and never has to record
+// that the tool may have run.
+func (e *Executor) refuseStart(ctx context.Context, r Run, output string, cause error) error {
+	e.removeCall(r.Session, r.Call, output)
+	if err := e.writeNotStarted(ctx, r.Session, r.Call, cause); err != nil {
+		e.cfg.Logf("executor: record that %s did not start: %v", r.Call, err)
+	}
+	return fmt.Errorf("%w: %s was refused before anything forked: %w", ErrNotStarted, r.Call, cause)
+}

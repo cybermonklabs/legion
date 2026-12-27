@@ -677,25 +677,24 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return err
 	}
 	// Nothing of this session forks until the log has opened its generation, named the cgroup
-	// instance that generation's processes belong to, and granted this call's fork right. A
-	// refusal here is a tool that never ran, not a tool that failed.
+	// instance that generation's processes belong to, and granted this call's fork right. Every
+	// refusal here is definitive: the fork happens only after a granted consume, so a call
+	// refused before that demonstrably never ran. It ends as a durable not_started, which is the
+	// half a driver cannot author for itself.
 	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
 	if err != nil {
-		e.removeCall(r.Session, r.Call, spec.Output)
-		return err
+		return e.refuseStart(ctx, r, spec.Output, err)
 	}
 	// A call's fork right is inside the reaper's generation, so the reaper must be the process
 	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
 	// forking the tool itself: a record that says a process came from the reaper when the
 	// executor forked it is worse than a call that did not run.
 	if gen.launcher == nil {
-		e.removeCall(r.Session, r.Call, spec.Output)
-		return fmt.Errorf("%w: %w", ErrNotStarted, ErrNoReaperLaunch)
+		return e.refuseStart(ctx, r, spec.Output, ErrNoReaperLaunch)
 	}
 	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
 	if err != nil {
-		e.removeCall(r.Session, r.Call, spec.Output)
-		return err
+		return e.refuseStart(ctx, r, spec.Output, err)
 	}
 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
 	if err != nil {
