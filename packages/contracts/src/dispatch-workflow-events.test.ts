@@ -4,9 +4,9 @@ import steps from "../fixtures/dispatch-events/step-recorded.json";
 import { isEventType } from "./dispatch-api-constants";
 import {
   DispatchEventSchema,
+  type PlanRecordedPayload,
   PlanRecordedPayloadSchema,
   StepRecordedPayloadSchema,
-  type PlanRecordedPayload,
 } from "./dispatch-api-events";
 
 type Captured = readonly { readonly payload: Readonly<Record<string, unknown>> }[];
@@ -53,7 +53,9 @@ test("a plan event retains the tasks that deliver separately", () => {
     changed: ["merging_tasks"],
   };
   expect(PlanRecordedPayloadSchema.parse(payload)).toEqual(payload);
-  expect(PlanRecordedPayloadSchema.safeParse({ ...payload, merging_tasks: [1] }).success).toBe(false);
+  expect(PlanRecordedPayloadSchema.safeParse({ ...payload, merging_tasks: [1] }).success).toBe(
+    false
+  );
   expect(PlanRecordedPayloadSchema.parse(plans[1].payload)).not.toHaveProperty("merging_tasks");
 });
 
