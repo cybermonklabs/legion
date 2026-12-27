@@ -10,7 +10,7 @@ import {
   commandName,
   commandNamePattern,
   commandsHelp,
-  deadlineAtGiven,
+  type ParsedArguments,
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
@@ -24,7 +24,7 @@ import {
   withinDeadline,
 } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
-import { DEADLINE_PASSED, OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
   callDispatch,
@@ -53,6 +53,7 @@ import {
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
 import {
+  callerKeyResendText,
   DispatchClient,
   DispatchWriteLandedError,
   finishedWriteText,
@@ -379,33 +380,53 @@ export async function runDispatchCli(
     });
   }
 
+  const refuseParse = (
+    refused: Extract<ParsedCommand, { readonly kind: "refused" }>,
+    forJob: boolean
+  ): number => {
+    const problems = forJob ? refused.problems.map(printable) : refused.problems;
+    return refused.tool === undefined
+      ? refuse([`dispatch: ${problems.join("\n")}`, "Run dispatch --help."].join("\n"), USAGE)
+      : refuse(
+          new ToolInputError(refused.tool, problems, defined("aboutAFlag", refused.aboutAFlag))
+            .message,
+          USAGE,
+          refused.tool
+        );
+  };
   const job = isJobResult(argv);
-  const given = job ? undefined : deadlineAtGiven(argv);
-  if (given !== undefined) {
-    const late = deadlineAtRefusal(commandName(given.tool), given.deadlineAt, Date.now());
-    if (late?.code === DEADLINE_PASSED) return refuse(late.text, late.code, given.tool);
-  }
-  let parsed: ParsedCommand;
+  let pending: ParsedArguments;
   try {
-    parsed = parseCommand(argv, io);
+    pending = parseCommand(argv);
   } catch (error) {
     return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
-  if (parsed.kind === "help") {
-    print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
+  if (pending.kind === "help") {
+    print(pending.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(pending.tool));
     return OK;
   }
-  if (parsed.kind === "refused") {
-    const problems = job ? parsed.problems.map(printable) : parsed.problems;
-    return parsed.tool === undefined
-      ? refuse([`dispatch: ${problems.join("\n")}`, "Run dispatch --help."].join("\n"), USAGE)
-      : refuse(
-          new ToolInputError(parsed.tool, problems, defined("aboutAFlag", parsed.aboutAFlag))
-            .message,
-          USAGE,
-          parsed.tool
-        );
+  if (pending.kind === "refused") return refuseParse(pending, job);
+  const projectResult = pending.tool === "dispatch_result" && pending.fields.has("project");
+  const { deadlineAt } = pending;
+  const refuseLate = (tool: string): number | undefined => {
+    if (deadlineAt === undefined) return undefined;
+    const late = projectResult
+      ? {
+          text: `dispatch ${commandName(tool)} was not called: --deadline-at does not reach a result for a project, set by --project or --project-file; a result of --project keeps its own bound.`,
+          code: USAGE,
+        }
+      : deadlineAtRefusal(commandName(tool), deadlineAt, Date.now());
+    return late === undefined ? undefined : refuse(late.text, late.code, tool);
+  };
+  const lateBeforeReads = refuseLate(pending.tool);
+  if (lateBeforeReads !== undefined) return lateBeforeReads;
+  let parsed: Exclude<ParsedCommand, { readonly kind: "help" }>;
+  try {
+    parsed = pending.read(io);
+  } catch (error) {
+    return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
+  if (parsed.kind === "refused") return refuseParse(parsed, job);
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
@@ -416,16 +437,7 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
-  const { deadlineAt, idempotencyKey } = parsed;
-  if (deadlineAt !== undefined) {
-    const late = job
-      ? {
-          text: `dispatch ${commandName(parsed.tool)} was not called: --deadline-at does not reach a result of --project, which keeps its own bound.`,
-          code: USAGE,
-        }
-      : deadlineAtRefusal(commandName(parsed.tool), deadlineAt, Date.now());
-    if (late !== undefined) return refuse(late.text, late.code, parsed.tool);
-  }
+  const { idempotencyKey } = parsed;
   const askProblem =
     parsed.tool === "dispatch_ask"
       ? askInputProblem(parsed.args.question, "question")
@@ -456,6 +468,8 @@ export async function runDispatchCli(
     if (read.kind === "refused") return refuse(messageFor(read.refusal), REFUSED, parsed.tool);
     if (read.kind === "passed") pathBytes = read.bytes;
   }
+  const lateBeforeRequests = refuseLate(parsed.tool);
+  if (lateBeforeRequests !== undefined) return lateBeforeRequests;
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
@@ -535,6 +549,7 @@ export async function runDispatchCli(
       cwd: io.cwd,
       env,
       serverUrls: "config" in resolved ? dispatchServerUrls(resolved.config) : [],
+      ...defined("idempotencyKey", idempotencyKey),
     });
     if (checked.problems.length > 0) {
       return refuseDryRun(new ToolInputError(parsed.tool, checked.problems).message, USAGE);
@@ -708,7 +723,7 @@ export async function runDispatchCli(
         const finishes = `Dispatch finishes ${finishedWriteText(toldRunning)} either way`;
         io.stderr(
           key === idempotencyKey
-            ? `${waits} ${finishes}, and if this command is stopped, the same command run again under --idempotency-key ${key}, from the same directory, machine and session, returns its outcome while Dispatch keeps the key.\n`
+            ? `${waits} ${finishes}, and if this command is stopped, ${callerKeyResendText(key)} returns its outcome while Dispatch keeps the key.\n`
             : `${waits} Do not stop it: ${finishes}, and a stopped command cannot tell whether it landed.\n`
         );
       },

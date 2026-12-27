@@ -350,9 +350,9 @@ export class DispatchWriteUnsettledError extends Error {
       key === undefined
         ? ": check whether it did before retrying it."
         : callerKey
-          ? ". Dispatch finishes an attempt it received whatever this command does, and the " +
-            `same command run again under --idempotency-key ${key}, from the same directory, ` +
-            "machine and session, returns the first attempt's outcome while Dispatch keeps the key."
+          ? ". Dispatch finishes an attempt it received whatever this command does, and " +
+            `${callerKeyResendText(key)} returns the first attempt's outcome while Dispatch keeps ` +
+            "the key."
           : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
             "write back before you send it again: a new command sends it under a new key.";
     const bound =
@@ -409,6 +409,14 @@ export function stillRunningText(told: boolean): string {
 
 export function finishedWriteText(told: boolean): string {
   return told ? "the write" : "an attempt of the write it received";
+}
+
+export function callerKeyResendText(key: string): string {
+  return (
+    `the same request sent again under --idempotency-key ${key}, with a new --deadline-at where ` +
+    "the first one passed, from the same login, directory, machine, session, session title and, " +
+    "where TMUX_PANE is set, tmux pane"
+  );
 }
 
 export class DispatchWriteLandedError extends Error {

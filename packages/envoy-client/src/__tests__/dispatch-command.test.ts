@@ -27,6 +27,7 @@ import {
   projectBody,
   specSourceBody,
 } from "./dispatch-command-surface-responses";
+import { parseAndRead } from "./parse-and-read";
 
 const noFiles = {
   readText: (path: string): string => {
@@ -83,7 +84,7 @@ describe("the dispatch command surface", () => {
     for (const spec of dispatchToolSpecs) {
       const argv = shellWords(commandLine(spec.name, spec.example as Record<string, unknown>));
       expect(argv[0]).toBe("dispatch");
-      const parsed = parseCommand(argv.slice(1), noFiles);
+      const parsed = parseAndRead(argv.slice(1), noFiles);
       expect(parsed).toEqual({ kind: "call", tool: spec.name, args: spec.example, dryRun: false });
     }
   });
@@ -99,7 +100,7 @@ describe("the dispatch command surface", () => {
     expect(command).toBe(
       "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
     );
-    expect(parseCommand(shellWords(command).slice(1), noFiles)).toEqual({
+    expect(parseAndRead(shellWords(command).slice(1), noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_config",
       args,
@@ -123,7 +124,7 @@ describe("the dispatch command surface", () => {
       ],
       ["config", "set", "--project", "CORE", "legion-daemon", "https://daemon.internal.example"],
     ]) {
-      const parsed = parseCommand(argv, noFiles);
+      const parsed = parseAndRead(argv, noFiles);
       expect(parsed.kind).toBe("refused");
       if (parsed.kind === "refused")
         expect(parsed.problems.join(" ")).toContain(
@@ -133,7 +134,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("a bare config value explains the accepted positional form", () => {
-    const result = parseCommand(
+    const result = parseAndRead(
       ["config", "set", "legion-daemon", "-", "--project", "CORE"],
       noFiles
     );
@@ -226,7 +227,7 @@ describe("the dispatch command surface", () => {
   test("dispatch project takes its key and name as one flag each", () => {
     expect(commandName("dispatch_project")).toBe("project");
     expect(commandFlags("dispatch_project")).toEqual(expect.arrayContaining(["--key", "--name"]));
-    expect(parseCommand(["project", "--key", "SMOKE684", "--name", "Smoke"], noFiles)).toEqual({
+    expect(parseAndRead(["project", "--key", "SMOKE684", "--name", "Smoke"], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_project",
       args: { key: "SMOKE684", name: "Smoke" },
@@ -236,7 +237,7 @@ describe("the dispatch command surface", () => {
 
   test.each(["on", "off"])("retired project-update %s is refused", (value) => {
     expect(
-      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
+      parseAndRead(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
     ).toMatchObject({ kind: "refused" });
   });
 
@@ -264,7 +265,7 @@ describe("the dispatch command surface", () => {
       expect.arrayContaining(["--label", "--labels-add"])
     );
     expect(
-      parseCommand(
+      parseAndRead(
         [
           "issue-update",
           "--issue",
@@ -288,19 +289,19 @@ describe("the dispatch command surface", () => {
   test("clearing, booleans, repeats, options and stdin", () => {
     const stdin = { readText: (path: string) => (path === "-" ? "line one\nline two\n" : "") };
     expect(
-      parseCommand(["issue-update", "--issue", "LEGION-2", "--clear-priority"], noFiles)
+      parseAndRead(["issue-update", "--issue", "LEGION-2", "--clear-priority"], noFiles)
     ).toMatchObject({ kind: "call", args: { issue: "LEGION-2", priority: null } });
-    expect(parseCommand(["claim", "--issue", "LEGION-2", "--release"], noFiles)).toMatchObject({
+    expect(parseAndRead(["claim", "--issue", "LEGION-2", "--release"], noFiles)).toMatchObject({
       args: { issue: "LEGION-2", release: true },
     });
     expect(
-      parseCommand(
+      parseAndRead(
         ["issue", "--project", "LEGION", "--title", "T", "--label", "a", "--label", "b"],
         noFiles
       )
     ).toMatchObject({ args: { labels: ["a", "b"] } });
     expect(
-      parseCommand(
+      parseAndRead(
         [
           "ask",
           "--issue",
@@ -318,21 +319,21 @@ describe("the dispatch command surface", () => {
       args: { options: [{ label: "Ship", description: "costs a day" }, { label: "Wait" }] },
     });
     expect(
-      parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
+      parseAndRead(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
   });
 
   test("a number-or-null list flag takes null and none as null and refuses other words", () => {
     for (const value of ["none", "null"]) {
       expect(
-        parseCommand(
+        parseAndRead(
           ["issues", "--project", "ACME", "--priority", "0", "--priority", value],
           noFiles
         )
       ).toMatchObject({ args: { priority: [0, null] } });
     }
     for (const value of ["nul", "NULL", "Null", "None"]) {
-      expect(parseCommand(["issues", "--project", "ACME", "--priority", value], noFiles)).toEqual({
+      expect(parseAndRead(["issues", "--project", "ACME", "--priority", value], noFiles)).toEqual({
         kind: "refused",
         tool: "dispatch_issues",
         problems: [`--priority must be a number, not "${value}"`],
@@ -342,7 +343,7 @@ describe("the dispatch command surface", () => {
 
   test("a single-value flag given twice is named twice whether or not its first value parsed", () => {
     expect(
-      parseCommand(
+      parseAndRead(
         ["issue-update", "--issue", "LEGION-2", "--priority", "bad", "--priority", "3"],
         noFiles
       )
@@ -352,7 +353,7 @@ describe("the dispatch command surface", () => {
       problems: ['--priority must be a number, not "bad"', "--priority is given twice"],
     });
     expect(
-      parseCommand(
+      parseAndRead(
         ["issue-update", "--issue", "LEGION-2", "--priority", "1", "--priority", "2"],
         noFiles
       )
@@ -374,7 +375,7 @@ describe("the dispatch command surface", () => {
       ],
     };
     const argv = shellWords(commandLine("dispatch_ask", args));
-    expect(parseCommand(argv.slice(1), noFiles)).toEqual({
+    expect(parseAndRead(argv.slice(1), noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_ask",
       args,
@@ -390,7 +391,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("an unknown flag and a missing value are refused together, naming the flags", () => {
-    const parsed = parseCommand(["message", "--isue", "LEGION-2", "--body"], noFiles);
+    const parsed = parseAndRead(["message", "--isue", "LEGION-2", "--body"], noFiles);
     expect(parsed.kind).toBe("refused");
     if (parsed.kind !== "refused") return;
     expect(parsed.problems.join("\n")).toContain("--isue");
@@ -412,7 +413,7 @@ describe("the dispatch command surface", () => {
       expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
     }
-    const refused = parseCommand(["isue"], noFiles);
+    const refused = parseAndRead(["isue"], noFiles);
     if (refused.kind !== "refused") throw new Error(`isue was not refused: ${refused.kind}`);
     expect(refused.problems.join("\n")).toContain(`the commands are: ${names.join(", ")}`);
   });
@@ -420,7 +421,7 @@ describe("the dispatch command surface", () => {
   test("issue blocker add and issue blocker remove are commands of three words, and issue with any other words is the create", () => {
     const keys = ["--issue", "ACME-1", "--blocked-by", "ACME-2", "--blocked-by", "ACME-3"];
     for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
-      expect(parseCommand([...commandName(tool).split(" "), ...keys], noFiles)).toEqual({
+      expect(parseAndRead([...commandName(tool).split(" "), ...keys], noFiles)).toEqual({
         kind: "call",
         tool,
         args: { issue: "ACME-1", blocked_by: ["ACME-2", "ACME-3"] },
@@ -431,17 +432,17 @@ describe("the dispatch command surface", () => {
         `dispatch ${commandName(tool)} --issue ACME-1 --blocked-by ACME-2`
       );
     }
-    expect(parseCommand(["issue", "--project", "ACME", "--title", "Blocker"], noFiles)).toEqual({
+    expect(parseAndRead(["issue", "--project", "ACME", "--title", "Blocker"], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_issue",
       args: { project: "ACME", title: "Blocker" },
       dryRun: false,
     });
-    expect(parseCommand(["issue", "blocker", "move", "--issue", "ACME-1"], noFiles)).toMatchObject({
+    expect(parseAndRead(["issue", "blocker", "move", "--issue", "ACME-1"], noFiles)).toMatchObject({
       kind: "refused",
       tool: "dispatch_issue",
     });
-    expect(parseCommand(["issue blocker add", "--issue", "ACME-1"], noFiles)).toMatchObject({
+    expect(parseAndRead(["issue blocker add", "--issue", "ACME-1"], noFiles)).toMatchObject({
       kind: "refused",
     });
   });
@@ -452,7 +453,7 @@ describe("the dispatch command surface", () => {
       ["--blocked-by=ACME-2"],
       ["--clear-blocked-by"],
     ]) {
-      const parsed = parseCommand(["issue-update", "--issue", "ACME-1", ...argv], noFiles);
+      const parsed = parseAndRead(["issue-update", "--issue", "ACME-1", ...argv], noFiles);
       if (parsed.kind !== "refused") throw new Error(`${argv.join(" ")} was not refused`);
       expect(parsed.problems, argv.join(" ")).toHaveLength(1);
       expect(parsed.problems[0], argv.join(" ")).toContain("dispatch issue blocker add");
@@ -476,7 +477,7 @@ describe("the dispatch command surface", () => {
           expect(flags, named).not.toContain(flag);
           dropped.push(named);
         } else if (flags.includes(flag)) {
-          const parsed = parseCommand([...words, flag], noFiles);
+          const parsed = parseAndRead([...words, flag], noFiles);
           if (parsed.kind !== "call") throw new Error(`${named} was not a call: ${parsed.kind}`);
           expect(schema.safeParse(parsed.args[field]).success, named).toBe(true);
           kept.push(named);
@@ -517,11 +518,11 @@ describe("the dispatch command surface", () => {
         const flag = `--clear-${flagName(field)}`;
         if (!flags.includes(flag)) continue;
         const named = `${spec.name} ${flag}`;
-        const cleared = parseCommand([...commandName(spec.name).split(" "), flag], noFiles);
+        const cleared = parseAndRead([...commandName(spec.name).split(" "), flag], noFiles);
         if (cleared.kind !== "call") throw new Error(`${named} was not a call: ${cleared.kind}`);
         const line = commandLine(spec.name, cleared.args);
         expect(line, named).toBe(`dispatch ${commandName(spec.name)} ${flag}`);
-        expect(parseCommand(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
+        expect(parseAndRead(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
         checked.push(named);
       }
     }
@@ -543,7 +544,7 @@ describe("the dispatch command surface", () => {
   test("issue blocker add and remove refuse --clear-blocked-by as a flag they do not take", () => {
     for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
       const argv = [...commandName(tool).split(" "), "--issue", "ACME-1", "--clear-blocked-by"];
-      expect(parseCommand(argv, noFiles)).toEqual({
+      expect(parseAndRead(argv, noFiles)).toEqual({
         kind: "refused",
         tool,
         problems: ["unknown flag --clear-blocked-by"],
@@ -553,16 +554,16 @@ describe("the dispatch command surface", () => {
   });
 
   test("a bare issue key first is the --issue of a command that takes --issue", () => {
-    expect(parseCommand(["read", "ACME-12"], noFiles)).toEqual(
-      parseCommand(["read", "--issue", "ACME-12"], noFiles)
+    expect(parseAndRead(["read", "ACME-12"], noFiles)).toEqual(
+      parseAndRead(["read", "--issue", "ACME-12"], noFiles)
     );
-    expect(parseCommand(["read", "ACME-12"], noFiles)).toEqual({
+    expect(parseAndRead(["read", "ACME-12"], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_read",
       args: { issue: "ACME-12" },
       dryRun: false,
     });
-    expect(parseCommand(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
+    expect(parseAndRead(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
       kind: "call",
       args: { issue: "ACME-12", body: "hi" },
     });
@@ -576,16 +577,16 @@ describe("the dispatch command surface", () => {
       .map(commandName);
     expect(commands).toContain("comment");
     for (const command of commands) {
-      const bare = parseCommand([...command.split(" "), "ACME-12", "--dry-run"], noFiles);
+      const bare = parseAndRead([...command.split(" "), "ACME-12", "--dry-run"], noFiles);
       expect(bare).toEqual(
-        parseCommand([...command.split(" "), "--issue", "ACME-12", "--dry-run"], noFiles)
+        parseAndRead([...command.split(" "), "--issue", "ACME-12", "--dry-run"], noFiles)
       );
       expect(JSON.stringify(bare)).not.toContain("unexpected argument");
     }
   });
 
   test("a key-shaped word after the first argument is refused, not taken as --issue", () => {
-    expect(parseCommand(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
+    expect(parseAndRead(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_message",
       problems: [
@@ -595,7 +596,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("a lowercase issue key is refused", () => {
-    expect(parseCommand(["read", "acme-12"], noFiles)).toEqual({
+    expect(parseAndRead(["read", "acme-12"], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_read",
       problems: ["unexpected argument acme-12: every value follows its flag"],
@@ -603,14 +604,14 @@ describe("the dispatch command surface", () => {
   });
 
   test("a bare issue key is refused by a command without --issue", () => {
-    expect(parseCommand(["search", "--query", "q", "ACME-12"], noFiles)).toMatchObject({
+    expect(parseAndRead(["search", "--query", "q", "ACME-12"], noFiles)).toMatchObject({
       kind: "refused",
       tool: "dispatch_search",
     });
   });
 
   test("a bare issue key is refused when --issue is also given", () => {
-    expect(parseCommand(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
+    expect(parseAndRead(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_read",
       problems: ["unexpected argument ACME-12: --issue is already ACME-1"],
@@ -621,12 +622,12 @@ describe("the dispatch command surface", () => {
         throw new Error(`unexpected read ${path}`);
       },
     };
-    expect(parseCommand(["read", "--issue-file", "issue.txt", "ACME-12"], issueFile)).toEqual({
+    expect(parseAndRead(["read", "--issue-file", "issue.txt", "ACME-12"], issueFile)).toEqual({
       kind: "refused",
       tool: "dispatch_read",
-      problems: ["unexpected argument ACME-12: --issue-file already set --issue to ACME-1"],
+      problems: ["unexpected argument ACME-12: --issue-file already set --issue"],
     });
-    expect(parseCommand(["read", "ACME-12", "--issue", "ACME-1"], noFiles)).toEqual({
+    expect(parseAndRead(["read", "ACME-12", "--issue", "ACME-1"], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_read",
       problems: ["the issue key ACME-12 and --issue both set issue"],
@@ -672,7 +673,7 @@ describe("the dispatch command surface", () => {
         "--check is empty, so the call names no check: a variable that gives it may be empty or unset",
       ],
     ] as const) {
-      expect(parseCommand(argv, emptyFile), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, emptyFile), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [problem],
       });
@@ -693,12 +694,12 @@ describe("the dispatch command surface", () => {
       [["result", "--retract", "", "--reason", "Wrong commit."], unset("--retract", "result")],
       [["resolve-comment", "--comment", ""], unset("--comment", "comment")],
     ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [problem],
       });
     }
-    expect(parseCommand(["issue-update", "--issue", "ACME-1", "--parent", ""], noFiles)).toEqual({
+    expect(parseAndRead(["issue-update", "--issue", "ACME-1", "--parent", ""], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_issue_update",
       args: { issue: "ACME-1", parent: "" },
@@ -737,12 +738,12 @@ describe("the dispatch command surface", () => {
         dots("--project", "..", "project"),
       ],
     ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [problem],
       });
     }
-    expect(parseCommand(["results", "--issue", "ACME-1", "--at", "."], noFiles)).toMatchObject({
+    expect(parseAndRead(["results", "--issue", "ACME-1", "--at", "."], noFiles)).toMatchObject({
       kind: "call",
     });
   });
@@ -752,12 +753,12 @@ describe("the dispatch command surface", () => {
       ["priorities", "--project", " "],
       ["priorities", "--project", "ACME", "--project", "\t"],
     ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: ["--project is only white space, so the call names no project"],
       });
     }
-    expect(parseCommand(["priorities", "--project", "ACME"], noFiles)).toMatchObject({
+    expect(parseAndRead(["priorities", "--project", "ACME"], noFiles)).toMatchObject({
       kind: "call",
       args: { project: ["ACME"] },
     });
@@ -788,7 +789,7 @@ describe("the dispatch command surface", () => {
       [["doc-read", "--issue", "DSP-1", "--artifact", "./"], dots("--artifact", "./", "document")],
       [["read", "--issue", "DSP-1", "--artifact", "./"], dots("--artifact", "./", "document")],
     ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [problem],
       });
@@ -817,7 +818,7 @@ describe("the dispatch command surface", () => {
       ["request-approval", "--project", "ACME", "--artifact", "", "--summary", "A live sync."],
       ["read", "--project", "ACME", "--artifact", ""],
     ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [unset],
       });
@@ -830,7 +831,7 @@ describe("the dispatch command surface", () => {
       [["issues", "--project", "ACME", "--parent", "\u0085"], "--parent", "parent"],
       [["read", "--issue", " \u0085\u3000"], "--issue", "issue"],
     ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [`${flag} is only white space, so the call names no ${noun}`],
       });
@@ -839,7 +840,7 @@ describe("the dispatch command surface", () => {
 
   test("an empty --parent of dispatch issue is refused, naming the flag", () => {
     expect(
-      parseCommand(["issue", "--project", "ACME", "--title", "A title", "--parent", ""], noFiles)
+      parseAndRead(["issue", "--project", "ACME", "--title", "A title", "--parent", ""], noFiles)
     ).toMatchObject({
       kind: "refused",
       problems: [
@@ -854,7 +855,7 @@ describe("the dispatch command surface", () => {
       ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", ""],
       ["result", "--project", "ACME", "--check", "p-1", "--verdict", "pass", "--commit="],
     ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({
         kind: "refused",
         problems: [
           "--commit is empty, so the call names no commit: a variable that gives it may be empty or unset",
@@ -865,12 +866,12 @@ describe("the dispatch command surface", () => {
       ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", commit],
       ["results", "--project", "ACME", "--commit", commit],
     ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({ kind: "call" });
+      expect(parseAndRead(argv, noFiles), argv.join(" ")).toMatchObject({ kind: "call" });
     }
   });
 
   test("a second bare issue key is refused", () => {
-    expect(parseCommand(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
+    expect(parseAndRead(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_read",
       problems: [
@@ -880,7 +881,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("a bare value that is not an issue key is refused", () => {
-    expect(parseCommand(["read", "hello"], noFiles)).toMatchObject({
+    expect(parseAndRead(["read", "hello"], noFiles)).toMatchObject({
       problems: ["unexpected argument hello: every value follows its flag"],
     });
   });
@@ -890,7 +891,7 @@ describe("the dispatch command surface", () => {
     const files = { readText: (path: string) => (path === "-" || path === "h.json" ? body : "") };
     for (const source of ["h.json", "-"]) {
       expect(
-        parseCommand(
+        parseAndRead(
           ["handoff-write", "DSP-1", "--phase", "implement", "--body-file", source],
           files
         )
@@ -902,7 +903,7 @@ describe("the dispatch command surface", () => {
       });
     }
     expect(
-      parseCommand(["handoff-read", "DSP-1", "--phase", "plan", "--version", "2"], noFiles)
+      parseAndRead(["handoff-read", "DSP-1", "--phase", "plan", "--version", "2"], noFiles)
     ).toEqual({
       kind: "call",
       tool: "dispatch_handoff_read",
@@ -939,7 +940,7 @@ describe("a bare - given to a text flag", () => {
   // If this test fails because it is brittle, delete it.
   test("is refused once per flag, in command-line order, listing no flags", () => {
     expect(
-      parseCommand(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
+      parseAndRead(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
     ).toEqual({
       kind: "refused",
       tool: "dispatch_result",
@@ -966,7 +967,7 @@ describe("a bare - given to a text flag", () => {
         const value = rows.get(flag);
         if (value === undefined || value === "<json>") continue;
         if (command === "artifact" && flag === "--path") continue;
-        const parsed = parseCommand([...command.split(" "), flag, "-", "--dry-run"], noFiles);
+        const parsed = parseAndRead([...command.split(" "), flag, "-", "--dry-run"], noFiles);
         expect(parsed, `${command} ${flag}`).toMatchObject({
           kind: "refused",
           problems: expect.arrayContaining([bareDash(flag)]),
@@ -981,20 +982,20 @@ describe("a bare - given to a text flag", () => {
   });
 
   test("--run=- reads as --run -", () => {
-    expect(parseCommand(result("--run=-"), noFiles)).toEqual({
+    expect(parseAndRead(result("--run=-"), noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_result",
       problems: [bareDash("--run")],
       aboutAFlag: false,
     });
-    expect(parseCommand(result("--run=-"), noFiles)).toEqual(
-      parseCommand(result("--run", "-"), noFiles)
+    expect(parseAndRead(result("--run=-"), noFiles)).toEqual(
+      parseAndRead(result("--run", "-"), noFiles)
     );
   });
 
   test("an enum flag is a text flag", () => {
     expect(
-      parseCommand(
+      parseAndRead(
         ["result", "--issue", "DSP-1", "--check", "k1", "--verdict", "-", "--commit", commit],
         noFiles
       )
@@ -1008,7 +1009,7 @@ describe("a bare - given to a text flag", () => {
 
   test("dispatch artifact --path - names a local file and passes", () => {
     expect(
-      parseCommand(["artifact", "--issue", "DSP-1", "--name", "a.txt", "--path", "-"], noFiles)
+      parseAndRead(["artifact", "--issue", "DSP-1", "--name", "a.txt", "--path", "-"], noFiles)
     ).toEqual({
       kind: "call",
       tool: "dispatch_artifact",
@@ -1019,7 +1020,7 @@ describe("a bare - given to a text flag", () => {
 
   test("a list flag sends it, and a number or JSON flag refuses it as before, listing the flags", () => {
     expect(
-      parseCommand(["issue", "--project", "DSP", "--title", "T", "--label", "-"], noFiles)
+      parseAndRead(["issue", "--project", "DSP", "--title", "T", "--label", "-"], noFiles)
     ).toEqual({
       kind: "call",
       tool: "dispatch_issue",
@@ -1027,14 +1028,14 @@ describe("a bare - given to a text flag", () => {
       dryRun: false,
     });
     expect(
-      parseCommand(["issue-update", "--issue", "DSP-1", "--priority", "-"], noFiles)
+      parseAndRead(["issue-update", "--issue", "DSP-1", "--priority", "-"], noFiles)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_issue_update",
       problems: ['--priority must be a number, not "-"'],
     });
     expect(
-      parseCommand(["doc-edit", "--issue", "DSP-1", "--ops-json", "-"], noFiles)
+      parseAndRead(["doc-edit", "--issue", "DSP-1", "--ops-json", "-"], noFiles)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_doc_edit",
@@ -1049,7 +1050,7 @@ describe("a bare - given to a text flag", () => {
         throw new Error(`unexpected read ${path}`);
       },
     };
-    expect(parseCommand(result("--run-file", "f", "--observed-file", "-"), dashes)).toEqual({
+    expect(parseAndRead(result("--run-file", "f", "--observed-file", "-"), dashes)).toEqual({
       kind: "call",
       tool: "dispatch_result",
       args: { ...resultArgs, run: "-", observed: "-" },
@@ -1059,7 +1060,7 @@ describe("a bare - given to a text flag", () => {
 
   test("a longer value that starts with -, or holds - or | among other characters, passes as given", () => {
     expect(
-      parseCommand(
+      parseAndRead(
         result(
           "--run",
           "-run 'A|B'",
@@ -1090,22 +1091,22 @@ describe("a bare - given to a text flag", () => {
         throw new Error(`unexpected read ${path}`);
       },
     };
-    expect(parseCommand(result("--run", "-", "--run", "-"), noFiles)).toStrictEqual({
+    expect(parseAndRead(result("--run", "-", "--run", "-"), noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
       problems: [bareDash("--run"), "--run is given twice"],
     });
-    expect(parseCommand(result("--run", "-", "--run-file", "f"), file)).toStrictEqual({
+    expect(parseAndRead(result("--run", "-", "--run-file", "f"), file)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
       problems: [bareDash("--run"), "--run and --run-file both set run"],
     });
-    expect(parseCommand(["read", "--issue", "-", "ACME-12"], noFiles)).toStrictEqual({
+    expect(parseAndRead(["read", "--issue", "-", "ACME-12"], noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_read",
       problems: [bareDash("--issue"), "unexpected argument ACME-12: --issue is already -"],
     });
-    expect(parseCommand(result("--run", "-", "--runn", "x"), noFiles)).toStrictEqual({
+    expect(parseAndRead(result("--run", "-", "--runn", "x"), noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
       problems: [bareDash("--run"), "unknown flag --runn"],
@@ -1128,36 +1129,31 @@ describe("stdin read by two flags", () => {
     return { reads, io };
   };
 
-  test("are refused, naming both flags and paths in command-line order, and the second is not read", () => {
+  test("are refused by the parse, naming both flags and paths in command-line order, before either is read", () => {
     for (const path of stdinPaths) {
-      const after = recordingReads();
       expect(
-        parseCommand(result("--run-file", "-", "--observed-file", path), after.io),
+        parseCommand(result("--run-file", "-", "--observed-file", path)),
         path
       ).toStrictEqual({
         kind: "refused",
         tool: "dispatch_result",
         problems: [`--run-file - and --observed-file ${path} both read stdin; only one flag can`],
       });
-      expect(after.reads, path).toEqual(["-"]);
-
-      const before = recordingReads();
       expect(
-        parseCommand(result("--observed-file", path, "--run-file", "-"), before.io),
+        parseCommand(result("--observed-file", path, "--run-file", "-")),
         path
       ).toStrictEqual({
         kind: "refused",
         tool: "dispatch_result",
         problems: [`--observed-file ${path} and --run-file - both read stdin; only one flag can`],
       });
-      expect(before.reads, path).toEqual([path]);
     }
   });
 
   test("one flag reads stdin by any path that names it, as before", () => {
     for (const path of stdinPaths) {
       const { reads, io } = recordingReads();
-      expect(parseCommand(result("--run-file", path, "--observed-file", "f"), io), path).toEqual({
+      expect(parseAndRead(result("--run-file", path, "--observed-file", "f"), io), path).toEqual({
         kind: "call",
         tool: "dispatch_result",
         args: { ...resultArgs, run: "x", observed: "file text" },
@@ -1179,7 +1175,7 @@ describe("stdin read by two flags", () => {
   test("an upload's --path that names stdin is a reader beside a -file flag", () => {
     for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
       expect(
-        parseCommand(upload("--path", path, "--summary-file", "-"), recordingReads().io),
+        parseAndRead(upload("--path", path, "--summary-file", "-"), recordingReads().io),
         path
       ).toStrictEqual({
         kind: "refused",
@@ -1187,21 +1183,21 @@ describe("stdin read by two flags", () => {
         problems: [`--path ${path} and --summary-file - both read stdin; only one flag can`],
       });
       expect(
-        parseCommand(upload("--summary-file", "-", "--path", path), recordingReads().io),
+        parseAndRead(upload("--summary-file", "-", "--path", path), recordingReads().io),
         path
       ).toStrictEqual({
         kind: "refused",
         tool: "dispatch_artifact",
         problems: [`--summary-file - and --path ${path} both read stdin; only one flag can`],
       });
-      expect(parseCommand(upload("--path", path), noFiles), path).toEqual({
+      expect(parseAndRead(upload("--path", path), noFiles), path).toEqual({
         kind: "call",
         tool: "dispatch_artifact",
         args: { issue: "DSP-1", name: "a.txt", path },
         dryRun: false,
       });
     }
-    expect(parseCommand(upload("--path", "-", "--summary-file", "-"), recordingReads().io)).toEqual(
+    expect(parseAndRead(upload("--path", "-", "--summary-file", "-"), recordingReads().io)).toEqual(
       {
         kind: "call",
         tool: "dispatch_artifact",
@@ -1221,7 +1217,7 @@ describe("stdin read by two flags", () => {
         },
       };
       expect(
-        parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile),
+        parseAndRead(upload("--path-file", "p", "--summary-file", "-"), pathInFile),
         path
       ).toEqual({
         kind: "refused",
@@ -1233,7 +1229,7 @@ describe("stdin read by two flags", () => {
         ],
       });
       expect(
-        parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile),
+        parseAndRead(upload("--summary-file", "-", "--path-file", "p"), pathInFile),
         path
       ).toEqual({
         kind: "refused",
@@ -1244,7 +1240,7 @@ describe("stdin read by two flags", () => {
           ),
         ],
       });
-      expect(parseCommand(upload("--path-file", "p"), pathInFile), path).toEqual({
+      expect(parseAndRead(upload("--path-file", "p"), pathInFile), path).toEqual({
         kind: "call",
         tool: "dispatch_artifact",
         args: { issue: "DSP-1", name: "a.txt", path },
@@ -1257,7 +1253,7 @@ describe("stdin read by two flags", () => {
           throw new Error(`unexpected read ${read}`);
         },
       };
-      expect(parseCommand(upload("--path-file", "-"), pathOnStdin), path).toEqual({
+      expect(parseAndRead(upload("--path-file", "-"), pathOnStdin), path).toEqual({
         kind: "refused",
         tool: "dispatch_artifact",
         problems: [
@@ -1274,7 +1270,7 @@ describe("stdin read by two flags", () => {
         throw new Error(`unexpected read ${read}`);
       },
     };
-    expect(parseCommand(upload("--path-file", "p", "--summary-file", "-"), dashInFile)).toEqual({
+    expect(parseAndRead(upload("--path-file", "p", "--summary-file", "-"), dashInFile)).toEqual({
       kind: "call",
       tool: "dispatch_artifact",
       args: { issue: "DSP-1", name: "a.txt", path: "-", summary: "x" },
@@ -1291,7 +1287,7 @@ describe("stdin read by two flags", () => {
       },
     };
     expect(
-      parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile)
+      parseAndRead(upload("--path-file", "p", "--summary-file", "-"), pathInFile)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_artifact",
@@ -1300,7 +1296,7 @@ describe("stdin read by two flags", () => {
       ],
     });
     expect(
-      parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile)
+      parseAndRead(upload("--summary-file", "-", "--path-file", "p"), pathInFile)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_artifact",
@@ -1314,7 +1310,7 @@ describe("stdin read by two flags", () => {
         throw new Error(`unexpected read ${read}`);
       },
     };
-    expect(parseCommand(upload("--path-file", "-"), pathOnStdin)).toStrictEqual({
+    expect(parseAndRead(upload("--path-file", "-"), pathOnStdin)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_artifact",
       problems: [
@@ -1328,7 +1324,7 @@ describe("stdin read by two flags", () => {
           throw new Error(`unexpected read ${read}`);
         },
       };
-      expect(parseCommand(upload("--path-file", path), samePathOnStdin), path).toStrictEqual({
+      expect(parseAndRead(upload("--path-file", path), samePathOnStdin), path).toStrictEqual({
         kind: "refused",
         tool: "dispatch_artifact",
         problems: [
@@ -1351,19 +1347,14 @@ describe("stdin read by two flags", () => {
       problems: [`${first} and ${second} both read stdin; only one flag can`],
     });
     for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
-      const after = recordingReads();
       expect(
-        parseCommand(post("comment", "--body-file", "-", "--image", path), after.io),
+        parseCommand(post("comment", "--body-file", "-", "--image", path)),
         path
       ).toStrictEqual(twoReaders("dispatch_comment", "--body-file -", `--image ${path}`));
-      expect(after.reads, path).toEqual(["-"]);
-
-      const before = recordingReads();
       expect(
-        parseCommand(post("comment", "--image", path, "--body-file", "-"), before.io),
+        parseCommand(post("comment", "--image", path, "--body-file", "-")),
         path
       ).toStrictEqual(twoReaders("dispatch_comment", `--image ${path}`, "--body-file -"));
-      expect(before.reads, path).toEqual([]);
     }
     const textFileFlags = [
       { command: "ask", flag: "--question-file" },
@@ -1372,25 +1363,25 @@ describe("stdin read by two flags", () => {
     ];
     for (const { command, flag } of textFileFlags) {
       expect(
-        parseCommand(post(command, flag, "-", "--image", "/dev/stdin"), recordingReads().io),
+        parseAndRead(post(command, flag, "-", "--image", "/dev/stdin"), recordingReads().io),
         command
       ).toStrictEqual(twoReaders(`dispatch_${command}`, `${flag} -`, "--image /dev/stdin"));
     }
     expect(
-      parseCommand(
+      parseAndRead(
         post("comment", "--body", "x", "--image", "/dev/stdin", "--image", "/dev/fd/0"),
         noFiles
       )
     ).toStrictEqual(twoReaders("dispatch_comment", "--image /dev/stdin", "--image /dev/fd/0"));
 
-    expect(parseCommand(post("comment", "--body", "x", "--image", "/dev/stdin"), noFiles)).toEqual({
+    expect(parseAndRead(post("comment", "--body", "x", "--image", "/dev/stdin"), noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "x", images: ["/dev/stdin"] },
       dryRun: false,
     });
     const { reads, io } = recordingReads();
-    expect(parseCommand(post("comment", "--body-file", "-", "--image", "-"), io)).toEqual({
+    expect(parseAndRead(post("comment", "--body-file", "-", "--image", "-"), io)).toEqual({
       kind: "call",
       tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "x", images: ["-"] },
@@ -1411,17 +1402,17 @@ describe("a file flag whose bytes are not UTF-8", () => {
 
   test("is refused for the bytes, naming the field the flag sets, unless the argv is refused for a field given twice, in either order", () => {
     expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body-file", "bad"], notUtf8)
+      parseAndRead(["comment", "--issue", "DSP-1", "--body-file", "bad"], notUtf8)
     ).toStrictEqual({ kind: "unstorable", tool: "dispatch_comment", field: "body", bytes });
     expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body-file", "bad", "--body", "x"], notUtf8)
+      parseAndRead(["comment", "--issue", "DSP-1", "--body-file", "bad", "--body", "x"], notUtf8)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_comment",
       problems: ["--body-file and --body both set body"],
     });
     expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body", "x", "--body-file", "bad"], notUtf8)
+      parseAndRead(["comment", "--issue", "DSP-1", "--body", "x", "--body-file", "bad"], notUtf8)
     ).toStrictEqual({
       kind: "refused",
       tool: "dispatch_comment",

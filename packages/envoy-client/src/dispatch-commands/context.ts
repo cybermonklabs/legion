@@ -174,7 +174,10 @@ export interface CheckedCall {
 export type WhoamiOriginsFn = () => Promise<Pick<WhoamiResponse, "origins">>;
 
 export interface DispatchCallCheckInput
-  extends Pick<ExecuteDispatchToolInput, "tool" | "args" | "cwd" | "env" | "exec"> {
+  extends Pick<
+    ExecuteDispatchToolInput,
+    "tool" | "args" | "cwd" | "env" | "exec" | "idempotencyKey"
+  > {
   readonly serverUrls: readonly string[];
   readonly whoami?: WhoamiOriginsFn;
 }

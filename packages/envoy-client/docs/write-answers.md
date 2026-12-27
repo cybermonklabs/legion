@@ -111,7 +111,7 @@ It carries the write's key as `key` and the last safe error as `last` and `cause
 It is deliberately not a `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
 Without `running`, the message gives the last answer, attempt count and possible effect.
 It says to read the write back before a new command sends a new key.
-Under a key its caller gave (`dispatch comment --idempotency-key`) it says instead that the same command run again under that key, from the same directory, machine and session, returns the first attempt's outcome while Dispatch keeps the key (`callerKey`).
+Under a key its caller gave (`dispatch comment --idempotency-key`, recorded as the write call's `callerKey`) it says instead that the same request sent again under that key, with a new `--deadline-at` where the first one passed, from the same login, directory, machine, session, session title and, where `TMUX_PANE` is set, tmux pane, returns the first attempt's outcome while Dispatch keeps the key (`callerKeyResendText`).
 When a deadline ends the wait for a write that Dispatch is, or may be, still running, the error carries `running`.
 Its `running.told` is true when Dispatch answered `409 KEY_IN_FLIGHT`, and false when the run is inferred from silence.
 The message then says to collect the outcome with the same request under the same `Idempotency-Key`, not a new-key command.

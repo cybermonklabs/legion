@@ -5,10 +5,10 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
-import { parseCommand } from "../dispatch-command";
 import type { ExecFn } from "../dispatch-cwd";
 import { DispatchGatewayError } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
+import { parseAndRead } from "./parse-and-read";
 import { executeDispatchTool } from "./whoami-stand-in";
 
 const NO_FILES = {
@@ -557,11 +557,11 @@ describe("a command that names the count its content was made at", () => {
 
   test("--delete-count is the count, and text that is no number is refused", () => {
     const edit = ["doc-edit", "--issue", "DSP-42", "--artifact", "spec", "--ops-json", "[]"];
-    expect(parseCommand([...edit, "--delete-count", "0"], NO_FILES)).toMatchObject({
+    expect(parseAndRead([...edit, "--delete-count", "0"], NO_FILES)).toMatchObject({
       kind: "call",
       args: { delete_count: 0 },
     });
-    expect(parseCommand([...edit, "--delete-count", "x"], NO_FILES)).toMatchObject({
+    expect(parseAndRead([...edit, "--delete-count", "x"], NO_FILES)).toMatchObject({
       kind: "refused",
     });
   });

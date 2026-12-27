@@ -11,10 +11,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
-import { commandHelp, parseCommand } from "../dispatch-command";
+import { commandHelp } from "../dispatch-command";
 import { runDispatchCli } from "../dispatch-cli";
 import { OK, REFUSED, USAGE } from "../dispatch-commands/exit-codes";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { parseAndRead } from "./parse-and-read";
 
 const makeDirectory = temporaryDirectories("comment-idempotency-key");
 const TOKEN = fixtureSecret("dsp");
@@ -35,7 +36,19 @@ const PROJECT_SPEC = {
   created_at: "2026-09-20T00:00:00Z",
   versions: [],
 };
-const CALLER_KEY_NEXT = `the same command run again under --idempotency-key ${KEY}, from the same directory, machine and session`;
+const CALLER_KEY_NEXT = `the same request sent again under --idempotency-key ${KEY}, with a new --deadline-at where the first one passed, from the same login, directory, machine, session, session title and, where TMUX_PANE is set, tmux pane`;
+const IMAGE_REFUSAL = "--idempotency-key does not go with --image";
+const PROJECT_REFUSAL =
+  "a comment on a project's document goes through another write, which takes no key of the caller's";
+const PROJECT_COMMENT = [
+  "comment",
+  "--project",
+  "DSP",
+  "--artifact",
+  "spec",
+  "--body",
+  "Over to you.",
+] as const;
 const noFiles = {
   readText(): string {
     throw new Error("no file is read");
@@ -76,7 +89,7 @@ async function run(
       HOME: stateDir,
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: "ses-1",
-      DISPATCH_URL: "http://127.0.0.1:9",
+      DISPATCH_URL: "http://dispatch.test",
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: stateDir,
     },
@@ -129,7 +142,7 @@ function keyedDispatch() {
 
 describe("dispatch comment --idempotency-key <key>", () => {
   test("a comment takes it, and the parse carries it; a command that is no comment does not", () => {
-    expect(parseCommand([...COMMENT, "--idempotency-key", KEY], noFiles)).toEqual({
+    expect(parseAndRead([...COMMENT, "--idempotency-key", KEY], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "Over to you." },
@@ -137,7 +150,7 @@ describe("dispatch comment --idempotency-key <key>", () => {
       idempotencyKey: KEY,
     });
     expect(
-      parseCommand(
+      parseAndRead(
         ["message", "--issue", "DSP-1", "--body", "Over to you.", "--idempotency-key", KEY],
         noFiles
       )
@@ -155,7 +168,7 @@ describe("dispatch comment --idempotency-key <key>", () => {
     "ключ",
     "k".repeat(129),
   ])("refuses the key %j before anything is sent", (key) => {
-    expect(parseCommand([...COMMENT, `--idempotency-key=${key}`], noFiles)).toEqual({
+    expect(parseAndRead([...COMMENT, `--idempotency-key=${key}`], noFiles)).toEqual({
       kind: "refused",
       tool: "dispatch_comment",
       problems: [
@@ -166,7 +179,7 @@ describe("dispatch comment --idempotency-key <key>", () => {
 
   test("a key of 128 characters is taken", () => {
     const key = "k".repeat(128);
-    expect(parseCommand([...COMMENT, "--idempotency-key", key], noFiles)).toMatchObject({
+    expect(parseAndRead([...COMMENT, "--idempotency-key", key], noFiles)).toMatchObject({
       kind: "call",
       idempotencyKey: key,
     });
@@ -284,11 +297,11 @@ describe("dispatch comment --idempotency-key <key>", () => {
       keyedLayer(dispatch.fetchImpl) as typeof fetch
     );
     expect(ran.code, ran.stdout).toBe(USAGE);
-    expect(ran.stdout).toContain("--idempotency-key does not go with --image");
+    expect(ran.stdout).toContain(IMAGE_REFUSAL);
     expect(dispatch.posts()).toEqual([]);
   });
 
-  test("a key on a comment of a project's document is a usage error before anything is posted", async () => {
+  test("a key on a comment of a project's document is a usage error before any request", async () => {
     const stateDir = makeDirectory();
     const dispatch = fakeDispatchFetch({
       handler: (call) =>
@@ -297,28 +310,37 @@ describe("dispatch comment --idempotency-key <key>", () => {
           : notFound(call),
     });
     const ran = await run(
-      [
-        "comment",
-        "--project",
-        "DSP",
-        "--artifact",
-        "spec",
-        "--body",
-        "Over to you.",
-        "--idempotency-key",
-        KEY,
-      ],
+      [...PROJECT_COMMENT, "--idempotency-key", KEY],
       stateDir,
       keyedLayer(dispatch.fetchImpl) as typeof fetch
     );
     expect(ran.code, ran.stdout).toBe(USAGE);
-    expect(ran.stdout).toContain(
-      "a comment on a project's document goes through another write, which takes no key of the caller's"
-    );
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([]);
+    expect(ran.stdout).toContain(PROJECT_REFUSAL);
+    expect(dispatch.calls).toEqual([]);
   });
 
-  test("a write the deadline leaves unsettled under the caller's key says to run the same command again, not to read it back", async () => {
+  test.each([
+    ["--image", [...COMMENT, "--image", "picture.png"], IMAGE_REFUSAL],
+    ["a project's document", [...PROJECT_COMMENT], PROJECT_REFUSAL],
+  ] as const)(
+    "a dry run with a key and %s refuses what the call refuses, and sends nothing",
+    async (_label, argv, refusal) => {
+      const stateDir = makeDirectory();
+      writeFileSync(join(stateDir, "picture.png"), PNG);
+      const dispatch = keyedDispatch();
+      const ran = await run(
+        [...argv, "--idempotency-key", KEY, "--dry-run"],
+        stateDir,
+        keyedLayer(dispatch.fetchImpl) as typeof fetch
+      );
+      expect(ran.code, ran.stdout).toBe(USAGE);
+      expect(ran.stdout).toContain(refusal);
+      expect(ran.stdout).not.toContain('"body": "Over to you."');
+      expect(dispatch.posts()).toEqual([]);
+    }
+  );
+
+  test("a caller-key timeout asks for the same request with a new deadline, not a read-back", async () => {
     const stateDir = makeDirectory();
     const dispatch = fakeDispatchFetch({
       handler: (call) =>
@@ -349,7 +371,7 @@ describe("dispatch comment --idempotency-key <key>", () => {
     expect(ended?.code, ended?.stdout).toBe(REFUSED);
     expect(ended?.stdout).toContain("may or may not have taken effect");
     expect(ended?.stdout).toContain(
-      `${CALLER_KEY_NEXT}, returns the first attempt's outcome while Dispatch keeps the key.`
+      `${CALLER_KEY_NEXT} returns the first attempt's outcome while Dispatch keeps the key.`
     );
     expect(ended?.stdout).not.toContain("a new command sends it under a new key");
     expect(posts().map((call) => call.headers.get(IDEMPOTENCY_KEY_HEADER))).toEqual([KEY]);
@@ -358,37 +380,42 @@ describe("dispatch comment --idempotency-key <key>", () => {
   test.each([
     ["the caller's key", ["--idempotency-key", KEY], CALLER_KEY_NEXT],
     ["a key the command makes", [], "Do not stop it: Dispatch finishes "],
-  ] as const)("the wait for a write Dispatch still runs, under %s, says what a stopped command can do", async (_label, flags, words) => {
-    const stateDir = makeDirectory();
-    let attempts = 0;
-    const dispatch = fakeDispatchFetch({
-      handler: (call) => {
-        if (call.method !== "POST" || call.url.pathname !== COMMENT_PATH) return notFound(call);
-        attempts += 1;
-        return attempts === 1 ? keyInFlight() : Response.json(posted("comment-1"), { status: 201 });
-      },
-    });
-    let ended: Ran | undefined;
-    jest.useFakeTimers();
-    try {
-      const call = run(
-        [...COMMENT, ...flags],
-        stateDir,
-        keyedLayer(dispatch.fetchImpl) as typeof fetch
-      ).then((result) => {
-        ended = result;
+  ] as const)(
+    "the wait for a write Dispatch still runs, under %s, says what a stopped command can do",
+    async (_label, flags, words) => {
+      const stateDir = makeDirectory();
+      let attempts = 0;
+      const dispatch = fakeDispatchFetch({
+        handler: (call) => {
+          if (call.method !== "POST" || call.url.pathname !== COMMENT_PATH) return notFound(call);
+          attempts += 1;
+          return attempts === 1
+            ? keyInFlight()
+            : Response.json(posted("comment-1"), { status: 201 });
+        },
       });
-      await turnsUntil("the first attempt to go out", () => attempts === 1);
-      await turn();
-      await turnsUntil("the command to end", () => ended !== undefined, {
-        each: () => jest.advanceTimersByTime(100),
-      });
-      await call;
-    } finally {
-      jest.useRealTimers();
+      let ended: Ran | undefined;
+      jest.useFakeTimers();
+      try {
+        const call = run(
+          [...COMMENT, ...flags],
+          stateDir,
+          keyedLayer(dispatch.fetchImpl) as typeof fetch
+        ).then((result) => {
+          ended = result;
+        });
+        await turnsUntil("the first attempt to go out", () => attempts === 1);
+        await turn();
+        await turnsUntil("the command to end", () => ended !== undefined, {
+          each: () => jest.advanceTimersByTime(100),
+        });
+        await call;
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(ended?.code, ended?.stdout).toBe(OK);
+      expect(ended?.stderr).toContain(words);
+      expect(attempts).toBe(2);
     }
-    expect(ended?.code, ended?.stdout).toBe(OK);
-    expect(ended?.stderr).toContain(words);
-    expect(attempts).toBe(2);
-  });
+  );
 });

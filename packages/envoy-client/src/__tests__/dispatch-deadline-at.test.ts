@@ -7,6 +7,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { hang, keyedLayer } from "../../test/keyed-layer";
+import { SPEC_COMMIT } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
 import { commandFlags, commandHelp, parseCommand } from "../dispatch-command";
 import { runDispatchCli } from "../dispatch-cli";
@@ -21,7 +22,9 @@ import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("dispatch-deadline-at");
 const TOKEN = fixtureSecret("dsp");
-const DISPATCH_URL = "http://127.0.0.1:9";
+const DISPATCH_URL = "http://dispatch.test";
+const RESULT_REFUSAL =
+  "dispatch result was not called: --deadline-at does not reach a result for a project, set by --project or --project-file; a result of --project keeps its own bound.\n";
 const COMMENT_PATH = "/api/v1/issues/DSP-1/comments";
 const ISSUES_PATH = "/api/v1/issues";
 const COMMENT = ["comment", "--issue", "DSP-1", "--body", "Over to you."] as const;
@@ -77,7 +80,7 @@ function brokerEnvironment(stateDir: string): Record<string, string> {
     DISPATCH_SESSION_ID: "ses-1",
     DISPATCH_URL,
     DISPATCH_STATE_DIR: stateDir,
-    AGENT_SECRETS_URL: "http://127.0.0.1:9",
+    AGENT_SECRETS_URL: "https://broker.test",
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
   };
@@ -124,18 +127,21 @@ describe("dispatch --deadline-at <unix-ms>", () => {
         flags: expect.arrayContaining(["--deadline-at"]),
       });
     }
-    expect(parseCommand([...COMMENT, "--deadline-at", String(AT)], noFiles)).toEqual({
+    const pending = parseCommand([...COMMENT, "--deadline-at", String(AT)]);
+    expect(pending).toMatchObject({ kind: "pending", tool: "dispatch_comment", deadlineAt: AT });
+    if (pending.kind !== "pending") throw new Error(`the parse answered ${pending.kind}`);
+    expect(pending.read(noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "Over to you." },
       dryRun: false,
       deadlineAt: AT,
     });
-    expect(parseCommand([...COMMENT, `--deadline-at=${AT}`], noFiles)).toMatchObject({
-      kind: "call",
+    expect(parseCommand([...COMMENT, `--deadline-at=${AT}`])).toMatchObject({
+      kind: "pending",
       deadlineAt: AT,
     });
-    expect(parseCommand([...COMMENT], noFiles)).not.toHaveProperty("deadlineAt");
+    expect(parseCommand([...COMMENT])).not.toHaveProperty("deadlineAt");
     expect(commandHelp("dispatch_comment").split("\n")).toContain("  --deadline-at <unix-ms>");
   });
 
@@ -151,7 +157,7 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     "8640000000000001",
     "99999999999999999",
   ])("refuses --deadline-at=%j as a usage error before anything is sent", (value) => {
-    expect(parseCommand([...COMMENT, `--deadline-at=${value}`], noFiles)).toEqual({
+    expect(parseCommand([...COMMENT, `--deadline-at=${value}`])).toEqual({
       kind: "refused",
       tool: "dispatch_comment",
       problems: [
@@ -162,9 +168,9 @@ describe("dispatch --deadline-at <unix-ms>", () => {
 
   test("refuses it given twice or with no value", () => {
     expect(
-      parseCommand([...COMMENT, "--deadline-at", String(AT), "--deadline-at", String(AT)], noFiles)
+      parseCommand([...COMMENT, "--deadline-at", String(AT), "--deadline-at", String(AT)])
     ).toMatchObject({ kind: "refused", problems: ["--deadline-at is given twice"] });
-    expect(parseCommand([...COMMENT, "--deadline-at"], noFiles)).toMatchObject({
+    expect(parseCommand([...COMMENT, "--deadline-at"])).toMatchObject({
       kind: "refused",
       problems: ["--deadline-at needs a value"],
     });
@@ -192,56 +198,72 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     ["a comment", [...COMMENT]],
     ["a comment's dry run", [...COMMENT, "--dry-run"]],
     ["a read", [...READ]],
-  ] as const)("a deadline already past refuses %s with its own status, and sends and trades nothing", async (_label, argv) => {
-    const stateDir = makeDirectory();
-    const dispatch = fakeDispatchFetch();
-    const outside = spyOn(globalThis, "fetch").mockImplementation(async () => {
-      throw new Error("no request leaves this test");
-    });
-    const deadlineAt = Date.now() - 60_000;
-    let ran: Ran | undefined;
-    try {
-      ran = await run(
-        [...argv, "--deadline-at", String(deadlineAt)],
-        stateDir,
-        brokerEnvironment(stateDir),
-        dispatch.fetchImpl
+  ] as const)(
+    "a deadline already past refuses %s with its own status, and sends and trades nothing",
+    async (_label, argv) => {
+      const stateDir = makeDirectory();
+      const dispatch = fakeDispatchFetch();
+      const outside = spyOn(globalThis, "fetch").mockImplementation(async () => {
+        throw new Error("no request leaves this test");
+      });
+      const deadlineAt = Date.now() - 60_000;
+      let ran: Ran | undefined;
+      try {
+        ran = await run(
+          [...argv, "--deadline-at", String(deadlineAt)],
+          stateDir,
+          brokerEnvironment(stateDir),
+          dispatch.fetchImpl
+        );
+        expect(outside).not.toHaveBeenCalled();
+      } finally {
+        outside.mockRestore();
+      }
+      expect(ran?.code, ran?.stdout).toBe(DEADLINE_PASSED);
+      expect(ran?.stdout).toStartWith(
+        `dispatch ${argv[0]} was not called: its deadline, --deadline-at ${deadlineAt} (${new Date(deadlineAt).toISOString()}), passed `
       );
-      expect(outside).not.toHaveBeenCalled();
-    } finally {
-      outside.mockRestore();
+      const past = Number(/passed (\d+) ms before it started/.exec(ran?.stdout ?? "")?.[1]);
+      expect(past).toBeGreaterThanOrEqual(60_000);
+      expect(dispatch.calls).toEqual([]);
     }
-    expect(ran?.code, ran?.stdout).toBe(DEADLINE_PASSED);
-    expect(ran?.stdout).toStartWith(
-      `dispatch ${argv[0]} was not called: its deadline, --deadline-at ${deadlineAt} (${new Date(deadlineAt).toISOString()}), passed `
-    );
-    const past = Number(/passed (\d+) ms before it started/.exec(ran?.stdout ?? "")?.[1]);
-    expect(past).toBeGreaterThanOrEqual(60_000);
-    expect(dispatch.calls).toEqual([]);
-  });
+  );
 
   test.each([
     ["stdin", "-"],
     ["a file", "body.md"],
-  ] as const)("a deadline already past is refused before the command reads %s for a flag", async (_label, path) => {
-    const stateDir = makeDirectory();
-    const dispatch = fakeDispatchFetch();
-    const read: string[] = [];
-    const ran = await run(
-      ["comment", "--issue", "DSP-1", "--body-file", path, "--deadline-at", String(Date.now() - 60_000)],
-      stateDir,
-      tokenEnvironment(stateDir),
-      dispatch.fetchImpl,
-      (named) => {
-        read.push(named);
-        return "Over to you.";
-      }
-    );
-    expect(ran.code, ran.stdout).toBe(DEADLINE_PASSED);
-    expect(ran.stdout).toStartWith("dispatch comment was not called: its deadline, --deadline-at ");
-    expect(read).toEqual([]);
-    expect(dispatch.calls).toEqual([]);
-  });
+  ] as const)(
+    "a deadline already past is refused before the command reads %s for a flag",
+    async (_label, path) => {
+      const stateDir = makeDirectory();
+      const dispatch = fakeDispatchFetch();
+      const read: string[] = [];
+      const ran = await run(
+        [
+          "comment",
+          "--issue",
+          "DSP-1",
+          "--body-file",
+          path,
+          "--deadline-at",
+          String(Date.now() - 60_000),
+        ],
+        stateDir,
+        tokenEnvironment(stateDir),
+        dispatch.fetchImpl,
+        (named) => {
+          read.push(named);
+          return "Over to you.";
+        }
+      );
+      expect(ran.code, ran.stdout).toBe(DEADLINE_PASSED);
+      expect(ran.stdout).toStartWith(
+        "dispatch comment was not called: its deadline, --deadline-at "
+      );
+      expect(read).toEqual([]);
+      expect(dispatch.calls).toEqual([]);
+    }
+  );
 
   test("a malformed --deadline-at stays the parse's usage refusal", async () => {
     const stateDir = makeDirectory();
@@ -256,6 +278,129 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     expect(ran.stdout).toContain(
       '--deadline-at takes a time in milliseconds since the Unix epoch, a whole number above 0, not "soon"'
     );
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  test.each([
+    ["given twice", ["--deadline-at", "1", "--deadline-at", "2"], "--deadline-at is given twice"],
+    [
+      "missing its second value",
+      ["--deadline-at", "1", "--deadline-at"],
+      "--deadline-at needs a value",
+    ],
+    ["beside --help=x", ["--deadline-at", "1", "--help=x"], "--help takes no value"],
+  ] as const)(
+    "a passed deadline %s stays the parse's usage refusal, and stdin is not read",
+    async (_label, flags, problem) => {
+      const stateDir = makeDirectory();
+      const dispatch = fakeDispatchFetch();
+      const read: string[] = [];
+      const ran = await run(
+        ["comment", "--issue", "DSP-1", "--body-file", "-", ...flags],
+        stateDir,
+        tokenEnvironment(stateDir),
+        dispatch.fetchImpl,
+        (named) => {
+          read.push(named);
+          return "Over to you.";
+        }
+      );
+      expect(ran.code, ran.stdout).toBe(USAGE);
+      expect(ran.stdout).toContain(`\n- ${problem}\n`);
+      expect(read).toEqual([]);
+      expect(dispatch.calls).toEqual([]);
+    }
+  );
+
+  test.each([
+    [
+      "--project and a passed deadline, with --observed-file -",
+      ["--project", "DSP", "--observed-file", "-"],
+      "1",
+    ],
+    ["--project=", ["--project=DSP", "--observed-file", "observed.txt"], "live"],
+    ["--project-file", ["--project-file", "project.txt"], "live"],
+    ["--project-file and a passed deadline", ["--project-file", "project.txt"], "1"],
+  ] as const)(
+    "a result of %s refuses --deadline-at before it reads any file or stdin a flag names",
+    async (_label, flags, deadline) => {
+      const stateDir = makeDirectory();
+      const dispatch = fakeDispatchFetch();
+      const read: string[] = [];
+      const ran = await run(
+        [
+          "result",
+          ...flags,
+          "--deadline-at",
+          deadline === "live" ? String(Date.now() + 3_600_000) : deadline,
+        ],
+        stateDir,
+        tokenEnvironment(stateDir),
+        dispatch.fetchImpl,
+        (named) => {
+          read.push(named);
+          return "DSP";
+        }
+      );
+      expect(ran.code, ran.stdout).toBe(USAGE);
+      expect(ran.stdout).toBe(RESULT_REFUSAL);
+      expect(read).toEqual([]);
+      expect(dispatch.calls).toEqual([]);
+    }
+  );
+
+  test("without --deadline-at, a result's route follows how its project is spelled: --project takes the job's, --project-file the session's", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch();
+    const read: string[] = [];
+    const dryRun = async (project: readonly string[]): Promise<Ran> => {
+      resetAdviceMemory();
+      let stdout = "";
+      let stderr = "";
+      const code = await runDispatchCli(
+        [
+          "result",
+          ...project,
+          "--check",
+          "p-1",
+          "--verdict",
+          "pass",
+          "--commit",
+          SPEC_COMMIT,
+          "--dry-run",
+        ],
+        hostlessEnvironment(stateDir),
+        {
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: (text) => {
+            stderr += text;
+          },
+          readText: (path) => {
+            read.push(path);
+            return "DSP";
+          },
+          cwd: stateDir,
+          fetchImpl: dispatch.fetchImpl,
+        }
+      );
+      return { code, stdout, stderr };
+    };
+
+    const job = await dryRun(["--project", "DSP"]);
+    expect(job.code, job.stdout).toBe(OK);
+    expect(JSON.parse(job.stdout)).toEqual({
+      project: "DSP",
+      check: "p-1",
+      verdict: "pass",
+      commit: SPEC_COMMIT,
+    });
+
+    const session = await dryRun(["--project-file", "project.txt"]);
+    expect(session.code, session.stdout).toBe(USAGE);
+    expect(session.stdout).toContain("DISPATCH_HOST is not set");
+    expect(read).toEqual(["project.txt"]);
     expect(dispatch.calls).toEqual([]);
   });
 

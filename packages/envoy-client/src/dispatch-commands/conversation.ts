@@ -3,7 +3,6 @@ import {
   type Comment,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  IDEMPOTENCY_KEY_REUSED,
   type MessageDelivery,
   type MessageDeliveryMode,
 } from "@legion/contracts";
@@ -420,21 +419,6 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
         : undefined
       : await resolveDocument(owner, artifactReference);
   const key = input.idempotencyKey;
-  if (key !== undefined) {
-    const problems = [
-      ...(resolved?.owner.kind === "project"
-        ? [
-            "--idempotency-key keys a comment on an issue or on an issue's document; a comment on a project's document goes through another write, which takes no key of the caller's",
-          ]
-        : []),
-      ...(context.pictures.length > 0
-        ? [
-            `--idempotency-key does not go with --image: each run uploads its pictures again as new versions, so a run sent again under the key is another comment, which Dispatch refuses (${IDEMPOTENCY_KEY_REUSED})`,
-          ]
-        : []),
-    ];
-    if (problems.length > 0) throw new ToolInputError(input.tool, problems);
-  }
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");

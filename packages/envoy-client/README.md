@@ -1180,6 +1180,9 @@ Dispatch keeps that count per process, in the memory of the process that reads t
 The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
 The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
 With `--deadline-at <unix-ms>`, every client the command makes takes, in place of that 60 s, the time left until that deadline, or its own shorter bound, and never extends it.
+A result for a project (`--project` or `--project-file`) refuses `--deadline-at` before it reads
+any file or stdin a flag names. Without the flag, `--project` uses the job's own bound, and
+`--project-file` uses the session's route.
 Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
 The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
 It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
@@ -1293,11 +1296,12 @@ One change no identity sees is the broker binding another person to the same sig
 When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
 it again, since a new command sends it under a new key; under a key its caller gave
-(`dispatch comment --idempotency-key`) it says instead that the same command run again under that
-key, from the same directory, machine and session, returns the first attempt's outcome while
-Dispatch keeps the key; a write whose deadline ended while
-Dispatch may still run it (`running`) says instead that the same request under its key collects
-the outcome.
+(`dispatch comment --idempotency-key`) it says instead that the same request sent again under that
+key, with a new `--deadline-at` where the first one passed, from the same login, directory,
+machine, session, session title and, where `TMUX_PANE` is set, tmux pane, returns the first
+attempt's outcome while Dispatch keeps the key (`callerKeyResendText`); a write whose deadline
+ended while Dispatch may still run it (`running`) says instead that the same request under its
+key collects the outcome.
 A call that writes nothing (the markdown round trip, the related search, a result's dry run)
 never leaves "nothing sent", so it keeps its own answers.
 
@@ -1934,6 +1938,11 @@ for such a list), and `--<field>-json` for any other object.
 `--clear-<field>` sends null for a nullable field, and `[]` for a list whose schema admits an empty one (no `minItems` above 0).
 A non-nullable list that requires an item has no clear flag: `--blocked-by` of the blocker commands is one.
 Only one flag of a call may read stdin.
+The command parses and checks its whole command line before it reads any file or stdin a flag
+names (`parseCommand` reads nothing; its pending call's `read` reads them), so a usage error that
+the command line alone shows, a `--deadline-at` already past and the refusal of `--deadline-at` on
+a result for a project read nothing; a problem only a file's text shows, such as an empty
+`--issue-file`, is refused after the read.
 The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
 order mark as U+FEFF (`readFileText`, `dispatch-file-text.ts`, which `bin/dispatch.ts` hands
 `runDispatchCli`). Bytes that are not UTF-8, which it once stored as U+FFFD, refuse the command,
@@ -2412,13 +2421,11 @@ on success. It exits 1 when Dispatch refused the call, Dispatch failed, the comm
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
 cannot use (above). A usage error
-includes every refusal of the flags or arguments before any request, and a corrupted `state.json`;
-the one usage error after a request is `dispatch comment --idempotency-key` on a project's
-document, refused once the read that finds the document has answered. It exits 4
-(`DEADLINE_PASSED`) when its `--deadline-at` had passed, or was less than 1 ms away, before it
-sent anything: it checks once before it reads any file or stdin a flag names, and once more after
-it parses its flags, before any request. A deadline that ends a request leaves the call refused or unsettled,
-and it exits 1.
+includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
+It exits 4 (`DEADLINE_PASSED`) when its `--deadline-at` had passed, or was less than 1 ms away,
+before it sent anything: it checks once its flags are parsed, before it reads any file or stdin a
+flag names, and once more after those reads, before any request. A deadline that ends a request
+leaves the call refused or unsettled, and it exits 1.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
 The one exception is a call whose whole output is one JSON object (a call with `--json`,
