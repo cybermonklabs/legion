@@ -602,6 +602,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		was := r.clock
 		r.clock = clocktest.New(rigNow)
 		defer func() { r.clock = was }()
+		g.connectEveryRole(loc.Sandbox.Name)
 		if _, err := r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 			t.Fatalf("ReplacePod: %v", err)
 		}

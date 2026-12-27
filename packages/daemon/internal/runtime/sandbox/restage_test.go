@@ -283,6 +283,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 		t.Fatalf("Resume replaced the pod %s, which the tester's own update round replaces", testerLoc.Sandbox.PodUID)
 	}
 
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -405,6 +406,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 		t.Fatalf("Resume replaced the pod %s, which the tester's own update round replaces: the launch would delete the issue's disk", testerLoc.Sandbox.PodUID)
 	}
 
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -556,6 +558,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	if kept.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s, which the tester's own update round replaces: the launch would delete the issue's disk", testerLoc.Sandbox.PodUID)
 	}
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -750,6 +753,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 		}
 	}
 
+	g.connectEveryRole(testerLoc.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &testerLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

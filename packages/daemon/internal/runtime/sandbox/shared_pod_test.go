@@ -77,6 +77,7 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		t.Fatalf("the implementer's launch replaced the drifted pod %s, which its update round replaces", architectLoc.Sandbox.PodUID)
 	}
 
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

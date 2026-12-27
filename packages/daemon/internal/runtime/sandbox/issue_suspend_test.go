@@ -388,12 +388,14 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "an eviction", loc, uid, template)
 
+			g.connectEveryRole(loc.Sandbox.Name)
 			if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "the round's ReplacePod", loc, uid, template)
 
+			g.connectEveryRole(loc.Sandbox.Name)
 			if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}

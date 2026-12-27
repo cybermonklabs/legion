@@ -116,6 +116,7 @@ func roundOver(t *testing.T, now func(*Options), options ...rigOption) (*rig, *R
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatal("PodDrift of the running pod is empty, so this case proves nothing: no round would replace it")
 	}
+	g.connectEveryRole(loc.Sandbox.Name)
 	if _, err := r2.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}
@@ -519,6 +520,7 @@ func TestADisruptionBudgetHoldsTheRecordedPod(t *testing.T) {
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.budget("the-issues-budget", map[string]string{labelIssue: g.pod(name).Labels[labelIssue]})
 	r2 := restartedOver(t, g, loc, func(o *Options) { o.Image = nextImage })
+	g.connectEveryRole(name)
 	if _, err := r2.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}

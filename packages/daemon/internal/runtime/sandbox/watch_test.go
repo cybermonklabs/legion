@@ -463,6 +463,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if kept.Sandbox.PodUID != issue.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s running the older image, which its update round replaces", issue.Sandbox.PodUID)
 	}
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

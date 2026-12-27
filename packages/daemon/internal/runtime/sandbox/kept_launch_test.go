@@ -253,6 +253,7 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 				t.Fatalf("Resume wrote to the drifted pod before the round: %+v", writes)
 			}
 
+			g.connectEveryRole(wait.Pod.Sandbox.Name)
 			if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
 				t.Fatalf("the round could not replace the pod named by the wait: %v", err)
 			}

@@ -925,6 +925,7 @@ func TestPodDriftReadsAPodEveryDecisionNamesAsDecided(t *testing.T) {
 				read = true
 			}
 			r2.launchAfterTemplate = func(context.Context, runtime.GatewayClassTarget) { reading() }
+			g.connectEveryRole(loc.Sandbox.Name)
 			if err := tc.replace(g, r2, loc, spec); err != nil {
 				t.Fatalf("the replacement: %v", err)
 			}
@@ -991,6 +992,7 @@ func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testi
 		t.Fatalf("PodDrift of a pod on another account = %q, want the account among its reasons: this is the round that reason opens", drifted)
 	}
 
+	g.connectEveryRole(loc.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

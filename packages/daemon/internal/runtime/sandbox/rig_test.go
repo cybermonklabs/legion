@@ -1566,17 +1566,34 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	for _, token := range reconnect {
 		g.connect(token)
-		issue, _, ok := token.Cut()
-		if !ok {
+	}
+}
+
+// connectEveryRole connects a launcher session for each role the Sandbox's stored template names,
+// as a live pod's own launcher does: internal/launcher/launcher.go:270-283 builds one manager per
+// role of its config, each reading that role's own token, so a pod that runs holds one session per
+// role it was built with. A test calls this after its pod exists and before a round, where the pod
+// it models is live and its roles can be stopped.
+func (g *rig) connectEveryRole(name string) {
+	g.t.Helper()
+	s := g.sandbox(name)
+	if s == nil {
+		g.t.Fatalf("connect every role of %s: no such sandbox", name)
+	}
+	wanted := g.wantedRolesOf(name)
+	if len(wanted) == 0 {
+		g.t.Fatalf("connect every role of %s: no launcher of it is wanted, so the tokens of its roles are unknown", name)
+	}
+	issue, _, named := wanted[0].Cut()
+	if !named {
+		g.t.Fatalf("connect every role of %s: the token %s names no issue", name, wanted[0])
+	}
+	for _, role := range templateRoles(s) {
+		token := claim.Token(issue + "-" + string(role))
+		if launcherSessionOf(g, token) != nil || g.r.sandboxOf(token) != name {
 			continue
 		}
-		for _, role := range templateRoles(s) {
-			sibling := claim.Token(issue + "-" + string(role))
-			if sibling == token || launcherSessionOf(g, sibling) != nil || g.r.sandboxOf(sibling) != s.Name {
-				continue
-			}
-			g.connect(sibling)
-		}
+		g.connect(token)
 	}
 }
 

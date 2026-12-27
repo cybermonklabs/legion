@@ -124,6 +124,7 @@ func TestAStaleOperationIsDeletedByTheMarkThatNamesNone(t *testing.T) {
 		t.Fatalf("the launch left the round's mark %q and its operation %q, want both cleared",
 			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation])
 	}
+	g.connectEveryRole(next.Sandbox.Name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, next.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("the round over the pod the launch made: %v", err)
 	}
@@ -153,6 +154,7 @@ func TestARestartedRuntimeReplaysTheMarkItsOperationMade(t *testing.T) {
 		return err == nil && s != nil && s.Annotations[roundDisplacedAnnotation] == recorded &&
 			s.Annotations[roundOperationAnnotation] == string(firstOperation)
 	})
+	g.connectEveryRole(name)
 	replayed := false
 	mark, err := r2.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, replay bool) error {
 		replayed = replay

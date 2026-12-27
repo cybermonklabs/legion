@@ -408,6 +408,7 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			if actual, err := r2.VirtualWorkspaceOf(reviewerLoc); err != nil || actual != (tc.before != nil) {
 				t.Errorf("kept pod virtual = %t, %v; want %t", actual, err, tc.before != nil)
 			}
+			g.connectEveryRole(reviewerLoc.Sandbox.Name)
 			if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: otherToken, Locator: &reviewerLoc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
