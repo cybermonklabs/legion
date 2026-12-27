@@ -170,11 +170,11 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 			Project: testProject, Status: "todo", Eligible: new(len(unmet) == 0), Seq: 20, Parent: parent, Labels: labels, Rank: "UUU"}}}), want: read},
 		{name: "a listing", key: "LEGION-913", read: func(tx pgx.Tx) error {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-913", Status: "todo",
-				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, Eligible: new(len(unmet) == 0)}})
+				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, Eligible: new(len(unmet) == 0)}}, nil)
 		}, want: read},
 		{name: "a listing that does not report the eligibility", key: "LEGION-915", read: func(tx pgx.Tx) error {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-915", Status: "todo",
-				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20}})
+				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20}}, nil)
 		}, want: unreported},
 		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
 			{Issue: "LEGION-914", Parent: parent, Status: "todo", Eligible: new(len(unmet) == 0), Seq: 20}}}), want: released},
@@ -265,7 +265,7 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 		if err := Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{
 			{Key: "LEGION-900", Status: "todo", LastSeq: 4},
 			{Key: "LEGION-901", Status: "done", LastSeq: 6, Eligible: new(false)},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
 	})
