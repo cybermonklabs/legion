@@ -296,8 +296,9 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
 
   test("reads again when a document leaves between the last two of four pages", async () => {
     held = documents(650);
-    beforeList = (list) => {
+    beforeList = async (list) => {
       if (list !== 4) return;
+      await threeAnswered.promise;
       remove("id-1");
       held.push(document(651));
     };
