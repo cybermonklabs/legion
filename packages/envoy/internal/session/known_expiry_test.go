@@ -93,17 +93,18 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			at := time.Now()
 			known := layout.open(t, func() time.Time { return at })
 			ctx := testwait.Context(t)
-			lost := ExpiryCandidate{StreamID: "stream-a", Sequence: 12, Subject: "notifications.agent.ses", StoredAt: 1766707100000}
+			lost := ExpiryCandidate{StreamID: "stream-a", Sequence: 12}
+			private := ExpiryAccessFacts{Projects: []string{"PRIV"}}
 			expiry := KnownExpiry{
 				StreamID: "stream-a", RegisteredAfter: 7,
-				Follows: []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
-				Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, Subject: "notifications.agent.ses", StoredAt: 1766707200000,
-					AccessFacts: ExpiryAccessFacts{Projects: []string{"PRIV"}}}},
+				Follows:     []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
+				Owed:        []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private}},
 				Lost:        []ExpiryCandidate{lost},
+				Open:        []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, Told: true, AccessFacts: private}},
 				Settled:     []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
 				Confirmed:   []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
 				Notices:     []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
-				Report:      &ExpiryReport{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}},
+				Reports:     []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
 				ConfirmsGap: true,
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
@@ -187,7 +188,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 	t.Parallel()
 	const principal, sessionID = "person:ada@example.com", "ses_walked_under"
-	owed := ExpiryCandidate{StreamID: "stream-a", Sequence: 57, Subject: "notifications.agent.ses"}
+	owed := ExpiryCandidate{StreamID: "stream-a", Sequence: 57}
 	for _, layout := range []struct {
 		name   string
 		open   func(t *testing.T, now func() time.Time) *KnownSessions
@@ -367,14 +368,14 @@ func TestAFrontGapIsToldOnceForEachStreamAndSequence(t *testing.T) {
 	front := func(streamID string, gone uint64) ExpiryKey {
 		return ExpiryKey{StreamID: FrontKeyStream(streamID), Sequence: gone}
 	}
-	report := func(keys ...ExpiryKey) *ExpiryReport { return &ExpiryReport{Key: keys[0], Notices: keys} }
+	report := func(keys ...ExpiryKey) ExpiryReport { return ExpiryReport{Key: keys[0], Notices: keys} }
 	expiry := &KnownExpiry{}
 	expiry.Notice(front("stream-a", 9))
 	expiry.Notice(front("stream-a", 12))
 	if want := []ExpiryKey{front("stream-a", 12)}; !reflect.DeepEqual(expiry.Notices, want) {
 		t.Fatalf("two front gaps of one stream wait as %+v, want the newest alone, %+v", expiry.Notices, want)
 	}
-	expiry.Report = report(front("stream-a", 12))
+	expiry.Reports = []ExpiryReport{report(front("stream-a", 12))}
 	expiry.Notice(front("stream-a", 12))
 	expiry.Notice(front("stream-a", 15))
 	if want := []ExpiryKey{front("stream-a", 12), front("stream-a", 15)}; !reflect.DeepEqual(expiry.Notices, want) {

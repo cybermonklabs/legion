@@ -252,15 +252,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 			if held, ok := s.cached(sessionID); ok {
 				record.Expiry = held.session().Expiry
 			}
-			var next KnownExpiry
-			if record.Expiry != nil {
-				next = *record.Expiry
-				next.Follows = slices.Clone(next.Follows)
-				next.Notices = slices.Clone(next.Notices)
-			}
-			next.RegisteredAfter = 0
-			next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: stored.Revision})
-			record.Expiry = &next
+			record.Expiry = record.Expiry.replacedUnread(stored.Revision)
 			damagedRevision = stored.Revision
 		}
 	} else {
@@ -284,7 +276,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if !written.Stored {
 		return nil, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
 	}
-	return &knownPrior{record: record, unknown: unknown, layout: written.Layout, revision: written.Revision, origin: written.Revision, damaged: damaged, damagedRevision: damagedRevision}, nil
+	return &knownPrior{record: record, unknown: unknown, layout: written.Layout, revision: written.Revision, origin: written.Revision, damagedRevision: damagedRevision}, nil
 }
 
 var ErrPrincipalUnrecorded = errors.New("session: the registration's principal is not recorded, and the known-session record may name another")

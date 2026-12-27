@@ -253,10 +253,15 @@ func (s *randomSchedule) cycle(listener *randomListener, early bool) session.Exp
 			}
 		}
 	}
+	before := s.place()
+	first, _ := s.stream()
 	err := listener.rig.relays.walkExpiry(testwait.Context(s.t), s.now)
 	listener.probe.after = nil
 	place := listener.rig.readPlace(s.t)
 	s.logf("cycle at listener %d, early end %t: known from %d, through %d (%v)", slices.Index(s.listeners, listener), early, place.KnownFrom, place.Through, err)
+	if before.StreamID != "" && place.KnownFrom != before.KnownFrom && (first <= before.Through+1 || place.KnownFrom != first) {
+		s.t.Fatalf("a cycle moved known-from from %d to %d, with the walk through %d and the stream's first sequence at %d, want it moved only behind mail that left before the walk read it", before.KnownFrom, place.KnownFrom, before.Through, first)
+	}
 	return place
 }
 

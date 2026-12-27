@@ -145,7 +145,7 @@ func (r *expiryRig) ageOut(t *testing.T, through uint64) {
 
 func (r *expiryRig) leave(t *testing.T) {
 	t.Helper()
-	awaitSessionConsumerStored(t, r.harness.client.Conn, r.sessionID)
+	awaitSessionConsumerStored(t, testnats.Connect(t, r.url), r.sessionID)
 	r.deregister(t, r.sessionID, "")
 	r.awaitNoConsumer(t, r.sessionID)
 }
@@ -868,6 +868,60 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	}
 	if floors := requests[causeInfoSubject(fixedConsumerName(t, reader))]; floors != 2 {
 		t.Errorf("four cycles read the floor of %s %d times, want once for the message it had read, whichever cycle met it, and once for the next", reader, floors)
+	}
+}
+
+func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T) {
+	t.Parallel()
+	const topic, followers = "notifications.team.expiry-popular", 3 * expiryWalkReadAhead
+	ctx := testwait.Context(t)
+	fake := clocktest.New(time.Now())
+	var mu sync.Mutex
+	read := map[string]bool{}
+	url := testnats.URL(t)
+	floors := testnats.StartPublishRewriteRelayOn(t, url, storedReads, func(request []byte) ([]byte, error) {
+		var asked struct {
+			Last string `json:"last_by_subj"`
+		}
+		if err := json.Unmarshal(request, &asked); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasPrefix(asked.Last, bus.SessionResumeSubjectPrefix) && !read[asked.Last] {
+			read[asked.Last] = true
+			fake.Advance(expiryWalkBudget / 2 * 2 / 3 / expiryWalkReadAhead)
+		}
+		return request, nil
+	})
+	relay := newRelayRigUnownedOn(t, relayRigClient(t, floors.URL(), bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax)
+	relay.relays.clock = fake
+	rig := expiryRigOn(t, relay)
+	name := func(i int) string { return fmt.Sprintf("ses_expiry_follower_%03d", i) }
+	var stopped storedRecords
+	for i := range followers {
+		stopped.follows(name(i), []string{topic}, time.Now())
+	}
+	fillBuckets(t, testnats.Connect(t, rig.url), stopped)
+	message := rig.store(t, topic)
+	start := time.Now().Add(walkedAge)
+	recorded := 0
+	for cycle := 1; recorded < followers; cycle++ {
+		clear(read)
+		if err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
+			t.Fatalf("cycle %d: %v", cycle, err)
+		}
+		before := recorded
+		recorded = 0
+		for i := range followers {
+			if record, held := rig.deps.known.Get(name(i)); held && record.Expiry.Holds(session.ExpiryKey{StreamID: rig.streamID(t), Sequence: message}) {
+				recorded++
+			}
+		}
+		if place := rig.readPlace(t).Through; recorded < before+expiryWalkReadAhead || (place >= message) != (recorded == followers) {
+			t.Fatalf("cycle %d recorded the message at %d for %d of its %d followers, after %d in the cycle before, and stands at %d; want at least the %d whose floors it reads at once, and the place past the message once it is recorded for all",
+				cycle, message, recorded, followers, before, place, expiryWalkReadAhead)
+		}
 	}
 }
 

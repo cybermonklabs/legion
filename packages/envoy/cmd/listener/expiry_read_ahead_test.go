@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -266,5 +267,90 @@ func TestTheExpiryWalkStopsBeforeAnUnansweredReadWhoseSuccessorAnswered(t *testi
 		if owed := expirySequences(rig.readExpiry(t, sessionID).Owed); !slices.Equal(owed, []uint64{messages[i]}) {
 			t.Errorf("after the retry %s is owed %v, want %d", sessionID, owed, messages[i])
 		}
+	}
+}
+
+func expiryWideRig(t *testing.T) (*expiryRig, *testnats.Proxy) {
+	t.Helper()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	rig.deps.clock, rig.relays.clock, rig.deps.consumers.clock = clock.Real(), clock.Real(), clock.Real()
+	return rig, proxy
+}
+
+func expiryWideTopics(count int) []string {
+	topics := make([]string, count)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("notifications.team.expiry-wide-%04d", i)
+	}
+	return topics
+}
+
+func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
+	t.Parallel()
+	const wide, other, otherTopic = "ses_expiry_wide", "ses_expiry_beside_wide", "notifications.team.expiry-beside-wide"
+	for _, row := range []struct {
+		topics    int
+		roundTrip time.Duration
+	}{{5, 10 * time.Millisecond}, {682, 10 * time.Millisecond}, {2015, 2 * time.Millisecond}} {
+		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig, proxy := expiryWideRig(t)
+			rig.join(t, other, otherTopic)
+			rig.leave(t)
+			topics := expiryWideTopics(row.topics)
+			rig.join(t, wide, topics...)
+			first := rig.store(t, topics[0])
+			start := time.Now().Add(walkedAge)
+			if err := rig.relays.walkExpiry(ctx, start); err != nil {
+				t.Fatalf("the walk past the first message: %v", err)
+			}
+			rig.requireOwed(t, "before it reads", first)
+			rig.storeBeside(t)
+			proxy.SetLatency(row.roundTrip)
+			standIn := rig.attach(t, answerDone)
+			rig.finish(t, standIn)
+			standIn.close()
+			rig.leave(t)
+			proxy.SetLatency(0)
+			next, lost := rig.store(t, topics[1]), rig.store(t, otherTopic)
+			proxy.SetLatency(row.roundTrip)
+			err := rig.relays.walkExpiry(ctx, start.Add(presenceInterval))
+			proxy.SetLatency(0)
+			if place := rig.readPlace(t).Through; err != nil || place < lost {
+				t.Fatalf("the cycle after a session with %d topics read its owed message and stopped stands at %d (%v), want it past the next message for that session at %d and the one for another session at %d",
+					row.topics, place, err, next, lost)
+			}
+			rig.requireOwed(t, "after the cycle", next)
+			rig.ageOut(t, lost)
+			rig.sessionID = other
+			rig.requireLoss(t, "at the other session's return, with no resume point", expiryReturn{topics: []string{otherTopic}}, lost)
+		})
+	}
+}
+
+func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		topics    int
+		roundTrip time.Duration
+	}{{5, 10 * time.Millisecond}, {64, 10 * time.Millisecond}, {682, 2 * time.Millisecond}} {
+		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
+			rig, proxy := expiryWideRig(t)
+			topics := expiryWideTopics(row.topics)
+			rig.join(t, "ses_expiry_wide", topics...)
+			rig.leave(t)
+			lost := rig.store(t, topics[0])
+			if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
+				t.Fatalf("the walk past the message: %v", err)
+			}
+			rig.ageOut(t, lost)
+			rig.storeBeside(t)
+			proxy.SetLatency(row.roundTrip)
+			rig.requireLoss(t, "at the first registration after the loss", expiryReturn{topics: topics, resume: &rig.resume}, lost)
+			proxy.SetLatency(0)
+		})
 	}
 }

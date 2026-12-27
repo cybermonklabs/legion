@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,6 +177,126 @@ func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 			t.Fatal("UNKNOWN: the registration took the full path, want the unchanged one")
 		}
 	})
+}
+
+func TestAFrontGapFoundByTheConsumersCreateIsNamedByThatRead(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int64
+	var expire atomic.Pointer[func()]
+	url := testnats.URL(t)
+	streamReads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
+		if between := expire.Load(); between != nil && reads.Add(1) == 2 {
+			(*between)()
+		}
+		return request, nil
+	})
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, relayRigClient(t, streamReads.URL(), bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax))
+	rig.join(t, expirySession)
+	standIn := rig.attach(t, answerDone)
+	rig.store(t, rig.inbox())
+	rig.finish(t, standIn)
+	first, second := rig.storeBeside(t), rig.storeBeside(t)
+	rig.leave(t)
+	rig.ageOut(t, first)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream beside the listener's connection: %v", err)
+	}
+	purge := func() {
+		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: second + 1}); err != nil {
+			t.Errorf("remove the messages through %d between two reads of one registration: %v", second, err)
+		}
+	}
+	expire.Store(&purge)
+	told := rig.requireFront(t, "at a return whose consumer is created after more mail left", expiryReturn{}, second)
+	expire.Store(nil)
+	if reads.Load() < 2 {
+		t.Fatalf("UNKNOWN: the registration read the stream %d times, want a read before its consumer's create and one at it", reads.Load())
+	}
+	rig.requireNoLoss(t, "at the confirmation, with a resume point before the front", expiryReturn{epoch: "epoch-2", resume: &rig.resume}.confirming(told))
+}
+
+func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
+	t.Parallel()
+	for _, unchanged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on the unchanged path: %t", unchanged), func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			back := expiryReturn{resume: &rig.resume}
+			if unchanged {
+				rig.attach(t, answerDone)
+				rig.requireNoLoss(t, "before any mail left", back)
+			}
+			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
+			gone := rig.loseUnseen(t)
+			refused := 2
+			if unchanged {
+				refused = 1
+				rig.deps.consumers.heldStream.Store(&heldStreamFront{streamID: rig.streamID(t), firstSeq: gone + 1})
+			}
+			writes := 0
+			probe.beforeSend = func(_, key string) error {
+				if key != rig.sessionID {
+					return nil
+				}
+				if writes++; writes == refused {
+					return errWalkEnded
+				}
+				return nil
+			}
+			back.confirms = true
+			answer := rig.comeBack(t, back)
+			probe.beforeSend = nil
+			if writes != refused {
+				t.Fatalf("UNKNOWN: the registration wrote the session's record %d times, want the notice's write to be number %d", writes, refused)
+			}
+			if _, after := rig.deps.consumers.registrations.get(rig.sessionID); unchanged && after != generation {
+				t.Fatal("UNKNOWN: the registration took the full path, want the unchanged one")
+			}
+			if answer.gap {
+				t.Errorf("the registration whose notice could not be kept answers %s, want no gap, since the next one tells it", answer.raw)
+			}
+			told := rig.requireFront(t, "at the next registration", back, gone)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		})
+	}
+}
+
+func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
+	t.Parallel()
+	for _, framed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by a frame: %t", framed), func(t *testing.T) {
+			t.Parallel()
+			access, rig := privateExpiryRig(t)
+			back := expiryReturn{resume: &rig.resume}
+			lose := func(project string) uint64 {
+				t.Helper()
+				lost := rig.storeProjectMail(t, project)
+				rig.pass(t, walkedAge)
+				rig.ageOut(t, lost)
+				return lost
+			}
+			silent := lose("PRIV")
+			rig.requireLoss(t, "while PRIV is permitted", back, silent)
+			access.makePrivate(t, "PRIV")
+			permitted := lose("INFRA")
+			if framed {
+				standIn := rig.attach(t, answerDone)
+				rig.storeProjectMail(t, "INFRA")
+				requireFrameLoss(t, standIn.receive(t, 1)[0], lossKey{StreamID: rig.streamID(t), Sequence: permitted})
+			}
+			told := rig.requireLoss(t, "with PRIV forbidden", back, permitted)
+			later := lose("PRIV")
+			rig.requireLoss(t, "after a second loss of PRIV", back, permitted)
+			rig.requireNoLoss(t, "at the permitted loss's confirmation, with PRIV forbidden", back.confirming(told))
+			access.makePublic(t, "PRIV")
+			told = rig.requireLoss(t, "with PRIV permitted again", back, silent)
+			told = rig.requireLoss(t, "at the first loss's confirmation", back.confirming(told), later)
+			rig.requireNoLoss(t, "at the last confirmation", back.confirming(told))
+		})
+	}
 }
 
 func TestAFrontGapBesideAReportThatCannotBeToldIsToldOnce(t *testing.T) {

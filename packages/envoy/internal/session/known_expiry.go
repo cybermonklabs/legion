@@ -67,8 +67,6 @@ func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
-	Subject     string            `json:"subject"`
-	StoredAt    int64             `json:"stored_at"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
 }
 
@@ -80,17 +78,28 @@ func (c ExpiryCandidate) Key() ExpiryKey {
 // could not read, so it never collides with a notification stream's sequence or position.
 const DamagedRecordStream = "damaged"
 
+const (
+	frontKeyPrefix = "front:"
+	afterKeyPrefix = "after:"
+)
+
 // FrontKeyStream is the key stream of a gap that the front of the stream at streamID tells. A host shows nothing for a
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
-func FrontKeyStream(streamID string) string { return "front:" + streamID }
+func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 
-// ExpiryRefill records where a refill search stopped before its end, at its cap or at a message the server cannot
-// load, so the next reconciliation continues from there, or tells if the stream's front passes that sequence first.
-type ExpiryRefill struct {
-	StreamID string            `json:"stream_id"`
-	Filter   string            `json:"filter"`
-	From     uint64            `json:"from"`
-	Sets     []ExpiryCandidate `json:"sets"`
+// AfterKeyStream is the key stream of a loss that no message names (KnownExpiry.LoseAfter). Under the stream's own
+// identity it could share a key with a message of a set that the session may not read.
+func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
+
+// ExpiryOpenSet is a set of access facts whose next stored message is still to be found. Sequence is its place, the
+// last sequence accounted for: a message that was read, the last to leave the stream where a loss is told, or the last
+// that a search has read through. Told says that a loss of the set has been recorded since it was opened, so what
+// leaves the stream unseen until the search ends joins that notice.
+type ExpiryOpenSet struct {
+	StreamID    string            `json:"stream_id"`
+	Sequence    uint64            `json:"sequence"`
+	Told        bool              `json:"told,omitempty"`
+	AccessFacts ExpiryAccessFacts `json:"access_facts"`
 }
 
 // ExpiryReport is a notice the session has not confirmed, and exactly what its confirmation clears.
@@ -101,219 +110,67 @@ type ExpiryReport struct {
 }
 
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
-// access facts. Settled are saved positions, which settle the messages they span. Confirmed is, for each stream, the
-// last confirmed notice that no message stood behind: it counts as the session's position against the stream's first
-// sequence, and settles nothing. Notices are those still to be confirmed.
+// access facts, and Open the sets whose next message is still to be found. Settled are saved positions, which settle
+// the messages they span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind.
+// One of the stream's front counts as the session's position against the stream's first sequence, and settles nothing.
+// Notices are those still to be confirmed.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
 	Follows         []ExpiryFollow    `json:"follows,omitempty"`
 	Owed            []ExpiryCandidate `json:"owed,omitempty"`
 	Lost            []ExpiryCandidate `json:"lost,omitempty"`
+	Open            []ExpiryOpenSet   `json:"open,omitempty"`
 	Settled         []ExpirySettled   `json:"settled,omitempty"`
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
-	Refill          []ExpiryRefill    `json:"refill,omitempty"`
-	Report          *ExpiryReport     `json:"report,omitempty"`
+	Reports         []ExpiryReport    `json:"reports,omitempty"`
 	ConfirmsGap     bool              `json:"confirms_gap,omitempty"`
 }
 
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
-// Through. A session whose position is before KnownFrom can have lost mail that no record names. EarlyDrop says that
-// a setting of the stream could remove messages before their age when the walk last read it.
+// Through. A session whose position is before KnownFrom can have lost mail that no record names. PassedAt is when the
+// last message that the walk passed was stored. EarlyDrop says that a setting of the stream could remove messages
+// before their age when the walk last read it.
 type ExpiryWalk struct {
 	StreamID         string `json:"stream_id"`
 	KnownFrom        uint64 `json:"known_from"`
 	KnownFromMovedAt int64  `json:"known_from_moved_at,omitempty"`
 	Through          uint64 `json:"through"`
+	PassedAt         int64  `json:"passed_at,omitempty"`
 	StoredAt         int64  `json:"stored_at"`
 	EarlyDrop        bool   `json:"early_drop,omitempty"`
 }
 
-func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
-	return e != nil && slices.ContainsFunc(e.Settled, func(s ExpirySettled) bool {
-		return s.StreamID == streamID && s.FirstSequence <= first && s.Sequence >= through
-	})
+func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
+	var next KnownExpiry
+	if e != nil {
+		next = *e
+		next.Notices = slices.Clone(next.Notices)
+	}
+	next.RegisteredAfter = 0
+	next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: revision})
+	return &next
 }
 
-func (e *KnownExpiry) OwesSettled() bool {
-	return slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
-		return e.Settles(held.StreamID, held.Sequence, held.Sequence)
-	})
-}
-
-// Covers reports whether the expiry walk has nothing to record of next: next is settled, or an
-// unsettled message of the same access facts, stored no later, is owed. Whatever ends that message
-// then records the set's next one still stored, so it finds next (cmd/listener's refillExpiry).
-func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
-	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
-		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
-			return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
-				!e.Settles(held.StreamID, held.Sequence, held.Sequence)
-		})
-}
-
-// Followed reports whether topic was followed when the message at sequence was stored. A record
-// with no boundary for the stream comes from a build that kept none, so its mail counts as owed.
-func (e *KnownExpiry) Followed(streamID, topic string, sequence uint64) bool {
-	if e == nil || e.StreamID != streamID {
-		return true
-	}
-	for _, follow := range e.Follows {
-		if follow.Topic == topic {
-			return sequence > follow.AfterSequence
-		}
-	}
-	return sequence > e.RegisteredAfter
-}
-
-// ConfirmedPosition is the last sequence before the stream's front in the newest front gap the session has confirmed.
-func (e *KnownExpiry) ConfirmedPosition(streamID string) uint64 {
-	if e == nil || streamID == "" {
-		return 0
-	}
-	return e.confirmedUnder(FrontKeyStream(streamID))
-}
-
-func (e *KnownExpiry) confirmedUnder(keyStream string) uint64 {
-	for _, held := range e.Confirmed {
-		if held.StreamID == keyStream {
-			return held.Sequence
-		}
-	}
-	return 0
-}
-
-// EffectivePosition is position, or the last sequence before the front in a front gap that the session has confirmed,
-// where that is later. confirming is the notice that the registration at hand confirms: the record still holds its
-// report, and without it the answer would tell the session the very gap that it confirms.
-func (e *KnownExpiry) EffectivePosition(streamID string, position uint64, confirming *ExpiryKey) uint64 {
-	position = max(position, e.ConfirmedPosition(streamID))
-	if e == nil || e.Report == nil || confirming == nil || e.Report.Key != *confirming {
-		return position
-	}
-	for _, notice := range e.Report.Notices {
-		if notice.StreamID == FrontKeyStream(streamID) {
-			position = max(position, notice.Sequence)
-		}
-	}
-	return position
-}
-
-func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
-	if key.StreamID == "" || key.StreamID == DamagedRecordStream || key.Sequence == 0 {
-		return
-	}
-	for i, held := range e.Confirmed {
-		if held.StreamID == key.StreamID {
-			e.Confirmed[i].Sequence = max(held.Sequence, key.Sequence)
-			return
-		}
-	}
-	e.Confirmed = append(e.Confirmed, key)
-}
-
-// Notice owes the session one notice that no message stands behind. Of one stream only the newest waits, since its
-// confirmation covers each earlier one.
-func (e *KnownExpiry) Notice(key ExpiryKey) {
-	if key.StreamID != DamagedRecordStream && e.confirmedUnder(key.StreamID) >= key.Sequence ||
-		e.Report != nil && slices.Contains(e.Report.Notices, key) {
-		return
-	}
-	for i, held := range e.Notices {
-		if held.StreamID == key.StreamID && (e.Report == nil || !slices.Contains(e.Report.Notices, held)) {
-			e.Notices[i].Sequence = max(held.Sequence, key.Sequence)
-			return
-		}
-	}
-	e.Notices = append(e.Notices, key)
-}
-
-func (e *KnownExpiry) Holds(key ExpiryKey) bool {
-	named := func(c ExpiryCandidate) bool { return c.Key() == key }
-	return e != nil && (slices.ContainsFunc(e.Owed, named) || slices.ContainsFunc(e.Lost, named))
-}
-
-// Owe keeps the oldest owed message of each set of access facts.
-func (e *KnownExpiry) Owe(next ExpiryCandidate) {
-	for i, held := range e.Owed {
-		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
-			if next.Sequence < held.Sequence {
-				e.Owed[i] = next
-			}
-			return
-		}
-	}
-	e.Owed = append(e.Owed, next)
-}
-
-// Lose keeps the oldest loss of each set that no outstanding report covers: a report's
-// confirmation clears only its own, so a later loss of the same set stands beside it.
-func (e *KnownExpiry) Lose(next ExpiryCandidate) {
-	for i, held := range e.Lost {
-		if e.Report != nil && slices.Contains(e.Report.Losses, held.Key()) {
-			continue
-		}
-		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
-			if next.Sequence < held.Sequence {
-				e.Lost[i] = next
-			}
-			return
-		}
-	}
-	e.Lost = append(e.Lost, next)
-}
-
-func (e *KnownExpiry) Confirm(key ExpiryKey) {
-	if e.Report == nil || e.Report.Key != key {
-		return
-	}
-	e.Lost = slices.DeleteFunc(e.Lost, func(c ExpiryCandidate) bool { return slices.Contains(e.Report.Losses, c.Key()) })
-	e.Notices = slices.DeleteFunc(e.Notices, func(n ExpiryKey) bool { return slices.Contains(e.Report.Notices, n) })
-	for _, n := range e.Report.Notices {
-		e.keepConfirmed(n)
-	}
-	e.Report = nil
-}
-
-func (e *KnownExpiry) KeepSettled(next ExpirySettled) {
-	if next.Sequence < next.FirstSequence {
-		return
-	}
-	kept := make([]ExpirySettled, 0, len(e.Settled)+1)
-	for _, held := range e.Settled {
-		if held.StreamID == next.StreamID && next.FirstSequence <= held.Sequence+1 && held.FirstSequence <= next.Sequence+1 {
-			next.FirstSequence = min(next.FirstSequence, held.FirstSequence)
-			next.Sequence = max(next.Sequence, held.Sequence)
-			continue
-		}
-		kept = append(kept, held)
-	}
-	e.Settled = append(kept, next)
-}
-
-func (k *KnownSession) keepExpiry(held KnownSession, registration, damaged bool, damagedRevision uint64) {
+func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
 	if registration && requested != nil {
 		next := KnownExpiry{StreamID: requested.StreamID, RegisteredAfter: requested.RegisteredAfter}
 		known := held.SessionID != ""
-		if known || damaged {
+		if known {
 			next.RegisteredAfter = 0
 		}
 		if held.Expiry != nil {
 			next = *held.Expiry
 			next.Follows = slices.Clone(next.Follows)
-			next.Notices = slices.Clone(next.Notices)
 			if next.StreamID != requested.StreamID {
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
-			if damaged {
-				next.RegisteredAfter = 0
-			}
 		}
 		next.ConfirmsGap = requested.ConfirmsGap
-		if !damaged {
+		if damagedRevision == 0 {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })
@@ -321,20 +178,10 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration, damaged bool,
 				}
 			}
 		}
-		if damaged && damagedRevision > 0 {
-			next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: damagedRevision})
-		}
 		k.Expiry = &next
-	} else if damaged && damagedRevision > 0 {
-		var next KnownExpiry
-		if held.Expiry != nil {
-			next = *held.Expiry
-			next.Follows = slices.Clone(next.Follows)
-			next.Notices = slices.Clone(next.Notices)
-		}
-		next.RegisteredAfter = 0
-		next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: damagedRevision})
-		k.Expiry = &next
+	}
+	if damagedRevision > 0 {
+		k.Expiry = k.Expiry.replacedUnread(damagedRevision)
 	}
 	if k.Expiry == nil || !slices.ContainsFunc(k.Expiry.Follows, func(f ExpiryFollow) bool { return !slices.Contains(k.Topics, f.Topic) }) {
 		return
@@ -357,7 +204,6 @@ type knownPrior struct {
 	layout          kvchunk.Layout
 	revision        uint64
 	origin          uint64
-	damaged         bool
 	damagedRevision uint64
 }
 
@@ -480,13 +326,23 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 	return fmt.Errorf("session: record the expired mail of %s: %w", sessionID, ErrRecordWrittenSince)
 }
 
+// OwedSessions lists the sessions whose record names an owed message.
 func (s *KnownSessions) OwedSessions() []string {
+	return s.expirySessions(func(expiry *KnownExpiry) bool { return len(expiry.Owed) > 0 })
+}
+
+// OpenSessions lists the sessions whose record has a set open.
+func (s *KnownSessions) OpenSessions() []string {
+	return s.expirySessions(func(expiry *KnownExpiry) bool { return len(expiry.Open) > 0 })
+}
+
+func (s *KnownSessions) expirySessions(wanted func(expiry *KnownExpiry) bool) []string {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var owed []string
 	for sessionID, row := range s.records.All() {
-		if row.LastSeen >= cutoff && row.extra != nil && row.extra.expiry != nil && (len(row.extra.expiry.Owed) > 0 || len(row.extra.expiry.Refill) > 0) {
+		if row.LastSeen >= cutoff && row.extra != nil && row.extra.expiry != nil && wanted(row.extra.expiry) {
 			owed = append(owed, sessionID)
 		}
 	}
