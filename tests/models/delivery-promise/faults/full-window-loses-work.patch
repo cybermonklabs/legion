@@ -2,10 +2,10 @@ diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/d
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
 @@ -273,7 +273,7 @@
-   def frame(k: Client, q: int): Client =
+   def frame(k: Client, c: str, q: int): Client =
      if (k.st != "up" and k.st != "waiting") k
      else if (k.live.length() < WINDOW) { ...k, live: k.live.append(q) }
--    else { ...startRead(k), live: [] }
+-    else { ...startRead(k, c), live: [] }
 +    else { ...k, live: [], mseq: q, rseq: q }
  
    def appendItems(ws: List[Item]): (List[Item], str -> Client) =

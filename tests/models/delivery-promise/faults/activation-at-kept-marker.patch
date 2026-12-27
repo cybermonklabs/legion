@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -416,7 +416,7 @@
-     val k = client(c)
+@@ -449,7 +449,7 @@
+     val bound = max2(k.restoredThrough, k.floor)
      val marks = items.indices().filter(a => items[a].ctx == c)
      val regMark = marks.fold(NEVER, (m, a) =>
--      if (items[a].kind == "register" and items[a].src == k.reg and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
+-      if (items[a].kind == "register" and items[a].src == k.reg and a + 1 > bound) min2(m, a + 1) else m)
 +      if (items[a].kind == "register" and items[a].src == k.reg) min2(m, a + 1) else m)
-     val done = marks.fold(NEVER, (m, a) =>
-       if (items[a].kind == "rebuild_complete" and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
-     if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else regMark)
+     if (bound == NO_RESTORE and k.reg == 0) 0 else regMark
+ 
+   def activated(c: str): bool = client(c).sid == mailbox.sid and client(c).rseq >= actPoint(c)

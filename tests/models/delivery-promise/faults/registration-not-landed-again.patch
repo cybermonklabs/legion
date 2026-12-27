@@ -9,5 +9,5 @@ diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/d
 -      if (isContextRecord(e) and not(replace and e.ctx == "N")) acc.append(e) else acc)
 +    val relanded = restoredStream(j)
      val g = relanded.length() + 1
+     val acc = if (client("O").sid == mailbox.sid) min2(now, client("O").accAt) else -1
      all {
-       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
