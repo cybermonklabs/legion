@@ -441,7 +441,9 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 `before_merge` checks at a head changes or the failed CI runs to report change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
-to avoid sending the same failure to the same worker twice for one task and head.
+to send a worker that notice once for a failure of one task and head. The CI settlement notice
+that follows lists the failed run again where the settlement gives its run details, since the
+first names the check alone.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of

@@ -180,12 +180,8 @@ const (
 )
 
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
-	return ciListedOmitting(pr, statusesUnread, nil)
-}
-
-func ciListedOmitting(pr record.PullRequest, statusesUnread bool, told map[int64]bool) (checks, statuses string) {
 	if report := pr.CurrentReport(); report != nil {
-		return detailedCIListed(pr, report, statusesUnread, told)
+		return detailedCIListed(pr, report, statusesUnread)
 	}
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))

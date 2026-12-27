@@ -247,34 +247,27 @@ func TestSettlementContradictoryRunsSurviveUnreadableCountsReplayAndGeneratedNot
 	mixedReportControl(t, "failure", "current")
 }
 
-func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndGeneratedNotices(t *testing.T) {
+func TestSettlementIdentifiesAFailureAnEarlierCheckNoticeReported(t *testing.T) {
 	t.Parallel()
 	rig := reportNoticeRig(t)
 	rig.apply("failed check", intake.DispatchCheckState{Key: "LEGION-208", Repo: "sjawhar/legion", Head: "head1",
 		PullRequests: []int{42}, Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", CICase: "failure",
 		FailedCIRunIDs: []int64{101}, Mark: record.EventMark{Seq: 1001, At: wakeAt}})
-	if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 1 || messages[0].Role != string(wakeToken(t, claim.RoleImplementer)) {
-		t.Fatalf("persisted early failure notices = %+v, want one addressed to the implementer", messages)
+	implementer := string(wakeToken(t, claim.RoleImplementer))
+	early := roleMessagesOf(t, rig.pool, "LEGION-208")
+	if len(early) != 1 || early[0].Role != implementer || strings.Contains(early[0].Body, "101") {
+		t.Fatalf("persisted early failure notices = %+v, want one to the implementer that names no run", early)
 	}
 	replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
 	messages := roleMessagesOf(t, rig.pool, "LEGION-208")
-	if len(messages) != 3 {
-		t.Fatalf("persisted role notices = %+v, want the early failure and both settlement notices", messages)
+	if len(messages) != 3 || messages[1].Role == messages[2].Role {
+		t.Fatalf("persisted role notices = %+v, want the early failure and one settlement notice each", messages)
 	}
-	text, architect := "", ""
 	for _, message := range messages[1:] {
-		switch message.Role {
-		case string(wakeToken(t, claim.RoleImplementer)):
-			text = message.Body
-		case string(wakeToken(t, claim.RoleArchitect)):
-			architect = message.Body
+		assertDetailedReport(t, message.Body, "failure", "current")
+		if !strings.Contains(message.Body, "1 passed") || !strings.Contains(message.Body, "1 failed") || strings.Contains(message.Body, "not listed") || strings.Contains(message.Body, "omitted") {
+			t.Fatalf("persisted settlement notice = %q, want both runs listed and counted, and none left out", message.Body)
 		}
-	}
-	assertDetailedReport(t, architect, "failure", "current")
-	if !strings.Contains(text, "1 passed") || !strings.Contains(text, "1 failed") ||
-		!strings.Contains(text, "not listed: 1 failed") ||
-		!strings.Contains(text, "run 102") || strings.Contains(text, "run 101") {
-		t.Fatalf("persisted settlement notice = %q, want the previously reported failure counted as omitted and retained in the complete counts", text)
 	}
 	pr := probePullRequest(t, rig.pool)
 	if pr.Report == nil || len(pr.Report.Details) != 2 {
@@ -678,7 +671,7 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 		for i := range named {
 			report.NamedOnly = append(report.NamedOnly, record.NamedOutcome{Name: fmt.Sprintf("named-%d", i), Conclusion: []record.RunConclusion{record.RunFailed, record.RunCancelled}[i%2]})
 		}
-		checks, statuses := detailedCIListed(pr, report, false, nil)
+		checks, statuses := detailedCIListed(pr, report, false)
 		size := len(checks) + len(statuses) + len(reportSkippedClause(report))
 		if size > wakeChecksBytes {
 			t.Fatalf("with %d bytes of padding and %d checks known by name alone the notice lists %d bytes of checks, over its bound of %d", pad, named, size, wakeChecksBytes)

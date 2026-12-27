@@ -154,7 +154,7 @@ func reportNews(report *record.CheckRunReport, omitSkipped bool) map[runNews]int
 	return news
 }
 
-func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, statusesUnread bool, told map[int64]bool) (string, string) {
+func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, statusesUnread bool) (string, string) {
 	runs := sortedReport(report)
 	lead, notListed, countsLead := ". Check runs: ", "; not listed: ", "; run counts: "
 	incomplete := ""
@@ -195,10 +195,6 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		incomplete += reportNamedOnly + strings.Join(names, ", ") + more
 	}
 	appendRun := func(run record.CheckRunDetail) {
-		if deliveredFailureRun(run, told) {
-			omitted[reportOutcomeOf(run)]++
-			return
-		}
 		entry := reportEntry(run)
 		if fits(entry) {
 			listed = append(listed, entry)

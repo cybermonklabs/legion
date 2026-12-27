@@ -52,6 +52,7 @@ type releasedReportObservation struct {
 type releasedReportCase struct {
 	name         string
 	number       int
+	early        bool
 	observations []releasedReportObservation
 }
 
@@ -112,6 +113,9 @@ func releasedReportCases() []releasedReportCase {
 	lost[1].Disposition = record.DispositionUnresolved
 	return []releasedReportCase{
 		{name: "settled before release", observations: []releasedReportObservation{
+			{generation: 1, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
+		}},
+		{name: "a failure an earlier check notice reported", early: true, observations: []releasedReportObservation{
 			{generation: 1, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
 		}},
 		{name: "green legacy with empty details", observations: []releasedReportObservation{
@@ -265,6 +269,53 @@ func replayReleasedReport(t *testing.T, rig *idleWakeRig, seq uint64, subject, e
 	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || len(answer.Replayed) != 1 ||
 		answer.Replayed[0].ID != given.ID || answer.Replayed[0].Outcome != want {
 		t.Fatalf("replay settlement %s: HTTP %d %s, want give-up %d %s", eventID, status, body, given.ID, want)
+	}
+}
+
+func releasedReportEarlyNotice(number int, head string) string {
+	return fmt.Sprintf("The CI job for check \"k1\" failed for %s#%d at %s.", liveRepo, number, head)
+}
+
+func publishEarlyCheckFailure(t *testing.T, rig *idleWakeRig, issue idleRigIssue, number int, head string) {
+	t.Helper()
+	rig.publishDispatch("notifications.dispatch.issue."+issue.key+".check.state_changed", map[string]any{
+		"issue_key": issue.key, "project": rig.cfg.Project, "seq": readIssue(t, rig.pool, issue.key).LastDispatchSeq + 1,
+		"type": "check.state_changed", "actor": map[string]string{"kind": "system", "id": "dispatch"}, "notify": false,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{
+			"issue": issue.key, "repo": liveRepo, "head": head, "pull_requests": []int{number}, "checks": []string{"k1"},
+			"check": "k1", "check_version": 1, "state": "no", "reason": "fail", "roles": []string{}, "results": []string{},
+			"ci_case": "failure", "failed_ci_run_ids": []int64{101}, "serial": 1,
+		},
+	})
+	idleRigEventually(t, "the early notice of the failed check", func() bool {
+		var queued bool
+		if err := rig.pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'check-failure-delivery'
+			and event_id like $1)`, "%:"+head+"/%ci-run:101").Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		return queued
+	})
+}
+
+func assertEarlyNotice(t *testing.T, messages []idleRigMessage, tc releasedReportCase, role claim.Role) {
+	t.Helper()
+	want, count := 0, 0
+	if tc.early && role == claim.RoleImplementer {
+		want = 1
+	}
+	for _, message := range messages {
+		text := releasedReportInboxText(t, message.Text)
+		if !strings.HasPrefix(text, releasedReportEarlyNotice(tc.number, tc.observations[0].head)) {
+			continue
+		}
+		count++
+		if strings.Contains(text, "run 101") || strings.Contains(text, "experiment-tests") {
+			t.Fatalf("the early notice names the failed run, so %s tests nothing: %s", tc.name, text)
+		}
+	}
+	if count != want {
+		t.Fatalf("%s received %d early notices of the failed check for %s, want %d", role, count, tc.name, want)
 	}
 }
 
@@ -598,6 +649,9 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 		if i == 0 {
 			continue
 		}
+		if tc.early {
+			publishEarlyCheckFailure(t, rig, issue, tc.number, tc.observations[0].head)
+		}
 		for j, observation := range tc.observations {
 			if j > 0 && observation.head != tc.observations[j-1].head {
 				publishReleasedReport(t, rig, "notifications.github."+strings.ReplaceAll(liveRepo, "/", ".")+".pr."+strconv.Itoa(tc.number),
@@ -735,6 +789,7 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 					}
 					assertReleasedReportNotice(t, releasedReportInboxText(t, message.Text), tc.number, told[i])
 				}
+				assertEarlyNotice(t, seen.Messages, tc, role)
 			}
 		})
 	}
@@ -827,6 +882,9 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 	starts := rig.watchStarts()
 	seq := uint64(2000000)
 	for _, tc := range cases {
+		if tc.early {
+			publishEarlyCheckFailure(t, rig, issue, tc.number, tc.observations[0].head)
+		}
 		for j, observation := range tc.observations {
 			if j > 0 && observation.head != tc.observations[j-1].head {
 				publishReleasedReport(t, rig, "notifications.github."+strings.ReplaceAll(liveRepo, "/", ".")+".pr."+strconv.Itoa(tc.number),
@@ -924,6 +982,7 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 			if want := len(toldReports(tc.observations)); count != want {
 				t.Fatalf("%s received %d notices for %s, want %d", role, count, tc.name, want)
 			}
+			assertEarlyNotice(t, recipient.Messages, tc, role)
 		}
 	}
 }

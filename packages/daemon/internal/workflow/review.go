@@ -283,7 +283,7 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 
 func headChecks(pr record.PullRequest) string {
 	if classify.Settled(pr) && pr.CurrentReport() != nil {
-		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false, nil)
+		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false)
 		return "GitHub reported on head " + pr.HeadSHA + checks + reportSkippedClause(pr.CurrentReport()) + statuses
 	}
 	runs := classify.HeadRuns(pr)
@@ -464,8 +464,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	bodyOf := func(pr record.PullRequest, told map[int64]bool) string {
-		checks, statuses := ciListedOmitting(pr, statusesUnread, told)
+	bodyOf := func(pr record.PullRequest) string {
+		checks, statuses := ciListed(pr, statusesUnread)
 		view := settledViewOf(pr)
 		skipped := skippedClause(view.shown)
 		if view.report != nil {
@@ -473,11 +473,11 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
 	}
-	body := bodyOf(*pr, nil)
+	body := bodyOf(*pr)
 	for _, to := range addressed {
 		message := body
-		if remaining, omitted := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); omitted {
-			message = bodyOf(remaining, delivered[string(to.token)]) + " Failures already reported are omitted from this summary."
+		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
+			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
 			return err

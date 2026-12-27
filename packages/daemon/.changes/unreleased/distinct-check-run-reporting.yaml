@@ -4,8 +4,9 @@ body: |-
   workflow identities. Run details survive persistence and
   replay separately from the existing check-ordering policy. Missing or unreadable
   details report unknown instead of all passed, and malformed supplied counts no
-  longer hide readable failures. Previously delivered failures remain in complete
-  run counts when a notice omits their repeated details.
+  longer hide readable failures. A failure that an earlier notice of its
+  Dispatch check reported is listed again where the settlement gives its run details,
+  since that notice names no run.
   Review-stuck notices also qualify legacy observations as an unknown complete
   run-level result when detailed evidence is absent or stale.
   A notice with an unresolved run says the result is incomplete before its runs
