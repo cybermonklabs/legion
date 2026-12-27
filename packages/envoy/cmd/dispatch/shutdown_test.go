@@ -808,8 +808,9 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
+	intakeLog := bustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithLogger(intakeLog))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
@@ -897,7 +898,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
 	t.Helper()
 	publisher, err := bus.Connect([]string{natsURL},
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -910,7 +912,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -919,8 +921,9 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	intakeLog := bustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithLogger(intakeLog))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)

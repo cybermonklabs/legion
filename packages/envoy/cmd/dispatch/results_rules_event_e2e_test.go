@@ -125,7 +125,7 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 	}
 	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

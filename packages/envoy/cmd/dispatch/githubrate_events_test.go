@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -46,7 +47,7 @@ func githubRateHub(t *testing.T, duplicates time.Duration) (*bus.Client, natsgo.
 
 func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}

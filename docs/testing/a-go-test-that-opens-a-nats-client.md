@@ -64,6 +64,10 @@ A test that ends what runs on the connection closes the client (`bustest.Close`)
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
 
+A client writes "envoy nats disconnected" and "envoy nats connection closed" after `Close` returns, to its own logger (`bus.WithLogger`) or, with none, to the process's default logger as it stands when the lines land.
+So in a package whose tests swap the default logger to read every record (`logtest.SetDefault`), each client a test opens takes a logger of the test's own.
+`bustest.Client`, `bustest.HeldClient`, `bustest.ProvisionURL` and `bustest.ProvisionStream` give their clients one; a client the test opens with `bus.Connect` or `bus.Dial`, or that a command it runs in-process opens, takes `bustest.Logger(t)`.
+
 A server the test freezes (`testnats.Server.Freeze`, `FreezeReplies`) keeps each client connected only until the client's keepalive finds it stale.
 nats.go pings every 2 minutes by default and drops the connection once a third ping would go out with 2 unanswered, 4 to 6 minutes after the freeze; a client with `bus.WithSilentCutDetection` drops it 2 to 3 seconds after.
 A publish or request made while the client reconnects sends nothing: it waits for the connection, or the client refuses it (`bus.ErrReconnecting`).

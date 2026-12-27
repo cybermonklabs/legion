@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -265,11 +266,12 @@ type backfillRig struct {
 	clock   *clocktest.Fake
 	env     map[string]string
 	network http.RoundTripper
+	natsLog *slog.Logger
 }
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), natsLog: bustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
@@ -306,7 +308,9 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.natsURL}, bus.WithName(name)) }
+	connect := func(name string) (*bus.Client, error) {
+		return bus.Connect([]string{r.natsURL}, bus.WithName(name), bus.WithLogger(r.natsLog))
+	}
 	stop, err := delivery.StartDedicatedCIIntake(ctx, connect, r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
@@ -389,7 +393,7 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
-	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
+	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network, r.natsLog)
 	return code, out.String()
 }
 

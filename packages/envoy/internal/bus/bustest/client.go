@@ -2,6 +2,7 @@ package bustest
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -9,9 +10,24 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// Logger is a logger over a buffer the test owns, printed when the test fails, for a bus client the
+// test opens: the client writes its close lines after Close returns, and a later test that swaps
+// the process's default logger to read every record would read them.
+func Logger(t testing.TB) *slog.Logger {
+	t.Helper()
+	lines := &logtest.Buffer{}
+	t.Cleanup(func() {
+		if written := lines.String(); t.Failed() && written != "" {
+			t.Logf("the test's NATS client lines:\n%s", written)
+		}
+	})
+	return slog.New(slog.NewTextHandler(lines, nil))
+}
 
 func HeldClient(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
@@ -28,6 +44,7 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 
 func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
 	t.Helper()
+	options = append([]bus.ConnectOption{bus.WithLogger(Logger(t))}, options...)
 	type start struct {
 		client *bus.Client
 		err    error
