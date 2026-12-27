@@ -14,6 +14,11 @@ with `go run ./reuse/mutate -list` from `tools`; a mutant's id is
 `mutate_test.go` holds every id named here to an id the mutator makes now, so a renamed line or a
 moved function fails a test instead of leaving this document naming a mutant that no longer exists.
 
+`TestTheComparisonRefusesAFaultyInstrument` in `tools/reuse/proof/enum` runs the comparison itself
+with four faults of the same kind on every test run, with no mutator and no Lean: a decision that
+reads only the first record, one that reads only the last, one that ignores the unit and one that
+takes a different answer for the recorded one.
+
 ## Reads only the first record
 
 `decide:144:2:loop-once` appends `break` to the end of `Decide`'s `for i := range snap.records`, so
