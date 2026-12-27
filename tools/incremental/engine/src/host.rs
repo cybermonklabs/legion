@@ -1,17 +1,27 @@
 //! A host drives: it holds the order, asks the engine which units hold, and says what it ran.
 
 use crate::engine::Engine;
-use crate::message::{Host, Told, Verdict, Why};
+use crate::message::{Ended, Host, Told, Verdict, Why};
 use crate::plugin::{Event, Names};
 use crate::{On, Result};
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
+
+/// What the host said before.
+#[derive(Default)]
+struct Said {
+    names: Names,
+    /// The units that it was told to run, and of which it has not said how they ended.
+    running: BTreeSet<String>,
+}
 
 /// Answers each line of `from` on `to`, until there is none.
 pub fn serve(engine: &mut Engine, from: impl BufRead, mut to: impl Write) -> Result<()> {
-    let mut names = Names::default();
+    let mut before = Said::default();
     for line in from.split(b'\n') {
         let said: Host = serde_json::from_slice(&line.on("the host")?).on("the host said what is no message")?;
-        if let Err(error) = answer(engine, said, &mut names, &mut to) {
+        engine.others_run(!before.running.is_empty());
+        if let Err(error) = answer(engine, said, &mut before, &mut to) {
             tell(&mut to, &Told::Failed(error.to_string()))?;
             return Err(error);
         }
@@ -19,7 +29,7 @@ pub fn serve(engine: &mut Engine, from: impl BufRead, mut to: impl Write) -> Res
     engine.close()
 }
 
-fn answer(engine: &mut Engine, said: Host, names: &mut Names, to: &mut impl Write) -> Result<()> {
+fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, to: &mut impl Write) -> Result<()> {
     let event = match said {
         Host::Names(mut more) => {
             names.0.append(&mut more);
@@ -32,26 +42,38 @@ fn answer(engine: &mut Engine, said: Host, names: &mut Names, to: &mut impl Writ
         }
         Host::Hold { units } => {
             let verdicts = engine.hold(&units)?;
-            return verdicts_of(units.into_iter().map(|unit| unit.unit).zip(verdicts), to);
+            return verdicts_of(units.into_iter().map(|unit| unit.unit).zip(verdicts), running, to);
         }
         Host::Give { units } => {
             let verdicts = units.iter().map(|unit| engine.give(unit)).collect::<Result<Vec<_>>>()?;
-            return verdicts_of(units.into_iter().zip(verdicts), to);
+            return verdicts_of(units.into_iter().zip(verdicts), running, to);
         }
         Host::Done => {
             let why = || Why::Excluded("something was withdrawn since it was given out".to_owned());
             let old = engine.finish_all()?.into_iter();
-            return verdicts_of(old.map(|unit| (unit, Verdict::Run(why()))), to);
+            return verdicts_of(old.map(|unit| (unit, Verdict::Run(why()))), &mut BTreeSet::new(), to);
         }
         Host::Facts(facts) => Event::Facts(names.asked(facts)?),
         Host::Shared { name, asked } => Event::Shared(name, names.asked(asked)?),
-        Host::Ran(ran) => Event::Ran(names.ran(ran)?),
+        Host::Ran(ran) => {
+            if ran.ended != Ended::NotRun {
+                running.remove(&ran.unit);
+            }
+            Event::Ran(names.ran(ran)?)
+        }
     };
     engine.hear(event).map(drop)
 }
 
-fn verdicts_of(verdicts: impl Iterator<Item = (String, Verdict)>, to: &mut impl Write) -> Result<()> {
+fn verdicts_of(
+    verdicts: impl Iterator<Item = (String, Verdict)>,
+    running: &mut BTreeSet<String>,
+    to: &mut impl Write,
+) -> Result<()> {
     for (unit, verdict) in verdicts {
+        if matches!(verdict, Verdict::Run(_)) {
+            running.insert(unit.clone());
+        }
         write(to, &Told::Verdict { unit, verdict })?;
     }
     tell(to, &Told::Done)

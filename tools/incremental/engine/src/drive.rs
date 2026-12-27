@@ -34,6 +34,15 @@ impl End {
 /// Settles these units and all that they need, or all units where `wanted` is empty. Up to `jobs` requests to run units
 /// are open at the same time.
 pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
+    let ends = settle(engine, wanted, jobs)?;
+    match wanted.iter().find(|unit| !ends.contains_key(*unit)) {
+        None => Ok(ends),
+        Some(unit) => Err(Error::new(format!("there is no unit {unit}"))),
+    }
+}
+
+/// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran.
+fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
@@ -128,10 +137,10 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
     let sample: Vec<String> = holds.into_iter().skip(first).step_by(step).take(count).collect();
     let before: Vec<Rc<Record>> = sample.iter().filter_map(|unit| engine.used(unit)).collect();
     engine.force(sample.iter().cloned());
-    let ends = if sample.is_empty() { Ok(BTreeMap::new()) } else { drive(engine, &sample, jobs) };
+    let ends = if sample.is_empty() { Ok(BTreeMap::new()) } else { settle(engine, &sample, jobs) };
     engine.force([]);
     let mut ends = ends?;
-    let mut differ = Vec::new();
+    let (mut count, mut differ) = (0, Vec::new());
     for (unit, record) in sample.iter().zip(before) {
         let failed = match ends.remove(unit) {
             Some(end) if end.is_good() => None,
@@ -139,6 +148,7 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
             // It did not run, because of another one.
             _ => continue,
         };
+        count += 1;
         let now = engine.outputs(unit).filter(|_| failed.is_none()).cloned().unwrap_or_default();
         if failed.is_some() || now != record.outputs {
             let new = engine.store().records(unit).first().map(|new| engine.store().new_questions(&record, new));
@@ -147,14 +157,19 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
             differ.push(Rerun { unit, kept, now, failed, new });
         }
     }
-    Ok((sample.len(), differ))
+    Ok((count, differ))
 }
 
-/// Asks for the units of the project, or for those that a unit made.
+/// Asks for the units of the project, or for those that a unit made. A wanted unit that is not among those of the project can
+/// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
     let units = engine.units(maker)?;
     let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())));
-    let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || wanted.iter().any(|one| one == unit));
+    let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
+    let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
+    let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
+    are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
+    let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
     plan.add(maker, units, &reads, is_wanted)
 }
 
@@ -188,7 +203,7 @@ struct Drive<'a, 'b> {
     queue: Vec<(Unit, Why)>,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
-    /// The units that were decided again.
+    /// The units that made their outputs a second time.
     twice: BTreeSet<String>,
     open: HashMap<u64, Open>,
 }
@@ -213,9 +228,6 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
-        if let Some(unit) = self.wanted.iter().find(|unit| !self.plan.needed().any(|needed| needed == **unit)) {
-            return Err(Error::new(format!("there is no unit {unit}")));
-        }
         loop {
             while self.engine.can_ask() && self.decide()? {}
             self.start()?;
@@ -263,9 +275,11 @@ impl<'a, 'b> Drive<'a, 'b> {
                     continue;
                 };
                 // Whoever lists a directory counts as reading from all that make something below it. That matters only where
-                // the unit would see something else now, and once, because two units can read from each other.
-                let is_read_late = self.plan.reads(&unit.unit).any(|other| !is_before(one, other));
-                if is_read_late && !self.twice.contains(&unit.unit) && self.engine.sees_another(&unit.unit) {
+                // the unit would see something else now. Two units can read from each other, so this ends where one of them
+                // made its outputs a second time. Its record says what it saw, so the next run goes on from there.
+                let late = self.plan.reads(&unit.unit).filter(|other| !is_before(one, other));
+                let late: BTreeSet<&str> = late.collect();
+                if !late.is_empty() && !self.twice.contains(&unit.unit) && self.engine.sees_another(&unit.unit, &late) {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }
@@ -292,9 +306,6 @@ impl<'a, 'b> Drive<'a, 'b> {
         let mut units = Vec::with_capacity(ready.len());
         for unit in ready {
             self.decided.insert(unit.unit.clone(), self.count);
-            if self.settled.contains_key(&unit.unit) {
-                self.twice.insert(unit.unit.clone());
-            }
             match self.plan.bad(&unit).map(|bad| format!("it needs {bad}, which has no result")) {
                 Some(why) => self.end(&unit, End::CannotRun(why))?,
                 None => units.push(unit),
@@ -302,6 +313,11 @@ impl<'a, 'b> Drive<'a, 'b> {
         }
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
+            let before = self.settled.get(&unit.unit).map(|one| &one.end);
+            let has_made = before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_)));
+            if has_made && !matches!(verdict, Verdict::Keep { .. }) {
+                self.twice.insert(unit.unit.clone());
+            }
             let kept = match verdict {
                 Verdict::Run(why) => {
                     self.queue.push((unit, why));

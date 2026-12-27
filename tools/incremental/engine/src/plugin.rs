@@ -48,8 +48,9 @@ pub enum Event {
     Shared(String, Vec<Asked>),
     /// A unit ended.
     Ran(Ran),
-    /// A unit ended, and the engine itself saw what it used, which comes beside it.
-    Watched(Ran, Vec<Asked>),
+    /// A unit ended, and the engine itself saw what it used, which comes beside it. The last says whether something of that
+    /// changed while it ran.
+    Watched(Ran, Vec<Asked>, bool),
     /// Digests of files that the engine did not have.
     Stamps(Stamps),
     /// Nothing more comes for this request.
@@ -141,9 +142,10 @@ pub struct Program {
 }
 
 impl Program {
-    /// Starts the program in `root` and waits for its first line. Nobody watches what it does.
+    /// Starts the program in `root`, with all variables that this process has, and waits for its first line. Nobody watches
+    /// what it does.
     pub fn start(command: Vec<OsString>, root: PathBuf) -> Result<Self> {
-        Self::start_with(Box::new(Plain), command, root)
+        Self::start_with(Box::new(Plain::default()), command, root)
     }
 
     /// The same, started in this way.
@@ -289,7 +291,7 @@ impl Program {
             (_, Some(why)) => Complete::No(why),
             (_, None) => Complete::Yes,
         };
-        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own) }
+        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own, seen.moved) }
     }
 
     fn ask(&mut self, request: &Request) -> Result<()> {

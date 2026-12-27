@@ -15,8 +15,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const RECORDS: &str = "incremental records 1";
-const LAYERS: &str = "incremental layers 1";
+const RECORDS: &str = "incremental records 2";
+const LAYERS: &str = "incremental layers 2";
 const STAMPS: &str = "incremental stamps 1";
 
 /// Bytes in the making.
@@ -69,14 +69,14 @@ impl Writer {
     }
 
     fn question(&mut self, question: &Question) {
-        if let Question::DirWithout(path, names) = question {
-            self.0.push(12);
+        if let Question::DirWithout(path, names) | Question::OthersIn(path, names) = question {
+            self.0.push(if matches!(question, Question::DirWithout(..)) { 12 } else { 16 });
             self.text(path);
             self.count(names.len());
             return names.iter().for_each(|name| self.text(name));
         }
         let (kind, texts): (u8, [&str; 2]) = match question {
-            Question::DirWithout(..) => return,
+            Question::DirWithout(..) | Question::OthersIn(..) => return,
             Question::Link(path) => (11, [path, ""]),
             Question::File(path) => (0, [path, ""]),
             Question::Dir(path) => (1, [path, ""]),
@@ -92,6 +92,8 @@ impl Writer {
             Question::Made(()) => (13, ["", ""]),
             Question::Host(name) => (14, [name, ""]),
             Question::Accepted(what) => (15, [what, ""]),
+            Question::Variables(()) => (17, ["", ""]),
+            Question::Arguments(()) => (18, ["", ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -243,8 +245,13 @@ impl<'a> Reader<'a> {
 
     fn question(&mut self) -> Option<Question> {
         let (kind, first) = (self.byte()?, self.string()?);
-        if kind == 12 {
-            return Some(Question::DirWithout(first, self.all(Reader::string)?));
+        if kind == 12 || kind == 16 {
+            let names = self.all(Reader::string)?;
+            return Some(if kind == 12 {
+                Question::DirWithout(first, names)
+            } else {
+                Question::OthersIn(first, names)
+            });
         }
         let second = self.string()?;
         let two = matches!(kind, 5 | 10);
@@ -267,6 +274,8 @@ impl<'a> Reader<'a> {
             13 if first.is_empty() => Question::Made(()),
             14 => Question::Host(first),
             15 => Question::Accepted(first),
+            17 if first.is_empty() => Question::Variables(()),
+            18 if first.is_empty() => Question::Arguments(()),
             _ => return None,
         })
     }
