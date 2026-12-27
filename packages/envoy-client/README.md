@@ -609,7 +609,8 @@ alone, which sends no frame, nor an empty page asked below a discarded frame end
 An `unavailable` answer cancels the page's answer wait and releases none of its frames or gaps.
 The next attempt uses a new request id after the full `retry_after_ms`, from the released head
 then current, including progress made by live traffic meanwhile. Intervals longer than one
-runtime timer arm use successive bounded arms without retrying early.
+runtime timer arm use successive bounded arms without retrying early, and a connection that breaks
+and comes back meanwhile does not shorten the wait.
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's

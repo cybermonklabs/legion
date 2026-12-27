@@ -539,13 +539,13 @@ export class RoleMailboxes {
   }
 
   /** The context holds no stream identity: the page in flight ends, none is asked, and each
-   *  mailbox owes a read once the identity is held again. */
+   *  mailbox owes a read once the identity is held again and an unavailable answer's interval,
+   *  which runs on meanwhile, has ended. */
   pause(): void {
     this.paused = true;
     for (const mailbox of this.mailboxes.values()) {
       this.forgetPage(mailbox);
       mailbox.read = undefined;
-      mailbox.retry = undefined;
       mailbox.answeredFrom = undefined;
       mailbox.owed = true;
     }

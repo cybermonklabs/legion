@@ -484,8 +484,8 @@ describe("the ordered role read", () => {
     expect(said(answer(second))).toEqual([]);
   });
 
-  test("an unavailable role retry token cannot revive a released mailbox, replaced identity, newer claim or disconnected attempt", () => {
-    for (const cancel of ["release", "identity", "claim", "disconnect"] as const) {
+  test("an unavailable role retry token cannot revive a released mailbox, replaced identity or newer claim", () => {
+    for (const cancel of ["release", "identity", "claim"] as const) {
       const { roles } = holding();
       roles.pause();
       const first = requestOf(roles.resume());
@@ -506,16 +506,40 @@ describe("the ordered role read", () => {
         roles.hold({ role: ROLE, claim: claim() });
       } else if (cancel === "identity") {
         roles.streamReplaced();
-      } else if (cancel === "claim") {
-        roles.hold({ role: ROLE, claim: claim(10, 0, 2) });
       } else {
-        roles.pause();
-        roles.resume();
+        roles.hold({ role: ROLE, claim: claim(10, 0, 2) });
       }
       expect(roles.retryRead(first.request)).toEqual([]);
       expect(roles.catchupAnswered(unavailable)).toEqual([]);
     }
   });
+
+  for (const ends of ["during", "after"] as const) {
+    test(`an unavailable role answer's interval that ends ${ends} a break of the connection is waited in full, and then one read goes out under a new id`, () => {
+      const { roles } = holding();
+      roles.pause();
+      const first = requestOf(roles.resume());
+      const unavailable = decodeRoleCatchupAnswer(
+        JSON.stringify({
+          v: 1,
+          request: first.request,
+          outcome: "unavailable",
+          retry_after_ms: 2_000,
+        }),
+        first
+      );
+      expect(roles.catchupAnswered(unavailable)).toEqual([
+        { type: "retry_read", request: first.request, afterMs: 2_000 },
+      ]);
+      roles.pause();
+      const early = ends === "during" ? roles.retryRead(first.request) : roles.resume();
+      expect(early).toEqual([]);
+      const asked = ends === "during" ? roles.resume() : roles.retryRead(first.request);
+      expect(said(asked)).toEqual(["read after 10"]);
+      expect(requestOf(asked).request).not.toBe(first.request);
+      expect(roles.retryRead(first.request)).toEqual([]);
+    });
+  }
 
   test("the role-read inbox accepts the unavailable alternative and cancels its answer timeout", async () => {
     const { roles } = holding();

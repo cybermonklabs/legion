@@ -95,7 +95,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on; a reconnect and a new mailbox identity each owe such a read too.
   An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it; and only once that head has reached the last live frame the context discarded, since only a later page brings that one.
   An unavailable page releases no staged frames or gaps and cancels its answer wait.
-  Its full retry interval is preserved across bounded timer arms, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
+  Its full retry interval is preserved across bounded timer arms and a broken connection, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
 
 - Two contexts never work one role mailbox at once.
   A change of scope's new context holds a mailbox that an earlier context still works, or owes a receipt for, at once, but reads, decides and receipts nothing of it until that context has handed it over: no copy of it with the host, and each receipt it owes for it durable or ended.

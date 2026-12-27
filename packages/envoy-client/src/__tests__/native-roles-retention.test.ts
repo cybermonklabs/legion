@@ -258,6 +258,7 @@ const UNAVAILABLE = {
   progress: sessionUser("sess-roles-unavailable-progress"),
   long: sessionUser("sess-roles-unavailable-long"),
   stale: sessionUser("sess-roles-unavailable-stale"),
+  broken: sessionUser("sess-roles-unavailable-broken"),
 } as const;
 const UNAVAILABLE_STAGED = sessionUser("sess-roles-unavailable-staged");
 
@@ -4491,7 +4492,12 @@ function receiptLog(standIn: RoleStandIn) {
       });
     });
 
-    async function unavailableRead(user: NativeSessionUser, role: string, retryMs: number) {
+    async function unavailableRead(
+      user: NativeSessionUser,
+      role: string,
+      retryMs: number,
+      reconnects = false
+    ) {
       const standIn = await standInFor(user, role);
       const start = standIn.position;
       const copies = await backlog(standIn, 2);
@@ -4500,6 +4506,7 @@ function receiptLog(standIn: RoleStandIn) {
         presenceMs: NATIVE_TIMER_MAX_MS,
       });
       const run = await begin(user, standIn, {
+        reconnects,
         periods: timedPeriods,
         retryAfterMs: (request) => (request === 0 ? retryMs : undefined),
       });
@@ -4580,6 +4587,37 @@ function receiptLog(standIn: RoleStandIn) {
         expect(service.requestsOf("tail", user)).toHaveLength(run.tails);
       });
     }
+
+    test("(role unavailable, connection broken) a wait that a break and a reconnect fall into ends no sooner: the mailbox is read again only after the full wire interval, and every copy then reaches the host once", async () => {
+      const user = UNAVAILABLE.broken;
+      const retryMs = 7_000;
+      const run = await unavailableRead(user, "unavailable-broken", retryMs, true);
+      const { clock, reads, session, copies } = run;
+      const retryAt = clock.now() + retryMs;
+      const tails = await refuseTails(service, user);
+      await run.cut();
+      await tails.refused();
+      await tails.release(clock);
+      await requestsAnswered(clock, run.timedPeriods);
+      await taken(session, "the reconnect's tail answer handled");
+      clock.advance(retryAt - clock.now() - 1);
+      await taken(session, "all role traffic before the retry deadline handled");
+      expect(reads.requests).toHaveLength(1);
+      expect(run.log).toEqual([]);
+      clock.advance(1);
+      const second = await until(
+        "the role read sent at the wire deadline",
+        () => reads.requests[1]
+      );
+      expect(clock.now()).toBe(retryAt);
+      expect(second.request.position).toBe(run.start);
+      expect(second.request.request).not.toBe(run.first.request.request);
+      await until(
+        "every stored role copy committed",
+        () => session.counters().receipts.completed === copies.length
+      );
+      expect(run.log).toEqual(applied(copies));
+    });
 
     test("(role unavailable, above timer ceiling) the reconnect's read of 250 copies, answered unavailable for longer than one timer can run after a stale unavailable answer: the first bounded arm ends with no request, the rest of the interval is armed again, and one fresh attempt then reads the backlog from the released head until a page with no frame ends it", async () => {
       await laneRead(UNAVAILABLE.long, "unavailable-long", "reconnect", {
