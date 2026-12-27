@@ -104,7 +104,7 @@ func gapText(text string, line int, gap *regexp.Regexp) sourceText {
 }
 
 func (t sourceText) shell() sourceText {
-	result := sourceText{line: t.line}
+	result := sourceText{line: t.line, folded: t.folded}
 	var written strings.Builder
 	at := 0
 	for index := range len(t.text) {

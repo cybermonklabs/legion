@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	yamlBlock      = regexp.MustCompile(`^(\s*)(?:-\s+)*(?:([\w./-]+):\s*)?[|>][-+0-9]*\s*$`)
-	yamlRun        = regexp.MustCompile(`^\s*(?:-\s+)*run:\s+([^|>\s].*)$`)
+	yamlBlock      = regexp.MustCompile(`^(\s*)(?:-\s+)*(?:["']?([\w./-]+)["']?:\s*)?([|>])[-+0-9]*(?:\s+#.*|\s*)$`)
+	yamlRun        = regexp.MustCompile(`^(\s*(?:-\s+)*)["']?run["']?:\s+([^|>\s].*)$`)
 	yamlExpression = regexp.MustCompile(`\$\{\{.*?\}\}`)
 )
 
@@ -21,9 +21,20 @@ func (f *sourceFile) blocks() {
 	lines := strings.Split(f.text, "\n")
 	for index := 0; index < len(lines); index++ {
 		if match := yamlRun.FindStringSubmatch(lines[index]); match != nil {
-			if f.script(yamlText(match[1], index+1)) {
-				lines[index] = ""
+			end, held := index+1, []string{match[2]}
+			for ; end < len(lines); end++ {
+				text := strings.TrimSpace(lines[end])
+				if text != "" && strings.Index(lines[end], text) <= len(match[1]) {
+					break
+				}
+				held = append(held, text)
 			}
+			text := yamlText(folded(held), index+1)
+			text.folded = true
+			if f.runs(text) {
+				clear(lines[index:end])
+			}
+			index = end - 1
 			continue
 		}
 		match := yamlBlock.FindStringSubmatch(lines[index])
@@ -48,14 +59,37 @@ func (f *sourceFile) blocks() {
 			held = append(held, line[min(max(indent, 0), len(line)):])
 		}
 		body := strings.Join(held, "\n")
-		if (match[2] == "run" || clientCommand.MatchString(body)) && f.script(f.filled(body, start+1)) {
-			clear(lines[start:end])
+		if match[2] == "run" || clientCommand.MatchString(body) {
+			if match[3] == ">" {
+				body = folded(held)
+			}
+			text := f.filled(body, start+1)
+			text.folded = match[3] == ">"
+			if match[2] == "run" && f.runs(text) || match[2] != "run" && f.script(text) {
+				clear(lines[start:end])
+			}
 		}
 		index = end - 1
 	}
 	f.commands(lines)
 	f.inner()
 	f.texts = append(f.texts, plainText(strings.Join(lines, "\n"), 1))
+}
+
+func folded(lines []string) string {
+	joins := func(line string) bool { return line != "" && line[0] != ' ' && line[0] != '\t' }
+	var written strings.Builder
+	for index, line := range lines {
+		switch {
+		case index == 0:
+		case joins(lines[index-1]) && joins(line):
+			written.WriteByte('\t')
+		default:
+			written.WriteByte('\n')
+		}
+		written.WriteString(strings.ReplaceAll(line, "\t", " "))
+	}
+	return written.String()
 }
 
 func (f *sourceFile) commands(lines []string) {
@@ -66,6 +100,17 @@ func (f *sourceFile) commands(lines []string) {
 	}
 	written := map[int][]*yaml.Node{}
 	read := map[int]bool{}
+	client := func(items []*yaml.Node) bool {
+		at := slices.IndexFunc(items, func(item *yaml.Node) bool { return slices.Contains(clientNames, path.Base(item.Value)) })
+		if at < 0 || at+1 == len(items) || !f.script(f.list(items[at:])) {
+			return false
+		}
+		for _, item := range items[at:] {
+			read[item.Line] = true
+		}
+		return true
+	}
+	joined := map[*yaml.Node]bool{}
 	var walk func(node *yaml.Node)
 	walk = func(node *yaml.Node) {
 		if node.Kind == yaml.ScalarNode && node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
@@ -75,17 +120,21 @@ func (f *sourceFile) commands(lines []string) {
 			}
 			written[node.Line] = append(written[node.Line], node)
 		}
-		if node.Kind == yaml.SequenceNode {
-			at := slices.IndexFunc(node.Content, func(item *yaml.Node) bool { return slices.Contains(clientNames, path.Base(item.Value)) })
-			if at >= 0 && at+1 < len(node.Content) && f.script(f.list(node.Content[at:])) {
-				for _, item := range node.Content[at:] {
-					read[item.Line] = true
+		if node.Kind == yaml.SequenceNode && client(node.Content) {
+			return
+		}
+		if node.Kind == yaml.MappingNode {
+			for _, keys := range [][2]string{{"command", "args"}, {"entrypoint", "command"}} {
+				program, given := listOf(node, keys[0]), listOf(node, keys[1])
+				if program != nil && given != nil && client(slices.Concat(program.Content, given.Content)) {
+					joined[program], joined[given] = true, true
 				}
-				return
 			}
 		}
 		for _, item := range node.Content {
-			walk(item)
+			if !joined[item] {
+				walk(item)
+			}
 		}
 	}
 	for decoder := yaml.NewDecoder(strings.NewReader(f.text)); ; {
@@ -105,6 +154,15 @@ func (f *sourceFile) commands(lines []string) {
 			f.texts = append(f.texts, plainText(node.Value, line))
 		}
 	}
+}
+
+func listOf(mapping *yaml.Node, key string) *yaml.Node {
+	for at := 0; at+1 < len(mapping.Content); at += 2 {
+		if mapping.Content[at].Value == key && mapping.Content[at+1].Kind == yaml.SequenceNode {
+			return mapping.Content[at+1]
+		}
+	}
+	return nil
 }
 
 var (

@@ -141,7 +141,7 @@ func supported(file *sourceFile) bool {
 		return false
 	}
 	if file.language == "document" {
-		return !recordOfPast(file.name)
+		return true
 	}
 	base := path.Base(file.name)
 	switch {
@@ -160,14 +160,7 @@ var (
 	clusterManifest    = regexp.MustCompile(`(?m)^apiVersion:`)
 )
 
-func recordOfPast(name string) bool {
-	for _, directory := range []string{"docs/plans/", "docs/solutions/", "docs/superpowers/", "docs/testing/"} {
-		if strings.HasPrefix(name, directory) {
-			return true
-		}
-	}
-	return name == "docs/testing.md" || path.Base(name) == "CHANGELOG.md" || strings.Contains(name, "/.changes/") || strings.HasPrefix(name, ".changes/")
-}
+var pageOfPast = regexp.MustCompile(`^docs/(?:(?:plans|solutions|superpowers|testing)/.+|testing)\.mdx?$|(?:^|/)(?:CHANGELOG\.md|\.changes/.+\.(?:md|yaml))$`)
 
 func testPlace(name string) bool {
 	for _, segment := range strings.Split(path.Dir(name), "/") {
@@ -195,9 +188,6 @@ func (graph *sourceGraph) read(file *sourceFile) {
 	case "sql", "binary":
 		return
 	case "document":
-		if recordOfPast(file.name) {
-			return
-		}
 		for line := range strings.SplitSeq(file.text, "\n") {
 			for _, code := range documentCode.FindAllString(line, -1) {
 				words := strings.Fields(strings.Trim(code, "`"))
@@ -446,20 +436,35 @@ func (graph *sourceGraph) label(from, label string) {
 }
 
 func (graph *sourceGraph) embeds(file *sourceFile) {
+	for _, patterns := range embeds(file) {
+		for name := range graph.files {
+			if embedsFile(patterns, name) {
+				graph.add(sourceEdge{from: file.name, to: name, starts: true})
+			}
+		}
+	}
+}
+
+func embeds(file *sourceFile) [][]string {
+	var directives [][]string
 	for line := range strings.SplitSeq(file.text, "\n") {
 		directive, ok := strings.CutPrefix(strings.TrimSpace(line), "//go:embed ")
 		if !ok {
 			continue
 		}
-		for _, pattern := range strings.Fields(directive) {
-			pattern = path.Join(path.Dir(file.name), strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:"))
-			for name := range graph.files {
-				if matchesGlob(pattern, name) || strings.HasPrefix(name, pattern+"/") {
-					graph.add(sourceEdge{from: file.name, to: name, starts: true})
-				}
-			}
+		patterns := strings.Fields(directive)
+		for index, pattern := range patterns {
+			patterns[index] = path.Join(path.Dir(file.name), strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:"))
 		}
+		directives = append(directives, patterns)
 	}
+	return directives
+}
+
+func embedsFile(patterns []string, name string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		return matchesGlob(pattern, name) || strings.HasPrefix(name, pattern+"/")
+	})
 }
 
 func (graph *sourceGraph) build(file *sourceFile) {

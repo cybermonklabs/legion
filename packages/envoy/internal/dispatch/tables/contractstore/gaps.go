@@ -29,18 +29,18 @@ func (g sourceGap) reaches(change Change) bool {
 	return g.name == "" || matchesGlob(g.name, target) || strings.HasPrefix(known, target)
 }
 
-const relationPlaces = `(?:from|join|into|update|table|truncate|copy|vacuum)`
+const relationPlaces = `(?:from|join|into|update|table|truncate|copy|vacuum|analyze|lock)`
 
 var (
 	openRelation  = regexp.MustCompile(`\b(` + relationPlaces + `)(?:\s*\([^()]*\))?(?:\s+(?:only|table|if\s+(?:not\s+)?exists|full|freeze|verbose|analyze|concurrently|lateral))*\s+["'\\]*([\w$."\\]*\x00[\w$."\\\x00]*)`)
-	openClass     = regexp.MustCompile(`'([^'\x00]*\x00[^']*)'\s*::\s*(?:pg_catalog\.)?regclass|to_regclass\(\s*'([^'\x00]*\x00[^']*)'|regclass\s*'([^'\x00]*\x00[^']*)'|(\x00)\s*::\s*(?:pg_catalog\.)?regclass|\b(?:grant|revoke)\b[^;\x00]*\bon\s+(?:table\s+)?["\\]*([\w$."\\]*\x00[\w$."\\\x00]*)`)
+	openClass     = regexp.MustCompile(`'([^'\x00]*\x00[^']*)'\s*::\s*(?:pg_catalog\.)?regclass|to_regclass\(\s*'([^'\x00]*\x00[^']*)'|regclass\s*'([^'\x00]*\x00[^']*)'|(\x00)\s*::\s*(?:pg_catalog\.)?regclass|\b(?:grant|revoke)\b[^;\x00]*\bon\s+(?:table\s+)?["\\]*([\w$."\\]*\x00[\w$."\\\x00]*)|\bcreate\s+(?:unique\s+)?index\b[^;]*?\bon\s+(?:only\s+)?["\\]*([\w$."\\]*\x00[\w$."\\\x00]*)`)
 	openColumn    = regexp.MustCompile(`\b(?:select(?:\s+distinct)?|set|by|where|returning|and|or)\s+["\\]*(?:[a-z_]+\.)?(\x00)["\\]*\s*(?:=|,|from\b|is\b|in\b|;|$)|\(\s*(\x00)\s*(?:,[^()]*)?\)\s*values|,\s*(\x00)\s+from\b|^\s*(\x00)\s+from\s+[a-z_."\x00]+(?:\s+(?:as\s+)?[a-z_]+)?\s*(?:$|[,;)]|\b(?:where|join|left|right|inner|full|cross|natural|group|order|limit|offset|union|having|for|window|on|using|tablesample)\b)`)
 	openVariable  = regexp.MustCompile(`\b(?:(` + relationPlaces + `)|select|set|by|where)\s+(:"?[a-z_][a-z0-9_]*"?)`)
 	storedQuery   = regexp.MustCompile(`\bexecute\s+(?:immediate\s+)?([a-z_][a-z0-9_.]*)\s*(\(|;|into\b|using\b|$)`)
 	runsRows      = regexp.MustCompile(`([^;\\]*)[\\]gexec`)
 	writesQuery   = regexp.MustCompile(`\b(format|concat|pg_get_[a-z]+)\s*\(|'[^']*'\s*\|\|`)
 	statementVerb = regexp.MustCompile(`\b(select|insert|update|delete|copy|truncate|drop|alter|create|vacuum|lock|merge|analyze|reindex|refresh)\b`)
-	valueFrom     = regexp.MustCompile(`(?:\b(?:extract|substring|trim|overlay|position)\s*\([^()]*|\bdistinct\s+)$`)
+	valueFrom     = regexp.MustCompile(`(?:\b(?:extract|substring|trim|overlay|position)\s*\([^()]*|\bdistinct\s+|\bcopy\s+[^\s;()]+\s*(?:\([^()]*\)\s*)?)$`)
 	catalogFrom   = regexp.MustCompile(`\b(?:from|join)\s+(?:lateral\s+)?([a-z_."]+)`)
 )
 
@@ -61,6 +61,9 @@ func (t *sourceTree) gaps(judged Judged) []sourceGap {
 		if file.sealed {
 			gaps = append(gaps, sourceGap{source: file.name, line: 1, reason: "a manifest that runs a database client and is no YAML"})
 		}
+		for _, line := range file.unread {
+			gaps = append(gaps, sourceGap{source: file.name, line: line, reason: "a script that runs a database client and that no shell reads"})
+		}
 		for _, text := range file.texts {
 			if text.part || len(file.other) != 0 && file.other[text.place()] {
 				continue
@@ -71,6 +74,12 @@ func (t *sourceTree) gaps(judged Judged) []sourceGap {
 		}
 		for _, script := range file.scripts {
 			gaps = append(gaps, clientGaps(origin, file, script)...)
+			for _, text := range script.texts {
+				gaps = append(gaps, includeGaps(origin, file, script, text)...)
+			}
+		}
+		if file.language == "sql" {
+			gaps = append(gaps, includeGaps(origin, file, &shellScript{source: file.name}, file.texts[0])...)
 		}
 		gaps = append(gaps, driverGaps(origin, file)...)
 	}
@@ -140,7 +149,7 @@ func (f *sourceFile) queries(text, lower string) bool {
 		return false
 	}
 	if f.sql == nil {
-		held := len(f.scripts) != 0 || f.language == "sql" || slices.ContainsFunc(f.texts, func(other sourceText) bool { return aStatement.MatchString(strings.ToLower(other.text)) })
+		held := len(f.scripts) != 0 || f.language == "sql" || databaseDriver.MatchString(f.text) || slices.ContainsFunc(f.texts, func(other sourceText) bool { return aStatement.MatchString(strings.ToLower(other.text)) })
 		f.sql = &held
 	}
 	return *f.sql
@@ -155,7 +164,7 @@ func openPlaces(origin *origins, file *sourceFile, text sourceText) []sourceGap 
 		return nil
 	}
 	var gaps []sourceGap
-	line := func(at int) int { return text.line + strings.Count(lower[:at], "\n") }
+	line := func(at int) int { return text.lineAfter(lower[:at]) }
 	if gap, at := storedGap(lower); gap != "" {
 		gaps = append(gaps, sourceGap{source: file.name, line: line(at), reason: gap})
 	}
@@ -244,7 +253,7 @@ const (
 	reachAfter  = 120
 )
 
-var classWords = []string{"regclass", "grant", "revoke"}
+var classWords = []string{"regclass", "grant", "revoke", "index"}
 
 func textPlaces(lower, mark string, patterns ...*regexp.Regexp) []textPlace {
 	var places []textPlace
@@ -396,13 +405,13 @@ type clientCall struct {
 	words  []sourceText
 }
 
-var clientNames = []string{"psql", "pg_dump", "pg_dumpall", "pg_restore", "pgbench"}
+var clientNames = []string{"psql", "pg_dump", "pg_dumpall", "pg_restore", "pgbench", "vacuumdb", "reindexdb", "clusterdb"}
 
 func clientCalls(origin *origins, script *shellScript) []clientCall {
 	var found []clientCall
 	for _, call := range script.calls {
 		name := call.name()
-		if name == "echo" || name == "printf" || name == "command" || name == "require_commands" || name == "type" || name == "which" || name == "grep" {
+		if name == "echo" || name == "printf" || name == "command" && len(call.words) > 1 && strings.HasPrefix(call.words[1].text, "-") || name == "require_commands" || name == "type" || name == "which" || name == "grep" {
 			continue
 		}
 		for index, word := range call.words {
@@ -459,7 +468,6 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 			commands, files := clientInputs(client.words)
 			for _, command := range commands {
 				add(client.call.line, origin.statementGap(command))
-				add(client.call.line, metaGap(origin, command))
 			}
 			for _, input := range files {
 				if text, exact := input.exact(); exact && text == "-" {
@@ -474,7 +482,7 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 			if origin.archived(script, client.call, files) {
 				add(client.call.line, origin.targetGap(script, databaseWord(client.words)))
 			}
-		case "pg_dump", "pg_restore":
+		case "pg_dump", "pg_restore", "vacuumdb", "reindexdb", "clusterdb":
 			if client.client == "pg_restore" {
 				if list, held := optionValue(client.words, "-L", "--use-list"); held {
 					add(client.call.line, origin.fileGap(script, list))
@@ -592,13 +600,17 @@ func callerInput(origin *origins, script *shellScript, call *shellCall) string {
 
 var included = regexp.MustCompile(`(?m)^\s*\\(?:i|ir|include|include_relative)\s+(\S+)`)
 
-func metaGap(origin *origins, text sourceText) string {
-	for _, match := range included.FindAllStringSubmatch(text.text, -1) {
-		if name := strings.Trim(match[1], "'"); origin.find(sourceText{text: name}) == "" {
-			return "the file " + name + ", which nothing here writes"
+func includeGaps(origin *origins, file *sourceFile, script *shellScript, text sourceText) []sourceGap {
+	var gaps []sourceGap
+	for _, match := range included.FindAllStringSubmatchIndex(text.text, -1) {
+		before := strings.Count(text.text[:match[2]], string(hole))
+		name := sourceText{text: strings.Trim(text.text[match[2]:match[3]], "'")}
+		name.holes = text.holes[before : before+strings.Count(name.text, string(hole))]
+		if gap := origin.fileGap(script, name); gap != "" {
+			gaps = append(gaps, sourceGap{source: file.name, line: text.lineAfter(text.text[:match[2]]), reason: gap})
 		}
 	}
-	return ""
+	return gaps
 }
 
 func clientInputs(words []sourceText) (commands, files []sourceText) {
@@ -724,7 +736,7 @@ func (f *sourceFile) lists() []*shellCall {
 		call := &shellCall{line: part.line, words: []sourceText{{text: part.value}}}
 		for at := index + 1; at < len(f.tokens) && f.tokens[at].value == ","; {
 			end := argumentEnd(f.tokens, at+1)
-			call.words = append(call.words, f.argument(f.tokens[at+1:end]))
+			call.words = append(call.words, f.arguments(f.tokens[at+1:end])...)
 			at = end
 		}
 		if len(call.words) > 1 {
@@ -757,6 +769,21 @@ func argumentEnd(tokens []sourceToken, start int) int {
 	return len(tokens)
 }
 
+func (f *sourceFile) arguments(tokens []sourceToken) []sourceText {
+	if len(tokens) == 0 || tokens[0].string || tokens[0].value != "[" || argumentEnd(tokens, 1) == len(tokens) {
+		return []sourceText{f.argument(tokens)}
+	}
+	var words []sourceText
+	for at := 0; at < len(tokens)-1; {
+		end := argumentEnd(tokens, at+1)
+		if end > at+1 {
+			words = append(words, f.argument(tokens[at+1:end]))
+		}
+		at = end
+	}
+	return words
+}
+
 func (f *sourceFile) argument(tokens []sourceToken) sourceText {
 	for len(tokens) > 1 && !tokens[0].string && tokens[0].value == "(" && argumentEnd(tokens, 1) == len(tokens)-1 {
 		tokens = tokens[1 : len(tokens)-1]
@@ -776,6 +803,11 @@ var driverNames = []string{"psycopg", "asyncpg", "pg8000", "sqlalchemy", `"bun"`
 
 var databaseDriver = regexp.MustCompile(`\b(psycopg\w*|asyncpg|pg8000|sqlalchemy)\b|from "(bun|pg|postgres)"|\bBun\.(sql|SQL)\b`)
 
+var driverMethods = map[string][]string{
+	"python":     {"execute", "executemany", "copy_expert", "fetch", "fetchrow", "fetchval"},
+	"javascript": {"execute", "unsafe", "query"},
+}
+
 func driverGaps(origin *origins, file *sourceFile) []sourceGap {
 	if file.language != "python" && file.language != "javascript" || !slices.ContainsFunc(driverNames, func(name string) bool { return strings.Contains(file.text, name) }) || !databaseDriver.MatchString(file.text) {
 		return nil
@@ -786,7 +818,7 @@ func driverGaps(origin *origins, file *sourceFile) []sourceGap {
 			continue
 		}
 		method := part.value[strings.LastIndexByte(part.value, '.')+1:]
-		if method == part.value && (index == 0 || file.tokens[index-1].value != ".") || !slices.Contains([]string{"execute", "executemany", "unsafe"}, method) {
+		if method == part.value && (index == 0 || file.tokens[index-1].value != ".") || !slices.Contains(driverMethods[file.language], method) {
 			continue
 		}
 		end := argumentEnd(file.tokens, index+2)

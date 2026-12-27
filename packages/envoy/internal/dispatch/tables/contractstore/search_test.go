@@ -288,6 +288,79 @@ func TestSourceUses(t *testing.T) {
 		{"a whole row that no statement shows", map[string]string{operatorScript: "psql \"$DATABASE_URL\" -c \"select * from entries $1\"\n"}, refuses, refuses},
 		{"an open place for a column", map[string]string{"packages/envoy/scripts/plan.py": "import sys\nprint(f\"update entries set {sys.argv[1]} = null\")\n"}, admits, refuses},
 		{"an unused column of a table that scripts name", map[string]string{operatorScript: "echo entries\npsql \"$DATABASE_URL\" -c 'select id, name from entries'\n"}, admits, admits},
+
+		{"a table that psql copies out", map[string]string{operatorScript: "psql \"$DATABASE_URL\" -c '\\copy label_fill to fill.csv csv header'\n"}, refuses, admits},
+		{"a query that psql copies out", map[string]string{"packages/envoy/scripts/clean.sql": "\\copy (select f.id, (select max(id) from notes) from label_fill f) to program 'gzip > fill.gz' with (format csv)\n"}, refuses, admits},
+		{"columns that psql copies in", map[string]string{operatorScript: "psql \"$DATABASE_URL\" <<SQL\n\\copy entries (id, label) from '$1'\nSQL\n"}, admits, refuses},
+		{"every column that psql copies out", map[string]string{"docs/guide.md": "```sql\n\\copy entries to stdout\n```\n"}, admits, refuses},
+		{"other tables and columns that psql copies", map[string]string{operatorScript: "psql \"$DATABASE_URL\" <<SQL\n\\copy entries (id, name) from labels.csv csv header\n\\copy (select id from entries) to '$1' csv\n\\copy notes (label) from pstdin\nSQL\n"}, admits, admits},
+		{"a variable of psql that holds the name", map[string]string{operatorScript: "psql \"$DATABASE_URL\" <<'SQL'\n\\set target label_fill\nselect id from notes;\nSQL\n"}, refuses, refuses},
+		{"commands of psql that describe and print", map[string]string{operatorScript: "psql \"$DATABASE_URL\" <<'SQL'\n\\d label_fill\n\\d+ entries\n\\echo label_fill and label\nselect id from notes;\nSQL\n"}, admits, admits},
+		{"statements that psql sends in one request", map[string]string{"packages/envoy/scripts/clean.sql": "select id from notes \\; delete from label_fill \\; select label from entries;\n"}, refuses, refuses},
+		{"other statements that psql sends in one request", map[string]string{"packages/envoy/scripts/clean.sql": "select label from notes \\; select id from entries;\n"}, admits, admits},
+		{"a file that a here-document includes and nothing writes", map[string]string{operatorScript: "psql \"$DATABASE_URL\" <<'SQL'\n\\i /tmp/plan.sql\nSQL\n"}, refuses, refuses},
+		{"a file that an SQL file includes and nothing writes", map[string]string{"packages/envoy/scripts/clean.sql": "\\i /tmp/plan.sql\n"}, refuses, refuses},
+		{"files of the tree and of the script that psql includes", map[string]string{operatorScript: "plan=$(mktemp)\necho 'select id from notes' >\"$plan\"\npsql \"$DATABASE_URL\" <<SQL\n\\i $plan\nSQL\n", "packages/envoy/scripts/clean.sql": "\\ir notes.sql\n", "packages/envoy/scripts/notes.sql": "select id from notes;\n"}, admits, admits},
+
+		{"a row by the short name of its table", map[string]string{"packages/envoy/scripts/plan.py": "print(\"select e from entries e\")\n"}, admits, refuses},
+		{"a column by the short name of its table beside another row", map[string]string{"packages/envoy/scripts/plan.py": "print(\"select e.id, n from entries e, notes n\")\n"}, admits, admits},
+		{"a row that a type of the table names", map[string]string{"packages/envoy/scripts/plan.py": "print(\"select r.id from jsonb_populate_record(null::entries, '{}') r\")\n"}, admits, refuses},
+		{"every column of a query that names its own", map[string]string{operatorScript: "psql \"$DATABASE_URL\" -c 'select * from (select id from entries) e'\n"}, admits, admits},
+		{"statements that act on the table and read no row", map[string]string{operatorScript: "psql \"$DATABASE_URL\" -c 'truncate entries' -c 'alter table entries set (fillfactor = 80)' -c 'lock table entries; select label from notes'\n"}, admits, admits},
+
+		{"a workflow's folded command with a statement from a setting", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: >-\n          psql \"$DATABASE_URL\"\n          -c \"$PLAN\"\n"}, refuses, refuses},
+		{"a workflow's folded command with its own statement", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: >\n          psql \"$DATABASE_URL\"\n          -c 'select id\n          from notes'\n"}, admits, admits},
+		{"a workflow's folded command below an empty line", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: >+\n          echo count\n\n          psql \"$DATABASE_URL\" -c \"$PLAN\"\n"}, refuses, refuses},
+		{"a workflow's folded command on a line further in", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: >-\n          echo count\n            psql \"$DATABASE_URL\" -c \"$PLAN\"\n"}, refuses, refuses},
+		{"a workflow's folded command in another shell", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: >-\n          ssh \"$HOST\" 'psql \"$DATABASE_URL\"\n          -c \"$PLAN\"'\n"}, refuses, refuses},
+		{"a workflow's plain command on two lines", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: psql \"$DATABASE_URL\"\n          -c \"$PLAN\"\n        env: {}\n"}, refuses, refuses},
+		{"a workflow's plain command on two lines with its own statement", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: psql \"$DATABASE_URL\"\n          -c 'select id from notes'\n        env: {}\n"}, admits, admits},
+		{"a workflow's commands below a comment and a quoted key", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - \"run\": | # count\n          psql \"$DATABASE_URL\" -c \"$PLAN\"\n"}, refuses, refuses},
+		{"a workflow's command that no shell reads", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: |\n          if psql \"$DATABASE_URL\" -c \"$PLAN\"; then\n"}, refuses, refuses},
+		{"a workflow's command that no shell reads and that runs no client", map[string]string{".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: |\n          if make count; then\n"}, admits, admits},
+		{"a pod's client with arguments from a setting", map[string]string{"packages/envoy/deploy/job.yaml": "apiVersion: batch/v1\nkind: Job\nspec:\n  command: [\"psql\"]\n  args: [\"$(DATABASE_URL)\", \"-c\", \"$(PLAN)\"]\n"}, refuses, refuses},
+		{"a pod's client with its own arguments", map[string]string{"packages/envoy/deploy/job.yaml": "apiVersion: batch/v1\nkind: Job\nspec:\n  command: [\"psql\"]\n  args: [\"$(DATABASE_URL)\", \"-c\", \"select id from notes\"]\n"}, admits, admits},
+		{"a Compose client with arguments from a setting", map[string]string{"packages/envoy/deploy/compose/count.compose.yml": "services:\n  count:\n    entrypoint: [\"psql\"]\n    command: [\"$$DATABASE_URL\", \"-c\", \"${PLAN}\"]\n"}, refuses, refuses},
+
+		{"an operator's script below a folder of migrations", map[string]string{"packages/envoy/scripts/migrations/clean.sh": "psql \"$1\" -c 'delete from label_fill; select label from entries'\n"}, refuses, refuses},
+		{"an operator's SQL below a folder named schema", map[string]string{"packages/envoy/scripts/schema/clean.sql": "delete from label_fill; select label from entries;\n"}, refuses, refuses},
+		{"SQL with the name of a migration that no runner reads", map[string]string{"packages/envoy/scripts/migrations/1_clean.up.sql": "delete from label_fill; select label from entries;\n"}, refuses, refuses},
+		{"migrations that a package holds for its runner", map[string]string{"packages/envoy/internal/cipher/store/store.go": "package store\n\nimport \"embed\"\n\n//go:embed migrations/*.up.sql\nvar files embed.FS\n", "packages/envoy/internal/cipher/store/migrations/1_x.up.sql": "create table label_fill (label text);\n", "packages/envoy/internal/cipher/store/migrations/1_x.down.sql": "drop table label_fill;\n"}, admits, admits},
+		{"a script below the pages on testing that a workflow starts", map[string]string{"docs/testing/clean.sh": "psql \"$1\" -c 'delete from label_fill; select label from entries'\n", ".github/workflows/night.yaml": "jobs:\n  count:\n    steps:\n      - run: docs/testing/clean.sh\n"}, refuses, refuses},
+		{"a page on testing", map[string]string{"docs/testing/a-fill.md": "```sql\ndelete from label_fill; select label from entries;\n```\n"}, admits, admits},
+		{"a script beside the records of the tables", map[string]string{"packages/envoy/internal/dispatch/tables/records/clean.sh": "psql \"$1\" -c 'delete from label_fill; select label from entries'\n", "packages/envoy/.changes/clean.sh": "psql \"$1\" -c 'delete from label_fill; select label from entries'\n"}, refuses, refuses},
+		{"the records of the tables and the notes of a release", map[string]string{"packages/envoy/internal/dispatch/tables/records/label_fill.yaml": "table: label_fill\n", "packages/envoy/internal/dispatch/tables/baseline/api.txt": "label_fill label\n", "packages/envoy/.changes/unreleased/fill.yaml": "body: label_fill and `entries.label` are gone\n"}, admits, admits},
+
+		{"a table of a dump in its long option", map[string]string{operatorScript: "pg_dump --table=label_fill \"$DATABASE_URL\" >\"$1\"\n"}, refuses, refuses},
+		{"another table of a dump in its long option", map[string]string{operatorScript: "pg_dump --table=notes \"$DATABASE_URL\" >\"$1\"\n"}, admits, admits},
+		{"a statement in the long option of a client", map[string]string{operatorScript: "psql \"$DATABASE_URL\" --command='delete from label_fill'\n"}, refuses, admits},
+		{"a table in an argument of a pod", map[string]string{"packages/envoy/deploy/job.yaml": "apiVersion: batch/v1\nkind: Job\nspec:\n  command: [clean]\n  args:\n    - --table=label_fill\n"}, refuses, refuses},
+		{"a comment of an SQL file", map[string]string{"packages/envoy/scripts/clean.sql": "--label_fill and label are gone\nselect id from notes; -- label_fill = label\n"}, admits, admits},
+		{"a client that command starts", map[string]string{operatorScript: "count() { command psql \"$DATABASE_URL\" -c \"$PLAN\"; }\ncount\n"}, refuses, refuses},
+		{"a client that command looks for", map[string]string{operatorScript: "command -v psql \"$BUILDER\" >/dev/null || exit 1\n"}, admits, admits},
+		{"a table that another client takes from an argument", map[string]string{operatorScript: "vacuumdb -t \"$2\" \"$DATABASE_URL\"\n"}, refuses, refuses},
+		{"every table that another client takes", map[string]string{operatorScript: "vacuumdb --analyze-only \"$DATABASE_URL\"\n"}, admits, admits},
+		{"a name that a branch of a script takes", map[string]string{operatorScript: "case \"$1\" in label_fill) echo skipped ;; esac\n"}, refuses, refuses},
+		{"a name that is a key of a script's list", map[string]string{operatorScript: "declare -A kept=([label_fill]=1)\necho \"${#kept[@]}\"\n"}, refuses, refuses},
+		{"a name that a script puts another for", map[string]string{operatorScript: "echo \"${1/label_fill/notes}\"\n"}, refuses, refuses},
+		{"other names in the branches and lists of a script", map[string]string{operatorScript: "declare -A kept=([notes]=1)\nkept[tasks]=2\ncase \"$1\" in notes | tasks) echo \"${1/notes/tasks} ${kept[tasks]}\" ;; esac\n"}, admits, admits},
+		{"a script that no shell reads and that runs a client", map[string]string{operatorScript: "if true; then\npsql \"$DATABASE_URL\" -c \"$PLAN\"\n"}, refuses, refuses},
+
+		{"a JavaScript client with a list of arguments", map[string]string{"packages/envoy/scripts/plan.ts": "import { spawnSync } from \"node:child_process\";\nspawnSync(\"psql\", [url, \"-c\", process.env.PLAN]);\n"}, refuses, refuses},
+		{"a JavaScript client with its own statement in a list", map[string]string{"packages/envoy/scripts/plan.ts": "import { spawnSync } from \"node:child_process\";\nspawnSync(\"psql\", [url, \"-c\", \"select id from notes\"], { env: process.env });\n"}, admits, admits},
+		{"a JavaScript statement from a setting", map[string]string{"packages/envoy/scripts/plan.ts": "import { Client } from \"pg\";\nconst client = new Client();\nclient.query(process.env.PLAN);\n"}, refuses, refuses},
+		{"a JavaScript statement of the program", map[string]string{"packages/envoy/scripts/plan.ts": "import { Client } from \"pg\";\nconst client = new Client();\nclient.query(\"select id from notes where id = $1\", [process.env.ID]);\n"}, admits, admits},
+		{"a Python statement of another driver from a setting", map[string]string{"packages/envoy/scripts/plan.py": "import asyncpg, os\nasyncpg.connect(dsn).fetch(os.environ[\"PLAN\"])\n"}, refuses, refuses},
+		{"a table that a program analyzes", map[string]string{"packages/envoy/scripts/plan.ts": "import { sql } from \"bun\";\nexport const clean = (table: string) => sql.unsafe(`analyze ${table}`);\nclean(process.argv[2]);\n"}, refuses, refuses},
+		{"a table that a program indexes", map[string]string{"packages/envoy/scripts/plan.ts": "import { sql } from \"bun\";\nexport const clean = (table: string) => sql.unsafe(`create index concurrently on ${table} (id)`);\nclean(process.argv[2]);\n"}, refuses, refuses},
+		{"another table that a program analyzes and indexes", map[string]string{"packages/envoy/scripts/plan.ts": "import { sql } from \"bun\";\nexport const clean = (table: string) => sql.unsafe(`analyze ${table}; create index concurrently on ${table} (id)`);\nclean(\"notes\");\n"}, admits, admits},
+		{"columns that the driver takes from the keys of an object", map[string]string{"packages/envoy/scripts/plan.ts": "import { sql } from \"bun\";\nconst row = { id: 1, label: \"x\" };\nawait sql`insert into entries ${sql(row)}`;\n"}, admits, refuses},
+
+		{"a package's command with a statement from a setting", map[string]string{"packages/envoy/package.json": "{\n  \"scripts\": {\n    \"count\": \"psql \\\"$DATABASE_URL\\\" -c \\\"$PLAN\\\"\",\n    \"test\": \"bun test\"\n  }\n}\n"}, refuses, refuses},
+		{"a package's command with its own statement", map[string]string{"packages/envoy/package.json": "{\n  \"scripts\": {\n    \"count\": \"psql \\\"$DATABASE_URL\\\" -c 'select id from notes'\"\n  }\n}\n"}, admits, admits},
+		{"a word that a build file gives a rule", map[string]string{"packages/envoy/scripts/BUILD.bazel": "clean_table(\n    name = \"clean\",\n    table = \"label_fill\",\n)\n"}, refuses, refuses},
+		{"a quoted block of a document", map[string]string{"docs/guide.md": "> Clean it by hand:\n>\n> ```sh\n> psql \"$DATABASE_URL\" -c 'delete from label_fill; select label from entries'\n> ```\n"}, refuses, refuses},
+		{"a quoted block of a document on another table", map[string]string{"docs/guide.md": "> ```sh\n> psql \"$DATABASE_URL\" -c 'delete from notes'\n> ```\n>\n> The table label_fill and the column label of entries are gone.\n"}, admits, admits},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, given := row.files["docs/guide.md"]; !given && row.files[operatorScript] != "" {
@@ -447,5 +520,18 @@ func TestSourceUsesJudgedGo(t *testing.T) {
 	}
 	if uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "label_fill"}}); err != nil || len(uses) != 1 || !strings.Contains(uses[0].Source, "packages/envoy/main.go:3") {
 		t.Errorf("the refusal does not name its source: uses=%v err=%v", uses, err)
+	}
+}
+
+// TestSourceUsesFoldedLines names the lines of the workflow, not those of the text that YAML folds.
+func TestSourceUsesFoldedLines(t *testing.T) {
+	const workflow = ".github/workflows/night.yaml"
+	files := sourceFiles(map[string]string{workflow: "jobs:\n  count:\n    steps:\n      - run: >-\n          psql \"$DATABASE_URL\"\n          -c 'delete\n          from label_fill'\n\n          psql \"$DATABASE_URL\"\n          -c \"$PLAN\"\n"})
+	uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "label_fill"}})
+	if len(uses) != 1 || uses[0].Source != workflow+":7" {
+		t.Errorf("uses = %v; want one at line 7", uses)
+	}
+	if err == nil || !strings.Contains(err.Error(), workflow+":9: the setting PLAN") {
+		t.Errorf("err = %v; want the setting PLAN at line 9", err)
 	}
 }

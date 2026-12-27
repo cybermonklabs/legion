@@ -27,13 +27,21 @@ type sourceHole struct {
 }
 
 type sourceText struct {
-	text       string
-	holes      []sourceHole
-	line       int
-	open, part bool
+	text         string
+	holes        []sourceHole
+	line         int
+	folded, part bool
 }
 
-func (t sourceText) exact() (string, bool) { return t.text, len(t.holes) == 0 && !t.open }
+func (t sourceText) exact() (string, bool) { return t.text, len(t.holes) == 0 }
+
+func (t sourceText) lineAfter(before string) int {
+	line := t.line + strings.Count(before, "\n")
+	if t.folded {
+		line += strings.Count(before, "\t")
+	}
+	return line
+}
 
 func (t sourceText) alone() bool {
 	return len(t.holes) == 1 && strings.Trim(t.text, " \n\t") == string(hole)
@@ -79,6 +87,7 @@ type shellBinding struct {
 
 type shellScript struct {
 	source    string
+	folded    string
 	line      int
 	texts     []sourceText
 	calls     []*shellCall
@@ -100,6 +109,9 @@ func readShell(source string, text sourceText) *shellScript {
 		}
 		fmt.Fprintf(&written, "${%s%d}", outerGap, at)
 		at++
+	}
+	if text.folded {
+		script.folded = written.String()
 	}
 	for statement, err := range syntax.NewParser().StmtsSeq(strings.NewReader(written.String())) {
 		if err != nil {
@@ -131,7 +143,10 @@ func (s *shellScript) outerHole(number string) sourceHole {
 	return s.outer[at]
 }
 
-func (s *shellScript) at(node syntax.Node) int { return s.line + int(node.Pos().Line()) - 1 }
+func (s *shellScript) at(node syntax.Node) int {
+	start := node.Pos()
+	return s.line + int(start.Line()) - 1 + strings.Count(s.folded[:min(int(start.Offset()), len(s.folded))], "\t")
+}
 
 func (s *shellScript) statements(list []*syntax.Stmt, function string, input *shellInput) []*shellCall {
 	var written []*shellCall
@@ -213,6 +228,9 @@ func (s *shellScript) command(command syntax.Command, function string, input *sh
 		s.word(command.Word, function)
 		var written []*shellCall
 		for _, item := range command.Items {
+			for _, pattern := range item.Patterns {
+				s.word(pattern, function)
+			}
 			written = append(written, s.statements(item.Stmts, function, input)...)
 		}
 		return written
@@ -258,15 +276,23 @@ func (s *shellScript) assign(assign *syntax.Assign, function string) {
 		}
 		return
 	}
+	s.key(assign.Index, function)
 	if assign.Value != nil {
 		s.bind(assign.Name.Value, function, shellBinding{text: s.word(assign.Value, function)})
 	}
 	if assign.Array != nil {
 		for _, element := range assign.Array.Elems {
+			s.key(element.Index, function)
 			if element.Value != nil {
 				s.bind(assign.Name.Value, function, shellBinding{text: s.word(element.Value, function)})
 			}
 		}
+	}
+}
+
+func (s *shellScript) key(index syntax.ArithmExpr, function string) {
+	if word, ok := index.(*syntax.Word); ok {
+		s.word(word, function)
 	}
 }
 
@@ -306,7 +332,7 @@ func (s *shellScript) call(command *syntax.CallExpr, function string, input *she
 }
 
 func (s *shellScript) word(word *syntax.Word, function string) sourceText {
-	text := sourceText{line: s.at(word)}
+	text := sourceText{line: s.at(word), folded: s.folded != ""}
 	var written strings.Builder
 	s.parts(&text, &written, word.Parts, function, false)
 	text.text = written.String()
@@ -374,8 +400,12 @@ func (s *shellScript) parts(text *sourceText, written *strings.Builder, parts []
 					computed.also = append(computed.also, word)
 				}
 			}
-			if part.Repl != nil && part.Repl.With != nil {
-				computed.also = append(computed.also, s.word(part.Repl.With, function))
+			s.key(part.Index, function)
+			if part.Repl != nil {
+				s.word(part.Repl.Orig, function)
+				if part.Repl.With != nil {
+					computed.also = append(computed.also, s.word(part.Repl.With, function))
+				}
 			}
 			add(computed)
 		case *syntax.CmdSubst:

@@ -25,6 +25,7 @@ type sourceParts struct {
 	tokens         []sourceToken
 	scripts        []*shellScript
 	sealed         bool
+	unread         []int
 	header         *goHeader
 }
 
@@ -95,6 +96,7 @@ func (s *Sources) read(repo fs.FS) *sourceTree {
 			fail(tree.names[index], err)
 		}
 	}
+	tree.leaveMigrations()
 	return tree
 }
 
@@ -152,11 +154,42 @@ func generatedDirectory(name string) bool {
 	return name == ".git" || name == ".codegraph" || name == "node_modules" || strings.HasPrefix(name, "bazel-")
 }
 
+var (
+	tableRecord   = regexp.MustCompile(`/dispatch/tables/(?:(?:records|owners)/[^/]+\.yaml|baseline/.+\.txt)$`)
+	migrationName = regexp.MustCompile(`/[0-9]+_[^/]+\.up\.sql$`)
+)
+
+func (t *sourceTree) leaveMigrations() {
+	migrations := slices.DeleteFunc(slices.Clone(t.names), func(name string) bool { return !migrationName.MatchString(name) })
+	var held [][]string
+	for _, name := range t.names {
+		if file := t.files[name]; file.language == "go" && file.exclusion == "" {
+			for _, patterns := range embeds(file) {
+				if slices.ContainsFunc(migrations, func(name string) bool { return embedsFile(patterns, name) }) {
+					held = append(held, patterns)
+				}
+			}
+		}
+	}
+	for _, name := range t.names {
+		if path.Ext(name) != ".sql" {
+			continue
+		}
+		up := name
+		if stem, down := strings.CutSuffix(name, ".down.sql"); down {
+			up = stem + ".up.sql"
+		}
+		if path.Dir(name) == MigrationDir || slices.ContainsFunc(held, func(patterns []string) bool { return embedsFile(patterns, up) }) {
+			t.files[name].exclusion = "schema"
+		}
+	}
+}
+
 func sourceExclusion(name string) string {
 	switch {
-	case schemaInput(name), strings.Contains(name, "/dispatch/tables/records/"), strings.Contains(name, "/dispatch/tables/owners/"), strings.Contains(name, "/dispatch/tables/baseline/"):
+	case tableRecord.MatchString(name):
 		return "schema"
-	case recordOfPast(name):
+	case pageOfPast.MatchString(name):
 		return "history"
 	case contractsource.Excluded(name):
 		return "test"
@@ -206,11 +239,21 @@ type documentBlock struct {
 	line           int
 }
 
+var documentQuote = regexp.MustCompile(`^[ \t]*(?:>[ \t]?)+`)
+
 func documentBlocks(text string) []documentBlock {
 	var blocks []documentBlock
 	var body strings.Builder
 	fence, language, line := "", "", 0
+	quoted := false
 	for index, text := range strings.SplitAfter(text, "\n") {
+		quote := documentQuote.FindString(text)
+		if fence == "" {
+			quoted = quote != ""
+		}
+		if quoted {
+			text = text[len(quote):]
+		}
 		trimmed := strings.TrimSpace(text)
 		if fence == "" {
 			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -235,12 +278,12 @@ func documentBlocks(text string) []documentBlock {
 
 var imageCopies = regexp.MustCompile(`(?m)^(?:FROM|COPY|ADD)\s.*$`)
 
-var clientCommand = regexp.MustCompile(`(^|[\s;&|("'/` + "`" + `])(psql|pg_dump|pg_dumpall|pg_restore|pgbench)(\s|$)`)
+var clientCommand = regexp.MustCompile(`(^|[\s;&|("'/` + "`" + `])(psql|pg_dump|pg_dumpall|pg_restore|pgbench|vacuumdb|reindexdb|clusterdb)(\s|$)`)
 
 func (f *sourceFile) read() {
 	switch f.language {
 	case "shell":
-		if !f.script(sourceText{text: f.text, line: 1}) {
+		if !f.runs(sourceText{text: f.text, line: 1}) {
 			f.texts = append(f.texts, plainText(f.text, 1))
 		}
 	case "python", "javascript":
@@ -274,7 +317,11 @@ func (f *sourceFile) read() {
 				fenced[block.line+index-1] = true
 			}
 			switch block.language {
-			case "", "sh", "bash", "shell", "console":
+			case "sh", "bash", "shell":
+				if !f.runs(sourceText{text: strings.TrimPrefix(block.text, "$ "), line: block.line}) {
+					f.texts = append(f.texts, plainText(block.text, block.line))
+				}
+			case "", "console":
 				if !f.script(sourceText{text: strings.TrimPrefix(block.text, "$ "), line: block.line}) {
 					f.texts = append(f.texts, plainText(block.text, block.line))
 				}
@@ -291,7 +338,13 @@ func (f *sourceFile) read() {
 		}
 	case "binary":
 	default:
-		f.texts = []sourceText{plainText(f.text, 1)}
+		for index, line := range strings.Split(f.text, "\n") {
+			if clientCommand.MatchString(line) {
+				f.script(sourceText{text: strings.TrimSuffix(strings.TrimSpace(line), ","), line: index + 1})
+			}
+		}
+		f.inner()
+		f.texts = append(f.texts, plainText(f.text, 1))
 	}
 	for index := range f.texts {
 		if f.language == "shell" || f.language == "yaml" || f.language == "javascript" {
@@ -330,16 +383,25 @@ func (f *sourceFile) inner() {
 func passedWords(tokens []sourceToken) map[int]bool {
 	passed := map[int]bool{}
 	for index, part := range tokens {
-		if part.string || !slices.Contains([]string{"args", "cmd", "env"}, part.value) || index+1 >= len(tokens) || tokens[index+1].value != "=" {
+		if part.string || part.value == "name" || index+1 >= len(tokens) || tokens[index+1].value != "=" {
 			continue
 		}
+		words := slices.Contains([]string{"args", "cmd", "env"}, part.value)
 		for _, word := range tokens[index+2 : argumentEnd(tokens, index+2)] {
-			if word.string {
+			if word.string && (words || !strings.ContainsAny(word.value, "./:")) {
 				passed[word.text] = true
 			}
 		}
 	}
 	return passed
+}
+
+func (f *sourceFile) runs(text sourceText) bool {
+	whole := f.script(text)
+	if !whole && clientCommand.MatchString(text.text) {
+		f.unread = append(f.unread, text.line)
+	}
+	return whole
 }
 
 func (f *sourceFile) script(text sourceText) bool {
@@ -440,12 +502,11 @@ func (t *sourceTree) uses(judged string, changes []Change) []Use {
 			for index, change := range changes {
 				name := names[index]
 				at := strings.Index(lower, name.text)
-				whole := at < 0 && name.takesRow(lower)
-				if at < 0 && !whole || text.reads(change) || file.language == "go" && text.judged(judged) {
+				if at < 0 && (name.relation == "" || !strings.Contains(lower, name.relation)) || !text.takes(change, name, at >= 0) || file.language == "go" && text.judged(judged) {
 					continue
 				}
-				source := fmt.Sprintf("%s:%d", file.name, text.line+strings.Count(lower[:max(at, 0)], "\n"))
-				if whole {
+				source := fmt.Sprintf("%s:%d", file.name, text.lineAfter(lower[:max(at, 0)]))
+				if at < 0 {
 					source += " (a whole row)"
 				}
 				uses = append(uses, Use{Source: source, Change: change, Written: true})
@@ -486,9 +547,6 @@ func nameOf(change Change) writtenName {
 var wholeRow = regexp.MustCompile(`\bselect\s+(?:all\s+|distinct\s+(?:on\s*\([^)]*\)\s*)?)?\*|[a-z0-9_"]\.\*\s*(?:[,)\x00]|::|\bfrom\b|\binto\b|$)|,\s*\*\s*(?:,|\bfrom\b)|\breturning\s+\*|\b(?:to_jsonb?|row_to_json|jsonb?_agg|array_agg|hstore)\(\s*(?:distinct\s+)?[a-z_"]+\s*(?:[,)]|\border\b)|\bnatural\s+(?:[a-z]+\s+)*join\b`)
 
 func (n writtenName) takesRow(lower string) bool {
-	if n.table == nil || !strings.Contains(lower, n.relation) {
-		return false
-	}
 	for statement := range strings.SplitSeq(lower, ";") {
 		if strings.Contains(statement, n.relation) && (n.whole.MatchString(statement) || wholeRow.MatchString(statement) && n.table.MatchString(statement)) {
 			return true
@@ -510,23 +568,21 @@ func (f *sourceFile) key(lower, name string, column bool) int {
 	return 0
 }
 
-var listsKeys = regexp.MustCompile(`\bObject\s*\.\s*(?:keys|entries)\s*\(|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+in\b`)
+var listsKeys = regexp.MustCompile(`\bObject\s*\.\s*(?:keys|entries)\s*\(|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+in\b|\$\{\s*sql\s*\(`)
 
-func (text sourceText) reads(change Change) bool {
-	name := strings.ToLower(change.Table)
-	if change.Column != "" {
-		name = strings.ToLower(change.Column)
-	}
+var rowless = regexp.MustCompile(`^\s*(?:truncate|lock|alter|drop)\s`)
+
+func (text sourceText) takes(change Change, name writtenName, written bool) bool {
 	for _, statement := range statements(text.text) {
-		if !strings.Contains(strings.ToLower(statement), name) && (change.Column == "" || !strings.Contains(strings.ToLower(statement), strings.ToLower(change.Table))) {
+		lower := strings.ToLower(statement)
+		if !strings.Contains(lower, name.text) && (name.relation == "" || !strings.Contains(lower, name.relation) || rowless.MatchString(lower)) {
 			continue
 		}
-		used, err := Uses(filled(statement), change)
-		if err != nil || used {
-			return false
+		if used, err := Uses(filled(statement), change); used || err != nil && (written || name.takesRow(lower)) {
+			return true
 		}
 	}
-	return !text.open
+	return false
 }
 
 func filled(statement string) string {
@@ -572,19 +628,22 @@ func statements(text string) []string {
 				continue
 			}
 		case strings.HasPrefix(rest, "--"):
-			end := strings.IndexByte(rest, '\n')
-			if end < 0 {
-				end = len(rest)
+			if option := longOption.FindString(rest); option != "" {
+				index += len(option) - 1
+				continue
 			}
-			index += end - 1
+			line, _, _ := strings.Cut(rest, "\n")
+			index += len(line) - 1
 			continue
-		case rest[0] == '\\' && (index == 0 || text[index-1] == '\n' || text[index-1] == ' '):
-			end := strings.IndexByte(rest, '\n')
-			if end < 0 {
-				end = len(rest)
-			}
-			index += end - 1
+		case strings.HasPrefix(rest, `\;`):
+			index++
 			parts = append(parts, written.String())
+			written.Reset()
+			continue
+		case rest[0] == '\\' && (index == 0 || strings.IndexByte(" \t\n", text[index-1]) >= 0):
+			line, _, _ := strings.Cut(rest, "\n")
+			index += len(line) - 1
+			parts = append(parts, written.String(), clientStatement(line))
 			written.Reset()
 			continue
 		case rest[0] == ';':
@@ -597,13 +656,19 @@ func statements(text string) []string {
 	return append(parts, written.String())
 }
 
-var dollarQuote = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
+var (
+	dollarQuote = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
+	longOption  = regexp.MustCompile(`^--[a-z][a-z-]*=`)
+	describes   = regexp.MustCompile(`^\\(?:d[A-Za-z]*|sf|sv|z|echo|qecho|warn)\+?(?:\s|$)`)
+	copiedFile  = regexp.MustCompile(`(?i)^((?:[^']|'[^']*')*\b(?:from|to)\s+)(?:program\s+)?(?:'[^']*'|\S+)`)
+)
 
-func schemaInput(name string) bool {
-	for _, segment := range strings.Split(name, "/") {
-		if segment == "migrations" || segment == "schema" {
-			return true
-		}
+func clientStatement(line string) string {
+	if describes.MatchString(line) {
+		return ""
 	}
-	return strings.HasSuffix(name, ".up.sql") || strings.HasSuffix(name, ".down.sql")
+	if copied, ok := strings.CutPrefix(line, `\copy`); ok {
+		return "copy" + copiedFile.ReplaceAllString(copied, "${1}stdin")
+	}
+	return line
 }
