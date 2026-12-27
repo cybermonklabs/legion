@@ -125,6 +125,7 @@ export interface WriteKind<D, K = D> {
   readonly keep?: (detail: D) => K;
   readonly restore?: (kept: K) => D;
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
   readonly named?: (detail: D) => readonly string[];
@@ -167,6 +168,14 @@ const kinds = new Map<string, AnyKind>();
 export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
   kinds.set(kind.name, kind);
   return kind;
+}
+
+function adoptedByItsKind(kept: KeptWrite): KeptWrite | undefined {
+  for (const kind of kinds.values()) {
+    const adopted = kind.adopts?.(kept);
+    if (adopted !== undefined) return adopted;
+  }
+  return undefined;
 }
 
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
@@ -855,8 +864,10 @@ export class Writes {
     this.#resumed = true;
     const now = Date.now();
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
-    for (const kept of this.#kept.load(login)) {
-      if (held.has(kept.key)) continue;
+    for (const loaded of this.#kept.load(login)) {
+      if (held.has(loaded.key)) continue;
+      const adopted = adoptedByItsKind(loaded);
+      const kept = adopted ?? loaded;
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
@@ -865,16 +876,25 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
+        void this.#files
+          .get(kept.key)
+          .then((file) => this.#resume(kept, kind, detail, now, adopted !== undefined, file));
       } else {
-        this.#resume(kept, kind, detail, now, undefined);
+        this.#resume(kept, kind, detail, now, adopted !== undefined, undefined);
       }
     }
     this.#supersedeUnsent("all");
     void this.#files.keepOnly(login);
   }
 
-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
+  #resume(
+    kept: KeptWrite,
+    kind: AnyKind,
+    detail: unknown,
+    now: number,
+    adopted: boolean,
+    file?: File
+  ): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
@@ -949,11 +969,14 @@ export class Writes {
       refused ?? { kind: "interrupted" },
       kept.key,
       carried === undefined ? null : { ...request, method: carried },
-      now
+      now,
+      adopted && carried !== undefined
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
+    const taken: Write = { ...write, claimed: this.#claimed(write, refusal) };
     this.#entries.set(entry.write.id, entry);
-    this.#update(entry, { ...write, claimed: this.#claimed(write, refusal) });
+    if (adopted) this.#show(entry, taken);
+    else this.#update(entry, taken);
   }
 
   #join(entry: Entry, from: From): void {

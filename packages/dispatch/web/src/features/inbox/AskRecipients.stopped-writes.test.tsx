@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
@@ -77,6 +77,25 @@ test("AskRecipients says an unsubscribe the reader stopped may have been made, n
   }
 });
 
+test("AskRecipients says that it unfollows the pressed follower alone", async () => {
+  const held = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => held.promise });
+  try {
+    await unfollowFirst(page.user, false);
+    const followers = within(screen.getByRole("list", { name: "Followers" }));
+    expect(await followers.findByRole("button", { name: "Unfollowing…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    for (const other of followers.getAllByRole("button", { name: "Unfollow" })) {
+      expect(other).not.toHaveAttribute("aria-disabled", "true");
+    }
+  } finally {
+    await act(async () => held.resolve());
+    page.unmount();
+  }
+});
+
 test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollow done", async () => {
   const page = await renderRecipients({
     removeFollower: () =>
@@ -97,7 +116,7 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
   }
 });
 
-test("AskRecipients takes an unsubscribe answered SUBSCRIBER_NOT_FOUND as the unsubscribe done", async () => {
+test("AskRecipients says that an unsubscribe answered SUBSCRIBER_NOT_FOUND was not taken, and reads the subscribers again", async () => {
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
     new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" })
   );
@@ -113,7 +132,9 @@ test("AskRecipients takes an unsubscribe answered SUBSCRIBER_NOT_FOUND as the un
   try {
     await unsubscribePlatformPo(page.user, false);
     await waitFor(() => expect(invalidated).toContainEqual(["subscribers", "CORE-1"]));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect((await screen.findByRole("alert")).querySelector("p")?.textContent).toBe(
+      "Could not request the unsubscribe."
+    );
   } finally {
     page.unmount();
     unsubscribeIssueSession.mockRestore();

@@ -26,7 +26,17 @@ import {
 const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
 const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50 disabled:cursor-not-allowed disabled:opacity-50`;
 
+export function subscriberProperty(sessionId: string): string {
+  return `subscriber:${sessionId}`;
+}
+
+function requestedFirst(subscribers: readonly Subscriber[]): readonly Subscriber[] {
+  const requested = subscribers.filter((one) => one.unsubscribe_requested === true);
+  return [...requested, ...subscribers.filter((one) => one.unsubscribe_requested !== true)];
+}
+
 export interface SubscribedAgentsProps {
+  drawn?: number;
   onUnsubscribe: (sessionId: string) => void;
   ownerLabel: string;
   subscribers: readonly Subscriber[];
@@ -34,6 +44,7 @@ export interface SubscribedAgentsProps {
 }
 
 export function SubscribedAgents({
+  drawn,
   onUnsubscribe,
   ownerLabel,
   subscribers,
@@ -49,6 +60,7 @@ export function SubscribedAgents({
   if (subscribers.length === 0) {
     return null;
   }
+  const shown = requestedFirst(subscribers).slice(0, drawn);
 
   return (
     <section aria-label="Subscribed agents" className="mt-2">
@@ -58,10 +70,10 @@ export function SubscribedAgents({
         Subscribed agents
       </h2>
       <ul className="mt-2 flex flex-wrap gap-2">
-        {subscribers.map((subscriber) => (
+        {shown.map((subscriber) => (
           <li
             className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
-            data-details-property={`subscriber:${subscriber.session_id}`}
+            data-details-property={subscriberProperty(subscriber.session_id)}
             key={subscriber.session_id}
           >
             <span title={tooltips ? subscriber.session_id : undefined}>

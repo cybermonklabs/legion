@@ -23,6 +23,7 @@ import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "../../api/types";
+import { newSendKey } from "../../lib/send-key";
 import { activityDescription } from "../activity/activity-model";
 import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
@@ -32,9 +33,9 @@ import { DetailsPeople } from "../issue-page/details-more";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
@@ -51,6 +52,8 @@ const PLANNER: Subscriber = {
   title: "Planner",
   topics: [],
 };
+
+const TESTER: Subscriber = { ...PLANNER, session_id: "fedcba9876543210", title: "Tester" };
 
 const NOTE =
   "Unsubscribe requested. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.";
@@ -179,7 +182,7 @@ async function openHeader(): Promise<OpenPlace> {
   );
   const user = userEvent.setup();
   await openIssueDetails(user);
-  await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
+  await user.click(await screen.findByRole("button", { name: `Subscribers: ${listed.length}` }));
   return {
     client,
     close: () => {
@@ -200,7 +203,7 @@ async function openDetails(): Promise<OpenPlace> {
       <DetailsPeople issue={ISSUE} state={undefined} />
     </NoTooltips>
   );
-  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?1/u }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?[1-9]/u }));
   return {
     client,
     close: () => {
@@ -561,6 +564,34 @@ test.each(LISTS)(
   }
 );
 
+test.each(LISTS)("$name says that it requests for the pressed agent alone", async (place) => {
+  listed = [PLANNER, TESTER];
+  const held = Promise.withResolvers<Response>();
+  answer = () => held.promise;
+  const page = await place.open();
+  const user = userEvent.setup();
+  const rowOf = (title: string) => {
+    const row = within(page.container).getByText(title).closest("li");
+    if (row === null) throw new Error(`${title} is in no list`);
+    return within(row);
+  };
+  try {
+    await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
+    const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    const other = rowOf("Tester").getByRole("button");
+    expect(other.textContent).toBe("Unsubscribe");
+    expect(other).not.toHaveAttribute("aria-disabled", "true");
+  } finally {
+    await act(async () => held.resolve(await taken()));
+    page.close();
+  }
+});
+
 test.each(LISTS)(
   "$name takes the button from a second person once another person's request is stored",
   async (place) => {
@@ -574,6 +605,28 @@ test.each(LISTS)(
       expect(drawnPlace.queryByRole("button", { name: "Unsubscribe" })).toBeNull();
       expect(drawnPlace.getAllByText(NOTE)).toHaveLength(1);
       expect(sent).toEqual([]);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name says that Dispatch did not take a request for an agent that is not subscribed, and the agent leaves the list",
+  async (place) => {
+    answer = async () => {
+      listed = [];
+      return Response.json(
+        { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" },
+        { status: 404 }
+      );
+    };
+    const page = await place.open();
+    try {
+      await confirmUnsubscribe(page, userEvent.setup());
+      await waitFor(() => expect(within(page.container).queryByText("Planner")).toBeNull());
+      expect(alertText(page)).toBe(NOT_TAKEN);
+      expect(sent).toHaveLength(1);
     } finally {
       page.close();
     }
@@ -666,9 +719,16 @@ test.each(LISTS)(
   }
 );
 
-test.each(LISTS)(
-  "$name says that a request may have been saved where Dispatch refuses its repeat after a lost answer",
-  async (place) => {
+test.each(
+  LISTS.flatMap((place) =>
+    [
+      { code: "SESSION_SCOPE", outcome: "may have been saved", status: 403 },
+      { code: "SUBSCRIBER_NOT_FOUND", outcome: "was not taken", status: 404 },
+    ].map((refusal) => ({ ...place, refusal }))
+  )
+)(
+  "$name says that a request $refusal.outcome where Dispatch refuses its repeat with $refusal.code after a lost answer",
+  async ({ refusal: { code, status }, ...place }) => {
     answer = lost;
     const page = await place.open();
     try {
@@ -676,11 +736,10 @@ test.each(LISTS)(
       await confirmUnsubscribe(page, userOnFakeClock());
       await tick(0);
       expect(sent).toHaveLength(1);
-      answer = async () =>
-        Response.json({ code: "SESSION_SCOPE", error: "not yours to remove" }, { status: 403 });
+      answer = async () => Response.json({ code, error: "refused" }, { status });
       await tick(5_000);
       expect(sent).toHaveLength(2);
-      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+      expect(alertText(page)).toBe(status === 404 ? NOT_TAKEN : `${LOST} ${NEW_REQUEST}`);
     } finally {
       realClock();
       page.close();
@@ -734,6 +793,156 @@ test.each([
       realClock();
       reloaded?.unmount();
       page.close();
+    }
+  }
+);
+
+type EarlierPress = Pick<ListPlace, "name" | "owner" | "path" | "saved">;
+
+const EARLIER_PRESSES: EarlierPress[] = [
+  { ...ON_ISSUE, name: "the issue page, its Details or a question on an issue" },
+  { ...ON_DOCUMENT, name: "a project document", saved: "Design notes" },
+  { ...ON_DOCUMENT, name: "a question on a document", saved: "this document" },
+];
+
+function keepEarlierPress(
+  { owner, path, saved }: EarlierPress,
+  state: KeptState,
+  pressedAgo = 0
+): void {
+  const key = newSendKey();
+  const kept = {
+    carried: "DELETE",
+    detail: null,
+    issue: owner.issue_key,
+    key,
+    keyed: false,
+    kind: "write",
+    label: `Planner unsubscribed from ${saved}`,
+    login: "alice",
+    made: "saved",
+    presentation: "indicator",
+    pressedAt: Date.now() - pressedAgo,
+    request: { method: "DELETE", path: path.replace("/api/v2/", "/api/v1/") },
+    sent: true,
+    state,
+    target: null,
+    version: 1,
+  };
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+}
+
+function takeUpKeptWrites(): RenderResult {
+  const client = signedInClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  act(() => writesOf(client).resume("alice"));
+  return view;
+}
+
+const pendingLines = () =>
+  screen.queryAllByRole("listitem").map((row) => row.querySelector("span")?.textContent);
+
+const distinctSends = () => [
+  ...new Map(sent.map(({ key, path }) => [`${key} ${path}`, { key, path }])).values(),
+];
+
+test.each(EARLIER_PRESSES)(
+  "a press that the earlier release kept from $name is requested once by all its repeats, reloads included",
+  async (press) => {
+    answer = lost;
+    keepEarlierPress(press, { status: "sending" });
+    let page: RenderResult | undefined;
+    try {
+      jest.useFakeTimers();
+      const oneRequest = [{ key: expect.any(String), path: press.path }];
+      const stillSending = {
+        lines: [`Unsubscribe requested for Planner from ${press.saved}`],
+        sends: oneRequest,
+      };
+      page = takeUpKeptWrites();
+      await tick(SEND_DEADLINE_MS + 1_000);
+      const repeats = sent.length;
+      expect(repeats).toBeGreaterThan(1);
+      expect({ lines: pendingLines(), sends: distinctSends() }).toEqual(stillSending);
+
+      reloadKeepingWrites(page.unmount);
+      page = takeUpKeptWrites();
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(sent.length).toBeGreaterThan(repeats);
+      expect({ lines: pendingLines(), sends: distinctSends() }).toEqual(stillSending);
+
+      answer = taken;
+      await tick(MAX_BACKOFF_MS);
+      expect({ lines: pendingLines(), sends: distinctSends() }).toEqual({
+        lines: [],
+        sends: oneRequest,
+      });
+    } finally {
+      realClock();
+      page?.unmount();
+    }
+  }
+);
+
+test.each<[string, KeptState, string]>([
+  [
+    "that got no answer may have been saved, and that a Retry makes a new request",
+    { status: "sending" },
+    `Not confirmed: Unsubscribe requested for Planner from Design notes — it may have been saved. ${NEW_REQUEST}`,
+  ],
+  [
+    "that the reader stopped may have been saved, and that a Retry makes a new request",
+    { refusal: { kind: "stopped" }, status: "refused" },
+    `Not confirmed: Unsubscribe requested for Planner from Design notes — it may have been saved. ${NEW_REQUEST}`,
+  ],
+  [
+    "that Dispatch refused from the earlier page was not taken",
+    {
+      refusal: {
+        code: "EARLIER_PAGE_REFUSED",
+        kind: "api",
+        message:
+          'This page is out of date: it would say "unsubscribed" for what is only a request.',
+        status: 409,
+      },
+      status: "refused",
+    },
+    `Not saved: Unsubscribe requested for Planner from Design notes — ${NOT_TAKEN}`,
+  ],
+])(
+  "after a reload, a press that the earlier release kept says that a request %s",
+  async (_says, state, line) => {
+    answer = lost;
+    keepEarlierPress(
+      { ...ON_DOCUMENT, name: "a project document", saved: "Design notes" },
+      state,
+      KEPT_SEND_RESUME_MS + 1
+    );
+    let page: RenderResult | undefined;
+    try {
+      jest.useFakeTimers();
+      page = takeUpKeptWrites();
+      expect(pendingLines()).toEqual([line]);
+      reloadKeepingWrites(page.unmount);
+      page = takeUpKeptWrites();
+      expect(pendingLines()).toEqual([line]);
+      expect(sent).toEqual([]);
+
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(5_000);
+      answer = taken;
+      await tick(MAX_BACKOFF_MS);
+      expect(pendingLines()).toEqual([]);
+      expect(sent.length).toBeGreaterThan(1);
+      expect(distinctSends()).toEqual([{ key: expect.any(String), path: ON_DOCUMENT.path }]);
+    } finally {
+      realClock();
+      page?.unmount();
     }
   }
 );

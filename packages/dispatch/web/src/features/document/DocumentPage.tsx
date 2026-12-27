@@ -2,12 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import {
-  api,
-  isSubscriberNotFound,
-  removedEvenIfGone,
-  unsubscribeArtifactRequest,
-} from "../../api/client";
+import { api, unsubscribeArtifactRequest } from "../../api/client";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -51,10 +46,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       ),
     request: ({ artifactId, sessionId }) => unsubscribeArtifactRequest(artifactId, sessionId),
     write: ({ artifactId, sessionId }, bounds) =>
-      removedEvenIfGone(
-        api.unsubscribeArtifactSession(artifactId, sessionId, bounds),
-        isSubscriberNotFound
-      ),
+      api.unsubscribeArtifactSession(artifactId, sessionId, bounds),
     reread: ({ artifactId }) =>
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
   });

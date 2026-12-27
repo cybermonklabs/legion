@@ -21,7 +21,7 @@ import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
@@ -62,7 +62,7 @@ export interface DetailsMoreProps {
 
 interface DrawnUnsubscribe {
   readonly control: HTMLButtonElement;
-  readonly session: string | undefined;
+  readonly subscriber: string | undefined;
 }
 
 const HISTORY = '[data-testid="issue-history"]';
@@ -103,14 +103,15 @@ const PeopleRows = memo(function PeopleRows({
   const collaboratorsControl = useRef<HTMLButtonElement>(null);
   const subscriberPages = useListPages();
   const drawnUnsubscribes = (): readonly DrawnUnsubscribe[] =>
-    [...(subscribersRow.current?.querySelectorAll("li") ?? [])].flatMap((row, index) => {
+    [...(subscribersRow.current?.querySelectorAll("li") ?? [])].flatMap((row) => {
       const control = row.querySelector<HTMLButtonElement>(":scope > button");
-      return control === null ? [] : [{ control, session: subscribers.rows[index]?.session_id }];
+      return control === null ? [] : [{ control, subscriber: row.dataset.detailsProperty }];
     });
   const writing = subscribers.unsubscribe.isPending ? refused : undefined;
   const afterRetry = () =>
-    drawnUnsubscribes().find(({ session }) => writing !== undefined && session === writing)
-      ?.control ?? subscribersControl.current;
+    drawnUnsubscribes().find(
+      ({ subscriber }) => writing !== undefined && subscriber === subscriberProperty(writing)
+    )?.control ?? subscribersControl.current;
   const readRetry = useRetryHandOff(afterRetry);
   const writeRetry = useRetryHandOff(afterRetry);
   const focusInRow = useLeavingWatch<Element>();
@@ -128,7 +129,9 @@ const PeopleRows = memo(function PeopleRows({
       unsubscribing.current = null;
       return;
     }
-    const at = before.findIndex(({ session }) => session === pressed.session);
+    const at = before.findIndex(
+      ({ subscriber }) => subscriber === subscriberProperty(pressed.session)
+    );
     const gone = before[at]?.control;
     if (gone === undefined || gone.isConnected) return;
     unsubscribing.current = null;
@@ -167,12 +170,13 @@ const PeopleRows = memo(function PeopleRows({
         {subscribersOpen ? (
           <>
             <SubscribedAgents
+              drawn={subscriberPages.drawn}
               onUnsubscribe={(sessionId) => {
                 unsubscribing.current = { press: pressOfWrite(), session: sessionId };
                 subscribers.unsubscribe.mutate(sessionId);
               }}
               ownerLabel={issue.key}
-              subscribers={subscribers.rows.slice(0, subscriberPages.drawn)}
+              subscribers={subscribers.rows}
               unsubscribing={writing}
             />
             {subscriberPages.more(

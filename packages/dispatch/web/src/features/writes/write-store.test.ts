@@ -26,6 +26,7 @@ import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
+  refusedByDispatch,
   SEND_DEADLINE_MS,
   SendExpiredError,
   SendInterruptedError,
@@ -34,7 +35,8 @@ import {
   WriteDiscardedError,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
-import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
+import "./kinds";
+import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
 import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
@@ -74,6 +76,23 @@ const put: WriteRequest = {
   method: "PUT",
   path: "/api/v1/me/state/CORE-1",
 };
+
+function resentToNothing(writes: Writes, request: WriteRequest): Promise<unknown> {
+  let attempts = 0;
+  return writes.run({
+    detail: null,
+    kind: plainWrite,
+    label: "Removed",
+    presentation: "indicator",
+    request,
+    write: attemptOf(request, () => {
+      attempts += 1;
+      return Promise.reject(
+        attempts === 1 ? dropped() : new ApiError(404, { code: "NOT_THERE", error: "not there" })
+      );
+    }),
+  });
+}
 
 let sends: SendAnswers;
 beforeEach(() => {
@@ -1760,23 +1779,27 @@ test("a resent DELETE answered 404 lands", async () => {
       method: "DELETE",
       path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
     };
-    let attempts = 0;
-    const landed = writes.run({
-      detail: null,
-      kind: plainWrite,
-      label: "Source removed",
-      method: "DELETE",
-      presentation: "indicator",
-      write: attemptOf(remove, () => {
-        attempts += 1;
-        return Promise.reject(
-          attempts === 1 ? dropped() : new ApiError(404, { code: "SOURCE_NOT_FOUND" })
-        );
-      }),
-    });
+    const landed = resentToNothing(writes, remove);
     await tick(1_500);
     expect(await landed).toBeNull();
     expect(writes.rows()).toEqual([]);
+  });
+});
+
+test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    const remove: WriteRequest = {
+      method: "DELETE",
+      path: "/api/v2/issues/CORE-1/subscribers/planner",
+      underKey: true,
+    };
+    const refused = resentToNothing(writes, remove).catch((error: unknown) => error);
+    await tick(1_500);
+    const refusal = await refused;
+    expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
+    expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
+    expect(row(writes)).toMatchObject({ status: "refused" });
   });
 });
 
@@ -2998,6 +3021,110 @@ test("a kept refusal its kind reads as one only of an older build's request is t
     } finally {
       send.mockRestore();
       for (const tab of tabs) tab.close();
+    }
+  });
+});
+
+const earlierUnsubscribe: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v1/issues/CORE-1/subscribers/planner",
+};
+
+const unsubscribeRequest: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v2/issues/CORE-1/subscribers/planner",
+  underKey: true,
+};
+
+function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> = {}): void {
+  keptEntry(tab, key, { status: "sending" }, earlierUnsubscribe);
+  const label = "Planner unsubscribed from CORE-1";
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...(tab.kept(key) as object), keyed: false, label, ...fields })
+  );
+}
+
+test("an unsubscribe that an earlier build kept is sent as this build's own, under its key", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const tab = keptTab();
+    const key = keyMinted(Date.now());
+    try {
+      keptUnsubscribe(tab, key);
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      const own = {
+        key,
+        keyed: true,
+        kind: "unsubscribe",
+        label: "Unsubscribe requested for Planner from CORE-1",
+      };
+      expect(writes.rows()).toMatchObject([{ ...own, issue: "CORE-1", status: "sending" }]);
+      expect(tab.kept(key)).toMatchObject({ ...own, request: unsubscribeRequest });
+      expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
+        [unsubscribeRequest, key],
+      ]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an unsubscribe that an earlier build kept long ago stands as it was kept until its Retry, which is a new write", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const tab = keptTab();
+    const key = keyMinted(Date.now());
+    const takenUp = (): Writes => {
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      return writes;
+    };
+    try {
+      keptUnsubscribe(tab, key);
+      pressedLongAgo(tab, key);
+      const kept = tab.kept(key);
+      for (const writes of [takenUp(), takenUp()]) {
+        expect(row(writes)).toMatchObject({ key, kind: "unsubscribe", status: "refused" });
+        expect(row(writes)).toHaveProperty("refusal", expect.any(SendExpiredError));
+        expect(tab.kept(key)).toEqual(kept);
+      }
+      const writes = takenUp();
+      writes.retry(row(writes)?.id ?? 0);
+      await settle();
+      const anew = row(writes)?.key ?? "";
+      expect(anew).not.toBe(key);
+      expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
+        [unsubscribeRequest, anew],
+      ]);
+      expect(tab.kept(anew)).toMatchObject({ kind: "unsubscribe", request: unsubscribeRequest });
+      expect(tab.kept(key)).toBeUndefined();
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an unsubscribe that an earlier build kept long ago and never sent says that it was not sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      keptUnsubscribe(tab, "never-out", {
+        carried: null,
+        sent: false,
+        state: { status: "queued" },
+      });
+      pressedLongAgo(tab, "never-out");
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      expect(row(writes)).toMatchObject({ kind: "unsubscribe", status: "refused" });
+      expect(row(writes)).toHaveProperty("refusal", expect.any(SendInterruptedError));
+    } finally {
+      tab.close();
     }
   });
 });

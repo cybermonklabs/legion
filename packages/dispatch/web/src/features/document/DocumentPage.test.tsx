@@ -457,7 +457,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
+test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, and the list drops the agent", async () => {
   const page = await unsubscribing(async (subscribers) => {
     subscribers.splice(0);
     throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
@@ -467,7 +467,9 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
     );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not request the unsubscribe."
+    );
   } finally {
     page.restore();
   }
@@ -507,24 +509,33 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   }
 });
 
-test("an Unsubscribe that may have been made reads the subscribers again and hands the focus on once that read lands", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const page = await unsubscribing(async (subscribers) => {
-    subscribers.splice(0);
-    throw new SendStoppedError();
-  });
-  try {
-    act(() => page.confirm.focus());
-    await page.user.keyboard("{Enter}");
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
-    expect(page.opener).not.toBeInTheDocument();
-  } finally {
-    stopFixup();
-    page.restore();
+test.each([
+  ["that may have been made", new SendStoppedError()],
+  [
+    "of an agent that is not subscribed",
+    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" }),
+  ],
+])(
+  "an Unsubscribe %s reads the subscribers again and hands the focus on once that read lands",
+  async (_which, refusal) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const page = await unsubscribing(async (subscribers) => {
+      subscribers.splice(0);
+      throw refusal;
+    });
+    try {
+      act(() => page.confirm.focus());
+      await page.user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
+      expect(page.opener).not.toBeInTheDocument();
+    } finally {
+      stopFixup();
+      page.restore();
+    }
   }
-});
+);
 
 test("the Retry of a refused Unsubscribe hands the focus on once the read its landing starts takes the agent away", async () => {
   const stopFixup = emulateChromiumFocusFixup();

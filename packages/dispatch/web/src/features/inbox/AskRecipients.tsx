@@ -4,7 +4,6 @@ import { type ReactNode, useContext, useState } from "react";
 import {
   api,
   isFollowerNotFound,
-  isSubscriberNotFound,
   removedEvenIfGone,
   unsubscribeArtifactRequest,
   unsubscribeIssueRequest,
@@ -234,8 +233,7 @@ export function AskRecipients({
     ...unsubscribeWrite,
     request: (press: { sessionId: string; subscription: OwnerSubscription }) =>
       press.subscription.request(press.sessionId),
-    write: (press, bounds) =>
-      removedEvenIfGone(press.subscription.remove(press.sessionId, bounds), isSubscriberNotFound),
+    write: (press, bounds) => press.subscription.remove(press.sessionId, bounds),
     label: (press) =>
       unsubscribeWriteName(
         text.cached.sessionText(
@@ -252,12 +250,15 @@ export function AskRecipients({
   });
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
+  const unfollowing = unfollow.variables?.sessionId;
+  const unsubscribing = unsubscribe.variables?.sessionId;
 
   if (
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError
+    !subscribersQuery.isError &&
+    !unsubscribe.isError
   ) {
     return null;
   }
@@ -301,12 +302,14 @@ export function AskRecipients({
               </span>
               <button
                 className={sessionRemoveButtonClassName}
-                {...heldPress(unfollowHeld, () =>
+                {...heldPress(unfollowHeld && unfollowing === follower.session_id, () =>
                   setConfirming({ kind: "follower", sessionId: follower.session_id })
                 )}
                 type="button"
               >
-                {unfollow.isPending ? "Unfollowing…" : "Unfollow"}
+                {unfollow.isPending && unfollowing === follower.session_id
+                  ? "Unfollowing…"
+                  : "Unfollow"}
               </button>
             </li>
           ))}
@@ -359,7 +362,7 @@ export function AskRecipients({
                 ) : subscriber.removable ? (
                   <button
                     className={sessionRemoveButtonClassName}
-                    {...heldPress(unsubscribeHeld, () =>
+                    {...heldPress(unsubscribeHeld && unsubscribing === subscriber.session_id, () =>
                       setConfirming({
                         kind: "subscriber",
                         sessionId: subscriber.session_id,
@@ -368,7 +371,9 @@ export function AskRecipients({
                     )}
                     type="button"
                   >
-                    {unsubscribe.isPending ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
+                    {unsubscribe.isPending && unsubscribing === subscriber.session_id
+                      ? UNSUBSCRIBE_SENDING
+                      : UNSUBSCRIBE}
                   </button>
                 ) : (
                   <span

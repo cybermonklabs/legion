@@ -153,9 +153,10 @@ export function refusalFrom(
   kept: KeptRefusal,
   key: string,
   carried: SentRequest | null,
-  now: number
+  now: number,
+  sentWithoutKey = false
 ): Error {
-  const spent = keySpent(carried, key, now);
+  const spent = sentWithoutKey || keySpent(carried, key, now);
   switch (kept.kind) {
     case "interrupted":
       if (spent) return new SendExpiredError();

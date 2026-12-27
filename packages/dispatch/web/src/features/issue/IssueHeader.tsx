@@ -7,9 +7,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
-  isSubscriberNotFound,
   issuePatchRequest,
-  removedEvenIfGone,
   unsubscribeIssueRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -144,11 +142,7 @@ export function IssueHeader({
   const unsubscribe = useKeyedWrite({
     ...unsubscribeWrite,
     request: (sessionId: string) => unsubscribeIssueRequest(issue.key, sessionId),
-    write: (sessionId, bounds) =>
-      removedEvenIfGone(
-        api.unsubscribeIssueSession(issue.key, sessionId, bounds),
-        isSubscriberNotFound
-      ),
+    write: (sessionId, bounds) => api.unsubscribeIssueSession(issue.key, sessionId, bounds),
     inline: true,
     label: (sessionId) =>
       unsubscribeWriteName(

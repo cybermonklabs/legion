@@ -504,7 +504,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
+test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, and the count drops the agent", async () => {
   let listed: Subscriber[] = [planner];
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -518,7 +518,9 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Subscribers: 0/ })).toBeDefined()
     );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not request the unsubscribe."
+    );
   } finally {
     view.unmount();
     view.client.clear();

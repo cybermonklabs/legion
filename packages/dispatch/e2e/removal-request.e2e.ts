@@ -2,7 +2,7 @@
  *  request, and after the agent's program reports it on its own route */
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { type FakeSession, getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -19,7 +19,7 @@ import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { historyEntries } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { answerTo, pendingWrites, replayed } from "./keyed-writes";
+import { answerTo, pendingWrites, replayed, tabEntries } from "./keyed-writes";
 import { routeLegacyDist } from "./legacy-web-dist";
 import { stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -44,6 +44,7 @@ const REPORTED_LINE = "Unsubscribed Worker (e2e)";
 const NOTE =
   "Unsubscribe requested. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.";
 const LOST = "Your unsubscribe request may have been saved.";
+const NOT_TAKEN = "Could not request the unsubscribe.";
 const SAME_KEY =
   "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
 const NEW_REQUEST = "A Retry makes a new request, which also ends a subscription made since.";
@@ -216,17 +217,22 @@ interface Answers {
   readonly letThrough: () => void;
 }
 
+const pressPath = ({ owner }: Subscription) => subscriberPath(owner, WORKER.session_id);
+
+const earlierPressPath = (seeded: Subscription) =>
+  pressPath(seeded).replace("/api/v2/", "/api/v1/");
+
 async function interceptPress(
   page: Page,
-  { owner }: Subscription,
-  lose: "drop" | "hold"
+  seeded: Subscription,
+  lose: "drop" | "hold",
+  paths: readonly string[] = [pressPath(seeded)]
 ): Promise<Answers> {
   const statuses: number[] = [];
   const opened = Promise.withResolvers<void>();
   let through = false;
-  const path = subscriberPath(owner, WORKER.session_id);
   await page.route(
-    (url) => url.pathname === path,
+    (url) => paths.includes(url.pathname),
     async (route) => {
       if (through || route.request().method() !== "DELETE") return route.fallback();
       const answer = await route.fetch();
@@ -244,6 +250,8 @@ async function interceptPress(
     statuses,
   };
 }
+
+const refusal = (page: Page) => page.getByRole("alert").filter({ hasText: /unsubscribe/iu });
 
 for (const place of PLACES) {
   // SLOW(>=2s): a page load, a press whose answer is held past the page's deadline, and a report.
@@ -308,9 +316,26 @@ for (const place of PLACES) {
       await expectReported(view);
     });
   });
-}
 
-const refusal = (page: Page) => page.getByRole("alert").filter({ hasText: /unsubscribe/iu });
+  test(`${place.name} says that Dispatch did not take a request for an agent that is not subscribed, and the agent leaves the list`, async ({
+    browser,
+  }) => {
+    const seeded = await place.seed();
+    await withAlice(browser, async (page) => {
+      const { list } = await place.open(page, seeded);
+      await expect(unsubscribeControl(list)).toBeEnabled();
+      await setInterests([]);
+      const answered = answerTo(page, "DELETE", pressPath(seeded));
+      await pressUnsubscribe(page, list);
+      const answer = await answered;
+      expect(answer.status()).toBe(404);
+      expect(await answer.json()).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND" });
+      await expect(workerIn(list)).toHaveCount(0);
+      await expect(refusal(page)).toContainText(NOT_TAKEN);
+      expect(await subscriptionEvents(seeded.owner)).toEqual([]);
+    });
+  });
+}
 
 async function loseEveryAnswer(page: Page, seeded: Subscription): Promise<Answers & View> {
   const answers = await interceptPress(page, seeded, "drop");
@@ -437,6 +462,9 @@ test.describe("a page of the last release before unsubscribe requests", () => {
 
   test.afterAll(() => earlier?.release());
 
+  const expectEntry = (page: Page, entry: string) =>
+    expect(page.locator('script[type="module"][src]')).toHaveAttribute("src", entry);
+
   test("has its press refused with nothing recorded, and reads another person's as requested", async ({
     browser,
   }) => {
@@ -447,10 +475,7 @@ test.describe("a page of the last release before unsubscribe requests", () => {
       );
       await routeLegacyDist(page, earlier.dist, dashboardOrigin);
       const { list, records } = await openIssuePage(page, seeded);
-      await expect(page.locator('script[type="module"][src]')).toHaveAttribute(
-        "src",
-        earlier.dist.entry
-      );
+      await expectEntry(page, earlier.dist.entry);
 
       await test.step("its press is refused and records nothing", async () => {
         const answered = page.waitForResponse(
@@ -480,6 +505,123 @@ test.describe("a page of the last release before unsubscribe requests", () => {
         await expect(margin.getByRole("article")).toContainText(REQUESTED_LINE);
         await expectNothingSaysUnsubscribed(page);
       });
+    });
+  });
+
+  const OLDER_REMOVAL = ["subscription.remove_requested", "subscription.removed"];
+
+  const bothPressPaths = (seeded: Subscription) => [earlierPressPath(seeded), pressPath(seeded)];
+
+  async function reloadOntoThisBuild(page: Page): Promise<void> {
+    await page.unroute("**/*");
+    await page.reload();
+    await expectEntry(page, entryChunkOf(webDistOf("a")));
+  }
+
+  async function repeatThePress(page: Page, answers: Answers): Promise<void> {
+    await expect.poll(() => answers.statuses.length, "the press was sent").toBeGreaterThan(0);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await expect.poll(() => answers.statuses.length, "the press was repeated").toBeGreaterThan(1);
+  }
+
+  for (const { earlierServer, place, stored } of [
+    ...PLACES.map((place) => ({ earlierServer: "", place, stored: [] })),
+    {
+      earlierServer: " and the earlier release's server took",
+      place: ISSUE_PAGE,
+      stored: OLDER_REMOVAL,
+    },
+  ]) {
+    // SLOW(>=2s): a page of each build loads, and a press is repeated past the page's deadline.
+    test(`keeps a press on ${place.name} that got no answer${earlierServer}, and all its repeats after a reload onto this build make one request`, async ({
+      browser,
+    }) => {
+      const seeded = await place.seed();
+      await withAlice(browser, async (page) => {
+        await page.clock.install();
+        await routeLegacyDist(page, earlier.dist, dashboardOrigin);
+        const held = await interceptPress(page, seeded, "hold", [earlierPressPath(seeded)]);
+        const { list } = await place.open(page, seeded);
+        await expectEntry(page, earlier.dist.entry);
+        await pressUnsubscribe(page, list);
+        await expect.poll(() => held.statuses.at(0), "the press reached Dispatch").toBe(409);
+        if (stored.length > 0) {
+          await plantOlderBuildRemoval(seeded.owner, WORKER.session_id, [seeded.topic]);
+        }
+        expect(await subscriptionEvents(seeded.owner)).toEqual(stored);
+        const kept = Object.values(await tabEntries(page, "dispatch.write:"));
+        expect(kept.map((entry) => JSON.parse(entry))).toEqual([
+          expect.objectContaining({
+            keyed: false,
+            kind: "write",
+            label: `Worker (e2e) unsubscribed from ${place.saved}`,
+            request: { method: "DELETE", path: earlierPressPath(seeded) },
+          }),
+        ]);
+
+        const answers = await interceptPress(page, seeded, "drop", bothPressPaths(seeded));
+        await reloadOntoThisBuild(page);
+        held.letThrough();
+        await repeatThePress(page, answers);
+        const events = [...stored, "subscription.remove_requested"];
+        expect(await subscriptionEvents(seeded.owner), "the repeats made one request").toEqual(
+          events
+        );
+        const label = `${REQUESTED_LINE} from ${place.saved}`;
+        const pending = pendingWrites(page).getByRole("listitem");
+        await expect(pending.getByText(label, { exact: true })).toBeVisible();
+        await expectNothingSaysUnsubscribed(page);
+
+        await stopTrying(page, label).click();
+        await expect(
+          pending.getByText(`Not confirmed: ${label} — it may have been saved. ${SAME_KEY}`, {
+            exact: true,
+          })
+        ).toBeVisible();
+        answers.letThrough();
+        const again = replayed(page, "DELETE", pressPath(seeded));
+        await pending.getByRole("button", { exact: true, name: "Retry" }).click();
+        expect((await again).status()).toBe(202);
+        await expect(pendingWrites(page)).toHaveCount(0);
+        await expectRequested(page, await place.open(page, seeded), events.length);
+        expect(await subscriptionEvents(seeded.owner)).toEqual(events);
+      });
+    });
+  }
+
+  // SLOW(>=2s): a page of each build loads, and a press is refused on one and retried on the other.
+  test("keeps a press that Dispatch refused, and this build says that it was not taken, and all the repeats of its Retry make one request", async ({
+    browser,
+  }) => {
+    const seeded = await seedDocument();
+    await withAlice(browser, async (page) => {
+      await page.clock.install();
+      await routeLegacyDist(page, earlier.dist, dashboardOrigin);
+      const { list } = await openDocument(page, seeded);
+      await expectEntry(page, earlier.dist.entry);
+      const answered = answerTo(page, "DELETE", earlierPressPath(seeded));
+      await pressUnsubscribe(page, list);
+      expect((await answered).status()).toBe(409);
+      const pending = pendingWrites(page).getByRole("listitem");
+      await expect(pending).toHaveCount(1);
+
+      const answers = await interceptPress(page, seeded, "drop", bothPressPaths(seeded));
+      await reloadOntoThisBuild(page);
+      await expect(
+        pending.getByText(`Not saved: ${REQUESTED_LINE} from Design notes — ${NOT_TAKEN}`, {
+          exact: true,
+        })
+      ).toBeVisible();
+      await expectNothingSaysUnsubscribed(page);
+      expect(await subscriptionEvents(seeded.owner)).toEqual([]);
+
+      await pending.getByRole("button", { exact: true, name: "Retry" }).click();
+      await repeatThePress(page, answers);
+      answers.letThrough();
+      await page.clock.fastForward(MAX_BACKOFF_MS);
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expectRequested(page, { list: subscribedAgents(page) }, 1);
+      expect(await subscriptionEvents(seeded.owner)).toEqual(["subscription.remove_requested"]);
     });
   });
 });

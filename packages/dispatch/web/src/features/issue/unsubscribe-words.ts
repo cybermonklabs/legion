@@ -11,6 +11,8 @@ export const UNSUBSCRIBE_REQUESTED = "Unsubscribe requested";
 
 export const UNSUBSCRIBE_REQUESTED_NOTE = `${UNSUBSCRIBE_REQUESTED}. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.`;
 
+export const UNSUBSCRIBE_NOT_TAKEN = "Could not request the unsubscribe.";
+
 export const UNSUBSCRIBE_AGAIN_NOTE =
   "A Retry makes a new request, which also ends a subscription made since.";
 
@@ -38,10 +40,16 @@ export function unsubscribeWriteName(agent: string, from: string): string {
   return `${UNSUBSCRIBE_REQUESTED} for ${agent} from ${from}`;
 }
 
+export function unsubscribeNameOfEarlierWrite(name: string): string {
+  return name.replace(/^(.*) unsubscribed from (.*)$/su, (_name, agent: string, from: string) =>
+    unsubscribeWriteName(agent, from)
+  );
+}
+
 export function unsubscribeFailure(error: unknown): string {
   return error instanceof Error && endedWithoutVerdict(error)
     ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_AGAIN_NOTE)}`
-    : "Could not request the unsubscribe.";
+    : UNSUBSCRIBE_NOT_TAKEN;
 }
 
 type SubscriptionEvent = Extract<

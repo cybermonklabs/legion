@@ -964,6 +964,32 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
   }
 });
 
+test("an agent with an open request is drawn first, with what to do, though more agents than a page draws come before it", async () => {
+  const agents = subscribedAgents(PAGE_SIZE + 5);
+  const requested = agents.length - 1;
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue(
+    agents.map((agent, index) =>
+      index === requested ? { ...agent, unsubscribe_requested: true } : agent
+    )
+  );
+  const view = renderPeople();
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:25`));
+    await userEvent.click(subscribers);
+    const list = within(screen.getByRole("region", { name: "Subscribed agents" }));
+    const drawn = list.getAllByRole("listitem");
+    expect(drawn).toHaveLength(PAGE_SIZE);
+    expect(drawn[0]?.textContent).toContain("Agent 25");
+    expect(drawn[0]?.textContent).toContain("Unsubscribe requested");
+    expect(drawn[1]?.textContent).toContain("Agent 1");
+    expect(list.getByText(/^Unsubscribe requested\. /u)).toBeVisible();
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
 test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of the agent drawn in its place", async () => {
   let subscribed = subscribedAgents(PAGE_SIZE + 5);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
