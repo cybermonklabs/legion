@@ -171,6 +171,9 @@ type wakeRaised struct {
 type wakeProducer struct {
 	site  string
 	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
+	// raisedAgain names a producer whose source raises the wake again at its next pass, so a store
+	// that fails counts no loss.
+	raisedAgain bool
 }
 
 func wakeProducers() []wakeProducer {
@@ -220,7 +223,8 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "role_keep_sweep.go raiseKeptRoleWake: the sweep's role wake",
+			site:        "role_keep_sweep.go raiseKeptRoleWake: the sweep's role wake",
+			raisedAgain: true,
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				cfg := rig.cfg()

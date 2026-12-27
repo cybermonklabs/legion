@@ -383,6 +383,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		deliveryDuration:       met.NewHistogram("rig_delivery_duration", "test", metrics.DefaultBuckets),
 		unplaceableRetryWindow: dispatchRigAgentWait,
 		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
+		wakeHolds:              newWakeHolds(t.Context()),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
 		clock:                  d.delivery.clock,

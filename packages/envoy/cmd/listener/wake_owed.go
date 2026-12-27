@@ -100,7 +100,7 @@ func (h *legionHandoff) wakeStore() wakeStore {
 }
 
 func (h *legionHandoff) openOwedRecords(ctx context.Context, replicas int) error {
-	bound, err := readOwedWakeBound(ctx, h.client)
+	bound, _, err := readOwedWakeBound(ctx, h.client)
 	if err != nil {
 		return err
 	}
@@ -113,16 +113,16 @@ func (h *legionHandoff) openOwedRecords(ctx context.Context, replicas int) error
 	return nil
 }
 
-func readOwedWakeBound(ctx context.Context, client *bus.Client) (time.Duration, error) {
+func readOwedWakeBound(ctx context.Context, client *bus.Client) (bound, window time.Duration, err error) {
 	info, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
-		return 0, fmt.Errorf("read %s retention: %w", bus.Stream, err)
+		return 0, 0, fmt.Errorf("read %s retention: %w", bus.Stream, err)
 	}
 	if info.Config.MaxAge <= 0 || info.Config.Duplicates < info.Config.MaxAge {
-		return 0, fmt.Errorf("%s needs a positive maximum age and a duplicate window covering it: maximum age %s, duplicate window %s",
+		return 0, 0, fmt.Errorf("%s needs a positive maximum age and a duplicate window covering it: maximum age %s, duplicate window %s",
 			bus.Stream, info.Config.MaxAge, info.Config.Duplicates)
 	}
-	return info.Config.MaxAge, nil
+	return info.Config.MaxAge, info.Config.Duplicates, nil
 }
 
 func (h *legionHandoff) bound() time.Duration { return time.Duration(h.owedBound.Load()) }
@@ -130,7 +130,7 @@ func (h *legionHandoff) bound() time.Duration { return time.Duration(h.owedBound
 func (h *legionHandoff) refreshOwedBound(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, owedwakes.ReadTimeout)
 	defer cancel()
-	bound, err := readOwedWakeBound(ctx, h.client)
+	bound, _, err := readOwedWakeBound(ctx, h.client)
 	if err == nil && bound != h.bound() {
 		err = h.owedStore.SetMaxAge(ctx, bound+owedRetryMax)
 		if err == nil {
@@ -331,7 +331,44 @@ func (h *legionHandoff) readOwedRecord(key string, value []byte, revision uint64
 	return record
 }
 
-func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, projects map[string]wakeProject, landed bool) (stillOwed bool) {
+type owedPass struct {
+	projects   map[string]wakeProject
+	landed     bool
+	windowRead bool
+	window     error
+}
+
+func newOwedPass(landed bool) *owedPass {
+	return &owedPass{projects: make(map[string]wakeProject), landed: landed}
+}
+
+// replayable reads the stream once a pass, before the pass's first publish: a copy an earlier
+// publisher stored without deleting the record is recognised only inside the duplicate window.
+func (p *owedPass) replayable(ctx context.Context, h *legionHandoff, route wakeRoute, stored []string) error {
+	if !slices.ContainsFunc(route.subjects[:route.n], func(subject string) bool { return !slices.Contains(stored, subject) }) {
+		return nil
+	}
+	if !p.windowRead {
+		p.windowRead = true
+		p.window = h.windowCoversOwedWakes(ctx)
+	}
+	return p.window
+}
+
+func (h *legionHandoff) windowCoversOwedWakes(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, owedwakes.ReadTimeout)
+	defer cancel()
+	_, window, err := readOwedWakeBound(ctx, h.client)
+	if err == nil && window < h.bound() {
+		err = fmt.Errorf("%s's duplicate window %s is shorter than an owed wake's life, %s", bus.Stream, window, h.bound())
+	}
+	if err != nil {
+		return fmt.Errorf("replay no owed wake: %w", err)
+	}
+	return nil
+}
+
+func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, pass *owedPass) (stillOwed bool) {
 	key, wake, revision := record.key, record.wake, record.revision
 	store := h.owedStore
 	now := h.clk().Now()
@@ -342,7 +379,7 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, proje
 	if !now.Before(deadline) {
 		return h.expireOwed(ctx, key, revision, wake)
 	}
-	if !landed && now.Before(time.UnixMilli(wake.NextAt)) {
+	if !pass.landed && now.Before(time.UnixMilli(wake.NextAt)) {
 		h.scheduleOwed(key, time.UnixMilli(wake.NextAt))
 		return true
 	}
@@ -357,20 +394,24 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, proje
 	project := roleWakeProject(wake.Report.Role)
 	if sessionID := wake.Report.Session; sessionID != "" {
 		var found bool
-		if project, found = projects[sessionID]; !found {
+		if project, found = pass.projects[sessionID]; !found {
 			project = agentWakeProject(ctx, h.clk(), h, sessionID, legionEntryRead{})
-			projects[sessionID] = project
+			pass.projects[sessionID] = project
 		}
 	}
+	resolvedInTime := project.token != "" && h.clk().Now().Before(deadline)
 	route := h.wakeStore().route(project)
 	item, built := wake.envelope(h)
 	if !built {
 		return !h.deleteOwed(ctx, key, revision)
 	}
 	nStored, resolved := len(wake.Stored), wake.Resolved
-	_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored, deadline)
+	err = pass.replayable(ctx, h, route, wake.Stored)
+	if err == nil {
+		_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored, deadline)
+	}
 	if errors.Is(err, errOwedWakeExpired) {
-		wake.Resolved = resolved || (len(wake.Stored) > nStored && project.token != "")
+		wake.Resolved = resolved || resolvedInTime
 		return h.expireOwed(ctx, key, revision, wake)
 	}
 	wake.Resolved = resolved || project.token != ""
@@ -406,12 +447,12 @@ func (h *legionHandoff) sweepOwed(ctx context.Context, full bool) {
 	if h.owedStore == nil {
 		return
 	}
-	projects := make(map[string]wakeProject)
 	if full {
 		h.refreshOwedBound(ctx)
-		h.scanOwed(ctx, ">", projects, false)
+		h.scanOwed(ctx, ">", newOwedPass(false))
 		return
 	}
+	pass := newOwedPass(false)
 	for _, key := range h.dueOwed(h.clk().Now()) {
 		if ctx.Err() != nil {
 			return
@@ -422,12 +463,12 @@ func (h *legionHandoff) sweepOwed(ctx context.Context, full bool) {
 		} else if revision == 0 {
 			h.scheduleOwed(key, time.Time{})
 		} else {
-			h.settleOwed(ctx, h.readOwedRecord(key, value, revision), projects, false)
+			h.settleOwed(ctx, h.readOwedRecord(key, value, revision), pass)
 		}
 	}
 }
 
-func (h *legionHandoff) scanOwed(ctx context.Context, filter string, projects map[string]wakeProject, landed bool) {
+func (h *legionHandoff) scanOwed(ctx context.Context, filter string, pass *owedPass) {
 	var records []owedRecord
 	if err := h.owedStore.Each(ctx, filter, func(key string, value []byte, revision uint64) error {
 		records = append(records, h.readOwedRecord(key, value, revision))
@@ -441,17 +482,17 @@ func (h *legionHandoff) scanOwed(ctx context.Context, filter string, projects ma
 		if ctx.Err() != nil {
 			return
 		}
-		if h.settleOwed(ctx, record, projects, landed) {
+		if h.settleOwed(ctx, record, pass) {
 			count++
 		}
 	}
-	if !landed {
+	if !pass.landed {
 		h.owedGauge.Set(int64(count))
 	}
 }
 
 func (h *legionHandoff) settleLanded(ctx context.Context, sessionID string) {
-	h.scanOwed(ctx, owedWakeTarget(wakeReport{Session: sessionID})+".*", make(map[string]wakeProject, 1), true)
+	h.scanOwed(ctx, owedWakeTarget(wakeReport{Session: sessionID})+".*", newOwedPass(true))
 }
 
 func (h *legionHandoff) entriesLanded(entries ...legionagents.Entry) {
