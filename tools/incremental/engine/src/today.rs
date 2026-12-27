@@ -411,7 +411,8 @@ impl Today {
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
                 let question = from.store.facts.questions.share(rest);
-                steady = steady && answer != Answer::Unknown && !from.world.changed_since(&question, moment);
+                let is_same = !from.world.changed_since(&question, moment) && !from.world.has_no_times(&question);
+                steady = steady && answer != Answer::Unknown && is_same;
                 notes.push(from.store.facts.notes.number(crate::facts::Note { question: rest, answer, for_all: None }));
             }
             if steady {

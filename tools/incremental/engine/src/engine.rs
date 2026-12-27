@@ -718,6 +718,12 @@ impl<'a> Engine<'a> {
                 miss(format!("{} changed while it ran", text(question)));
             }
         }
+        for note in before.iter().map(|note| facts.notes.get(*note)) {
+            let question = facts.questions.get(note.question);
+            if self.world.has_no_times(question) && self.world.answer(question).as_ref() != Some(&note.answer) {
+                miss(format!("{} changed while it ran", text(question)));
+            }
+        }
         if asks_all {
             let known: Set<QuestionNo> = before.iter().map(|note| facts.notes.get(*note).question).collect();
             for note in notes.iter().flat_map(|list| list.iter()) {

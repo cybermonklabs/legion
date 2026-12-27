@@ -17,8 +17,15 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+/// A name of this process that no other has, also none on another machine that uses the same store.
+static ENGINE: LazyLock<String> = LazyLock::new(|| {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{}", std::process::id(), since.as_nanos())
+});
 
 /// How many records of one unit are looked at, the newest first.
 const LOOKED_AT: usize = 16;
@@ -246,7 +253,7 @@ impl Store {
     fn scratch(&self) -> Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join("scratch").join(format!("{}-{number}", std::process::id()));
+        let path = self.dir.join("scratch").join(format!("{}-{number}", *ENGINE));
         remove(&path)?;
         Ok(path)
     }
@@ -355,7 +362,7 @@ impl Store {
         let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
         fs::create_dir_all(parent).on(parent.display())?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let beside = parent.join(format!(".{name}.incremental-{}", std::process::id()));
+        let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
         remove(&beside)?;
         match self.build(content, &beside).on(path.display())? {
             true => {

@@ -123,6 +123,17 @@ impl World {
         }
     }
 
+    /// Whether the times of what the question asks say nothing, because the kernel makes it up when it is read. Then only
+    /// its content can be compared.
+    pub fn has_no_times(&self, question: &Question) -> bool {
+        match question {
+            Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
+                is_made_up(&self.place(path))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this content is at this path.
     pub fn has(&self, path: &str, there: &str) -> bool {
         let question = match kind_of(there).0 {
@@ -142,7 +153,7 @@ impl World {
             return Ok(content.clone());
         }
         let content = content(path, &mut |object| object.digest())?;
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(SystemTime::now() - TICK) {
+        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(SystemTime::now() - TICK) && !is_made_up(path) {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
         }
         Ok(content)
@@ -320,8 +331,15 @@ fn kind(there: FileType) -> &'static str {
     }
 }
 
+/// Whether a path, with its links followed, is in one of the trees that the kernel makes up. It forgets such a file when
+/// memory is short, and gives it a new time when somebody looks it up again.
+fn is_made_up(path: &Path) -> bool {
+    let path = path.canonicalize();
+    path.is_ok_and(|path| ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree)))
+}
+
 fn changed(path: &Path, moment: SystemTime, below: bool) -> bool {
     let Ok(there) = fs::metadata(path) else { return false };
-    Stamp::of(&there).since(moment)
+    Stamp::of(&there).since(moment) && !is_made_up(path)
         || below && names(path).is_ok_and(|entries| entries.iter().any(|entry| changed(&entry.path(), moment, true)))
 }

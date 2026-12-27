@@ -547,3 +547,32 @@ fn a_record_or_a_layer_of_another_version_of_the_plugin() {
     assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
     assert_eq!(plugin.times(&question), 2);
 }
+
+#[test]
+fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
+    let steady = file("/proc/sys/net/core/somaxconn");
+    let moving = file("/proc/uptime");
+    let known = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if known.get() => {
+            let asks = [if unit == "steady" { &steady } else { &moving }];
+            value(serde_json::json!({"asks": asks, "complete": true}))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let asked = if name == "steady" { &steady } else { &moving };
+        done(name, if known.get() { Vec::new() } else { vec![Asked::Alone(asked.clone())] })
+    };
+    for first in [false, true] {
+        let scratch = Scratch::new();
+        known.set(first);
+        let mut plugin = Closures::new(vec![unit("moving"), unit("steady")], answer, run);
+        scratch.drive(&mut plugin);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["steady"], KEPT, "{ends:?}");
+        assert!(ran_for(&ends["moving"], &moving) || ran_without(&ends["moving"], "changed while"), "{ends:?}");
+    }
+}
