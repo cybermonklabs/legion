@@ -195,11 +195,13 @@ export class Relay {
         await Bun.sleep(1_000);
         return undefined;
       }, 300_000);
-      if (!read) await live(1_000);
+      const { state: reached } = await streams.info(streamName);
+      const last = read && reached.first_seq <= throughSeq ? await streams.getMessage(streamName, { seq: throughSeq }) : undefined;
+      await live(Math.max(1_000, last === undefined ? 0 : Date.now() - last.time.getTime()));
       await until(`JetStream ${streamName} first_seq > ${throughSeq}`, async () => {
         const { state } = await streams.info(streamName);
         return state.first_seq > throughSeq || state.messages === 0 ? true : undefined;
-      }, 120_000);
+      }, 30_000);
     } finally {
       const { config } = await streams.info(streamName);
       await streams.update(streamName, { ...config, max_age: original.max_age, duplicate_window: original.duplicate_window });
