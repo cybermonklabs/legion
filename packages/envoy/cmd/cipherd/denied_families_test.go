@@ -71,7 +71,11 @@ func TestDeniedFamiliesRecord(t *testing.T) {
 					}
 					log.Reset()
 					log.WriteString(strings.Repeat(`{"message":"auth service denied families","denied_families":["old"]}`+"\n", minute+1))
-					testwait.Idle(t, time.Minute, "the recorder's own timer writes the next record at the end of this span")
+					testwait.Idle(t, time.Minute-time.Nanosecond, "the recorder's own timer writes the next record a nanosecond after this span")
+					if early := len(recordsWith(log.String(), "auth service denied families", nil)) - minute - 1; early != 0 {
+						t.Fatalf("%d records between minute %d and the next, want none", early, minute)
+					}
+					testwait.Idle(t, time.Nanosecond, "the recorder's own timer writes the next record at the end of this span")
 				}
 			})
 		})

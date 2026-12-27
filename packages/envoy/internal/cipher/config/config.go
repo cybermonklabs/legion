@@ -1128,7 +1128,9 @@ type Config struct {
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
-	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// entry is read once at load (ParseNATSServices), which first refuses an entry that holds an
+	// nkey seed by its position, and a seed split across entries, never with its text. An edge
+	// listener's entry,
 	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
 	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
 	// answers that account about, whether or not the broker runs the auth service:

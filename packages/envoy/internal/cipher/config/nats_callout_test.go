@@ -542,6 +542,40 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
+		name, entry, refusal string
+		off                  bool
+	}{
+		{"a listener's machine id that the list omits", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", false},
+		{"an edge listener's machine id that the list omits", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", false},
+		{"a proof-frontier project", "proof-frontier/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
+		{"an edge listener's project", "edge-listener/example-machine/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
+		{"an entry read with the auth service off", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
+		{"two entries", "listener/" + firstHalf + "\n" + secondHalf + "/*", "BROKER_NATS_SERVICES: ", false},
+	} {
+		t.Run("a seed in "+row.name, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
+			if row.off {
+				e = validEnv()
+			}
+			e["BROKER_NATS_SERVICES"] = "edge-listener/example-machine/INFRA=system:serviceaccount:example-ns:example-edge " +
+				row.entry + "=system:serviceaccount:example-ns:example-service"
+			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
+			_, err := Load(env(e))
+			if err == nil {
+				t.Fatal("the entry was taken")
+			}
+			for _, text := range []string{seeds[0], firstHalf, secondHalf} {
+				if strings.Contains(err.Error(), text) {
+					t.Fatal("the refusal prints a seed or a part of one")
+				}
+			}
+			if !strings.HasPrefix(err.Error(), row.refusal) {
+				t.Fatalf("the refusal is %q, want one that starts with %q", err, row.refusal)
+			}
+		})
+	}
+	for _, row := range []struct {
 		kind    string
 		refused bool
 	}{{"proof-frontier/-", true}, {"edge-listener/example-machine", false}} {
