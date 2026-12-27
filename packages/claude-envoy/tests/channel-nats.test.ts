@@ -94,6 +94,8 @@ function fakeDial() {
       isClosed: () => false,
       closed: () => ended.promise,
       status: () => statuses,
+      flush: async () => {},
+      stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     } as unknown as NatsConnection
   }
   return { dial, presented, reconnects: () => reconnects, reconnected: reconnected.promise }

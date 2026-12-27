@@ -287,6 +287,8 @@ describe("followNatsCredential", () => {
         },
         status: () => statuses,
         closed: () => ended.promise,
+        flush: async () => {},
+        stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
       } as unknown as Parameters<typeof followNatsCredential>[0],
     };
   }

@@ -293,6 +293,7 @@ export const natsStandInConnect = async (options: {
         throw new Error(`FLUSH_FAILED ${failing}`);
       }
     },
+    stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: natsState.published.length }),
     publish: (subject: string, data?: Uint8Array) => {
       if (!sameRow()) return;
       natsState.published.push({ subject, data });

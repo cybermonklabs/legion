@@ -324,24 +324,19 @@ describe("one name with two addresses: the last address's failure decides", () =
 });
 
 test("with two servers, the first redial waits as every later one does", async () => {
+  const waitMs = 300;
   const pair = [serverOf(() => "serve"), serverOf(() => "serve")];
-  let waits = 0;
+  const startedAt = performance.now();
   const nc = await connect({
     servers: pair.map(({ url }) => url),
     noRandomize: true,
-    reconnectDelayHandler: () => {
-      waits += 1;
-      return 60_000;
-    },
+    reconnectDelayHandler: () => waitMs,
   });
   connections.push(nc);
-  const down = (async () => {
-    for await (const status of nc.status()) if (status.type === "disconnect") return;
+  const back = (async () => {
+    for await (const status of nc.status()) if (status.type === "reconnect") return;
   })();
-  waits = 0;
   pair[0]?.dropAll();
-  await down;
-  await until("the redial's wait to be asked for", () => waits > 0);
-  await Bun.sleep(50);
-  expect(pair[1]?.connections()).toBe(0);
+  await back;
+  expect(performance.now() - startedAt).toBeGreaterThan(waitMs - 1);
 });
