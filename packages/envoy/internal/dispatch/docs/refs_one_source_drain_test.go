@@ -151,13 +151,23 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-// writeMessageByTheRuleBefore writes and indexes a message as the release before does, then makes its
-// comment as the copy does, with the message's edges and what it owes, and answers its id.
+// writeMessageByTheRuleBefore writes and indexes a message as the release before does while the
+// bridge does not stand yet, then makes its comment as the copy does, with the message's edges and
+// what it still owes, and answers its id. A comment the bridge made at the insert would owe the forms
+// queue a row of its own, which no comment of the copy owes once the message is indexed.
 func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
 	ctx := context.Background()
 	const body = "Run `CORE-3` now."
+	bridge := func(state string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `alter table messages `+state+` trigger write_comment_of_message`); err != nil {
+			t.Fatalf("%s the bridge's trigger on messages: %v", state, err)
+		}
+	}
+	bridge("disable")
 	message := createRawMessage(t, database, body)
+	bridge("enable")
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('message', $1, 'issue', 'CORE-3', $2)
 	`, message, refsGrammarWritten); err != nil {
@@ -173,12 +183,8 @@ func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *S
 	); err != nil {
 		t.Fatalf("index the message's blocks as the rule before does: %v", err)
 	}
-	for _, statement := range []string{
-		`delete from comments where id = $1::uuid`, `select message_comments_make(array[$1::uuid])`,
-	} {
-		if _, err := tx.Exec(ctx, statement, message); err != nil {
-			t.Fatalf("make the message's comment as the copy does (%s): %v", statement, err)
-		}
+	if _, err := tx.Exec(ctx, `select message_comments_make(array[$1::uuid])`, message); err != nil {
+		t.Fatalf("make the message's comment as the copy does: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the message's block index: %v", err)
