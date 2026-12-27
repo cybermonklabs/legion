@@ -1044,13 +1044,16 @@ begin
     end if;
     if p_kind = 'processes_ended' and exists (select 1 from public.launch_tickets t
         where t.session_id = p_sid and t.incarnation = reported) then
-        -- The challenge names the instance and the scope it covers: an incarnation, a generation
-        -- and the cgroup, which is 0 for the whole instance. A report answers only its own row.
+        -- The challenge names the instance, the scope it covers - an incarnation, a generation
+        -- and the cgroup, 0 for the whole instance - and the cutoff it issued. A report answers
+        -- its own row and echoes that cutoff exactly, so a value of the other scope, or of
+        -- another moment, answers nothing.
         if not exists (select 1 from public.stop_drains d
             where d.drain_id = nullif(p_body ->> 'drain_id', '')::uuid and d.session_id = p_sid
                 and d.incarnation = reported
                 and d.generation = coalesce((p_body ->> 'generation')::bigint, 0)
-                and d.cgroup_id = coalesce((p_body ->> 'cgroup_id')::bigint, 0)) then
+                and d.cgroup_id = coalesce((p_body ->> 'cgroup_id')::bigint, 0)
+                and d.cutoff = coalesce((p_body ->> 'cutoff')::bigint, 0)) then
             raise sqlstate 'P1008' using message = 'stale_report: the report answers no challenge of this instance';
         end if;
     end if;
@@ -1341,12 +1344,23 @@ begin
     where t.session_id = p_sid and t.incarnation = p_incarnation
         and (coalesce(p_cgroup, 0) = 0 and t.generation = p_generation
             or coalesce(p_cgroup, 0) <> 0 and t.cgroup_id = p_cgroup);
-    -- The challenge carries the cutoff the report must echo. For one generation that is the
-    -- generation's own last committed start, by log sequence, and 0 when it started none; for a
-    -- group kill of a retired instance it is the head that retirement stood at.
+    -- The challenge carries the cutoff the report must echo exactly. A reaper's own scope answers
+    -- its generation's last committed start, by log sequence, and 0 when it started none. A
+    -- session_cgroup kill answers the log head captured under the session lock at retirement,
+    -- which that retirement row persists - never a later poll of the head, and never a start.
     if coalesce(p_cgroup, 0) = 0 then
         select coalesce((s.reapers -> (p_id || '/' || p_incarnation::text) -> 'starts'
             ->> p_generation::text)::bigint, 0) into head from public.sessions s where s.id = p_sid;
+    else
+        select (e.body ->> 'cutoff')::bigint into head from public.events e
+        where e.session_id = p_sid and e.kind = 'cgroup_retired'
+            and (e.body ->> 'incarnation')::uuid = p_incarnation
+            and (e.body ->> 'cgroup_id')::bigint = p_cgroup
+            and (e.body ->> 'request_seq')::bigint = p_request
+        order by e.seq limit 1;
+        if head is null then
+            raise sqlstate 'P1016' using message = 'the instance is not retired for this stop';
+        end if;
     end if;
     return query insert into public.stop_drains (session_id, request_seq, executor_id, incarnation,
         generation, cgroup_id, cutoff, covers_seq)
