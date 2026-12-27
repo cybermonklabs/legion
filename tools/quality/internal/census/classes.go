@@ -40,6 +40,7 @@ var table = []Class{
 	{Name: "markdown", Tools: []string{Markdownlint}},
 	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one, so a Python linter would measure only files on their way out."},
 	{Name: "lean", Reason: "The formal-model targets in ci.yaml's test-arm64 legs build Lean models with warnings as errors and check their axioms."},
+	{Name: "rust", Reason: "The compiler refuses unsafe code and an undocumented public name in tools/incremental/engine. The report pins no Rust linter."},
 	{Name: "quint", Reason: "The formal-model targets in ci.yaml's test-arm64 legs check Quint models with the pinned tools."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
 	{Name: "gritql", Reason: "A Biome GritQL plugin. The sleep-rule test runs it over TypeScript test files and checks that Biome reports the planted waits."},

@@ -16,3 +16,8 @@ text = true
 [[lean_lib]]
 name = "IncrementalCheck"
 needs = ["cases"]
+
+[[lean_exe]]
+name = "incremental-rule"
+root = "IncrementalRule"
+needs = ["cases"]

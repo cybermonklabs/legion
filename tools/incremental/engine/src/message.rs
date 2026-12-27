@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The version of these messages. A plug-in says which one it speaks, and the engine refuses another.
-pub const SPEAKS: u32 = 2;
+pub const SPEAKS: u32 = 3;
 
 /// What was found: `"text"`, `false` where nothing is there, `null` where it is not known.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -110,11 +110,18 @@ impl<'de> Deserialize<'de> for Complete {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Question {
-    /// `{"file": "path"}`: the content of a file, and whether it may be executed. The engine answers it.
+    /// `{"file": "path"}`: the content of a file, and whether it may be executed. For what is no regular file, it is what is
+    /// there, such as a directory or a device. The engine answers it.
     File(String),
+    /// `{"link": "path"}`: what is at a path itself: where a symbolic link points, or that it is no link. The engine answers
+    /// it.
+    Link(String),
     /// `{"dir": "path"}`: the names in a directory, and which are files or directories. Not what is in them. The engine
     /// answers it.
     Dir(String),
+    /// `{"dir_without": ["path", ["name", …]]}`: the same without these names, such as those that the unit itself makes there.
+    /// The engine answers it.
+    DirWithout(String, Vec<String>),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
     /// `{"variable": "NAME"}`: an environment variable. The engine answers it.
@@ -156,8 +163,8 @@ pub enum Named {
 pub struct Unit {
     /// Its name. It stays the same when its content changes.
     pub unit: String,
-    /// Who asks where an answer depends on who asks, such as a program that holds many tests. Units with one asker run in
-    /// one request. A unit without one runs alone, and none of its answers may depend on who asks.
+    /// Who asks where an answer depends on who asks, such as a program that holds many tests. Many units can have one
+    /// asker. For a unit without one, no answer may depend on who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
     /// One question that covers all that makes the view of the asker another one, such as the ordered list of what it can
@@ -214,7 +221,7 @@ pub enum Request {
     Run {
         /// The number of this request.
         id: u64,
-        /// They have one asker, and none of them needs another one of them.
+        /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
 }
@@ -366,13 +373,13 @@ pub enum Asked<Q = Question> {
     Alone(Question),
 }
 
-/// A file that a process opened and used only in part.
+/// Files that a process opened and used only in part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part<Q = Question> {
-    /// Its path.
-    pub file: String,
-    /// The questions that stand for it. They count for the unit, and the content of the file as a whole does not.
+    /// Their paths.
+    pub files: Vec<String>,
+    /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,
 }
 
@@ -386,6 +393,16 @@ pub enum Ended {
     Failed,
     /// It did not run to its end, because of another unit in its process. The engine asks for it again.
     NotRun,
+}
+
+/// Who saw everything that a process did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Observer {
+    /// `"engine"`: the engine watched the process.
+    Engine,
+    /// `"plug-in"`: the plug-in, or the language, knows of no way in which this unit can use something unseen.
+    PlugIn,
 }
 
 /// How a unit ran.
@@ -415,6 +432,10 @@ pub struct Ran<Q = Question> {
     /// only where this or [`Asks::complete`] is so.
     #[serde(default)]
     pub complete: Complete,
+    /// Who saw everything that the process did, and vouches that no use is missing. A plug-in can say only
+    /// [`Observer::PlugIn`], and the engine says the other. Where it is left out nobody did, and the record is never used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_by: Option<Observer>,
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
@@ -493,11 +514,15 @@ pub enum Told {
 pub enum Verdict {
     /// An earlier result is still good, and each output is in its place.
     Keep {
+        /// Who vouches that nothing is missing from its record.
+        observed_by: Observer,
         /// The outputs of that result.
         outputs: BTreeMap<String, Kept>,
     },
     /// An earlier result is still good, but an output is not in its place or has other bytes there. The store has it.
     Restore {
+        /// Who vouches that nothing is missing from its record.
+        observed_by: Observer,
         /// The outputs of that result.
         outputs: BTreeMap<String, Kept>,
     },

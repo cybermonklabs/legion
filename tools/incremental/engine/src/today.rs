@@ -1,14 +1,14 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
 use crate::decide::holds;
-use crate::facts::{NoteNo, Numbers, QuestionNo};
-use crate::message::{Answer, Complete, Full, Given, Handed, Kept, Question};
+use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
+use crate::message::{Answer, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -67,11 +67,26 @@ pub struct Counts {
 /// The answers of one attempt, and the layers of all.
 #[derive(Default)]
 pub struct Today {
-    found: HashMap<Key, Found>,
-    layers: HashMap<Key, Layer>,
+    found: Map<Key, Found>,
+    layers: Map<Key, Layer>,
     askers: Numbers<String>,
     /// What the layers did.
     pub counts: Counts,
+}
+
+/// An answer of a layer that holds, to which the plug-in has another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// Who asks, where that matters.
+    pub asker: Option<String>,
+    /// The question.
+    pub question: Question,
+    /// The answer of the layer.
+    pub kept: Answer,
+    /// The answer of the plug-in. Where it is equal, the value is another one.
+    pub now: Answer,
+    /// What the layer rests on, each with the answer that it had and still has.
+    pub rests_on: Vec<Fact>,
 }
 
 /// Where answers come from.
@@ -113,12 +128,58 @@ impl Today {
         self.found.clear();
     }
 
-    /// Takes an answer that somebody else found.
-    pub fn insert(&mut self, asker: Option<AskerNo>, question: QuestionNo, found: Found) {
-        if asker.is_some() {
-            self.found.insert((None, question), Found { by_asker: true, ..Found::plain(Answer::Unknown) });
+    /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
+    /// Such a layer rests on too little: something changed the answer and nothing that it rests on. It is dropped.
+    pub fn check(&mut self, from: &mut Sources) -> Result<(usize, Vec<Difference>)> {
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for (asker, question) in self.layers.keys() {
+            of_asker.entry(*asker).or_default().push(*question);
         }
-        self.found.insert((asker, question), found);
+        self.forget();
+        for (asker, questions) in &of_asker {
+            self.find(from, *asker, questions)?;
+        }
+        let mut layers = std::mem::take(&mut self.layers);
+        let kept = std::mem::take(&mut self.found);
+        for (asker, questions) in &of_asker {
+            self.find(from, *asker, questions)?;
+        }
+        let mut differences = Vec::new();
+        for key in layers.keys().filter(|key| kept.get(key) != self.found.get(key)) {
+            let answer = |found: Option<&Found>| found.map_or(Answer::Unknown, |found| found.answer.clone());
+            let notes = layers[key].notes.iter().map(|note| from.store.facts.notes.get(*note));
+            differences.push((
+                *key,
+                Difference {
+                    asker: key.0.map(|asker| self.askers.get(asker).clone()),
+                    question: from.store.facts.questions.get(key.1).clone(),
+                    kept: answer(kept.get(key)),
+                    now: answer(self.found.get(key)),
+                    rests_on: notes
+                        .map(|note| (from.store.facts.questions.get(note.question).clone(), note.answer.clone()))
+                        .collect(),
+                },
+            ));
+        }
+        differences.iter().for_each(|(key, _)| drop(layers.remove(key)));
+        let count = layers.len() + differences.len();
+        self.layers = layers;
+        let mut differences: Vec<Difference> = differences.into_iter().map(|(_, difference)| difference).collect();
+        differences.sort_by(|a, b| (&a.question, &a.asker).cmp(&(&b.question, &b.asker)));
+        Ok((count, differences))
+    }
+
+    /// Takes an answer that somebody else found. False where there is another answer to the same question already.
+    pub fn insert(&mut self, asker: Option<AskerNo>, question: QuestionNo, found: Found) -> bool {
+        if asker.is_some() {
+            let for_all = Found { by_asker: true, ..Found::plain(Answer::Unknown) };
+            let for_all = self.found.entry((None, question)).or_insert(for_all);
+            if !for_all.by_asker {
+                return false;
+            }
+        }
+        let before = self.found.insert((asker, question), found.clone());
+        before.is_none_or(|before| (before.answer, before.by_asker) == (found.answer, found.by_asker))
     }
 
     /// The answer for all, if there is one already.
@@ -137,7 +198,7 @@ impl Today {
 
     /// Finds the answers for one asker, or for all.
     pub fn find(&mut self, from: &mut Sources, asker: Option<AskerNo>, questions: &[QuestionNo]) -> Result<()> {
-        self.settle(from, asker, questions, &mut HashSet::new())
+        self.settle(from, asker, questions, &mut Set::default())
     }
 
     fn settle(
@@ -145,7 +206,7 @@ impl Today {
         from: &mut Sources,
         asker: Option<AskerNo>,
         questions: &[QuestionNo],
-        open: &mut HashSet<Key>,
+        open: &mut Set<Key>,
     ) -> Result<()> {
         let keys = loop {
             let (keys, for_all) = self.below(from, asker, questions, open);
@@ -154,7 +215,7 @@ impl Today {
             }
             self.settle(from, None, &for_all, open)?;
         };
-        let mut layered = HashSet::new();
+        let mut layered = Set::default();
         let mut ask = Vec::new();
         for key in keys {
             if self.layers.contains_key(&key) {
@@ -218,9 +279,9 @@ impl Today {
         from: &Sources,
         asker: Option<AskerNo>,
         questions: &[QuestionNo],
-        open: &HashSet<Key>,
+        open: &Set<Key>,
     ) -> (Vec<Key>, Vec<QuestionNo>) {
-        let mut seen = HashSet::new();
+        let mut seen = Set::default();
         let mut keys = Vec::new();
         let mut for_all = Vec::new();
         let mut next: Vec<QuestionNo> = questions.iter().rev().copied().collect();
@@ -245,7 +306,7 @@ impl Today {
         from: &mut Sources,
         asker: Option<AskerNo>,
         mut asks: Vec<Ask>,
-        open: &mut HashSet<Key>,
+        open: &mut Set<Key>,
     ) -> Result<()> {
         while !asks.is_empty() {
             let moment = from.store.moment()?;
@@ -300,7 +361,7 @@ impl Today {
 
     /// Asks the plug-in, with the values that it needs.
     fn say(&self, from: &mut Sources, asker: Option<AskerNo>, asks: &[Ask]) -> Result<Vec<Given>> {
-        let mut once = HashSet::new();
+        let mut once = Set::default();
         let with = asks.iter().flat_map(|(_, with)| with).filter(|rest| once.insert(**rest));
         let values = with.filter_map(|rest| {
             let question = from.store.facts.questions.get(*rest).clone();

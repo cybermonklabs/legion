@@ -1,27 +1,39 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
-use incremental::drive::{End, drive};
+use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Why};
+use incremental::message::{Answer, Observer, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 const USAGE: &str = "\
-usage: incremental run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
-       incremental host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
-       incremental withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<unit>...] -- <plug-in>...
+       incremental-engine show --store <dir> <unit>...
+       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
+       incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+       incremental-engine collect --store <dir> [--days <n>]
 
 run       settles the units, or all where none is given, and what they need
+status    says of each unit whether it holds now, and why not, and runs nothing
+check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
+          then runs so many units again that hold, and prints each that gives something else
+show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
+collect   removes records that are older than 30 days or were replaced 16 times, and outputs that no record names
 
-Exit status 0: every unit has a result. 1: a unit has none. 2: the engine could not do its work.";
+Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
+2: the engine could not do its work.";
 
 #[derive(Default)]
 struct Options {
@@ -31,13 +43,15 @@ struct Options {
     maker: Maker,
     withdrawal: Option<Withdrawal>,
     why: String,
+    days: u64,
+    rerun: usize,
     units: Vec<String>,
     plugin: Vec<OsString>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
     let jobs = std::thread::available_parallelism().map_or(1, usize::from);
-    let mut options = Options { root: PathBuf::from("."), jobs, ..Options::default() };
+    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
     let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
@@ -50,6 +64,12 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--root") => options.root = value()?.into(),
             Some("--jobs") => {
                 options.jobs = text(value()?)?.parse().map_err(|_| Error::new("--jobs needs a number"))?;
+            }
+            Some("--days") => {
+                options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
+            }
+            Some("--rerun") => {
+                options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
@@ -95,16 +115,83 @@ fn run(options: &Options) -> Result<bool> {
     Ok(ends.values().all(End::is_good))
 }
 
+fn say_status(options: &Options) -> Result<()> {
+    let (world, store) = open(options)?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    for (unit, now) in status(&mut engine, &options.units)? {
+        match now {
+            Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
+            Now::Restores => println!("restores  {unit}"),
+            Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
+            Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
+        }
+    }
+    drop(engine);
+    plugin.end()
+}
+
+fn check(options: &Options) -> Result<bool> {
+    let (world, store) = open(options)?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let (answers, differences) = engine.check()?;
+    for one in &differences {
+        let one = json!({
+            "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now, "rests_on": one.rests_on,
+        });
+        println!("{one}");
+    }
+    let (units, reruns) = rerun(&mut engine, &options.units, options.rerun, options.jobs)?;
+    for one in &reruns {
+        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "new": one.new}));
+    }
+    drop(engine);
+    plugin.end()?;
+    if answers + units == 0 {
+        return Err(Error::new("nothing was checked: the store has no kept answer, and no unit that holds ran again"));
+    }
+    eprintln!("{answers} kept answers were asked again, and {} differ", differences.len());
+    eprintln!("{units} units that hold ran again, and {} gave something else", reruns.len());
+    Ok(differences.is_empty() && reruns.is_empty())
+}
+
+fn show(options: &Options) -> Result<()> {
+    let (_, store) = open(options)?;
+    for record in options.units.iter().flat_map(|unit| store.records(unit)) {
+        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
+            let note = store.facts.notes.get(*note);
+            (store.facts.questions.get(note.question), &note.answer)
+        });
+        let record = json!({
+            "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
+            "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
+            "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
+            "outputs": record.outputs,
+            "asked": notes.collect::<Vec<_>>(),
+        });
+        println!("{record}");
+    }
+    Ok(())
+}
+
 fn report(ends: &BTreeMap<String, End>) {
     for (unit, end) in ends {
         match end {
-            End::Kept => println!("kept      {unit}"),
-            End::Restored => println!("restored  {unit}"),
+            End::Kept(by) => println!("kept      {unit}: {}", seen(*by)),
+            End::Restored(by) => println!("restored  {unit}: {}", seen(*by)),
             End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
             End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
             End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
             End::CannotRun(why) => println!("no run    {unit}: {why}"),
         }
+    }
+}
+
+fn seen(by: Observer) -> &'static str {
+    match by {
+        Observer::Engine => "nothing that it used changed; the engine saw its run",
+        Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
     }
 }
 
@@ -149,13 +236,23 @@ fn withdraw(options: &Options) -> Result<()> {
     Ok(())
 }
 
+fn collect(options: &Options) -> Result<()> {
+    let collected = open(options)?.1.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
+    println!("removed {} files of records and {} objects", collected.records, collected.objects);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
         Some("run") => run(&options),
+        Some("status") => say_status(&options).map(|()| true),
+        Some("check") => check(&options),
+        Some("show") => show(&options).map(|()| true),
         Some("host") => serve(&options).map(|()| true),
         Some("withdraw") => withdraw(&options).map(|()| true),
+        Some("collect") => collect(&options).map(|()| true),
         _ => Err(Error::new(USAGE)),
     });
     match done {

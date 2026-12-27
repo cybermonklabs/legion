@@ -2,7 +2,7 @@
 
 use crate::message::{Asked, Do, Full, Given, Handed, Named, Part, Question, Ran, Reply, Request, SPEAKS};
 use crate::{Error, On, Result};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -70,7 +70,7 @@ impl Names {
     }
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
-        let parts = ran.parts.into_iter().map(|part| Ok(Part { file: part.file, asked: self.asked(part.asked)? }));
+        let parts = ran.parts.into_iter().map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)? }));
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -80,6 +80,7 @@ impl Names {
             parts: parts.collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
+            observed_by: ran.observed_by,
             took_ms: ran.took_ms,
         })
     }
@@ -114,6 +115,7 @@ pub struct Program {
     to: Option<BufWriter<ChildStdin>>,
     from: Receiver<Result<Reply>>,
     events: VecDeque<Event>,
+    open: HashMap<u64, HashSet<String>>,
     said: Names,
     sent: Option<HashMap<Question, usize>>,
     name: String,
@@ -126,10 +128,20 @@ impl Program {
     pub fn start(command: Vec<OsString>, root: PathBuf) -> Result<Self> {
         let (process, to, from) = spawn(&command, &root)?;
         let name = command[0].display().to_string();
-        let (events, said) = (VecDeque::new(), Names::default());
-        let version = String::new();
-        let mut plugin =
-            Self { command, root, process, to: Some(to), from, events, said, sent: None, name, version, takes: 1 };
+        let mut plugin = Self {
+            command,
+            root,
+            process,
+            to: Some(to),
+            from,
+            events: VecDeque::new(),
+            open: HashMap::new(),
+            said: Names::default(),
+            sent: None,
+            name,
+            version: String::new(),
+            takes: 1,
+        };
         plugin.greet()?;
         Ok(plugin)
     }
@@ -182,8 +194,20 @@ impl Program {
             }
             Reply::Facts(facts) => Event::Facts(self.said.asked(facts)?),
             Reply::Shared { name, asked } => Event::Shared(name, self.said.asked(asked)?),
-            Reply::Ran(ran) => Event::Ran(self.said.ran(ran)?),
-            Reply::Done(id) => Event::Done(id),
+            Reply::Ran(ran) => {
+                if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
+                    return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
+                }
+                Event::Ran(self.said.ran(ran)?)
+            }
+            Reply::Done(id) => match self.open.remove(&id) {
+                None => return Err(self.wrong(&format!("no request that is open has the number {id}"))),
+                Some(units) if units.is_empty() => Event::Done(id),
+                Some(units) => {
+                    let units: Vec<String> = units.into_iter().collect();
+                    return Err(self.wrong(&format!("it did not say how these ended: {}", units.join(", "))));
+                }
+            },
             other => return Ok(Some(other)),
         };
         self.events.push_back(event);
@@ -252,6 +276,7 @@ impl Plugin for Program {
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        self.open.insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
         self.ask(&Request::Run { id, units })
     }
 
@@ -272,7 +297,7 @@ impl Plugin for Program {
         self.process.wait().on(format_args!("plug-in {}", self.name))?;
         let (process, to, from) = spawn(&self.command, &self.root)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
-        (self.events, self.said) = (VecDeque::new(), Names::default());
+        (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone());
         self.greet()?;
         if before == (self.name.clone(), self.version.clone()) {

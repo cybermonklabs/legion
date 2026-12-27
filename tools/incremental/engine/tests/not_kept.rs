@@ -47,7 +47,7 @@ fn an_answer_whose_list_nobody_called_complete() {
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], answer, run);
     let mut engine = scratch.engine(&mut plugin);
     drive(&mut engine, &[], 1).unwrap();
-    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], End::Kept);
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], KEPT);
     scratch.write("parts/a", "");
     assert!(ran_for(&drive(&mut engine, &[], 1).unwrap()["u"], &question));
 }
@@ -83,7 +83,7 @@ fn a_unit_that_the_plugin_forbids_to_keep_when_every_answer_is_a_layer() {
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     let mut engine = scratch.engine(&mut plugin);
     drive(&mut engine, &[], 1).unwrap();
-    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], End::Kept);
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], KEPT);
     may.set(false);
     let ends = drive(&mut engine, &[], 1).unwrap();
     assert!(ran_for(&ends["u"], &Question::MayKeep("u".to_owned())), "{ends:?}");
@@ -153,10 +153,10 @@ fn an_answer_for_one_asker_that_another_asks() {
     let mut engine = scratch.engine(&mut plugin);
     drive(&mut engine, &[], 1).unwrap();
     let ends = drive(&mut engine, &[], 1).unwrap();
-    assert!(ends.values().all(|end| *end == End::Kept), "{ends:?}");
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
     seen_by_b.set("2");
     let ends = drive(&mut engine, &[], 1).unwrap();
-    assert_eq!(ends["a"], End::Kept);
+    assert_eq!(ends["a"], KEPT);
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
 }
 
@@ -168,7 +168,7 @@ fn an_answer_that_rests_on_one_that_depends_on_the_asker() {
         if *asked == below {
             asker.map_or(by_asker(), |asker| layer(asker, &[]))
         } else if *asked == above {
-            layer(asker.unwrap_or("nobody"), &[below.clone()])
+            layer(asker.unwrap_or("nobody"), std::slice::from_ref(&below))
         } else {
             yes(asked)
         }
@@ -200,7 +200,7 @@ fn an_equal_output_when_the_unit_also_asked_something_else_of_its_producer() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["p"], &file("in")));
-    assert_eq!(ends["only"], End::Kept);
+    assert_eq!(ends["only"], KEPT);
     assert!(ran_for(&ends["both"], &other), "{ends:?}");
 }
 
@@ -217,7 +217,7 @@ fn a_unit_that_used_what_an_earlier_one_in_its_process_started() {
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("server", "2");
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["alone"], End::Kept);
+    assert_eq!(ends["alone"], KEPT);
     assert!(ran_for(&ends["starts"], &file("server")));
     assert!(ran_for(&ends["uses"], &file("server")), "{ends:?}");
 }
@@ -251,7 +251,8 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
-            ran.parts = vec![Part { file: "module".to_owned(), asked: vec![got(own("part", name), &part(name))] }];
+            ran.parts =
+                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), &part(name))] }];
         }
         ran
     };
@@ -261,7 +262,7 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("module", "a=1\nb=2\n");
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["a"], End::Kept);
+    assert_eq!(ends["a"], KEPT);
     assert!(ran_for(&ends["b"], &own("part", "b")), "{ends:?}");
     assert!(ran_for(&ends["whole"], &file("module")), "{ends:?}");
 }
@@ -291,7 +292,7 @@ fn an_edit_that_was_undone_finds_its_older_record() {
     scratch.write("in", "2");
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
     scratch.write("in", "1");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
 }
 
 #[test]
@@ -335,14 +336,16 @@ fn an_output_that_was_edited_by_hand() {
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("out/text", "MADE");
     scratch.write("out/more", "");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Restored);
+    assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED);
     assert_eq!((scratch.read("out/text").as_str(), names(&scratch.path("out")).len()), ("made", 1));
-    for only_the_file in [true, false] {
+    for of_the_file in [true, false] {
         fs::remove_dir_all(scratch.path("out")).unwrap();
         for object in fs::read_dir(scratch.store_dir().join("objects")).unwrap() {
             let object = object.unwrap().path();
-            if fs::read(&object).unwrap() == b"made" || !only_the_file {
-                fs::write(object, "damaged").unwrap();
+            match fs::read(&object).unwrap() == b"made" {
+                true if of_the_file => fs::write(object, "damaged").unwrap(),
+                false if !of_the_file => fs::write(object, "").unwrap(),
+                _ => {}
             }
         }
         assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::OutputLost("all".to_owned()), None));
@@ -370,11 +373,11 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     let mut plugin = Closures::new(units(), answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert_eq!((&ends["b"], &ends["c"]), (&End::Kept, &End::Kept), "{ends:?}");
+    assert_eq!((&ends["b"], &ends["c"]), (&KEPT, &KEPT), "{ends:?}");
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    assert_eq!(ends["d"], End::Kept, "d does not need c, so it is decided before c runs");
+    assert_eq!(ends["d"], KEPT, "d does not need c, so it is decided before c runs");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
 }
 
@@ -453,5 +456,94 @@ fn units_that_a_unit_made() {
     scratch.write("list", "y z");
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends.keys().collect::<Vec<_>>(), ["all", "maker", "y", "z"]);
-    assert_eq!((&ends["y"], &ends["z"]), (&End::Kept, &End::Ran(Why::NoRecord, None)));
+    assert_eq!((&ends["y"], &ends["z"]), (&KEPT, &End::Ran(Why::NoRecord, None)));
+}
+
+#[test]
+fn an_answer_for_all_that_rests_on_one_that_depends_on_the_asker_since_today() {
+    let scratch = Scratch::new();
+    let (above, below) = (own("above", "q"), own("below", "q"));
+    let since = Cell::new(false);
+    let answer = |asker: Option<&str>, asked: &Question| {
+        if *asked == below {
+            match asker {
+                None => {
+                    Given::Full(Full { answer: Some(Answer::Found("1".to_owned())), by_asker: since.get(), ..full() })
+                }
+                Some(_) => found("2"),
+            }
+        } else if *asked == above {
+            layer(if asker.is_some() { "sees 2" } else { "sees 1" }, std::slice::from_ref(&below))
+        } else {
+            yes(asked)
+        }
+    };
+    let run = |name: &str| done(name, vec![got(above.clone(), "sees 1")]);
+    let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    since.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &above), "{ends:?}");
+}
+
+#[test]
+fn an_answer_whose_file_changed_right_after_the_plugin_read_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let question = own("text", "in");
+    let edit = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked != question {
+            return yes(asked);
+        }
+        let given = layer(&scratch.read("in"), &[file("in")]);
+        if edit.replace(false) {
+            scratch.write("in", "2");
+        }
+        given
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    edit.set(true);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the edit came after the answer");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+}
+
+#[test]
+fn a_record_that_was_withdrawn_while_the_decision_was_made() {
+    let scratch = Scratch::new();
+    let withdraw = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        if withdraw.replace(false) {
+            let store = scratch.store();
+            let id = store.records("u")[0].id.clone();
+            store.withdraw(&Withdrawal::Record { id, why: "a doubt".to_owned() }).unwrap();
+        }
+        yes(asked)
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    withdraw.set(true);
+    let mut engine = scratch.engine(&mut plugin);
+    let verdicts = engine.hold(&[unit("u")]).unwrap();
+    assert!(matches!(&verdicts[..], [Verdict::Run(Why::Excluded(why))] if why.contains("a doubt")), "{verdicts:?}");
+}
+
+#[test]
+fn a_record_or_a_layer_of_another_version_of_the_plugin() {
+    let scratch = Scratch::new();
+    let question = own("text", "in");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == question { layer("1", &[]) } else { yes(asked) }
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(plugin.times(&question), 1);
+    plugin.version = "2";
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert_eq!(plugin.times(&question), 2);
 }

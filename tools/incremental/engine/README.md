@@ -4,12 +4,13 @@
 It knows no language.
 A plug-in, which is a program in any language, tells it what work there is, does the work and answers questions about it.
 
-`src/message.rs` defines every message, and `examples/toy.py` is a whole plug-in of 70 lines.
+`src/message.rs` defines every message, and `examples/toy.rs` is a whole small plug-in, which uses nothing of the engine but its messages.
 Try it:
 
 ```sh
 mkdir project && printf 'one\ntwo\n' > project/lines.txt
-cargo run -- run --store store --root project -- "$PWD/examples/toy.py"
+cargo build
+target/debug/incremental-engine run --store store --root project -- "$PWD/target/debug/toy-plugin"
 ```
 
 ## Write a plug-in
@@ -18,7 +19,7 @@ The engine starts your program in the root of the project and talks to it over s
 Your program first says which plug-in it is:
 
 ```json
-{"plugin": {"speaks": 2, "name": "toy", "version": "1"}}
+{"plugin": {"speaks": 3, "name": "toy", "version": "1"}}
 ```
 
 Change `version` when an old record can no longer be compared with a new one.
@@ -51,12 +52,14 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `dir`, `tree`, `variable`, `program` and `output`.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
 
 You can say more than the answer:
 
 - `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
   Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
+  An answer on which others rest must change whenever something changes that can change one of them.
+  The digest of its value is enough only if the value holds all of that.
 
 - `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
   The engine keeps it with the answer.
@@ -80,12 +83,14 @@ While the standpoint and the answer for all are the same, the engine asks nothin
 
 ```json
 {"run": {"id": 0, "units": [{"unit": "count", "why": "no_record"}]}}
-{"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true}}
+{"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true, "observed_by": "plug-in"}}
 {"done": 0}
 ```
 
 Write one `ran` line for each unit as soon as it ends, and then `done` with the number of the request.
-Units with one `asker` come in one request; a unit without one comes alone.
+A request can hold any units that are ready.
+Those with one `asker` come together where they can.
+Your program lives until the engine ends, so it can keep workers warm between requests.
 
 - `ended` is `done`, `failed`, or `not_run` if another unit ended the process first.
   A unit that skipped itself is `done`, and not complete.
@@ -97,10 +102,15 @@ Units with one `asker` come in one request; a unit without one comes alone.
   Without it, the result is never used again.
   Give a text instead of `true` to say what is missing.
 
+- `observed_by` says who saw everything that the process did.
+  Say `"plug-in"` only if this unit cannot use anything that you do not see: a file that a started program reads, a raw system call, a connection.
+  If you leave it out, nobody vouches for the record and it is never used, even if the known questions are all.
+
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
 
-- `parts` names a file that the process opened and used only in part, with the questions that stand for it.
+- `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
+  These questions count, and the files as a whole do not.
 
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
@@ -119,6 +129,18 @@ A unit in the request has the outputs of its newest result, for work that can go
 - `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
   `asked` can then hold those numbers.
 
+## See what the engine sees
+
+- `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
+  It runs nothing.
+  A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
+
+- `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
+  Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
+  With `--rerun 20` it also runs 20 units again that hold, and prints each that gives something else, with what the new run asked and the record does not have.
+
+- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
+
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
@@ -128,7 +150,10 @@ A plug-in can answer the questions, or the host gives the answers itself with `f
 ## What is in the store
 
 The store is a directory.
-`records` and `layers` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 `objects` holds outputs under the SHA-256 of their content.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+`layers` and `stamps` only save time, and can be deleted at any moment.
+`incremental-engine collect` removes old records, and the objects that nothing names any more.
