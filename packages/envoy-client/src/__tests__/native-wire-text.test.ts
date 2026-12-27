@@ -4,11 +4,7 @@ import {
   type CatchupTailResult,
   decodeCatchup,
   encodeCatchup,
-  encodeRoleLeaseRead,
-  encodeRoleReceiptAnswer,
   formatNatsTimeStamp,
-  type RoleLeaseRead,
-  roleSessionSubject,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
@@ -33,17 +29,15 @@ import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
 import { cryptoRandomBytes } from "../native/ids";
 import { ContextInbox, type InboxDropReason, type InboxOutcome } from "../native/inbox";
-import { inboxRoleServiceTransport } from "../native/receipts";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // The library reads the text of wire bytes as the Go decoders do, strict UTF-8 (`wireText`): a
 // body with an invalid byte, and one that opens with a byte-order mark, is refused exactly as a
-// malformed body is, for a catch-up answer, a role receipt answer, a role lease read and an
-// agent-stream control. A request's refused answer is dropped and counted, and the request stays
+// malformed body is, for a catch-up answer and an agent-stream control. A request's refused answer is dropped and counted, and the request stays
 // pending until its wait ends; a lenient reading would take the answer with the mark dropped or
 // the byte made U+FFFD. The service import passes one answer to each request, so each request
 // gets one. On the three-server cluster: the answers come from responders of the row's own in the
-// store account, since neither the catch-up service nor the role service sends such bytes, and the
+// store account, since the catch-up service sends no such bytes, and the
 // session that takes the agent-stream controls runs on the catch-up service
 // (test/native/catchup-service.ts), in a cluster of its own. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-wire-text.test.ts`.
@@ -109,12 +103,10 @@ describe.skipIf(!takesStandInRows)("the library's strict reading of wire text", 
   const inboxes: ContextInbox[] = [];
   const subscriptions: Subscription[] = [];
   let catchup: NatsConnection;
-  let roles: NatsConnection;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       catchup = await store("catchup");
-      roles = await store("roles");
     },
     async close() {},
   });
@@ -242,88 +234,6 @@ describe.skipIf(!takesStandInRows)("the library's strict reading of wire text", 
     expect(await tail("a valid body")).toEqual({
       outcome: { type: "answer", value: { result } },
       drops: { no_pending_request: 0, undecodable_answer: 0, wrong_request_id: 0 },
-    });
-  });
-
-  test("a role receipt answer and a role lease read with an invalid byte, or opening with a byte-order mark, are dropped and counted as a malformed one is, and their requests are not answered", async () => {
-    const clock = drivenClock(START_MS);
-    const inbox = await contextInbox(clock, roles);
-    const transport = inboxRoleServiceTransport(inbox, REQUESTS.sid, REQUESTS.ctx, periods);
-    const receipt = encodeRoleReceiptAnswer({ outcome: "success", receipt_seq: 5n, position: 5n });
-    const lease = (instance: string): Extract<RoleLeaseRead, { result: "lease" }> => ({
-      result: "lease",
-      holder: { session: REQUESTS.sid, client_instance_id: instance, holder_state: "live" },
-      holder_generation: 1n,
-      holder_epoch: 1n,
-      serving_side: "role_service",
-    });
-    let nextReceipt: Uint8Array = MALFORMED;
-    let nextRead: Uint8Array = MALFORMED;
-    const { sid, ctx } = REQUESTS;
-    await respond(roles, roleSessionSubject("receipt", sid, ctx), () => nextReceipt);
-    await respond(roles, roleSessionSubject("read", sid, ctx), () => nextRead);
-    const sendReceipt = (what: string) =>
-      answered(what, inbox, clock, periods.requestTimeoutMs, () =>
-        transport.receipt({
-          role: "reviewer",
-          project: PROJECT,
-          receipt_seq: 5n,
-          holder_generation: 1n,
-          holder_epoch: 1n,
-        })
-      );
-    const readLease = (what: string) =>
-      answered(what, inbox, clock, periods.requestTimeoutMs, () =>
-        transport.leaseRead({ role: "reviewer", project: PROJECT })
-      );
-    const refusedReceipts: Record<string, Uint8Array> = {
-      "a malformed receipt answer": MALFORMED,
-      // A receipt answer holds no text, so the byte stands where JSON takes none either.
-      "a receipt answer with an invalid byte": Uint8Array.from([
-        ...encoder.encode(receipt.slice(0, 1)),
-        INVALID_BYTE,
-        ...encoder.encode(receipt.slice(1)),
-      ]),
-      "a receipt answer with a byte-order mark": withMark(receipt),
-    };
-    for (const [name, body] of Object.entries(refusedReceipts)) {
-      nextReceipt = body;
-      expect({ name, ...(await sendReceipt(name)) }).toEqual({ name, ...REFUSED });
-    }
-    const refusedReads: Record<string, Uint8Array> = {
-      "a malformed lease read": MALFORMED,
-      // A holder's client instance id is text, which a lenient reading would take with U+FFFD.
-      "a lease read with an invalid byte": withInvalidByte(
-        encodeRoleLeaseRead(lease("instance-~"))
-      ),
-      "a lease read with a byte-order mark": withMark(encodeRoleLeaseRead(lease("instance-1"))),
-      "a held lease at holder_generation 0": encoder.encode(
-        encodeRoleLeaseRead(lease("instance-1")).replace(
-          '"holder_generation":1',
-          '"holder_generation":0'
-        )
-      ),
-      "a vacant lease at holder_generation 0": encoder.encode(
-        encodeRoleLeaseRead({ ...lease("instance-1"), holder: null }).replace(
-          '"holder_generation":1',
-          '"holder_generation":0'
-        )
-      ),
-    };
-    for (const [name, body] of Object.entries(refusedReads)) {
-      nextRead = body;
-      expect({ name, ...(await readLease(name)) }).toEqual({ name, ...REFUSED });
-    }
-    const none = { no_pending_request: 0, undecodable_answer: 0, wrong_request_id: 0 };
-    nextReceipt = encoder.encode(receipt);
-    expect(await sendReceipt("a valid receipt answer")).toEqual({
-      outcome: { type: "answer", value: { outcome: "success", receipt_seq: 5n, position: 5n } },
-      drops: none,
-    });
-    nextRead = encoder.encode(encodeRoleLeaseRead(lease("instance-1")));
-    expect(await readLease("a valid lease read")).toEqual({
-      outcome: { type: "answer", value: lease("instance-1") },
-      drops: none,
     });
   });
 });

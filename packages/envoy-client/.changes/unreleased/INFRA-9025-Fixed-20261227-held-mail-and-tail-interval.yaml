@@ -1,10 +1,9 @@
 kind: Fixed
 body: |-
-  A native session keeps three rules it had broken. At a change of scope the new context takes over
+  A native session keeps two rules it had broken. At a change of scope the new context takes over
   the copies on Dispatch's form for the session that the old one still held, and never a copy that
-  names another session. No tail check goes before the interval of a refused one ends, a
-  heartbeat's among them. And a role read answered unavailable waits its whole interval when the
-  connection breaks and comes back meanwhile.
+  names another session. And no tail check goes before the interval of a refused one ends,
+  a heartbeat's among them.
 time: 2026-12-27T11:25:00Z
 custom:
   Issue: INFRA-9025

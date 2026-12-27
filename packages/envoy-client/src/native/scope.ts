@@ -2,7 +2,6 @@ import { tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import type { ConsumerDelivery } from "../consumer-delivery";
 import type { DeliveryRequest } from "../transport";
 import { NATIVE_TIMER_MAX_MS, type NativeClock } from "./clock";
-import type { NativeHost } from "./host";
 import type { RandomId128 } from "./ids";
 import {
   type NativeSession,
@@ -16,9 +15,6 @@ import {
   type HeldContext,
   NATIVE_CONTEXT_ENDING,
   NATIVE_CONTEXT_HANDOVER,
-  NATIVE_RECEIPTS_SETTLED,
-  NATIVE_ROLE_HANDOVER,
-  NATIVE_ROLE_HELD,
   NATIVE_SCOPE_CHANGING,
   notRetired,
   type RetirementProgress,
@@ -34,32 +30,27 @@ import {
  * 1. Register N: N dials, reads its position (a new context's is empty, and it takes no earlier
  *    context's `source_seq`), subscribes and is registered. Fan-out appends N's registration marker
  *    to N's mailbox, which is N's activation point. O works on until then.
- * 2. Ask the host to claim its roles in N (`NativeHost.claimRoles`), and have every earlier context
- *    that still owes something hand over (`NATIVE_CONTEXT_HANDOVER`): each open host call answered,
- *    and each write and dead letter durable. A message the host answered `wait` is let go: nothing
- *    passes it, and N meets it again.
+ * 2. Have every earlier context that still owes something hand over (`NATIVE_CONTEXT_HANDOVER`):
+ *    each open host call answered, and each write and dead letter durable. A message the host
+ *    answered `wait` is let go: nothing passes it, and N meets it again.
  * 3. N takes what those contexts left: the gap reports the host had not saved, which N tells before
  *    any mail until each is saved, and the session mail they accepted and had not finished, which
  *    the stream may no longer have. N reads its merged view, every mailbox of the session under its
  *    floors and N's scope, until it reaches its activation point; until then a live copy only
  *    starts a merged read. From there N takes live copies of its own subject by their predecessor
  *    and reads no other mailbox, and it gains no live permission to them.
- *    A role mailbox N holds, from its start options or `holdRole`, waits for no session mail: N
- *    reads and decides nothing of it until each earlier context that worked it settled the
- *    receipts it owes for it, and that holds up no other mailbox. Where N holds the role at a newer
- *    pair, an earlier context sends no more receipts of the role, and each one it owes ends.
- * 4. Retire O on O's connection, once it settled its role receipts and the host answered the claim
- *    call, then close it. Step 3 does not wait for this step, so a retirement that fails, and is
- *    sent again after each retry refusal's interval, blocks nothing. A retirement refused `retired`
- *    or `unknown` takes O's tail check first; where it answers a challenge, the host reports O's
- *    gap, O is registered again with its follow set and `acknowledges`, and the retirement is sent
- *    again under its change id (`retireContext`'s rule `recheck`). A session end before then
- *    retires O with every other context, as `endNativeSession` does, and this step sends nothing.
+ * 4. Retire O on O's connection, then close it. Step 3 does not wait for this step, so a retirement
+ *    that fails, and is sent again after each retry refusal's interval, blocks nothing. A
+ *    retirement refused `retired` or `unknown` takes O's tail check first; where it answers a
+ *    challenge, the host reports O's gap, O is registered again with its follow set and
+ *    `acknowledges`, and the retirement is sent again under its change id (`retireContext`'s rule
+ *    `recheck`). A session end before then retires O with every other context, as
+ *    `endNativeSession` does, and this step sends nothing.
  *
- * A write, a dead letter, a receipt and the claim call hold a change up for at most
- * HANDOVER_HEARTBEATS heartbeats from its start, and an ended connection's for none: past that each
- * counts as not made, and may still land. That repeats at most a finished message, which the host
- * or the library's refusal answers again. An open call waits for the host alone, with no bound.
+ * A write and a dead letter hold a change up for at most HANDOVER_HEARTBEATS heartbeats from its
+ * start, and an ended connection's for none: past that each counts as not made, and may still land.
+ * That repeats at most a finished message, which the host or the library's refusal answers again.
+ * An open call waits for the host alone, with no bound.
  *
  * A session can change again before a change ended. The later change takes over every context
  * before it, one between them that never registered among them, and an earlier change whose new
@@ -125,8 +116,6 @@ interface Line {
   last: Run;
   places: number;
   pending: PendingChange[];
-  /** The host's answer to the last claim call, or its bound. */
-  claimed: Promise<void>;
   /** The change id of each retirement that was sent and got no final answer, by its context. */
   readonly unanswered: Map<string, RandomId128>;
 }
@@ -155,7 +144,6 @@ function lineOf(context: HeldContext): Line {
     last: first,
     places: 0,
     pending: [],
-    claimed: Promise.resolve(),
     unanswered: new Map(),
   };
   lines.set(context, line);
@@ -173,38 +161,15 @@ function armLimit(clock: NativeClock, ms: number) {
   return { passed: promise, cancel: clock.setTimer(Math.min(ms, NATIVE_TIMER_MAX_MS), resolve) };
 }
 
-/** The handover of role mailbox `mailbox` by every run of `line` before place `place`: undefined
- *  when none of them works it. */
-function roleHandOver(line: Line, place: number, mailbox: string): Promise<void> | undefined {
-  const handovers = line.runs
-    .filter((run) => run.place < place)
-    .flatMap((run) => run.context[NATIVE_ROLE_HANDOVER](mailbox) ?? []);
-  return handovers.length === 0 ? undefined : Promise.all(handovers).then(() => {});
-}
-
-/** The host's answer to the claim call for `context`, a failure counted as one. */
-async function claimRoles(host: NativeHost, context: NativeSession): Promise<void> {
-  try {
-    await host.claimRoles(context);
-  } catch {
-    // The host claims the roles once it holds the change's result.
-  }
-}
-
 /**
- * Ends `run`, which a later context replaced: its handover, its role receipts and the host's claims
- * within `limit`, and then its retirement and its close (step 4). A run whose context the session
- * went back to closes with no retirement, or with nothing more sent of one: where that change then
- * fails, the context stays registered until fan-out's absence retirement.
+ * Ends `run`, which a later context replaced: its handover within `limit`, and then its retirement
+ * and its close (step 4). A run whose context the session went back to closes with no retirement,
+ * or with nothing more sent of one: where that change then fails, the context stays registered
+ * until fan-out's absence retirement.
  */
 async function endRun(line: Line, run: Run, limit: Promise<void>): Promise<ContextRetirement> {
   const { context, retirement } = run;
   await context[NATIVE_CONTEXT_HANDOVER](limit);
-  await context[NATIVE_RECEIPTS_SETTLED]();
-  for (let claimed: Promise<void> | undefined; claimed !== line.claimed; ) {
-    claimed = line.claimed;
-    await claimed;
-  }
   const ending = context[NATIVE_CONTEXT_ENDING]();
   let report = notRetired(context.context);
   if (ending !== undefined) {
@@ -283,12 +248,6 @@ export async function changeNativeScope(
     change.retirement = retirement;
     if (startedOver) throw replaced();
     started = startScopedContext(to, {
-      roleHandOver: (mailbox) => roleHandOver(line, place, mailbox),
-      roleHeld: (role, pair) => {
-        for (const each of line.runs) {
-          if (each.place < place) each.context[NATIVE_ROLE_HELD](role, pair);
-        }
-      },
       ...(retirement === undefined ? {} : { retirement }),
     });
     starting = started.context;
@@ -305,13 +264,7 @@ export async function changeNativeScope(
     // The later change took the retirement over (`change.retirement`), and may have settled it.
     if (retirement !== undefined && !startedOver) line.unanswered.set(ctx, retirement);
     for (const each of before) each.context[NATIVE_SCOPE_CHANGING](false);
-    void Promise.allSettled(
-      same.map((earlier) =>
-        earlier.context[NATIVE_CONTEXT_HANDOVER](limit.passed).then(() =>
-          earlier.context[NATIVE_RECEIPTS_SETTLED]()
-        )
-      )
-    ).then(limit.cancel);
+    limit.cancel();
     if (run?.end !== undefined) throw replaced();
     if (run !== undefined) {
       line.runs = line.runs.filter((each) => each !== run);
@@ -328,7 +281,6 @@ export async function changeNativeScope(
     line.last = current;
     line.unanswered.delete(ctx);
     change.retirement = undefined;
-    line.claimed = Promise.race([claimRoles(to.host, current.context), limit.passed]);
   }
   settle(true);
   const earlier = line.runs.filter((each) => each.place < place);
@@ -336,7 +288,7 @@ export async function changeNativeScope(
     each.end ??= endRun(line, each, limit.passed);
     each.replaced.resolve();
   }
-  void Promise.allSettled([line.claimed, ...earlier.map((each) => each.end)]).then(limit.cancel);
+  void Promise.allSettled(earlier.map((each) => each.end)).then(limit.cancel);
 
   const untaken = earlier.filter((each) => !each.taken);
   const left = await Promise.race([

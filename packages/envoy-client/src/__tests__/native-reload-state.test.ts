@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { type IssueReloadHint, issueReloadHints, roleSubject } from "@legion/contracts";
+import { type IssueReloadHint, issueReloadHints } from "@legion/contracts";
 import {
   decodeCatchup,
   decodeEnvoyContextCommitAnswer,
@@ -11,7 +11,6 @@ import {
   envoyNativePositionKey,
   formatNatsTimeStamp,
   gapChallengeRecordKey,
-  gapDigest,
   parseNatsTimeStamp,
   sessionMailboxSubject,
   sessionServiceSubject,
@@ -44,18 +43,9 @@ import {
   sessionRecordKey,
   shown,
 } from "../../test/native/host-stand-in";
-import {
-  grantedRoleClaim,
-  type RoleReadStandIn,
-  roleReadStandIn,
-} from "../../test/native/role-read-stand-in";
-import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
-  copyEnvelope,
-  PRESENCE,
-  PROJECT,
   readPosition,
   requestsAnswered,
   START_MS,
@@ -70,11 +60,10 @@ import type { NativeSession } from "../native/session";
 import { endNativeSession } from "../native/session-end";
 
 // The reload-state case of the restore checks on the three-server cluster, with the catch-up
-// service, a role-service stand-in and a host whose durable record is a file: each gap report
-// keeps its kind and range and names, as its reload list, the Dispatch issue state that the
-// context's applied follows name through the contracts' `issueReloadHints`. Direct mail, role mail,
-// a follow of another family and a follow change still pending name nothing, and a role mailbox's
-// gap names nothing at all. Run it alone:
+// service and a host whose durable record is a file: each gap report keeps its kind and range and
+// names, as its reload list, the Dispatch issue state that the context's applied follows name
+// through the contracts' `issueReloadHints`. Direct mail, a follow of another family and a follow
+// change still pending name nothing. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-reload-state.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -88,7 +77,6 @@ const EVERY_DISPATCH = sessionUser("sess-reload-every-dispatch");
 const AGAIN = sessionUser("sess-reload-again");
 /** The second run's context, whose follows name no Dispatch issue state. */
 const NO_ISSUES = sessionUser("sess-reload-no-issues");
-const ROLE = "reload-reviewer";
 
 /** An event-type filter of the issues of project QA. */
 const QA_EVENT_FILTER = "notifications.dispatch.issue.QA.*.comment.created";
@@ -123,7 +111,6 @@ function recording(
       },
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
-      claimRoles: (context) => host.claimRoles(context),
       savedSourcePlace: (session, ctx, place) => host.savedSourcePlace(session, ctx, place),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
@@ -178,24 +165,13 @@ function followHold(user: NativeSessionUser) {
     const periods = nativePeriods();
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
-    let roles: RoleStandIn;
-    let roleReads: RoleReadStandIn;
 
     clusterHooks(cluster, {
       async ready(store) {
         harness = await store("harness");
-        roles = await roleStandIn({
-          connection: await store("roles"),
-          project: PROJECT,
-          role: ROLE,
-          lease: { kind: "held", sid: STATE.sid, ctx: STATE.ctx, generation: 1n, epoch: 1n },
-        });
-        roleReads = await roleReadStandIn({ connection: await store("roles"), standIns: [roles] });
       },
       async close() {
         await Promise.all(sessions.splice(0).map((session) => session.close()));
-        await roleReads?.close().catch(() => {});
-        await roles?.close().catch(() => {});
       },
     });
 
@@ -340,43 +316,7 @@ function followHold(user: NativeSessionUser) {
       };
     }
 
-    /** The report of session `sid`'s gap of the held role's mailbox, expired at `covered`, whose
-     *  reload list is empty. */
-    async function roleGapReport(
-      sid: string,
-      covered: bigint
-    ): Promise<Extract<NativeGapReport, { readonly mailbox: "role" }>> {
-      const identity = await cluster.mailboxStreamId();
-      const digest = gapDigest(roles.mailbox, identity, covered);
-      return {
-        session: sid,
-        mailbox: "role",
-        subject: roles.mailbox,
-        mailboxStreamId: identity,
-        kind: "expired",
-        identity: { form: "scalar", digest, coveredSeq: covered },
-        recordKey: digest,
-        reload: [],
-      };
-    }
-
-    /** Stores a role copy in the held role's mailbox, then a marker of its expiry, and puts the
-     *  role's handled position at the copy: the claim's reader gets the marker as an expired gap. */
-    async function roleMailExpired() {
-      const topic = roleSubject(PROJECT, ROLE);
-      const covered = await roles.storeCopy({
-        originSubject: topic,
-        sender: "sender-session",
-        publicationId: randomId128(),
-        originProject: PROJECT,
-        envelope: copyEnvelope(topic, "role mail"),
-      });
-      const marker = await roles.storeGapMarker({ kind: "expired", covered: covered.sequence });
-      roles.setPosition(covered.sequence);
-      return { covered: covered.sequence, marker: marker.sequence };
-    }
-
-    test("a context whose applied follows are an issue in its new form, a second issue in the old form, one project's issues, every project's issues, a document and a GitHub repository, with direct mail in its mailbox and a follow pending, names exactly the three issue entries and the scope-wide entry for its own mailbox's retention gap, and nothing for the gap of a role mailbox it holds", async () => {
+    test("a context whose applied follows are an issue in its new form, a second issue in the old form, one project's issues, every project's issues, a document and a GitHub repository, with direct mail in its mailbox and a follow pending, names exactly the three issue entries and the scope-wide entry for its own mailbox's retention gap", async () => {
       const { sid } = STATE;
       const follows = [
         "notifications.dispatch.issue.INFRA.INFRA-12.>",
@@ -387,7 +327,6 @@ function followHold(user: NativeSessionUser) {
         "notifications.github.acme.widgets.>",
       ];
       const direct = await storeCopy(cluster, harness, STATE, { label: "direct mail" });
-      const role = await roleMailExpired();
       const follow = followHold(STATE);
       const { clock, record, gaps, session } = await begin(STATE, follows, follow.connect);
       await until("the direct mail shown", () => shown(record, sid).includes(direct.digest));
@@ -395,26 +334,17 @@ function followHold(user: NativeSessionUser) {
       follow.hold();
       const pending = session.follow([PENDING_FOLLOW]);
       await until("the follow sent", () => follow.held() === 1);
-      // The read the claim owes from the handled position brings the marker.
-      session.holdRole(
-        ROLE,
-        JSON.stringify(grantedRoleClaim(roles, sid, PRESENCE.clientInstanceId ?? ""))
-      );
-      await until("the role gap reported", () => gaps.some((gap) => gap.mailbox === "role"));
       const firstSeq = await retentionGap(STATE, clock, 1);
-      await until("both gaps reported", () => gaps.length === 2);
+      await until("the gap reported", () => gaps.length === 1);
 
-      expect(gaps.find((gap) => gap.mailbox === "session")).toEqual(
+      expect(gaps).toEqual([
         await retentionReport(STATE, firstSeq, [
           { kind: "scope" },
           { kind: "issue", project: "INFRA", key: "INFRA-12" },
           { kind: "project", project: "OPS" },
           { kind: "issue", project: "QA", key: "QA-7" },
-        ])
-      );
-      expect(gaps.find((gap) => gap.mailbox === "role")).toEqual(
-        await roleGapReport(sid, role.covered)
-      );
+        ]),
+      ]);
       expect(service.requestsOf("follow", STATE)).toEqual([]);
 
       follow.release();
@@ -423,35 +353,18 @@ function followHold(user: NativeSessionUser) {
 
     // The first run's other follows give the entries a library that read the document or the
     // GitHub follow as issue state would add; here nothing else gives one.
-    test("a context whose only follows are a GitHub repository and a Dispatch document of a project no other follow of it names, with direct mail and a held role's mail, names nothing as reloadable for its own mailbox's retention gap, and nothing for the gap of the role mailbox", async () => {
-      const { sid, ctx } = NO_ISSUES;
+    test("a context whose only follows are a GitHub repository and a Dispatch document of a project no other follow of it names, with direct mail, names nothing as reloadable for its own mailbox's retention gap", async () => {
+      const { sid } = NO_ISSUES;
       const follows = [
         "notifications.github.acme.widgets.>",
         "notifications.dispatch.document.DOCS.>",
       ];
-      roles.setLease({ kind: "held", sid, ctx, generation: 1n, epoch: 1n });
-      try {
-        const direct = await storeCopy(cluster, harness, NO_ISSUES, { label: "direct mail" });
-        const role = await roleMailExpired();
-        const { clock, record, gaps, session } = await begin(NO_ISSUES, follows);
-        await until("the direct mail shown", () => shown(record, sid).includes(direct.digest));
-        // The read the claim owes from the handled position brings the marker.
-        session.holdRole(
-          ROLE,
-          JSON.stringify(grantedRoleClaim(roles, sid, PRESENCE.clientInstanceId ?? ""))
-        );
-        await until("the role gap reported", () => gaps.some((gap) => gap.mailbox === "role"));
-        const firstSeq = await retentionGap(NO_ISSUES, clock);
-        await until("both gaps reported", () => gaps.length === 2);
-        expect(gaps.find((gap) => gap.mailbox === "session")).toEqual(
-          await retentionReport(NO_ISSUES, firstSeq, [])
-        );
-        expect(gaps.find((gap) => gap.mailbox === "role")).toEqual(
-          await roleGapReport(sid, role.covered)
-        );
-      } finally {
-        roles.setLease({ kind: "held", sid: STATE.sid, ctx: STATE.ctx, generation: 1n, epoch: 1n });
-      }
+      const direct = await storeCopy(cluster, harness, NO_ISSUES, { label: "direct mail" });
+      const { clock, record, gaps } = await begin(NO_ISSUES, follows);
+      await until("the direct mail shown", () => shown(record, sid).includes(direct.digest));
+      const firstSeq = await retentionGap(NO_ISSUES, clock);
+      await until("the gap reported", () => gaps.length === 1);
+      expect(gaps).toEqual([await retentionReport(NO_ISSUES, firstSeq, [])]);
     });
 
     for (const [name, user, follow, reload] of [

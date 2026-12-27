@@ -3,12 +3,12 @@ import { roleSubject } from "@legion/contracts";
 import {
   buildRoleCopyHeader,
   buildServiceFrame,
+  ENVOY_ROLE_SERVICE_PREFIX,
   FRAME_HEADER,
   MAILBOX_STREAM_ID_HEADER,
   msgIdPublicationId,
   NATS_LAST_SEQUENCE_HEADER,
   type NativeHeaders,
-  publicationDigest,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -30,12 +30,6 @@ import { drivenClock } from "../../test/native/driven-clock";
 import { catchupFrame, republished } from "../../test/native/frame-builders";
 import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
 import { hostStandIn, shown } from "../../test/native/host-stand-in";
-import {
-  grantedRoleClaim,
-  type RoleReadStandIn,
-  roleReadStandIn,
-} from "../../test/native/role-read-stand-in";
-import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
@@ -44,10 +38,8 @@ import {
   fence,
   observe,
   observedEach,
-  PRESENCE,
   PROJECT,
   positionWhen,
-  ROLE_PAGE,
   readPosition,
   requestsAnswered,
   START_MS,
@@ -56,6 +48,7 @@ import {
   sessionUser,
   startSession,
   storeCopy,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { type NativePeriods, nativePeriods } from "../native/clock";
@@ -64,12 +57,11 @@ import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // The identity a frame is taken under, on the three-server cluster with the catch-up service
-// (test/native/catchup-service.ts) and the role stand-in built on the contracts' frame builder:
-// live frames wait for a tail answer asked on the connection they came on; a replaced
-// ENVOY_MAILBOXES takes the stream_replaced path first; a catch-up or role frame missing a contract
-// header and a broken catch-up chain are dropped and counted; a frame of an identity the session
-// does not hold is dropped and counted; and role copies reach the host in their stored order. The
-// service answers every request itself; a row that needs an answer or a frame held or lost on its
+// (test/native/catchup-service.ts): live frames wait for a tail answer asked on the connection they
+// came on; a replaced ENVOY_MAILBOXES takes the stream_replaced path first; a catch-up frame missing
+// a contract header and a broken catch-up chain are dropped and counted; and so are a frame of an
+// identity the session does not hold and a frame of a role's mailbox. The service answers every
+// request itself; a row that needs an answer or a frame held or lost on its
 // way holds or loses it on the session's connection (test/native/connection-gate.ts). Run it
 // alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-frame-identity.test.ts`.
@@ -84,18 +76,17 @@ const SERVICE = sessionUser("sess-identity-service");
 const MIDDLE = sessionUser("sess-identity-middle");
 const LAST = sessionUser("sess-identity-last");
 const OTHER = sessionUser("sess-identity-other");
-const ROLES = sessionUser("sess-identity-roles");
+const STRAY = sessionUser("sess-identity-stray-role-frame");
 const REPLACED = sessionUser("sess-identity-replaced");
 /** A mailbox no session reads, whose copies only move the stream's sequence. */
 const FILLER = sessionUser("sess-identity-filler");
-const ROLE = "reviewer";
 
 (takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session's frame identity cases, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [FIRST, RECONNECT, SERVICE, MIDDLE, LAST, OTHER, ROLES, REPLACED],
+      sessions: [FIRST, RECONNECT, SERVICE, MIDDLE, LAST, OTHER, STRAY, REPLACED],
       catchup: service,
     });
     const periods = nativePeriods();
@@ -103,8 +94,7 @@ const ROLE = "reviewer";
     const connections: NatsConnection[] = [];
     const proxies: StallProxy[] = [];
     let harness: NatsConnection;
-    let roles: RoleStandIn;
-    let roleReads: RoleReadStandIn;
+    let roles: NatsConnection;
     /** Where each row's driven clock starts, so the host that mints the row's session id answers a
      *  new context's challenge `new`. */
     let start: number;
@@ -112,23 +102,11 @@ const ROLE = "reviewer";
     const open = clusterHooks(cluster, {
       async ready(store) {
         harness = await store("harness");
+        roles = await store("roles");
         start = mintingStart(await writeGenerationKey(harness));
-        roles = await roleStandIn({
-          connection: await store("roles"),
-          project: PROJECT,
-          role: ROLE,
-          lease: { kind: "held", sid: ROLES.sid, ctx: ROLES.ctx, generation: 1n, epoch: 1n },
-        });
-        roleReads = await roleReadStandIn({
-          connection: harness,
-          standIns: [roles],
-          answer: false,
-        });
       },
       async close() {
         await closeClients();
-        await roleReads.close();
-        await roles?.close().catch(() => {});
       },
     });
 
@@ -184,7 +162,6 @@ const ROLE = "reviewer";
                   },
                   reportGap: (gap) => host.reportGap(gap),
                   waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
-                  claimRoles: (context) => host.claimRoles(context),
                   savedSourcePlace: (session, ctx, place) =>
                     host.savedSourcePlace(session, ctx, place),
                   withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
@@ -343,7 +320,7 @@ const ROLE = "reviewer";
       expect(session.counters().frames).toMatchObject({ other_identity: 0 });
     });
 
-    test("(4a) a catch-up frame of the pending read and a role frame of a held role, each sent without Envoy-Frame and without Nats-Last-Sequence, are dropped and counted for that header; the same frames with every contract header are taken", async () => {
+    test("(4a) a catch-up frame of the pending read sent without Envoy-Frame and without Nats-Last-Sequence is dropped and counted for that header; the same frame with every contract header is taken", async () => {
       const controls: AgentStreamControl[] = [];
       const live = sessionLiveSubject(SERVICE.sid, SERVICE.ctx);
       // Stored before the session subscribes, the copy reaches it in the service's catch-up frame.
@@ -409,72 +386,9 @@ const ROLE = "reviewer";
         () => shown(host, SERVICE.sid).length === 2
       );
 
-      // A role the session holds at committed position 4999, whose frames the harness writes as the
-      // role service would.
-      const auditor = "auditor";
-      const roleMailbox = roleMailboxSubject(PROJECT, auditor);
-      const roleOrigin = roleSubject(PROJECT, auditor);
-      const identity = await cluster.mailboxStreamId();
-      const roleCopy = (sequence: bigint) => {
-        const publicationId = msgIdPublicationId(randomId128());
-        const frame = buildServiceFrame({
-          kind: "role",
-          stored: {
-            subject: roleMailbox,
-            sequence,
-            storedAtNs: 1_800_000_000_000_000_000n,
-            headers: buildRoleCopyHeader({
-              originSubject: roleOrigin,
-              sender: "sender-session",
-              publicationId,
-              originProject: PROJECT,
-              mailboxSubject: roleMailbox,
-              mailboxStreamId: identity,
-              predecessor: sequence - 1n,
-            }),
-          },
-          readStreamId: identity,
-          holder: SERVICE.sid,
-          holderGeneration: 1n,
-          holderEpoch: 1n,
-        });
-        if (!frame.ok) throw new Error("the contracts refused a role frame");
-        return {
-          frame: frame.value,
-          digest: publicationDigest("sender-session", publicationId, roleOrigin),
-        };
-      };
-      const taken = roleCopy(5_000n);
-      const next = roleCopy(5_001n);
-      session.holdRole(
-        auditor,
-        JSON.stringify({
-          protocol: 1,
-          outcome: "granted",
-          holder: { session: SERVICE.sid, client_instance_id: PRESENCE.clientInstanceId ?? "" },
-          holder_generation: 1,
-          holder_epoch: 1,
-          projects: { [PROJECT]: { handled_position: 4_999, expiry_floor: 0 } },
-        })
-      );
-      const payload = copyEnvelope(roleOrigin, "forged");
-      expect(await dropsOf(taken.frame, payload)).toEqual({});
-      expect(await dropsOf(without(next.frame, FRAME_HEADER), payload)).toEqual({
-        forbidden_header: 1,
-      });
-      expect(await dropsOf(without(next.frame, NATS_LAST_SEQUENCE_HEADER), payload)).toEqual({
-        missing_header: 1,
-      });
-      expect(await dropsOf(next.frame, payload)).toEqual({});
       const after = await storeCopy(cluster, harness, SERVICE, { label: "after" });
-      await until("the copy after them delivered", () => shown(host, SERVICE.sid).length === 5);
-      expect(shown(host, SERVICE.sid)).toEqual([
-        copy.digest,
-        withheld.digest,
-        taken.digest,
-        next.digest,
-        after.digest,
-      ]);
+      await until("the copy after them delivered", () => shown(host, SERVICE.sid).length === 3);
+      expect(shown(host, SERVICE.sid)).toEqual([copy.digest, withheld.digest, after.digest]);
       // No frame broke the pending read's chain, which would have asked again.
       expect(service.requestsOf("catchup", SERVICE)).toHaveLength(1);
     });
@@ -540,80 +454,73 @@ const ROLE = "reviewer";
       expect(second.read_seq).toBeLessThanOrEqual(copies[1]?.seq ?? 0);
     });
 
-    test("(6) role copies 20 and 30 whose live frames come as 30 then 20 reach the host as 20 then 30, and no receipt goes before the host has handled 20", async () => {
-      // The committed position is the earlier copy's predecessor; the role catch-up read the later
-      // frame asks for is recorded and never answered, so only the live frames bring the copies.
-      const origin = roleSubject(PROJECT, ROLE);
-      const ids = [randomId128(), randomId128()] as const;
-      const digests = ids.map((id) =>
-        publicationDigest("sender-session", msgIdPublicationId(id), origin)
-      );
-      // The host's handling of 20 stays open until the row lets it go on.
-      const twentyCalled = Promise.withResolvers<void>();
-      const twentyGoesOn = Promise.withResolvers<void>();
-      const controls: AgentStreamControl[] = [];
-      // The fence below goes through the server where the session confirmed its subscriptions.
-      const { host, session } = await begin(ROLES, {
-        controls,
-        servers: [serverOf(harness)],
-        beforeHandle: async (copy) => {
-          if (copy.publicationDigest !== digests[0]) return;
-          twentyCalled.resolve();
-          await twentyGoesOn.promise;
+    test("a frame of a role's mailbox on the context's live subject is dropped and counted: the host gets no call for it, no position and no receipt is written for it, and the own copy after it reaches the host", async () => {
+      const { sid, ctx } = STRAY;
+      const { host, session } = await begin(STRAY);
+      await positionWhen(harness, STRAY, "the context activated", (p) => p.activated === true);
+      const receipts: string[] = [];
+      roles.subscribe(`${ENVOY_ROLE_SERVICE_PREFIX}>`, {
+        callback: (_error, message) => {
+          receipts.push(message.subject);
         },
       });
-      await until(
-        "the context's first read",
-        () => service.requestsOf("catchup", ROLES).length > 0
-      );
-      const receiptsBefore = roles.receipts.length;
-      const earlier = await roles.storeCopy({
-        originSubject: origin,
-        sender: "sender-session",
-        publicationId: ids[0],
-        originProject: PROJECT,
-        envelope: copyEnvelope(origin, "20"),
-      });
-      const later = await roles.storeCopy({
-        originSubject: origin,
-        sender: "sender-session",
-        publicationId: ids[1],
-        originProject: PROJECT,
-        envelope: copyEnvelope(origin, "30"),
-      });
-      expect(later.predecessor).toBe(earlier.sequence);
-      roles.setPosition(earlier.predecessor);
-      session.holdRole(
-        ROLE,
-        JSON.stringify(grantedRoleClaim(roles, ROLES.sid, PRESENCE.clientInstanceId ?? ""))
-      );
-      await roles.sendFrame(later.sequence);
-      const requested = () => roleReads.requests.filter((request) => request.sid === ROLES.sid);
-      await until("the later frame waiting on its predecessor", () => requested().length === 1);
-      expect(requested().map(({ request }) => request)).toEqual([
-        {
-          request: expect.any(String),
-          project: PROJECT,
-          role: ROLE,
-          position: earlier.predecessor,
-          max_frames: ROLE_PAGE.frames,
-          max_bytes: ROLE_PAGE.bytes,
-        },
-      ]);
-      await roles.sendFrame(earlier.sequence);
+      await roles.flush();
+      const watch = await watchPosition(harness, STRAY);
       try {
-        await settled("the host called for 20", twentyCalled.promise);
-        await fence(harness, ROLES.sid, controls);
-        expect(roles.receipts.slice(receiptsBefore)).toEqual([]);
+        const mailbox = roleMailboxSubject(PROJECT, "reviewer");
+        const origin = roleSubject(PROJECT, "reviewer");
+        const identity = await cluster.mailboxStreamId();
+        // Above every sequence the row stores, so a position it moved shows.
+        const sequence = 5_000n;
+        const frame = buildServiceFrame({
+          kind: "role",
+          stored: {
+            subject: mailbox,
+            sequence,
+            storedAtNs: 1_800_000_000_000_000_000n,
+            headers: buildRoleCopyHeader({
+              originSubject: origin,
+              sender: "sender-session",
+              publicationId: msgIdPublicationId(randomId128()),
+              originProject: PROJECT,
+              mailboxSubject: mailbox,
+              mailboxStreamId: identity,
+              predecessor: 0n,
+            }),
+          },
+          readStreamId: identity,
+          holder: sid,
+          holderGeneration: 1n,
+          holderEpoch: 1n,
+        });
+        if (!frame.ok) throw new Error("the contracts refused a role frame");
+        harness.publish(sessionLiveSubject(sid, ctx), copyEnvelope(origin, "role mail"), {
+          headers: msgHeaders(frame.value),
+        });
+        await until(
+          "the role frame dropped",
+          () => session.counters().frames.unreadable_mailbox === 1
+        );
+        const own = await storeCopy(cluster, harness, STRAY, { label: "own" });
+        await positionWhen(
+          harness,
+          STRAY,
+          "the own copy's write",
+          (p) => p.mailbox_seq === own.seq
+        );
+        const asked = host
+          .events()
+          .filter(({ item, step }) => step === "called" && (item === "copy" || item === "gap"));
+        expect(asked.map((event) => event.key)).toEqual([own.digest]);
+        expect(shown(host, sid)).toEqual([own.digest]);
+        expect(
+          watch.writes.filter((p) => p.mailbox_seq >= sequence || p.read_seq >= sequence)
+        ).toEqual([]);
+        await roles.flush();
+        expect(receipts).toEqual([]);
       } finally {
-        twentyGoesOn.resolve();
+        watch.stop();
       }
-      await until("both role copies handled", () => shown(host, ROLES.sid).length === 2);
-      expect(shown(host, ROLES.sid)).toEqual(digests);
-      await until("both receipts sent", () => roles.receipts.length === receiptsBefore + 2);
-      expect(
-        roles.receipts.slice(receiptsBefore).map((receipt) => receipt.request?.receipt_seq)
-      ).toEqual([earlier.sequence, later.sequence]);
     });
 
     test("(5) a frame naming an identity the session does not hold starts one tail read, is dropped and counted after its answer names the held identity, and valid frames then reach the host", async () => {

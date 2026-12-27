@@ -1,18 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { agentSubject, roleSubject } from "@legion/contracts";
+import { agentSubject } from "@legion/contracts";
 import {
   buildFanoutCopyHeader,
   contextId,
   decodeCatchup,
   decodeEnvoyNativePosition,
   decodeFrame,
-  decodeRoleReceiptAnswer,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITION_PROTOCOL,
   ENVOY_POSITIONS_BUCKET,
   type EnvoyNativePosition,
   encodeCatchup,
-  encodeRoleReceiptRequest,
   FANOUT_COPY_TTL,
   FRAME_HEADER,
   FRAME_REQUEST_HEADER,
@@ -24,8 +22,6 @@ import {
   NATS_TTL_HEADER,
   type NativeFrame,
   nativePositionKeySubject,
-  roleMailboxSubject,
-  roleSessionSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -41,7 +37,6 @@ import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-s
 import { nativeCluster, publishFanout, useNativeClusterDirectory } from "../../test/native/cluster";
 import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
-import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import { otherDescribe, takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import { clusterHooks } from "../../test/native/session-harness";
 import type { NativeCopy, NativeGapReport } from "../native/host";
@@ -49,7 +44,7 @@ import { randomId128 } from "../native/ids";
 import { headerEntries } from "../native/session";
 
 // The rig the native library's tests run on, proved on itself: the three-server cluster in its two
-// accounts, the catch-up and role stand-ins on it, and the host stand-in's durable record. The
+// accounts, the catch-up stand-in on it, and the host stand-in's durable record. The
 // session's grant runs with the catch-up service (test/native/catchup-service.ts) in a cluster of
 // its own. The cluster runs under Docker with LEGION_E2E=1 (CI's envoy-client job), or from the
 // nats-server LEGION_NATS_SERVER_BIN names (an issue pod):
@@ -64,7 +59,6 @@ const CTX = contextId(SID, "session", false, ["INFRA"]);
 /** Another context of the same session, which the first may not read or speak for. */
 const OTHER_CTX = contextId(SID, "session", true, []);
 const PROJECT = "INFRA";
-const ROLE = "reviewer";
 const MAILBOX = sessionMailboxSubject(SID, CTX);
 
 /** The values of `name` in a message's headers. */
@@ -88,11 +82,10 @@ function tail(connection: NatsConnection, requestId: string): Promise<Msg> {
   );
 }
 
-describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () => {
+describe.skipIf(!takesStandInRows)("the native cluster and its stand-in", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [{ sid: SID, ctx: CTX }] });
   let harness: NatsConnection;
   let catchup: CatchupStandIn | undefined;
-  let roles: RoleStandIn | undefined;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
@@ -101,15 +94,9 @@ describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () =>
       // The rig's session sends tail checks with no registration of its own: a head held as
       // registered answers them with the tail, as a registered context's would be.
       catchup.tailState(SID, CTX, { state: "registered" });
-      roles = await roleStandIn({
-        connection: await store("roles"),
-        project: PROJECT,
-        role: ROLE,
-        lease: { kind: "held", sid: SID, ctx: CTX, generation: 1n, epoch: 1n },
-      });
     },
     async close() {
-      await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
+      await catchup?.close().catch(() => {});
     },
   });
 
@@ -194,7 +181,7 @@ describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () =>
     expect(message.data).toEqual(copy.envelope);
   });
 
-  test("a stand-in catch-up frame and a role frame reach the live subject with their contract headers", async () => {
+  test("a stand-in catch-up frame reaches the live subject with its contract headers", async () => {
     const connection = await session();
     const live = await listen(connection, sessionLiveSubject(SID, CTX));
     const copy = await storeCopy("caught up");
@@ -234,53 +221,6 @@ describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () =>
       catchup_request_id: requestId,
     });
     expect(caughtUp.data).toEqual(copy.envelope);
-
-    const stored = await (roles as RoleStandIn).storeCopy({
-      originSubject: roleSubject(PROJECT, ROLE),
-      sender: "sender-session",
-      publicationId: randomId128(),
-      originProject: PROJECT,
-      envelope: new TextEncoder().encode('{"role":true}'),
-    });
-    await (roles as RoleStandIn).sendFrame(stored.sequence);
-    const roleMessage = await until("the role frame on the live subject", () =>
-      live.find(
-        (received) =>
-          header(received, FRAME_HEADER)[0] === "role" &&
-          header(received, NATS_SEQUENCE_HEADER)[0] === String(stored.sequence)
-      )
-    );
-    expect(frameOf(roleMessage)).toMatchObject({
-      kind: "role",
-      mailbox: "role",
-      subject: roleMailboxSubject(PROJECT, ROLE),
-      sequence: stored.sequence,
-      last_sequence: stored.predecessor,
-      role_predecessor: stored.predecessor,
-      mailbox_stream_id: identity,
-      role_request: { holder: SID, holder_generation: 1n, holder_epoch: 1n },
-    });
-
-    // The holder's receipt for it crosses the role service's import and commits.
-    const receipt = await settled(
-      "the role stand-in's receipt answer",
-      connection.request(
-        roleSessionSubject("receipt", SID, CTX),
-        encodeRoleReceiptRequest({
-          role: ROLE,
-          project: PROJECT,
-          receipt_seq: stored.sequence,
-          holder_generation: 1n,
-          holder_epoch: 1n,
-        }),
-        { timeout: timeLeft() }
-      )
-    );
-    expect(decodeRoleReceiptAnswer(receipt.string())).toEqual({
-      outcome: "success",
-      receipt_seq: stored.sequence,
-      position: stored.sequence,
-    });
   });
 
   test("a session's position put crosses its import into envoy_session_positions and is acknowledged", async () => {
@@ -391,7 +331,6 @@ describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () =>
 );
 
 otherDescribe("the host stand-in", () => {
-  /** A copy whose publication digest a role gap below shares. */
   const copy: NativeCopy = {
     session: SID,
     publicationDigest: "d".repeat(64),
@@ -405,14 +344,14 @@ otherDescribe("the host stand-in", () => {
   test("keeps handled copies and reported gaps apart in a record a host made again reads, and waits on a lost record", async () => {
     const directory = hostDirectory();
     const first = hostStandIn({ directory, now: () => 1_000 });
-    // A role gap whose digest is the copy's: the two records are apart, so both apply.
+    // A gap recorded under the copy's digest: the two records are apart, so both apply.
     const gap: NativeGapReport = {
       session: SID,
-      mailbox: "role",
-      subject: roleMailboxSubject(PROJECT, ROLE),
+      mailbox: "session",
+      subject: MAILBOX,
       mailboxStreamId: "a".repeat(32),
       kind: "expired",
-      identity: { form: "scalar", digest: "d".repeat(64), coveredSeq: 1n },
+      firstSeq: 1n,
       recordKey: "d".repeat(64),
       reload: [],
     };

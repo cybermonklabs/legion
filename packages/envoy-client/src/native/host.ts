@@ -2,11 +2,9 @@ import type { IssueReloadHint } from "@legion/contracts";
 import type {
   CATCHUP_GAP_KINDS,
   NativeOrigin,
-  ROLE_GAP_KINDS,
   SESSION_GAP_KINDS,
 } from "@legion/contracts/envoy-native";
 import type { AcceptedGap } from "./frame-acceptance";
-import type { NativeSession } from "./session";
 
 /**
  * What the native library asks of its host, the agent host that shows messages to the agent: it
@@ -60,14 +58,13 @@ export interface NativeCopy {
   readonly mailbox: NativeMailboxPlace;
   /** The place a copy of session mail was published at, which the host saves with its record of
    *  the message, and again when it answers `already-applied`, since a message sent again has a
-   *  new one. A role copy names none, which proves no loss. */
+   *  new one. */
   readonly source?: NativeSourcePlace;
   /** When the mailbox stream stored the copy, in nanoseconds since the Unix epoch. */
   readonly storedAtNs: bigint;
   readonly replay: boolean;
 }
 
-export type RoleGapKind = (typeof ROLE_GAP_KINDS)[number];
 /** A session mailbox's gap: a stored gap marker's kind, or a catch-up answer's. */
 export type SessionMailboxGapKind =
   | (typeof SESSION_GAP_KINDS)[number]
@@ -76,24 +73,11 @@ export type SessionMailboxGapKind =
  *  `context_unknown` gap marker's. */
 export type ContextGapKind = Extract<NativeGapReport, { readonly mailbox: "context" }>["kind"];
 
-/** The gap identity the host keys a role gap's record on: the contracts' scalar gap digest of one
- *  covered message, or the range digest of a retention descriptor (`from`, `through`]. The kind
- *  is no part of it, so one message reported under two kinds is one record. */
-export type RoleGapIdentity =
-  | { readonly form: "scalar"; readonly digest: string; readonly coveredSeq: bigint }
-  | {
-      readonly form: "range";
-      readonly digest: string;
-      readonly from: bigint;
-      readonly through: bigint;
-    };
-
 /**
  * What the host can read again from Dispatch for what a gap covers: the issue state that the
  * context's applied follows name, as the contracts' `issueReloadHints` classifies them, never a
  * follow change still pending. The list is a hint and never a recovery: the gap still loses every
- * copy it covers. Direct mail, role mail and a follow of any other family name nothing, so a role
- * mailbox's gap names none.
+ * copy it covers. Direct mail and a follow of any other family name nothing.
  */
 export type NativeReloadState = readonly IssueReloadHint[];
 
@@ -108,15 +92,8 @@ export type NativeGapReport = {
   readonly reload: NativeReloadState;
 } & (
   | {
-      readonly mailbox: "role";
-      readonly subject: string;
-      readonly mailboxStreamId: string;
-      readonly kind: RoleGapKind;
-      readonly identity: RoleGapIdentity;
-    }
-  /** A gap of a session mailbox the context reads, or of a same-principal predecessor's mailbox
-   *  whose retention gap item an inherited read brought, which the library tells once a run. */
-  | {
+      /** A gap of a session mailbox the context reads, or of a same-principal predecessor's mailbox
+       *  whose retention gap item an inherited read brought, which the library tells once a run. */
       readonly mailbox: "session";
       readonly subject: string;
       readonly mailboxStreamId: string;
@@ -195,8 +172,7 @@ export interface NativeHost {
     generationSeen: string | undefined
   ): Promise<ContextIsNewAnswer>;
   /** Tells the host, once for each such copy, that the copy waits for a newer reader and that
-   *  nothing after it in its own order, its role mailbox's for a role copy and else the context's,
-   *  reaches the host until one reads it; a replay holds up nothing. */
+   *  nothing after it reaches the host until one reads it; a replay holds up nothing. */
   waitsForNewerReader(copy: NativeNewerFormatCopy): void;
   /** Tells the host, once for each catch-up request whose frames held any, how many `withheld`
    *  gap items stood in the place of copies of context `ctx`'s own mailbox that catch-up withheld,
@@ -204,13 +180,6 @@ export interface NativeHost {
    *  record key: the library writes each item's receipt itself and waits on nothing the host
    *  does with the count. */
   withheldCopies(session: string, ctx: string, count: number): void;
-  /** Has the host claim each role it holds in `context`, the new context of a change of scope, and
-   *  hand each claim's answer to `context.holdRole`. It is called once the context is registered,
-   *  before the one it replaces stops, and answers once every claim has its answer. The replaced
-   *  context is retired only after that answer, a failure counted as one, or two heartbeats after
-   *  the change started; the session's mail waits for neither. A role claimed later is held then,
-   *  and the new context works its mailbox once the replaced one settled the receipts it owes. */
-  claimRoles(context: NativeSession): Promise<void>;
   /** The topics the host follows, which the context's first registration takes as the follow set
    *  the library holds from then on: `follow` and `unfollow` change it, and every later
    *  registration sends it. */
@@ -263,33 +232,4 @@ export function sessionFrameGapReport(
     firstSeq: frame.sequence,
     reload,
   });
-}
-
-/** The report of an accepted role gap frame, which its gap digest names and which names nothing
- *  to reload. */
-export function roleFrameGapReport(
-  accepted: AcceptedGap
-): Extract<NativeGapReport, { readonly mailbox: "role" }> {
-  const { session, frame } = accepted;
-  if (frame.mailbox !== "role") throw new TypeError("a role gap is a role frame's");
-  const { gap } = frame.item;
-  const { form, digest, covered_seq: coveredSeq, from, through } = gap;
-  let identity: RoleGapIdentity;
-  if (form === "range" && digest !== undefined && from !== undefined && through !== undefined) {
-    identity = { form, digest, from, through };
-  } else if (form === "scalar" && digest !== undefined && coveredSeq !== undefined) {
-    identity = { form, digest, coveredSeq };
-  } else {
-    throw new TypeError("a role gap names its form and gap digest");
-  }
-  return {
-    session,
-    mailbox: "role",
-    subject: frame.subject,
-    mailboxStreamId: frame.mailbox_stream_id,
-    kind: gap.kind as RoleGapKind,
-    identity,
-    recordKey: identity.digest,
-    reload: [],
-  };
 }

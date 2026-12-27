@@ -10,7 +10,6 @@ import {
   predecessorProgressKeySubject,
   presenceKeySubject,
 } from "./envoy-native-records";
-import { roleSessionSubject } from "./envoy-native-roles";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
@@ -144,7 +143,6 @@ const builders: Record<string, (args: Args) => string> = {
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
-  roleSessionSubject: (a) => roleSessionSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleCatchupSubject: (a) => roleCatchupSubject(text(a, 0), text(a, 1)),
   roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
   roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),

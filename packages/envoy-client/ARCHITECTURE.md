@@ -41,11 +41,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
 - A native session acts on no read position until the stream's leader confirms it, and writes each position by compare-and-set on the revision it read.
-  A session holds no role subscription: the role service publishes a held role's frames to the holder context, and only the role service moves a role mailbox's position, so a held role's receipts go through it.
+
+- A native session carries session mail alone: it drops and counts a frame of a role's mailbox, so a host starts no agent that holds a role on this path.
 
 - A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
-  After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
+  After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy.
   A refused copy's dead letter names the copy's sequence, its frame's mailbox stream identity and its stored time to the nanosecond; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the position passes the copy at once as `accounted`, with no record of its own, since none can exist.
   Any other code that names no retry proves nothing of the copy, so the copy waits, counted and logged, and the library asks again; ending the session instead would end it again at each start.
   `retired` and `unknown` speak of the context, not the copy: no copy passes, the context registers again, and the drain meets the copy again from there.
@@ -87,21 +88,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Its newest mailbox item can be below an earlier merged read's watermark, so that refresh keeps the higher `accounted_seq` and moves `accounted_at` alone.
   An inherited read moves neither field, since its predecessor mail does not account for this context's mailbox.
 
-- An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only once it is whole: frames of as many sequences of its own request as its answer counts have arrived.
-  A page's frames travel apart from its answer, and its gaps can come with no frame, so only that count tells a page of gaps alone from one whose frames were lost; of a page that is not whole nothing is released, no gap either, and the mailbox is asked again under a new request id.
-  A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
-  Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on; a reconnect and a new mailbox identity each owe such a read too.
-  An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it; and only once that head has reached the last live frame the context discarded, since only a later page brings that one.
-  An unavailable page releases no staged frames or gaps and cancels its answer wait.
-  Its full retry interval is preserved across bounded timer arms and a broken connection, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
-
-- Two contexts never work one role mailbox at once.
-  A change of scope's new context holds a mailbox that an earlier context still works, or owes a receipt for, at once, but reads, decides and receipts nothing of it until that context has handed it over: no copy of it with the host, and each receipt it owes for it durable or ended.
-  Once the new context holds the role at a newer pair, an earlier context sends no more receipts of the role, and each one it still owes ends, as at a newer hold of its own.
-  Each mailbox is handed over by itself, and none waits for session mail or holds it up.
-
 - A change of scope always ends.
-  What it waits for is what the earlier contexts owe: an open host call, with no bound, since only the host can end it, and a position write, a dead letter or a role receipt for at most two heartbeats from the change's start, or not at all once their connection ended.
+  What it waits for is what the earlier contexts owe: an open host call, with no bound, since only the host can end it, and a position write or a dead letter for at most two heartbeats from the change's start, or not at all once their connection ended.
   An act past that bound counts as not made and may still land, which repeats at most a message the host finished and answers `already-applied`.
   A message that waits for its agent holds nothing up: the new context meets it again.
   A host call that ends in an error meanwhile counts as `wait`, so it cannot stop the change.

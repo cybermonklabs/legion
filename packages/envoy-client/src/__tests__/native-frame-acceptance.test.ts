@@ -6,7 +6,6 @@ import {
   FRAME_REFUSAL_REASONS,
   headerBlockBytes,
   type InheritedReadAnswer,
-  NATS_LAST_SEQUENCE_HEADER,
   NATS_TTL_HEADER,
   type NativeHeaders,
   SESSION_CONTEXTS_HEADER,
@@ -35,7 +34,6 @@ import {
   republished,
   roleCopyHeaders,
   roleFrame,
-  roleGapHeaders,
   SIBLING_MAILBOX,
   SID,
   sessionCopyHeaders,
@@ -54,8 +52,7 @@ import {
 
 // The frame-acceptance rule at the unit level, each case driven through the state machine alone
 // with frames the contracts' builders made: which live messages are frames of a readable mailbox,
-// the mailbox stream's identity a frame is taken under, a held role's frames, catch-up chains and
-// the live buffer. Each row reads the decisions in order, as the session acts on them.
+// the mailbox stream's identity a frame is taken under, catch-up chains and the live buffer. Each row reads the decisions in order, as the session acts on them.
 
 const TAIL_2 = "9".repeat(32);
 
@@ -65,13 +62,9 @@ function machine(input: Partial<FrameAcceptanceInput> = {}): FrameAcceptance {
     context: CTX,
     position: { mailboxStreamId: IDENTITY_I, seq: 10n },
     bound: { frames: 64, bytes: 1 << 20 },
-    heldRole: () => false,
     ...input,
   });
 }
-
-/** A context that holds the role of ROLE_MAILBOX. */
-const HOLDS_ROLE = { heldRole: (mailbox: string) => mailbox === ROLE_MAILBOX };
 
 function answer(lastFrameSeq: number): CatchupFramesResult {
   return { ...tail(IDENTITY_I), last_frame_seq: lastFrameSeq, gap: null, bound_ended: false };
@@ -96,7 +89,6 @@ const NAMES: Record<string, string> = {
   [IDENTITY_N]: "N",
   [IDENTITY_Y]: "Y",
   [OWN_MAILBOX]: "own",
-  [ROLE_MAILBOX]: "role",
 };
 
 /** The decisions as a row compares them: each delivery by its frame kind, item and sequence. */
@@ -109,8 +101,6 @@ function said(decisions: readonly FrameDecision[]): string[] {
           frame.item.type === "gap" ? ` gap ${frame.item.gap.form ?? frame.item.gap.kind}` : "";
         return `deliver ${frame.kind}${item} ${frame.sequence}${replay ? " replay" : ""}`;
       }
-      case "role":
-        return `role ${decision.frame.frame.kind} ${decision.frame.frame.sequence}`;
       case "drop":
         return `drop ${decision.reason}${decision.header === undefined ? "" : ` ${decision.header}`}`;
       case "stream_replaced":
@@ -179,54 +169,32 @@ describe("a live message that is no frame of a readable mailbox", () => {
     ]);
   });
 
-  test("catch-up and role frames with every contract header are taken; each frame missing one header is dropped and counted", () => {
-    const cases: {
-      name: string;
-      frame: NativeHeaders;
-      input: Partial<FrameAcceptanceInput>;
-      ready: (m: FrameAcceptance) => void;
-      taken: string;
-    }[] = [
-      {
-        name: "catchup",
-        frame: catchupFrame(sessionCopyHeaders(11n), 11n, 10n),
-        input: {},
-        ready: (m) => m.catchupSent(REQUEST_A, 10n),
-        taken: "deliver catchup 11",
-      },
-      {
-        name: "role",
-        frame: roleFrame(roleCopyHeaders(10n), 11n),
-        input: HOLDS_ROLE,
-        ready: () => {},
-        taken: "role role 11",
-      },
-    ];
-    for (const { name, frame, input, ready, taken } of cases) {
-      const whole = holding(input);
-      ready(whole);
-      expect({ name, said: said(whole.receive(live(frame))) }).toEqual({ name, said: [taken] });
-      frame.forEach(([header], at) => {
-        // The contracts take a session copy that names no session contexts (`readItem`), so
-        // that header is the one whose absence is no refusal.
-        if (header === SESSION_CONTEXTS_HEADER) return;
-        const m = holding(input);
-        ready(m);
-        const decisions = m.receive(live(frame.filter((_, i) => i !== at)));
-        expect({ header, decisions: decisions.map((d) => d.type) }).toEqual({
-          header,
-          decisions: ["drop"],
-        });
-        const drop = decisions[0] as Extract<FrameDecision, { type: "drop" }>;
-        expect(FRAME_REFUSAL_REASONS as readonly string[]).toContain(drop.reason);
-        expect(Object.values(m.counters()).reduce((a, b) => a + b, 0)).toBe(1);
+  test("a catch-up frame with every contract header is taken; each frame missing one header is dropped and counted", () => {
+    const frame = catchupFrame(sessionCopyHeaders(11n), 11n, 10n);
+    const asking = () => {
+      const m = holding();
+      m.catchupSent(REQUEST_A, 10n);
+      return m;
+    };
+    expect(said(asking().receive(live(frame)))).toEqual(["deliver catchup 11"]);
+    frame.forEach(([header], at) => {
+      // The contracts take a session copy that names no session contexts (`readItem`), so
+      // that header is the one whose absence is no refusal.
+      if (header === SESSION_CONTEXTS_HEADER) return;
+      const m = asking();
+      const decisions = m.receive(live(frame.filter((_, i) => i !== at)));
+      expect({ header, decisions: decisions.map((d) => d.type) }).toEqual({
+        header,
+        decisions: ["drop"],
       });
-    }
+      const drop = decisions[0] as Extract<FrameDecision, { type: "drop" }>;
+      expect(FRAME_REFUSAL_REASONS as readonly string[]).toContain(drop.reason);
+      expect(Object.values(m.counters()).reduce((a, b) => a + b, 0)).toBe(1);
+    });
   });
 
-  test("frames of the own, a same-session, a covered predecessor's and a held role's mailbox are taken; any other mailbox is dropped and counted", () => {
-    const held = new Set<string>();
-    const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
+  test("frames of the own, a same-session and a covered predecessor's mailbox are taken; any other mailbox, a role's among them, is dropped and counted", () => {
+    const m = holding();
     m.catchupSent(REQUEST_A, 0n);
     const of = (mailbox: string, seq: bigint, last: bigint, requestId = REQUEST_A) =>
       live(catchupFrame(sessionCopyHeaders(seq, { mailbox }), seq, last, { mailbox, requestId }));
@@ -242,11 +210,14 @@ describe("a live message that is no frame of a readable mailbox", () => {
       "deliver catchup 13",
       "inherited_end complete",
     ]);
-    const role = live(roleFrame(roleCopyHeaders(10n), 14n));
-    expect(said(m.receive(role))).toEqual(["drop unreadable_mailbox Nats-Subject"]);
-    held.add(ROLE_MAILBOX);
-    expect(said(m.receive(role))).toEqual(["role role 14"]);
-    expect(counted(m)).toEqual({ unreadable_mailbox: 2 });
+    const role = { mailbox: ROLE_MAILBOX, requestId: REQUEST_A };
+    for (const frame of [
+      roleFrame(roleCopyHeaders(10n), 14n),
+      catchupFrame(roleCopyHeaders(10n), 14n, 10n, role),
+    ]) {
+      expect(said(m.receive(live(frame)))).toEqual(["drop unreadable_mailbox Nats-Subject"]);
+    }
+    expect(counted(m)).toEqual({ unreadable_mailbox: 3 });
   });
 
   // No live frame carries predecessor mail: a predecessor's mailbox is read only through a
@@ -562,53 +533,6 @@ describe("the mailbox stream's identity", () => {
     m.tailSent(TAIL_2);
     expect(said(m.tailAnswered(TAIL_2, tail(IDENTITY_I)))).toEqual(["drop other_identity"]);
     expect(said(m.receive(live(own(11n, 10n))))).toEqual(["deliver republished 11"]);
-  });
-});
-
-describe("a held role's frames", () => {
-  test("go to the role adapter in arrival order once the identity is held, and no sequence of theirs is read here", () => {
-    const m = machine(HOLDS_ROLE);
-    m.connected();
-    m.tailSent(TAIL_0);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(20n), 30n))))).toEqual(["buffer"]);
-    expect(said(m.tailAnswered(TAIL_0, tail(IDENTITY_I)))).toEqual(["role role 30"]);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(10n), 20n))))).toEqual(["role role 20"]);
-    const gap = roleFrame(roleGapHeaders(5n, { kind: "expired", covered: 6n }), 6n);
-    expect(said(m.receive(live(gap)))).toEqual(["role role 6"]);
-    expect(counted(m)).toEqual({});
-  });
-
-  test("of a replaced stream's new identity wait for the tail answer and go to the role adapter after the stream_replaced decision", () => {
-    const m = holding(HOLDS_ROLE);
-    const lost = roleFrame(roleGapHeaders(30n, { kind: "lost" }), 31n, { identity: IDENTITY_N });
-    expect(said(m.receive(live(lost)))).toEqual(["buffer", "start_tail_read"]);
-    m.tailSent(TAIL_1);
-    expect(said(m.tailAnswered(TAIL_1, tail(IDENTITY_N)))).toEqual([
-      "stream_replaced I->N",
-      "role role 31",
-    ]);
-  });
-
-  test("of an ordered role read cross the live decoder and identity gate before the role adapter checks their request and chain", () => {
-    const held = new Set([ROLE_MAILBOX]);
-    const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
-    const frame = catchupFrame(roleCopyHeaders(10n), 11n, 10n, {
-      mailbox: ROLE_MAILBOX,
-      requestId: REQUEST_A,
-    });
-    expect(said(m.receive(live(frame)))).toEqual(["role catchup 11"]);
-    const other = catchupFrame(roleCopyHeaders(10n, { identity: IDENTITY_N }), 11n, 10n, {
-      mailbox: ROLE_MAILBOX,
-      identity: IDENTITY_N,
-      requestId: REQUEST_A,
-    });
-    expect(said(m.receive(live(other)))).toEqual(["buffer", "start_tail_read"]);
-    m.tailSent(TAIL_1);
-    m.tailAnswered(TAIL_1, tail(IDENTITY_I));
-    m.receive(live(frame.filter(([name]) => name !== NATS_LAST_SEQUENCE_HEADER)));
-    held.clear();
-    m.receive(live(frame));
-    expect(counted(m)).toEqual({ unreadable_mailbox: 1, other_identity: 1, missing_header: 1 });
   });
 });
 

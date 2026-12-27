@@ -117,18 +117,9 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
-	"roleSessionSubject": func(args []any) (string, error) {
-		verb, err := text(args, 0)
-		if err != nil {
-			return "", err
-		}
-		return twoTexts(func(sid, ctx string) (string, error) {
-			return native.RoleSessionSubject(native.RoleSessionVerb(verb), sid, ctx)
-		})(args[1:])
-	},
-	"roleCatchupSubject":   twoTexts(native.RoleCatchupSubject),
-	"roleChainSubject":     twoTexts(native.RoleChainSubject),
-	"roleChainReplyPrefix": twoTexts(native.RoleChainReplyPrefix),
+	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
+	"roleChainSubject":           twoTexts(native.RoleChainSubject),
+	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err

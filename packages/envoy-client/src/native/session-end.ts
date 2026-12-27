@@ -7,7 +7,6 @@ import { after, type NativeClock } from "./clock";
 import type { HeldItem } from "./held-mail";
 import type { NativeGapReport } from "./host";
 import type { RandomId128 } from "./ids";
-import type { RoleEpochPair } from "./roles";
 import type { NativeSession } from "./session";
 
 /**
@@ -16,10 +15,10 @@ import type { NativeSession } from "./session";
  * context's `close()` suspends it, sends no retirement and leaves the context registered.
  * 1. Each context first stops its background registration, its registration again after a
  *    challenge, its reconnect recovery and every other step it runs (the heartbeat, the presence,
- *    catch-up reads, handing items to its host, role receipts and sends), and keeps only its
- *    connection and its context inbox, which send the retirement and receive its answers. An
- *    answer to a request sent before the end, a tail check's challenge among them, then changes
- *    nothing, and a reconnect recovers nothing.
+ *    catch-up reads, handing items to its host and sends), and keeps only its connection and its
+ *    context inbox, which send the retirement and receive its answers. An answer to a request sent
+ *    before the end, a tail check's challenge among them, then changes nothing, and a reconnect
+ *    recovers nothing.
  * 2. It sends the retirement of every context at once, through catch-up's context operation
  *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. Each
  *    retirement is one change under a change id of its own. A retirement refused with a retry word
@@ -82,20 +81,8 @@ export const NATIVE_CONTEXT_HANDOVER: unique symbol = Symbol("native context han
  *  (`./scope`). The package's entry does not export it. */
 export const NATIVE_SCOPE_CHANGING: unique symbol = Symbol("native scope changing");
 
-/** The key of the method by which a context hands one role mailbox over to a change of scope's
- *  new context (`./scope`). The package's entry does not export it. */
-export const NATIVE_ROLE_HANDOVER: unique symbol = Symbol("native role handover");
-
-/** The key of the method by which a change of scope tells a context that its new one holds a role
- *  (`./scope`). The package's entry does not export it. */
-export const NATIVE_ROLE_HELD: unique symbol = Symbol("native role held");
-
-/** The key of the method by which a context that handed over says that it settled every role
- *  receipt it owes (`./scope`). The package's entry does not export it. */
-export const NATIVE_RECEIPTS_SETTLED: unique symbol = Symbol("native receipts settled");
-
-/** How many of the library's heartbeats a write, a dead letter or a role receipt holds a handover
- *  up for at most. */
+/** How many of the library's heartbeats a write or a dead letter holds a handover up for at
+ *  most. */
 export const HANDOVER_HEARTBEATS = 2;
 
 /** What a context leaves to whoever takes the session's mail over. */
@@ -133,8 +120,7 @@ export interface NativeContextEnding {
  *  scope made. */
 export interface HeldContext extends NativeSession {
   /** Stops every background step now and returns the hold, or undefined for a context that had
-   *  already stopped. A context a handover stopped gives its hold once, and its receipt queues
-   *  stop then. */
+   *  already stopped. A context a handover stopped gives its hold once. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined;
   /** A change of the session's scope is under way, or, `false`, one failed: while any is, a host
    *  call that ends in an error counts as answered `wait`, so that it cannot stop the context and
@@ -143,19 +129,8 @@ export interface HeldContext extends NativeSession {
   /** Hands the session's mail over, once, a context that already stopped included: it hands its
    *  host nothing more, waits for every open host call, and for its writes and dead letters until
    *  `limit`, HANDOVER_HEARTBEATS of its own heartbeats unless given, passes or its connection
-   *  ends; and stops every background step but its role receipts, which it gives up at `limit`.
-   *  Its hold is then `NATIVE_CONTEXT_ENDING`'s to take. */
+   *  ends; and stops every background step. Its hold is then `NATIVE_CONTEXT_ENDING`'s to take. */
   [NATIVE_CONTEXT_HANDOVER](limit?: Promise<void>): Promise<HandedOver>;
-  /** Hands role mailbox `mailbox` over to a change of scope's new context: undefined when this
-   *  context neither works it nor owes a receipt for it, else settles once its handler has handed
-   *  over and each receipt it owes for the mailbox is durable or ended. */
-  [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined;
-  /** A change of scope's new context holds `role` at `pair`: this context sends no more receipts of
-   *  the role at an older pair, and each one it owes there ends. */
-  [NATIVE_ROLE_HELD](role: string, pair: RoleEpochPair): void;
-  /** Settles once the context's handler has handed over and each role receipt it owes is durable
-   *  or ended. */
-  [NATIVE_RECEIPTS_SETTLED](): Promise<void>;
 }
 
 /** Whether `context` is one the library started. */
@@ -163,10 +138,7 @@ function isHeldContext(context: NativeSession): context is HeldContext {
   return (
     NATIVE_CONTEXT_ENDING in context &&
     NATIVE_SCOPE_CHANGING in context &&
-    NATIVE_CONTEXT_HANDOVER in context &&
-    NATIVE_ROLE_HANDOVER in context &&
-    NATIVE_ROLE_HELD in context &&
-    NATIVE_RECEIPTS_SETTLED in context
+    NATIVE_CONTEXT_HANDOVER in context
   );
 }
 

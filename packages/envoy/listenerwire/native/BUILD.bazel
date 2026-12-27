@@ -20,7 +20,6 @@ go_library(
         "header.go",
         "json.go",
         "lane_message_id.go",
-        "leaseread.go",
         "marks.go",
         "marks_generated.go",
         "position.go",
@@ -31,8 +30,6 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
-        "rolereceiptrequest.go",
-        "roles_generated.go",
         "scopepermits.go",
         "sizes.go",
         "subjects.go",
@@ -70,8 +67,6 @@ go_test(
         "publisher_source_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
-        "role_lease_read_vectors_test.go",
-        "role_receipt_request_vectors_test.go",
         "scope_permits_vectors_test.go",
         "session_id_test.go",
         "sizes_test.go",
@@ -101,8 +96,6 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
@@ -138,7 +131,6 @@ filegroup(
         "marks_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
-        "roles_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

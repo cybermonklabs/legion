@@ -418,7 +418,6 @@ interface GapItemRun {
         },
         contextIsNew: (sid, ctx, seen) => stand.contextIsNew(sid, ctx, seen),
         waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
-        claimRoles: (context) => stand.claimRoles(context),
         savedSourcePlace: (sid, ctx, place) => stand.savedSourcePlace(sid, ctx, place),
         withheldCopies: (sid, ctx, count) => stand.withheldCopies(sid, ctx, count),
         follows: () => stand.follows(),

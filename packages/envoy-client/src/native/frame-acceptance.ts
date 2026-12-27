@@ -12,7 +12,6 @@ import {
   headerBlockBytes,
   type InheritedReadAnswer,
   isStreamId,
-  JSON_SEQUENCE_MAX,
   MAILBOX_PREDECESSOR_HEADER,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
@@ -21,8 +20,6 @@ import {
   type PendingCatchupRequest,
   parseMailboxPredecessor,
   parseSessionMailboxSubject,
-  ROLE_SERVICE_FRAME_MAX_BYTES,
-  STORED_READ_PAGE_MAX_ITEMS,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
@@ -40,10 +37,9 @@ import { checkSequence } from "./sequence";
  * A message is a frame only when it arrives on the context's live subject with no reply subject
  * and `decodeFrame` takes its headers: `Nats-Stream` exactly ENVOY_MAILBOXES, every header its kind
  * requires and none its kind forbids (`Nats-TTL` on a republished frame alone). Its `Nats-Subject`
- * must be a mailbox the context may read: one of its own session's, the mailbox of a role it holds
- * (`heldRole`), or a predecessor's mailbox, and that one only in a catch-up frame of the pending
- * inherited read, since no live frame carries predecessor mail. Anything else is dropped and
- * counted.
+ * must be a mailbox the context may read: one of its own session's, or a predecessor's mailbox, and
+ * that one only in a catch-up frame of the pending inherited read, since no live frame carries
+ * predecessor mail. Anything else, a role mailbox's frame among it, is dropped and counted.
  *
  * A frame then waits in a bounded buffer until the context holds the mailbox stream's identity
  * from a tail answer to a request sent after the subscription was confirmed. Until then no frame is
@@ -54,24 +50,18 @@ import { checkSequence } from "./sequence";
  * identity other than the one the positions count in is a replaced stream: `stream_replaced` comes
  * first, and every release position starts again from 0, before any sequence is used.
  *
- * A role mailbox's frame of the held identity goes to the role adapter (`role`) in arrival order.
- * Its ordered-read requests have chains of their own, independent of the context's merged read,
- * so the role adapter checks their request ids and predecessors. A session mailbox's frames of
- * the held identity are released in each mailbox's stored order. Its catch-up frame is taken only
- * for the pending attempt and only in its `Nats-Last-Sequence` chain; a break, or an answer naming
- * another last frame than the chain reached, ends the attempt. A republished frame is taken when
- * its predecessor p is at or below its mailbox's release position and its sequence s above it,
- * and dropped as a repeat when s is at or below it; when p is above it, it waits while the
- * session reads the gap. Its predecessor is its `Nats-Last-Sequence`, and where it carries
- * `Envoy-Mailbox-Predecessor`, read only through the contracts' `parseMailboxPredecessor`, the
- * message that header names must be at or below the release position too; a value the parser
- * refuses drops and counts the frame as soon as it arrives, so it moves no position and starts no
- * read. A replay frame is given as a replay and moves no position. A full buffer discards every
- * frame it holds, each counted, and ends the attempt, so the session asks again from its durable
- * position, which loses no stored copy. A role mailbox's frame it discards stays stored too: once
- * a tail answer decides that frame's identity as it would have decided the frame, the role
- * adapter is told of the last such frame of the held identity in each mailbox (`role_discarded`)
- * and reads that mailbox on past it.
+ * A session mailbox's frames of the held identity are released in each mailbox's stored order. Its
+ * catch-up frame is taken only for the pending attempt and only in its `Nats-Last-Sequence` chain;
+ * a break, or an answer naming another last frame than the chain reached, ends the attempt. A
+ * republished frame is taken when its predecessor p is at or below its mailbox's release position
+ * and its sequence s above it, and dropped as a repeat when s is at or below it; when p is above
+ * it, it waits while the session reads the gap. Its predecessor is its `Nats-Last-Sequence`, and
+ * where it carries `Envoy-Mailbox-Predecessor`, read only through the contracts'
+ * `parseMailboxPredecessor`, the message that header names must be at or below the release position
+ * too; a value the parser refuses drops and counts the frame as soon as it arrives, so it moves no
+ * position and starts no read. A replay frame is given as a replay and moves no position. A full
+ * buffer discards every frame it holds, each counted, and ends the attempt, so the session asks
+ * again from its durable position, which loses no stored copy.
  *
  * A release position starts at 0 with each start of the context's merged view, so a copy of its
  * own mailbox that the context handled before goes to the host again, whose record answers for it,
@@ -174,7 +164,7 @@ export type AcceptedCopy = AcceptedFrame & {
   readonly frame: { readonly item: { readonly type: "copy"; readonly copy: FrameCopy } };
 };
 
-/** An accepted gap: a role gap, or a session mailbox's gap marker. */
+/** An accepted gap: a session mailbox's gap marker, or a gap item of a catch-up read. */
 export type AcceptedGap = AcceptedFrame & {
   readonly frame: { readonly item: { readonly type: "gap"; readonly gap: FrameGap } };
 };
@@ -219,9 +209,6 @@ export type FrameDecision =
   /** A dropped copy's retention gap, whether repeated or excluded after activation: the gap
    *  reaches the host before the read goes on, and the copy does not. */
   | { readonly type: "gap_again"; readonly frame: AcceptedFrame }
-  /** A role mailbox's frame of the held identity, for the role adapter, with the header and
-   *  payload bytes it holds while it waits there. */
-  | { readonly type: "role"; readonly frame: AcceptedFrame; readonly bytes: number }
   /** The mailbox stream was replaced: read every mailbox again from its oldest retained copy. */
   | { readonly type: "stream_replaced"; readonly previous: string; readonly current: string }
   /** A frame of `mailbox` waits on copies above `after` that no frame brought: read them. */
@@ -235,9 +222,6 @@ export type FrameDecision =
   /** The live buffer was full and discarded its copies: ask catch-up again from the durable
    *  position, which loses no stored copy. */
   | { readonly type: "buffer_overflow" }
-  /** The full live buffer discarded frames of role mailbox `mailbox` of the held identity, the
-   *  last at `sequence`: the role adapter reads the mailbox on past it. */
-  | { readonly type: "role_discarded"; readonly mailbox: string; readonly sequence: bigint }
   /** A live frame came before the context's activation point: read its merged view. */
   | { readonly type: "merged_read" }
   /** The inherited read `requestId` ended: its chain drained with each covered predecessor's last
@@ -264,18 +248,6 @@ export interface LiveBufferBound {
   readonly bytes: number;
 }
 
-/**
- * An ordered role read's bounds: the page each role catch-up request asks for, at most `frames`
- * frames (its `max_frames`) and `bytes` bytes (its `max_bytes`), and the reserve of the live buffer
- * that live role frames keep while a page is in flight. The live buffer holds a page and the
- * reserve together, so a role backlog larger than the buffer is read in pages and never fills it.
- */
-export interface RolePageBound {
-  readonly frames: number;
-  readonly bytes: number;
-  readonly reserve: LiveBufferBound;
-}
-
 export interface FrameAcceptanceInput {
   readonly session: string;
   readonly context: string;
@@ -288,8 +260,6 @@ export interface FrameAcceptanceInput {
     readonly activated?: RegistrationPair;
   };
   readonly bound: LiveBufferBound;
-  /** Whether the context holds the role whose mailbox is `mailbox` (the role adapter's holds). */
-  readonly heldRole: (mailbox: string) => boolean;
 }
 
 /** An inherited read whose frames the machine takes. */
@@ -318,15 +288,6 @@ interface Buffered {
   readonly predecessor?: bigint;
 }
 
-/** The role mailbox frames of one identity the full live buffer discarded in one mailbox: the
- *  last one's sequence and the last arrival among them. */
-interface DiscardedRoleFrames {
-  readonly mailbox: string;
-  readonly identity: string;
-  sequence: bigint;
-  arrival: number;
-}
-
 interface Attempt {
   readonly id: string;
   /** It reads the merged view: sent before the context's activation point. */
@@ -353,49 +314,6 @@ export function liveBufferBound(bound: LiveBufferBound): LiveBufferBound {
   return { frames, bytes };
 }
 
-/**
- * `page` once it is checked against the live buffer `live`, itself checked: a frame bound from 1 to
- * STORED_READ_PAGE_MAX_ITEMS; a byte bound from ROLE_SERVICE_FRAME_MAX_BYTES, so every page holds
- * at least one frame, to JSON_SEQUENCE_MAX; a reserve of whole numbers of frames and bytes; and a
- * live buffer that holds the page and the reserve together.
- */
-export function rolePageBound(live: LiveBufferBound, page: RolePageBound): RolePageBound {
-  const { frames, bytes, reserve } = page;
-  if (!Number.isSafeInteger(frames) || frames < 1 || frames > STORED_READ_PAGE_MAX_ITEMS) {
-    throw new RangeError(
-      `the role page's frame bound ${frames} is not from 1 to ${STORED_READ_PAGE_MAX_ITEMS}`
-    );
-  }
-  if (
-    !Number.isSafeInteger(bytes) ||
-    bytes < ROLE_SERVICE_FRAME_MAX_BYTES ||
-    bytes > JSON_SEQUENCE_MAX
-  ) {
-    throw new RangeError(
-      `the role page's byte bound ${bytes} is not from the largest role service frame, ${ROLE_SERVICE_FRAME_MAX_BYTES}, to ${JSON_SEQUENCE_MAX}`
-    );
-  }
-  for (const [what, value] of [
-    ["frames", reserve.frames],
-    ["bytes", reserve.bytes],
-  ] as const) {
-    if (!Number.isSafeInteger(value) || value < 0) {
-      throw new RangeError(`the role page's reserve of ${value} ${what} is no count`);
-    }
-  }
-  for (const [what, held, bound, kept] of [
-    ["frames", live.frames, frames, reserve.frames],
-    ["bytes", live.bytes, bytes, reserve.bytes],
-  ] as const) {
-    if (held < bound + kept) {
-      throw new RangeError(
-        `the live buffer holds ${held} ${what}, fewer than the ${bound + kept} that a role page of ${bound} and its reserve of ${kept} need`
-      );
-    }
-  }
-  return { frames, bytes, reserve: { frames: reserve.frames, bytes: reserve.bytes } };
-}
-
 export class FrameAcceptance {
   private readonly session: string;
   private readonly liveSubject: string;
@@ -414,16 +332,12 @@ export class FrameAcceptance {
   private tails: { readonly id: string; readonly sentAt: number }[] = [];
   private attempt: Attempt | undefined;
   private readonly released = new Map<string, bigint>();
-  private readonly heldRole: (mailbox: string) => boolean;
   /** The inherited read whose frames the machine takes, from `inheritedSent` until it ends. */
   private inherited: InheritedAttempt | undefined;
   /** The release position at which a gap read of each mailbox was last asked for. */
   private readonly gapAsked = new Map<string, bigint>();
   private buffer: Buffered[] = [];
   private bufferBytes = 0;
-  /** The role frames the full buffer discarded whose identity no tail answer decided yet, by
-   *  identity and mailbox. */
-  private readonly discardedRoles = new Map<string, DiscardedRoleFrames>();
   private events = 0;
   private readonly drops: Record<FrameDropReason, number>;
   /** The context reads its merged view: it has not reached its activation point. A context
@@ -451,7 +365,6 @@ export class FrameAcceptance {
     this.ownMailbox = sessionMailboxSubject(input.session, input.context);
     this.liveSubject = sessionLiveSubject(input.session, input.context);
     this.session = input.session;
-    this.heldRole = input.heldRole;
     this.bound = liveBufferBound(input.bound);
     this.released.set(this.ownMailbox, 0n);
     if (input.position !== undefined) {
@@ -730,7 +643,6 @@ export class FrameAcceptance {
     }
     const inheritedFrame = !replay && this.isInheritedFrame(frame);
     if (
-      frame.mailbox !== "role" &&
       frame.kind === "catchup" &&
       !replay &&
       !inheritedFrame &&
@@ -764,9 +676,6 @@ export class FrameAcceptance {
     const out: FrameDecision[] = [];
     this.drain(out);
     if (this.buffer.length > this.bound.frames || this.bufferBytes > this.bound.bytes) {
-      for (const { arrival, frame } of this.buffer) {
-        if (frame.mailbox === "role") this.discardRole(frame, arrival);
-      }
       out.push(...this.buffer.map(() => this.drop("buffer_full")));
       this.buffer = [];
       this.bufferBytes = 0;
@@ -774,7 +683,6 @@ export class FrameAcceptance {
       this.gapAsked.clear();
       out.push({ type: "buffer_overflow" });
       if (this.inherited !== undefined) this.endInherited(out, "break");
-      this.decideDiscardedRoles(out);
     } else if (this.buffer.includes(buffered)) {
       out.unshift({ type: "buffer" });
     }
@@ -791,41 +699,6 @@ export class FrameAcceptance {
     };
   }
 
-  private discardRole(frame: NativeFrame, arrival: number): void {
-    const key = `${frame.mailbox_stream_id} ${frame.subject}`;
-    const discarded = this.discardedRoles.get(key);
-    if (discarded === undefined) {
-      this.discardedRoles.set(key, {
-        mailbox: frame.subject,
-        identity: frame.mailbox_stream_id,
-        sequence: frame.sequence,
-        arrival,
-      });
-      return;
-    }
-    if (frame.sequence > discarded.sequence) discarded.sequence = frame.sequence;
-    discarded.arrival = arrival;
-  }
-
-  /** Decides the discarded role frames as their frames would have been decided: the held
-   *  identity's go to the role adapter, another identity's are forgotten once an answer decided
-   *  them, and the rest wait for the next tail answer. */
-  private decideDiscardedRoles(out: FrameDecision[]): void {
-    if (this.held === undefined) return;
-    for (const [key, discarded] of this.discardedRoles) {
-      if (discarded.identity === this.held) {
-        out.push({
-          type: "role_discarded",
-          mailbox: discarded.mailbox,
-          sequence: discarded.sequence,
-        });
-        this.discardedRoles.delete(key);
-      } else if (discarded.arrival < this.decidedBefore) {
-        this.discardedRoles.delete(key);
-      }
-    }
-  }
-
   /** Drops a frame `decodeFrame` refused: a refused `Nats-Stream` as `wrong_stream`, any other
    *  refusal by its own reason. */
   private dropRefused({ reason, header }: FrameRefusal): FrameDecision {
@@ -833,14 +706,12 @@ export class FrameAcceptance {
     return this.drop(wrongStream ? "wrong_stream" : reason, header);
   }
 
-  /** Whether the context may read `frame`'s mailbox: one of its own session's or a held role's in
-   *  any frame; another session's only in a catch-up frame of the pending inherited read, by the
-   *  contracts' rule once its answer named the predecessors it covered. */
+  /** Whether the context may read `frame`'s mailbox: one of its own session's in any frame; another
+   *  session's only in a catch-up frame of the pending inherited read, by the contracts' rule once
+   *  its answer named the predecessors it covered. */
   private readable(frame: NativeFrame, replay: boolean): boolean {
     const mailbox = frame.subject;
-    if (parseSessionMailboxSubject(mailbox)?.sid === this.session || this.heldRole(mailbox)) {
-      return true;
-    }
+    if (parseSessionMailboxSubject(mailbox)?.sid === this.session) return true;
     const inherited = this.inherited;
     if (replay || inherited === undefined) return false;
     if (inherited.pending === undefined) return this.isInheritedFrame(frame);
@@ -920,9 +791,7 @@ export class FrameAcceptance {
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
-    return (
-      buffered.frame.mailbox !== "role" && buffered.frame.kind === "catchup" && !buffered.replay
-    );
+    return buffered.frame.kind === "catchup" && !buffered.replay;
   }
 
   /** Decides every buffered frame it can, again while a decision lets another go, then asks for
@@ -947,7 +816,6 @@ export class FrameAcceptance {
       progressed = this.endAnsweredAttempt(out) || progressed;
       progressed = this.endAnsweredInherited(out) || progressed;
     }
-    this.decideDiscardedRoles(out);
     this.askTailRead(out);
     this.askGapReads(out);
   }
@@ -982,10 +850,6 @@ export class FrameAcceptance {
     if (attemptFrame) {
       if (chainWaits) return false;
       return this.stepInChain(buffered, this.attempt as Attempt, out);
-    }
-    if (frame.mailbox === "role") {
-      out.push(this.toRole(buffered));
-      return true;
     }
     if (this.merged) {
       out.push(this.drop("before_activation", undefined, frame.subject), { type: "merged_read" });
@@ -1047,10 +911,6 @@ export class FrameAcceptance {
       inherited.truncated ? "truncated" : reached ? "complete" : "missing_last_frame"
     );
     return true;
-  }
-
-  private toRole(buffered: Buffered): FrameDecision {
-    return { type: "role", frame: this.accepted(buffered), bytes: buffered.bytes };
   }
 
   /** A catch-up frame of the pending attempt, in the order its chain arrived. */
@@ -1141,16 +1001,11 @@ export class FrameAcceptance {
     return true;
   }
 
-  /** One tail read for the frames of an identity not held, and the discarded role frames of one,
-   *  once no request is owed or pending: each of them arrived after every request answered so far
-   *  was sent. */
+  /** One tail read for the frames of an identity not held, once no request is owed or pending: each
+   *  of them arrived after every request answered so far was sent. */
   private askTailRead(out: FrameDecision[]): void {
     if (!this.confirmed || this.tailOwed || this.tails.length > 0) return;
-    let undecided = this.buffer.some((buffered) => buffered.frame.mailbox_stream_id !== this.held);
-    for (const discarded of this.discardedRoles.values()) {
-      if (discarded.identity !== this.held) undecided = true;
-    }
-    if (!undecided) return;
+    if (this.buffer.every((buffered) => buffered.frame.mailbox_stream_id === this.held)) return;
     this.tailOwed = true;
     out.push({ type: "start_tail_read" });
   }

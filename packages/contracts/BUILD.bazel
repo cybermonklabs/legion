@@ -39,7 +39,6 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
-    "fixtures/role-claim.json",
 ]
 
 bun_test(
@@ -123,7 +122,6 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
-        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -220,8 +218,8 @@ filegroup(
 
 filegroup(
     name = "reads_envoy_client",
-    # The glob, with fixtures/role-claim.json, holds every shared vector file of the native wire
-    # forms, which src/__tests__/native-library-codecs.test.ts lists its forms from.
+    # The glob holds every shared vector file of the native wire forms, which
+    # src/__tests__/native-library-codecs.test.ts lists its forms from.
     srcs = [
         "fixtures/approval-readers/events.json",
         "fixtures/approval-readers/v1-artifact.json",
@@ -240,7 +238,6 @@ filegroup(
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
-        "fixtures/role-claim.json",
         "fixtures/session-grant.json",
     ] + glob(["fixtures/envoy-native/*.json"]),
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -327,14 +324,6 @@ exports_files(
 exports_files(
     ["fixtures/approval-readers/daemon-approval-reads.json"],
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
-)
-
-# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
-# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
-# keep
-exports_files(
-    ["fixtures/role-claim.json"],
-    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
@@ -506,8 +495,6 @@ exports_files(
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-chain.json",
-        "fixtures/envoy-native/role-lease-read.json",
-        "fixtures/envoy-native/role-receipt-request.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",

@@ -12,10 +12,7 @@ import {
   type FrameResult,
   formatNatsTimeStamp,
   formatSequence,
-  GAP_FROM_HEADER,
   GAP_KIND_HEADER,
-  GAP_SEQ_HEADER,
-  GAP_THROUGH_HEADER,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
   msgIdPublicationId,
@@ -26,7 +23,6 @@ import {
   NATS_TIME_STAMP_HEADER,
   type NativeHeaders,
   parseSessionMailboxSubject,
-  ROLE_PREDECESSOR_HEADER,
   registrationStream,
   roleMailboxSubject,
   type SESSION_GAP_KINDS,
@@ -38,7 +34,6 @@ import {
   type FrameDecision,
   type LiveMessage,
 } from "../../src/native/frame-acceptance";
-import type { RoleGapKind } from "../../src/native/host";
 
 /**
  * Frames for the native library's unit tests, each built by the contracts' own builders
@@ -121,27 +116,6 @@ export function roleCopyHeaders(predecessor: bigint, options: CopyOptions = {}):
     mailboxStreamId: options.identity ?? IDENTITY_I,
     predecessor,
   });
-}
-
-export type RoleGapMarker =
-  | { readonly kind: RoleGapKind; readonly covered?: bigint }
-  | { readonly kind: "retention"; readonly from: bigint; readonly through: bigint };
-
-/** The headers of a role gap marker after `predecessor`: a scalar gap covering `covered` (a lost
- *  gap covers its own marker), or a retention descriptor (`from`, `through`]. */
-export function roleGapHeaders(predecessor: bigint, marker: RoleGapMarker): NativeHeaders {
-  const headers: [string, string][] = [
-    [MARKER_HEADER, "gap"],
-    [GAP_KIND_HEADER, marker.kind],
-    [ROLE_PREDECESSOR_HEADER, formatSequence(predecessor)],
-  ];
-  if ("from" in marker) {
-    headers.push([GAP_FROM_HEADER, formatSequence(marker.from)]);
-    headers.push([GAP_THROUGH_HEADER, formatSequence(marker.through)]);
-  } else if (marker.covered !== undefined) {
-    headers.push([GAP_SEQ_HEADER, formatSequence(marker.covered)]);
-  }
-  return headers;
 }
 
 /** The headers fan-out stores on a session mailbox's gap marker of `kind` under `identity`. */
@@ -360,15 +334,14 @@ export function tail(identity: string, tailSeq = 100): CatchupTailResult {
   };
 }
 
-/** A machine of the frames' context that holds identity I from a tail answer at tail 50 and the
- *  role of ROLE_MAILBOX, and that reached its activation point at the own mailbox's position 10. */
+/** A machine of the frames' context that holds identity I from a tail answer at tail 50, and that
+ *  reached its activation point at the own mailbox's position 10. */
 export function activatedMachine(): FrameAcceptance {
   const m = new FrameAcceptance({
     session: SID,
     context: CTX,
     position: { mailboxStreamId: IDENTITY_I, seq: 10n },
     bound: { frames: 64, bytes: 1 << 20 },
-    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
   });
   m.connected();
   m.tailSent(TAIL_0);

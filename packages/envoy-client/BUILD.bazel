@@ -309,11 +309,7 @@ _NATIVE_REPORT_HISTORY = "10, failed history read and case-8 unavailable inputs|
 
 _NATIVE_REPORT_START = "1, a|4, 6, 11|4, exact E1/E2|11, found change over lost head|9, second history|9|9, a later run|b|c, d|13|5"
 
-_NATIVE_RETENTION = "^the native session's role retention cases [(]"
-
 _NATIVE_SWAPPED_MARKER = "^the named library cases under swapped contracts codecs frames[.]json#mailbox_predecessors: [(]3[)] of native-term-marker[.]test[.]ts fails"
-
-_NATIVE_SWAPPED_CLAIM = "^the named library cases under swapped contracts codecs role-claim[.]json#answers: "
 
 _NATIVE_FULL_STORE = "^the end of a native session while catch-up's context store is full "
 
@@ -419,16 +415,7 @@ _NATIVE_PARTS = [
         "service_library_codecs",
         "service",
         ["native-library-codecs"],
-        "^(?!%s|%s)" % (
-            _NATIVE_SWAPPED_MARKER[1:],
-            _NATIVE_SWAPPED_CLAIM[1:],
-        ),
-    ),
-    (
-        "service_library_codecs_claim",
-        "service",
-        ["native-library-codecs"],
-        _NATIVE_SWAPPED_CLAIM,
+        "^(?!%s)" % _NATIVE_SWAPPED_MARKER[1:],
     ),
     (
         "service_report_parts",
@@ -467,36 +454,6 @@ _NATIVE_PARTS = [
                 _NATIVE_REPORT_START,
             ]),
         ),
-    ),
-    (
-        "service_retention_restore",
-        "service",
-        ["native-roles-retention"],
-        "%s9(, position above the tail)?[)]" % _NATIVE_RETENTION,
-    ),
-    (
-        "service_retention_backlog",
-        "service",
-        ["native-roles-retention"],
-        "%s(10|14), " % _NATIVE_RETENTION,
-    ),
-    (
-        "service_retention_access",
-        "service",
-        ["native-roles-retention"],
-        "%saccess " % _NATIVE_RETENTION,
-    ),
-    (
-        "service_retention_lane",
-        "service",
-        ["native-roles-retention"],
-        "%srole " % _NATIVE_RETENTION,
-    ),
-    (
-        "service_retention",
-        "service",
-        ["native-roles-retention"],
-        "^(?!%s(9(, position above the tail)?[)]|(10|14), |access |role ))" % _NATIVE_RETENTION[1:],
     ),
     (
         "service_access_change",
@@ -599,11 +556,6 @@ _NATIVE_OTHER_ENV = {
     "LEGION_TEST_NATIVE_ROWS": "other",
 }
 
-_CODEC_SWAP_NAMED_CASES = [
-    "src/__tests__/native-roles-retention.test.ts",
-    "src/__tests__/native-term-marker.test.ts",
-]
-
 [
     bun_test(
         name = "bun_test_native_" + name,
@@ -617,7 +569,7 @@ _CODEC_SWAP_NAMED_CASES = [
             "\"%s\"" % pattern,
         ] if pattern else []) + ["./src/__tests__/%s.test.ts" % file for file in files],
         data = _TEST_DATA + _TEST_SUPPORT + ([_CATCHUP_RIG] if kind == "service" else []) + (
-            _CODEC_SWAP_NAMED_CASES if kind == "service" and "native-library-codecs" in files else []
+            ["src/__tests__/native-term-marker.test.ts"] if kind == "service" and "native-library-codecs" in files else []
         ),
         env = _NATIVE_SERVICE_ENV if kind == "service" else _NATIVE_OTHER_ENV,
         images = ["//bazel/images:ci_nats_2_15_4_alpine"],

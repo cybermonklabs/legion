@@ -18,7 +18,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { predecessorProgressOf } from "../../test/native/catchup-records";
 import {
   type ChainRow,
@@ -77,8 +77,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // with the catch-up service: what the replaced context O still owes holds the change up, a message
 // that waits for its agent does not, and an act that never gets its answer does for two heartbeats
 // at most; and the mail O had accepted and not finished reaches the new context N when the stream no
-// longer has it. The role mailboxes' part, and two changes in a row, are in
-// native-roles-retention.test.ts. Run it alone:
+// longer has it. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-access-change.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -87,7 +86,7 @@ const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : 
 
 const HOUR_MS = 60 * 60 * 1000;
 const periods = nativePeriods({ presenceMs: 24 * HOUR_MS });
-/** The longest a write, a dead letter or a receipt may hold a change up. */
+/** The longest a write or a dead letter may hold a change up. */
 const LIMIT_MS = 2 * periods.heartbeatMs;
 
 const ALPHA = "ALPHA";
@@ -167,6 +166,13 @@ function moving(row: string) {
     c: scoped(row, ALPHA, BRAVO, CHARLIE),
   };
 }
+const TWICE = {
+  registered: moving("twice"),
+  "never registered": moving("twice-unregistered"),
+} as const;
+const BACK = moving("back");
+const BACK_FAILED = moving("back-failed");
+const BACK_RETIRING = moving("back-retiring");
 const LATE_LOSS = moving("late-loss");
 const RETURNS_TWICE = moving("returns-twice");
 const RETURNS_RETIRING = moving("returns-retiring");
@@ -1009,6 +1015,151 @@ const ENDED_Y: NativeSessionUser = {
       } finally {
         watch.stop();
       }
+    });
+
+    /** `a`'s session with one message still with its host and a later one handled. */
+    async function openCall(
+      a: Scoped,
+      connect?: (options: ConnectionOptions) => Promise<NatsConnection>
+    ) {
+      const on = await begin(a, connect === undefined ? {} : { connect });
+      on.host.holdCalls(true);
+      const open = await store(a, "still with its host", ALPHA);
+      await until("the open call", () => on.host.heldCalls().includes(open.digest));
+      on.host.holdCalls(false);
+      const beside = await store(a, "handled beside it", ALPHA);
+      await until("the call beside it", () => shown(on.host, a.user.sid).includes(beside.digest));
+      return { on, open, beside };
+    }
+
+    for (const [when, { a, b, c }] of Object.entries(TWICE)) {
+      test(`(4, twice) the session changes to B and then to C while its first context has an open call, B ${when}: C reads and hands over nothing before the call is answered, then all of it in order, the change to B rejects, and both earlier contexts are retired`, async () => {
+        const { sid } = a.user;
+        const { on, open, beside } = await openCall(a);
+        const gate = connectionGate();
+        if (when !== "registered") gate.hold("register");
+        const first = move(on, b, on.host, gate.connect);
+        if (when === "registered") await registered(b, on);
+        else await until("B's registration held", () => gate.held("register").length === 1);
+        const second = move(on, c);
+        await registered(c, on);
+        const later = await store(c, "later", ALPHA);
+        await fence(harness, sid, on.controls);
+        expect(second.state.ended).toBe(false);
+        expect(called(on.host, sid)).toEqual([open.digest, beside.digest]);
+        for (const { user } of [b, c]) expect(service.requestsOf("catchup", user)).toEqual([]);
+        on.host.answerHeld(open.digest);
+        const change = await settled("the change to C", second.change);
+        const replaced = first.change.catch((error: unknown) => error);
+        expect(await settled("the change to B", replaced)).toBeInstanceOf(Error);
+        await until("the later mail", () => shown(on.host, sid).includes(later.digest));
+        expect(shown(on.host, sid)).toEqual([beside, open, later].map((copy) => copy.digest));
+        expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+        await until("B's retirement", () => service.requestsOf("retire", b.user).length === 1);
+      });
+    }
+
+    /** A connection whose position writes are named `writer` in `log`. */
+    function namesWrites(log: string[], writer: string) {
+      const gate = connectionGate();
+      return async (options: ConnectionOptions) => {
+        const connection = await gate.connect(options);
+        const publish = connection.publish.bind(connection);
+        connection.publish = (subject, payload, publishOptions) => {
+          if (subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)) log.push(writer);
+          publish(subject, payload, publishOptions);
+        };
+        return connection;
+      };
+    }
+
+    test("(4, back) the session changes to B and back to its first access while its first context has an open call: that context is not retired and its mail goes on in order, its earlier run writes nothing after the later run's first write, and B is retired", async () => {
+      const { a, b } = BACK;
+      const { sid } = a.user;
+      const writes: string[] = [];
+      const { on, open, beside } = await openCall(a, namesWrites(writes, "earlier"));
+      const first = move(on, b);
+      await registered(b, on);
+      const connect = namesWrites(writes, "later");
+      let dialed = false;
+      const back = move(on, a, on.host, (options) => {
+        dialed = true;
+        return connect(options);
+      });
+      // A run that did not wait for the open call dials before this round trip ends.
+      await harness.flush();
+      expect(dialed).toBe(false);
+      on.host.answerHeld(open.digest);
+      await settled("the change back", back.change);
+      const replaced = first.change.catch((error: unknown) => error);
+      expect(await settled("the change to B", replaced)).toBeInstanceOf(Error);
+      const later = await store(a, "later", ALPHA);
+      await until("the later mail", () => shown(on.host, sid).includes(later.digest));
+      expect(shown(on.host, sid)).toEqual([beside, open, later].map((copy) => copy.digest));
+      await positionWhen(harness, a.user, "the later run's write", (p) => {
+        return p.mailbox_seq === later.seq;
+      });
+      await until("B's retirement", () => service.requestsOf("retire", b.user).length === 1);
+      expect(await settled("the earlier run's end", on.session.ended)).toEqual({
+        reason: "closed",
+      });
+      expect(service.requestsOf("retire", a.user)).toEqual([]);
+      expect(writes).toContain("earlier");
+      expect(writes.lastIndexOf("earlier")).toBeLessThan(writes.indexOf("later"));
+    });
+
+    test("(4, back, its start fails) the session changes to B and, before B registered, back to its first access, whose start fails, while its first context has an open call: B takes the mail in order, and the first context closes", async () => {
+      const { a, b } = BACK_FAILED;
+      const { sid } = a.user;
+      const { on, open, beside } = await openCall(a);
+      const gate = connectionGate();
+      gate.hold("register");
+      const first = move(on, b, on.host, gate.connect);
+      await until("B's registration held", () => gate.held("register").length === 1);
+      const back = move(on, a, on.host, () =>
+        Promise.reject(new errors.AuthorizationError("Authorization Violation"))
+      );
+      const failure = back.change.catch((error: unknown) => error);
+      on.host.answerHeld(open.digest);
+      expect(await settled("the change back", failure)).toBeInstanceOf(errors.AuthorizationError);
+      gate.release("register");
+      await settled("the change to B", first.change);
+      const later = await store(b, "later", ALPHA);
+      await until("the later mail", () => shown(on.host, sid).includes(later.digest));
+      expect(shown(on.host, sid)).toEqual([beside, open, later].map((copy) => copy.digest));
+      expect(await settled("the first context's end", on.session.ended)).toEqual({
+        reason: "closed",
+      });
+    });
+
+    test("(4, back, a retirement sent) the session changes back to its first access while that context's retirement is sent and not answered: the retirement goes again under its change id, the context registers only after its answer, the host gets one context_retired report, and its mail goes on", async () => {
+      const { a, b } = BACK_RETIRING;
+      const { sid } = a.user;
+      const gate = connectionGate();
+      gate.holdAnswer("retire");
+      const on = await begin(a, { connect: gate.connect });
+      await settled("the change to B", move(on, b).change);
+      await until("the retirement's held answer", () => gate.heldAnswers("retire") === 1);
+      const again = connectionGate();
+      again.holdAnswer("retire");
+      const registrations = service.requestsOf("register", a.user).length;
+      const back = move(on, a, on.host, again.connect);
+      await until("the retirement sent again", () => again.heldAnswers("retire") === 1);
+      const changes = service
+        .requestsOf("retire", a.user)
+        .map(({ body }) => (body as { readonly change: string }).change);
+      expect(changes).toEqual([changes[0], changes[0]]);
+      expect(service.requestsOf("register", a.user)).toHaveLength(registrations);
+      again.releaseAnswers("retire");
+      await settled("the change back", back.change);
+      const later = await store(a, "later", ALPHA);
+      await until("the later mail", () => shown(on.host, sid).includes(later.digest));
+      const retired = on.host.reports().filter((gap) => gap.kind === "context_retired");
+      expect(retired).toHaveLength(1);
+      gate.releaseAnswers("retire");
+      expect(await settled("the earlier run's end", on.session.ended)).toEqual({
+        reason: "closed",
+      });
     });
 
     test("(4, returns twice) the session changes back to its first access twice, the second time while the first return still confirms its position: that start ends, and writes nothing once the later run has written", async () => {

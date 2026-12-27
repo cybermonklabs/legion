@@ -1,12 +1,10 @@
 kind: Added
 body: |-
   A change of a native session's scope always ends. It waits for an open host call, and for at most
-  two heartbeats for a position write, a dead letter or a role receipt, and never for a message
-  that waits for its agent. The new context takes over the copies and gap reports the old one had
+  two heartbeats for a position write or a dead letter, and never for a message that waits for its
+  agent. The new context takes over the copies and gap reports the old one had
   not finished, also those the stream no longer has, and a session can change again, or back, before
   a change ended.
-  Breaking: a host has claimRoles(context), which a change of scope calls once its new context is
-  registered.
 time: 2026-12-27T07:40:00Z
 custom:
   Issue: INFRA-9025

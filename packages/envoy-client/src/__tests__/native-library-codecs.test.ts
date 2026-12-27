@@ -42,15 +42,9 @@ import { cryptoRandomBytes, type RandomId128 } from "../native/ids";
 import { ContextInbox } from "../native/inbox";
 import { natsPositionStore } from "../native/positions";
 import { presenceEntry } from "../native/presence";
-import { inboxRoleServiceTransport } from "../native/receipts";
-import { readRoleCatchup } from "../native/role-catchup";
 import { spawnWatched } from "../process-group";
 
 const NATIVE_VECTORS = path.join(import.meta.dir, "../../../contracts/fixtures/envoy-native");
-const ROLE_CLAIM_VECTORS = path.join(
-  import.meta.dir,
-  "../../../contracts/fixtures/role-claim.json"
-);
 const CATCHUP_VECTORS = path.join(import.meta.dir, "../../../envoy/listenerwire/testdata/catchup");
 const LIBRARY = path.join(import.meta.dir, "../native");
 
@@ -133,13 +127,6 @@ function sharedForms(): Form[] {
       const read = fields.filter(([key]) => key !== "name" && !wire.includes(key));
       if (wire.length > 0 && read.length > 0) forms.push({ name: `${file}#${section}`, rows });
     }
-  }
-  const claims = JSON.parse(readFileSync(ROLE_CLAIM_VECTORS, "utf8")) as Record<string, Row[]>;
-  for (const [section, rows] of Object.entries(claims)) {
-    forms.push({
-      name: `role-claim.json#${section}`,
-      rows: rows.filter((row) => row.refused !== true),
-    });
   }
   return forms;
 }
@@ -248,11 +235,6 @@ const CODECS: Readonly<Record<string, readonly Codec[]>> = {
   "role-chain.json#requests": ["encodeRoleChainRequest", "decodeRoleChainRequest"],
   "role-chain.json#answers": ["encodeRoleChainAnswer", "decodeRoleChainAnswer"],
   "role-chain.json#decode_only": ["decodeRoleChainAnswer"],
-  "role-claim.json#requests": ["decodeRoleClaimRequest"],
-  "role-claim.json#answers": ["decodeRoleClaimAnswer"],
-  "role-lease-read.json#requests": ["encodeRoleLeaseReadRequest", "decodeRoleLeaseReadRequest"],
-  "role-lease-read.json#reads": ["encodeRoleLeaseRead", "decodeRoleLeaseRead"],
-  "role-receipt-request.json#requests": ["encodeRoleReceiptRequest", "decodeRoleReceiptRequest"],
   "token-answer.json#answers": ["encodeTokenAnswer", "decodeTokenAnswer"],
   "transfer.json#valid": ["encodeEnvoyTransfer", "decodeEnvoyTransfer"],
 };
@@ -840,7 +822,8 @@ const frameHeaders = (row: Row): native.NativeHeaders => [
 ];
 
 /** A frame vector as FrameAcceptance takes it: on the live subject of the session whose mailbox it
- *  names, or of a session that holds every role, with the refusal it drops the message for. */
+ *  names, with the refusal it drops the message for. A role mailbox's frame is read as the others
+ *  are and dropped for its mailbox alone, so it counts as taken. */
 const frameRead: FormCase = {
   path: "FrameAcceptance.receive",
   takes: (row) => row.frame !== null && row.refused === undefined,
@@ -858,7 +841,6 @@ const frameRead: FormCase = {
           session: own.sid,
           context: own.ctx,
           bound: { frames: 16, bytes: 1 << 24 },
-          heldRole: () => true,
         });
         const decisions = machine.receive({
           subject: REAL_NATIVE.sessionLiveSubject(own.sid, own.ctx),
@@ -873,9 +855,6 @@ const frameRead: FormCase = {
       },
     })),
 };
-
-/** A vector the contracts decode: a row of refused vectors in the same section names no value. */
-const tookDecoded = (row: Row): boolean => typeof row.decoded === "object" && row.decoded !== null;
 
 /** The library's path of each form it reaches, by form. */
 const CASES: Readonly<Record<string, FormCase>> = {
@@ -1124,138 +1103,6 @@ const CASES: Readonly<Record<string, FormCase>> = {
         };
       }),
   },
-  "role-receipt-request.json#requests": {
-    path: "inboxRoleServiceTransport.receipt",
-    takes: tookDecoded,
-    runs: (rows) =>
-      rows.map((row) => ({
-        name: row.name as string,
-        want: () => row.request,
-        got: async () => {
-          const wire = stubInbox();
-          const request = REAL_NATIVE.decodeRoleReceiptRequest(row.request as string);
-          if (request === undefined) throw new Error("the contracts refuse the vector");
-          const pending = inboxRoleServiceTransport(wire.inbox, SID, CTX, PERIODS).receipt(request);
-          wire.inbox.close();
-          await pending;
-          return wire.sent();
-        },
-      })),
-  },
-  "receipts.json#answers": {
-    path: "inboxRoleServiceTransport.receipt",
-    takes: tookDecoded,
-    runs: (rows) => {
-      const receipt = form("role-receipt-request.json#requests").rows.find(tookDecoded);
-      const request = REAL_NATIVE.decodeRoleReceiptRequest(receipt?.request as string);
-      if (request === undefined) throw new Error("no receipt request the contracts take");
-      return rows.map((row) => {
-        const answer = REAL_NATIVE.decodeRoleReceiptAnswer(row.answer as string);
-        return {
-          name: row.name as string,
-          want: () => ({ type: "answer", value: answer }),
-          got: async () => {
-            const wire = stubInbox();
-            const pending = inboxRoleServiceTransport(wire.inbox, SID, CTX, PERIODS).receipt({
-              ...request,
-              receipt_seq: answer?.receipt_seq ?? request.receipt_seq,
-            });
-            wire.answer(row.answer as string);
-            wire.inbox.close();
-            return pending;
-          },
-        };
-      });
-    },
-  },
-  "role-lease-read.json#requests": {
-    path: "inboxRoleServiceTransport.leaseRead",
-    takes: tookDecoded,
-    runs: (rows) =>
-      rows.map((row) => ({
-        name: row.name as string,
-        want: () => row.request,
-        got: async () => {
-          const wire = stubInbox();
-          const request = REAL_NATIVE.decodeRoleLeaseReadRequest(row.request as string);
-          if (request === undefined) throw new Error("the contracts refuse the vector");
-          const pending = inboxRoleServiceTransport(wire.inbox, SID, CTX, PERIODS).leaseRead(
-            request
-          );
-          wire.inbox.close();
-          await pending;
-          return wire.sent();
-        },
-      })),
-  },
-  "role-lease-read.json#reads": {
-    path: "inboxRoleServiceTransport.leaseRead",
-    takes: tookDecoded,
-    runs: (rows) => {
-      const asked = form("role-lease-read.json#requests").rows.find(tookDecoded);
-      const request = REAL_NATIVE.decodeRoleLeaseReadRequest(asked?.request as string);
-      if (request === undefined) throw new Error("no lease read request the contracts take");
-      return rows.map((row) => ({
-        name: row.name as string,
-        want: () => ({
-          type: "answer",
-          value: REAL_NATIVE.decodeRoleLeaseRead(row.read as string),
-        }),
-        got: async () => {
-          const wire = stubInbox();
-          const pending = inboxRoleServiceTransport(wire.inbox, SID, CTX, PERIODS).leaseRead(
-            request
-          );
-          wire.answer(row.read as string);
-          wire.inbox.close();
-          return pending;
-        },
-      }));
-    },
-  },
-  "role-catchup.json#requests": {
-    path: "readRoleCatchup",
-    runs: (rows) =>
-      rows.map((row) => ({
-        name: row.name as string,
-        want: () => ({ subject: row.subject, body: row.encoded }),
-        got: async () => {
-          const wire = stubInbox();
-          const request = REAL_NATIVE.decodeRoleCatchupRequest(row.encoded as string);
-          const pending = readRoleCatchup(
-            wire.inbox,
-            row.session as string,
-            row.context as string,
-            request,
-            PERIODS
-          );
-          wire.inbox.close();
-          await pending;
-          return { subject: wire.published[0]?.subject, body: wire.sent() };
-        },
-      })),
-  },
-  "role-catchup.json#answers": {
-    path: "readRoleCatchup",
-    runs: (rows) => {
-      const [asked] = form("role-catchup.json#requests").rows;
-      const request = REAL_NATIVE.decodeRoleCatchupRequest(asked?.encoded as string);
-      return rows.map((row) => ({
-        name: row.name as string,
-        want: () => ({
-          type: "answer",
-          value: REAL_NATIVE.decodeRoleCatchupAnswer(row.encoded as string, request),
-        }),
-        got: async () => {
-          const wire = stubInbox();
-          const pending = readRoleCatchup(wire.inbox, SID, CTX, request, PERIODS);
-          wire.answer(row.encoded as string);
-          wire.inbox.close();
-          return pending;
-        },
-      }));
-    },
-  },
 };
 
 /** Each header name a header block of the shared vectors holds, at any depth of a row. */
@@ -1328,14 +1175,6 @@ const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
     label: "(3) of native-term-marker.test.ts",
     timeoutMs: 20_000,
     failure: /waiting for the copy dropped/,
-  },
-  "role-claim.json#answers": {
-    file: "native-roles-retention.test.ts",
-    row: "role retention cases (14, ",
-    rows: 9,
-    label: "case 14 of native-roles-retention.test.ts, through holdRole and the start's roles,",
-    timeoutMs: 20_000,
-    failure: /"outcome"/,
   },
 };
 

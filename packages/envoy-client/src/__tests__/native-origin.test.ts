@@ -19,8 +19,6 @@ import {
   OTHER_SID,
   OWN_MAILBOX,
   republished,
-  roleCopyHeaders,
-  roleFrame,
   SID,
   sessionCopyHeaders,
 } from "../../test/native/frame-builders";
@@ -46,9 +44,7 @@ function acceptedCopy(
 ): AcceptedCopy {
   const delivered = m
     .receive(live(headers, payload))
-    .flatMap((d) =>
-      (d.type === "deliver" || d.type === "role") && isAcceptedCopy(d.frame) ? [d.frame] : []
-    );
+    .flatMap((d) => (d.type === "deliver" && isAcceptedCopy(d.frame) ? [d.frame] : []));
   expect(delivered.length).toBe(1);
   return delivered[0] as AcceptedCopy;
 }
@@ -106,14 +102,6 @@ describe("the verified origin of an accepted copy", () => {
     ).toEqual({
       origin: { subject: source, project: "INFRA" },
     });
-  });
-
-  test("a family copy in a held role's mailbox is refused", () => {
-    const copy = acceptedCopy(
-      activatedMachine(),
-      roleFrame(roleCopyHeaders(10n, { originSubject: FAMILY }), 11n)
-    );
-    expect(copyOrigin(copy)).toEqual(refused("role_mailbox"));
   });
 
   test("a family copy for another session in a predecessor's mailbox, read through an inherited read, is refused", () => {

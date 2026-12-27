@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  At a change of scope, a role claimed at a newer pair ends the receipts that an earlier context
-  still owes for that role. A copy that context held reaches the new one only for a topic its
-  registration accepted, not for one followed later. A second change back to the same access ends
+  At a change of scope, a copy that the earlier context held reaches the new one only for a topic
+  its registration accepted, not for one followed later. A second change back to the same access ends
   the first one's start, and a run that ended writes its position no more.
 time: 2026-12-27T13:20:00Z
 custom:

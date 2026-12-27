@@ -5,16 +5,19 @@ import {
   UnsupportedEnvelopeFormatError,
   utf8Bytes,
 } from "@legion/contracts";
-import { CATCHUP_LIMITS, type RoleReceiptRequestRefusal } from "@legion/contracts/envoy-native";
+import { CATCHUP_LIMITS, type CatchupDeadLetterRequest } from "@legion/contracts/envoy-native";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { wireText } from "./wire-text";
 
 /**
  * The reason of the permanent refusal of a copy whose body holds no envelope: the word Go's native
- * client sends for it, so a dead letter and a refusal receipt read alike whichever library refused
- * the copy. No contract declares it, since a dead letter's reason is a free word.
+ * client sends for it, so a dead letter reads alike whichever library refused the copy. No contract
+ * declares it, since a dead letter's reason is a free word.
  */
 export const ENVELOPE_REFUSED = "envelope_refused";
+
+/** Why a copy is refused for good, as its dead letter names it. */
+export type CopyRefusal = Pick<CatchupDeadLetterRequest, "reason" | "detail">;
 
 /** What `readEnvelope` found in a body. */
 export type EnvelopeRead =
@@ -83,9 +86,9 @@ function blankField(envelope: Envelope): string | undefined {
 /**
  * The permanent refusal of a copy whose body `readEnvelope` refused: ENVELOPE_REFUSED, with the
  * reader's error text made well-formed, controls removed, and cut to CATCHUP_LIMITS.detail_bytes
- * UTF-8 bytes. Neither catch-up's intake nor the role service then refuses it for its detail.
+ * UTF-8 bytes, so catch-up's intake never refuses it for its detail.
  */
-export function envelopeRefusal(error: unknown): RoleReceiptRequestRefusal {
+export function envelopeRefusal(error: unknown): CopyRefusal {
   let detail = "";
   let bytes = 0;
   for (const character of error instanceof Error ? error.message : String(error)) {

@@ -586,31 +586,10 @@ from the service's returned time at most once an hour. If its `tail_seq` is belo
 an earlier merged read, `accounted_seq` stays at that higher value; an inherited read moves neither
 watermark field. A sibling copy excluded after activation still reports its retention gap before
 later delivery or completed-read accounting, and waits for the host to apply it without exposing
-the sibling payload. The start's `roles` and the live `holdRole(role, claimAnswer)` take the role
-name a claim asked for and the body of its answer as it came, which the contracts'
-`decodeRoleClaimAnswer` reads. A grant to this session at its presence's client instance holds the
-role; `releaseRole(role)` ends it. A refusal, `unavailable`, an outcome the contracts do not know and
-a grant to another holder grant it nothing: each leaves every hold as it is, that role's own
-included, keeps no context from starting, and is counted (`counters().roles.not_granted`,
-`other_holder`). The host
-reads the answer itself to ask again under the same `control_id` or to tell its agent. Each project's
-handled position, traversal position and expiry floor stay separate. The ordered role read uses
-the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
-(`RoleReceipts`). Each mailbox a claim gives the context at a pair it does not hold it at, a
-project newly named at the same pair and a mailbox let go and named again among them, is read
-once from the claim's handled position with no host call, so a message stored just before the
-claim moved the live push to this context still reaches the host; a reconnect and a new mailbox
-identity each owe that read again. A page of the read is released only once it is whole: frames of
-as many sequences of its own request as its answer's `frames` counts arrived; otherwise nothing of
-it is released, no gap either, and it is asked again under a new request id. The owed read ends at
-a whole page with no frame whose `last_seq` is not above the position it was asked from, once that
-position has reached the last live frame the context discarded, so neither a page of expired copies
-alone, which sends no frame, nor an empty page asked below a discarded frame ends it.
-An `unavailable` answer cancels the page's answer wait and releases none of its frames or gaps.
-The next attempt uses a new request id after the full `retry_after_ms`, from the released head
-then current, including progress made by live traffic meanwhile. Intervals longer than one
-runtime timer arm use successive bounded arms without retrying early, and a connection that breaks
-and comes back meanwhile does not shorten the wait.
+the sibling payload.
+The library delivers session mail alone: it takes no role, reads no role mailbox and sends no role
+receipt, and a frame of a role's mailbox that arrives all the same is dropped and counted
+(`counters().frames.unreadable_mailbox`). So a host starts no agent that holds a role on this path.
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
@@ -630,15 +609,14 @@ nothing: the copy and what follows it wait, each such answer is counted (`deadLe
 error is logged for the copy, and the library asks again after `unavailableRetryMs`.
 For an inherited copy, either explicit terminal code counts that copy as excluded in the
 successful read's completed contiguous prefix, which can then be reported as predecessor progress.
-Reporting it moves neither session's own position, creates no handled record or role receipt, and
+Reporting it moves neither session's own position, creates no handled record, and
 passes no pending earlier work or unprocessed answer tail. Progress remains reportable until a
 successful answer acknowledges it. A lost, retryable or recovery answer, an unsupported newer
 format and a late answer from another mailbox identity permit no such progress.
 `retired` and `unknown` pass no copy: the context registers again and meets the copy again.
 Once the session holds another mailbox identity than
 the frame's, the dead letter ends with no outcome, asks no more and takes no later answer: the
-new stream's read brings the copy again. A held role's copy goes to the role service as a refusal
-receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
+new stream's read brings the copy again. A copy whose envelope names a newer `format` waits for a newer reader: no
 receipt, no dead letter and no position move, with nothing after it handed over, counted once
 (`newerFormat`) and reported once to the host's `waitsForNewerReader`.
 `prepareSend(subject, body)` reads a send's subject and body once and draws its publication id, or
@@ -686,18 +664,12 @@ or `unknown` with no tail check, no report and no registration again, while a co
 only suspends it.
 `changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
 its activation point while the old one is retired, a retirement refused either word taking the
-tail check and the registration again as a change does. Once the new context is registered, the
-library calls the host's `claimRoles(context)` with it, in which the host claims each of its roles
-for that context and hands each answer to `context.holdRole`; the old context is retired only after
-that call is answered, or two heartbeats after the change started. The change waits for the calls
+tail check and the registration again as a change does. The change waits for the calls
 the old context's host has open, whose answers count there, and for at most two heartbeats for its
-position writes, dead letters and role receipts. A message answered `wait` does not hold it up: the
+position writes and dead letters. A message answered `wait` does not hold it up: the
 new context hands it over again under the same digest where its access permits. The new context
 also takes over what the stream may no longer have: the copies the old one had not finished, and
-the gap reports its host had not saved. A role mailbox the new context holds while an earlier one
-still works it, or owes a receipt for it, is held at once but waits: only once each receipt is
-durable or ended does the new context read it from its claim's handled position, while its other
-mailboxes and its session mail go on. A second change can start before the first ended: the last
+the gap reports its host had not saved. A second change can start before the first ended: the last
 context to register takes over from all of them, and an earlier change that had taken no mail yet
 rejects. A change back to an earlier access is that same context, started again and not retired.
 `returnToLegacy(contexts, delivery)` stops native delivery and builds the legacy relay's
@@ -725,7 +697,7 @@ the highest source the saved position says the host handled, or `undefined` for 
 session mail names its own `source`, which the host saves with its record of the message, and again
 when it answers `already-applied`, since a message sent again has a new one. A host whose record
 holds no message of the place it is told runs an older conversation than the one that handled that
-mail. A role copy names no `source`, which proves no loss.
+mail.
 `reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
 from Dispatch. A stored gap marker of any of the session's mailboxes is reported by its mailbox,
 stream identity and sequence, and passed once the host answered `applied` or `already-applied`; a
@@ -757,8 +729,8 @@ frames held, in the place of copies whose project the context's token no longer 
 the topics the context's first registration takes as its follow set. The
 rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
-bound, the presence metadata, the handler of agent-stream control messages
-(`onAgentStreamControl`) and the answers to its role claims (`roles`). `counters()` counts every
+bound, the presence metadata and the handler of agent-stream control messages
+(`onAgentStreamControl`). `counters()` counts every
 message the context dropped and every refusal it made.
 
 ## The listener's relay socket

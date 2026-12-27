@@ -31,10 +31,6 @@ import {
   type ProgressReport,
   parseSessionMailboxSubject,
   publisherSourceAllowed,
-  type RoleCatchupAnswer,
-  type RoleCatchupRequest,
-  type RoleReceiptRequestRefusal,
-  roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -70,7 +66,7 @@ import {
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import type { ContextChange } from "./context-change";
 import { zeroCounts } from "./counts";
-import { envelopeRefusal, readEnvelope } from "./envelope";
+import { type CopyRefusal, envelopeRefusal, readEnvelope } from "./envelope";
 import {
   type AcceptedCopy,
   type AcceptedFrame,
@@ -82,7 +78,6 @@ import {
   isAcceptedCopy,
   isAcceptedGap,
   type LiveBufferBound,
-  type RolePageBound,
 } from "./frame-acceptance";
 import { type HeldItem, HeldMail, sameItem, viewAdmits } from "./held-mail";
 import {
@@ -98,8 +93,8 @@ import {
   sessionGapReport,
   streamReplacedReport,
 } from "./host";
-import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
-import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason, type InboxOutcome } from "./inbox";
+import type { RandomBytes, RandomId128 } from "./ids";
+import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason } from "./inbox";
 import { copyOrigin } from "./origin";
 import {
   type CopyPlace,
@@ -121,32 +116,11 @@ import {
 } from "./presence";
 import { NativeSends, type PreparedSendResult } from "./publish";
 import {
-  inboxRoleServiceTransport,
-  ROLE_RECEIPT_COUNTERS,
-  type RoleReceiptCounter,
-  type RoleReceiptQueueView,
-  RoleReceipts,
-} from "./receipts";
-import { readRoleCatchup } from "./role-catchup";
-import {
-  type ClaimedRole,
-  claimPair,
-  type HeldRole,
-  type RoleDecision,
-  type RoleDropReason,
-  type RoleEpochPair,
-  type RoleHold,
-  RoleMailboxes,
-} from "./roles";
-import {
   HANDOVER_HEARTBEATS,
   type HandedOver,
   type HeldContext,
   NATIVE_CONTEXT_ENDING,
   NATIVE_CONTEXT_HANDOVER,
-  NATIVE_RECEIPTS_SETTLED,
-  NATIVE_ROLE_HANDOVER,
-  NATIVE_ROLE_HELD,
   NATIVE_SCOPE_CHANGING,
   type NativeContextEnding,
 } from "./session-end";
@@ -189,15 +163,12 @@ import { wireText } from "./wire-text";
  *    refuses from its `Envoy-Origin-Subject` (`forged_source`), is dead-lettered through catch-up
  *    and its position written as `refused` only once the dead letter is durable; a copy whose
  *    envelope names a newer format waits for a newer reader, counted and reported to the host
- *    once, and nothing after it in its own order is handed over while every other order goes on:
- *    a role copy's order is its role mailbox's, whose position the role service keeps, and any
- *    other copy's the context's own; a replay of one holds up nothing. Up to
- *    HANDLE_CALLS_IN_FLIGHT calls of the context's own order are out at once, its copies' handle
- *    calls and dead letters, started in stored order, and each item's position is written only
- *    after every item before it, so a refused copy's dead letter is durable before the position
- *    passes it; every other item, a role copy among them, goes alone. A gap goes alone with its
- *    report, whose reload list names the issue state of the follows applied when the report is
- *    made (`issueReloadHints`), and none for a role mailbox's gap; a replay moves no position. A
+ *    once, and nothing after it is handed over; a replay of one holds up nothing. Up to
+ *    HANDLE_CALLS_IN_FLIGHT calls are out at once, copies' handle calls and dead letters, started
+ *    in stored order, and each item's position is written only after every item before it, so a
+ *    refused copy's dead letter is durable before the position passes it; every other item goes
+ *    alone. A gap goes alone with its report, whose reload list names the issue state of the
+ *    follows applied when the report is made (`issueReloadHints`); a replay moves no position. A
  *    `withheld` gap item, in the place of a copy of the context's own mailbox that catch-up
  *    withheld, hands the host nothing: its position is written as `gap`, which passes it, and the
  *    host is told once for each catch-up read how many its frames held (`withheldCopies`). A
@@ -209,23 +180,6 @@ import { wireText } from "./wire-text";
  *    item, no later item starts and no position moves past it; once every later call is answered,
  *    which the host answers `wait` too, the items from that one on are handed over again in order
  *    after `hostRetryMs`.
- *
- * A held role's claim (`holdRole`, or `roles` at the start) gives each project's handled position
- * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
- * releases role frames in each mailbox's stored order and fills a missing predecessor through the
- * contracts' ordered role read on the context inbox, in pages within `rolePage`, whose catch-up
- * frames come on the live subject; each mailbox held at a new pair is read so from its handled
- * position once the context holds a stream identity, with no host call. A change of scope's new
- * context reads no mailbox, and hands its host no copy of it, while the context it replaces still
- * works it: that context's receipt queue of the mailbox runs on past its handover until each
- * receipt is durable or ended. Each role copy the adapter releases goes to the host in the same
- * order as every other item, but
- * for an order parked behind a copy only a newer reader reads (7.), and then its receipt to the
- * role service through `RoleReceipts`: a handled receipt, or a refusal receipt for a copy the host
- * must never see, as above (never a catch-up dead letter); a
- * receipt's success raises the mailbox's committed position. Each role gap goes to the host as a
- * gap, and moves no position and sends no receipt. Each reconnect starts the recovery of every
- * receipt whose answer was outstanding.
  *
  * The heartbeat sends a tail check every `heartbeatMs` and the presence is put every `presenceMs`,
  * both on the injected clock. Each reconnect confirms the subscriptions again and asks a new tail
@@ -357,10 +311,6 @@ export interface NativeSessionCounters {
   /** Answers to a dead letter that refused it by a code that ends it nowhere and names no retry, by
    *  that code: the copy is held and its dead letter asked again. */
   readonly deadLetterHolds: Readonly<Record<DeadLetterHold, number>>;
-  /** The role adapter's drops. */
-  readonly roles: Readonly<Record<RoleDropReason, number>>;
-  /** The role receipts' counts. */
-  readonly receipts: Readonly<Record<RoleReceiptCounter, number>>;
   /** Presence puts that failed. */
   readonly presenceFailures: number;
   /** Position writes that failed other than by a conflict; the keeper writes again after the
@@ -394,29 +344,13 @@ export interface NativeSessionOptions {
   readonly periods: NativePeriods;
   readonly random: RandomBytes;
   readonly liveBuffer: LiveBufferBound;
-  /** The page each ordered role read asks for and the reserve of the live buffer that live role
-   *  frames keep while a page is in flight. The start refuses a live buffer that does not hold
-   *  both, and a page that the contracts' role catch-up request does not take. */
-  readonly rolePage: RolePageBound;
   readonly presence: NativePresenceMetadata;
   /** Each agent-stream control message that decoded. */
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
-  /** The roles the host claimed before the start, each with the answer it got, which the start
-   *  takes as `holdRole` does: the context holds each role that was granted from its start, and a
-   *  role whose answer grants it nothing keeps neither the context nor another role from starting. */
-  readonly roles?: readonly ClaimedRole[];
 }
 
 /** How a change of scope starts its new context (`changeNativeScope`, `./scope`). */
 export interface ScopedStart {
-  /** The handover of role mailbox `mailbox` by the contexts before the new one: undefined when none
-   *  of them works it or owes a receipt for it, else settles once each such receipt is durable or
-   *  ended and no copy of it is with the host. Until then the new context neither reads the mailbox
-   *  nor hands its host a copy of it. */
-  readonly roleHandOver: (mailbox: string) => Promise<void> | undefined;
-  /** The new context holds `role` at `pair`: the contexts before it send no more receipts of the
-   *  role at an older one. */
-  readonly roleHeld: (role: string, pair: RoleEpochPair) => void;
   /** The change id of a retirement of this same context that an earlier run of it sent and that got
    *  no final answer, so it can still take effect. */
   readonly retirement?: RandomId128;
@@ -427,22 +361,6 @@ export interface NativeSession {
   readonly context: string;
   readonly admissionProfile: NativeAdmissionProfile;
   counters(): NativeSessionCounters;
-  /**
-   * Takes the role service's answer to this session's claim of `role`: `claimAnswer` is the answer's
-   * body as it came (`RoleClaimAnswerSchema`), and `role` the role the claim request named, since
-   * the answer names none. Where it is a grant the context holds the role: the grant's projects are
-   * the role's mailboxes from then on, each read from its handled position; a grant at a newer pair
-   * ends the earlier pair's receipts, and one at an older pair changes nothing. A grant to another
-   * holder than this session at its presence's client instance, and every other answer, changes
-   * nothing the context holds, a hold of the same role included; each is counted
-   * (`counters().roles.other_holder`, `not_granted`), and asking again is the host's. It throws for a
-   * body that does not decode.
-   */
-  holdRole(role: string, claimAnswer: string | Uint8Array): void;
-  /** The context no longer holds `role`: its mailboxes' frames and receipts end. */
-  releaseRole(role: string): void;
-  /** The receipt queue of a held role's mailbox. */
-  roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined;
   /**
    * A send of `body` on `subject` from this context, with its publication id drawn; or why the
    * body cannot be sent, found before anything is charged or published (`NativeSends.prepare`).
@@ -485,8 +403,6 @@ type Work =
        *  (`offerHeld`). */
       readonly heldFrom?: string;
     }
-  /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
-  | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
   | { readonly kind: "gap"; readonly report: NativeGapReport }
   /** A read accounted for every copy of the mailbox through its tail, once every frame before
    *  this item is handled; `registration` for a merged read sent under that registration that
@@ -584,7 +500,7 @@ interface Started {
 type CopyRead =
   | { readonly origin: NativeOrigin }
   | { readonly newerFormat: number }
-  | { readonly refused: RoleReceiptRequestRefusal; readonly agentInput?: AgentInputRefusalCase };
+  | { readonly refused: CopyRefusal; readonly agentInput?: AgentInputRefusalCase };
 
 /**
  * How the library reads `accepted`: an agent-input copy the origin rule refuses
@@ -610,7 +526,7 @@ function readCopy(accepted: AcceptedCopy): CopyRead {
   return verified;
 }
 
-/** The place copy `accepted` was published at: none for a role copy, whose frame names none. */
+/** The place copy `accepted` was published at: none where its frame names none. */
 function copySource({ frame }: AcceptedCopy): NativeSourcePlace | undefined {
   const { source_stream_id, source_seq } = frame.item.copy;
   return source_stream_id === undefined || source_seq === undefined
@@ -754,8 +670,6 @@ class Session implements HeldContext {
   private client: CatchupClient | undefined;
   private keeper: PositionKeeper | undefined;
   private acceptance: FrameAcceptance | undefined;
-  private readonly roles: RoleMailboxes;
-  private receipts: RoleReceipts | undefined;
   private inbox: ContextInbox | undefined;
   private sends: NativeSends | undefined;
   private subscriptions: Subscription[] = [];
@@ -828,7 +742,7 @@ class Session implements HeldContext {
   /** The frames delivered since the view started reached the context's activation point. */
   private pastActivation = false;
   /** A change of scope's new context, until the contexts before it handed over: it reads and hands
-   *  its host no session mail, and works its role mailboxes. */
+   *  its host no session mail. */
   private mailHeld: boolean;
   private draining = false;
   /** The drain loop running now, which a hand-over waits out. */
@@ -861,8 +775,7 @@ class Session implements HeldContext {
   /** The one handover of the context, once a change of scope or a return to the legacy path asked
    *  for it. */
   private handover: Promise<HandedOver> | undefined;
-  /** The handover stopped the context but for its role receipts, and no operation has taken its
-   *  hold yet. */
+  /** The handover stopped the context, and no operation has taken its hold yet. */
   private handedOver = false;
   private readonly scoped: ScopedStart | undefined;
   /** Settles once the first registration is answered, or the session stopped first. */
@@ -874,9 +787,9 @@ class Session implements HeldContext {
   private envelopeRefused = 0;
   private forgedSource = 0;
   private newerFormat = 0;
-  /** The orders (`orderOf`) parked behind a copy only a newer reader reads, which the host was
-   *  told of. */
-  private readonly parked = new Set<string>();
+  /** A copy only a newer reader reads heads the queue, which the host was told of: nothing after
+   *  it goes. */
+  private parked = false;
   private readonly deadLetterRefusals = zeroCounts(DEAD_LETTER_REFUSALS);
   private readonly deadLetterHolds = zeroCounts(DEAD_LETTER_HOLDS);
   /** The copies whose held dead letter was logged, by mailbox, stream identity and sequence. */
@@ -903,22 +816,6 @@ class Session implements HeldContext {
     this.periods = options.periods;
     this.host = options.host;
     this.ownMailbox = sessionMailboxSubject(this.session, this.context);
-    this.roles = new RoleMailboxes({
-      session: this.session,
-      clientInstanceId: options.presence.clientInstanceId ?? "",
-      bound: options.liveBuffer,
-      page: options.rolePage,
-      newRequestId: () => randomId128(options.random),
-    });
-    // No stream identity is held before the first tail answer, which resumes the reads the start
-    // options' roles owe.
-    this.roles.pause();
-    for (const claimed of options.roles ?? []) {
-      const held = this.roles.granted(claimed);
-      if (held === undefined) continue;
-      this.awaitHandovers(held);
-      this.roles.hold(held);
-    }
     const { promise, resolve } = Promise.withResolvers<NativeSessionEnd>();
     this.ended = promise;
     this.endWith = resolve;
@@ -935,65 +832,10 @@ class Session implements HeldContext {
       newerFormat: this.newerFormat,
       deadLetterRefusals: { ...this.deadLetterRefusals },
       deadLetterHolds: { ...this.deadLetterHolds },
-      roles: this.roles.counters(),
-      receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
       presenceFailures: this.presenceFailures,
       positionWriteFailures: this.positionWriteFailures,
       positionReadFailures: this.positionReadFailures,
     };
-  }
-
-  holdRole(role: string, claimAnswer: string | Uint8Array): void {
-    const held = this.roles.granted({ role, claimAnswer });
-    if (held === undefined || this.stopped || this.receipts === undefined) return;
-    const before = this.roles.holdsOf(role);
-    this.awaitHandovers(held);
-    const decisions = this.roles.hold(held);
-    this.holdReceipts(role, before);
-    this.actRoles(decisions);
-  }
-
-  /** Ends the receipts of `held`'s role that the contexts before this one owe at an older pair, and
-   *  holds back each mailbox it names that this context does not hold yet and that a context before
-   *  it still works or owes a receipt for, until that context hands it over. */
-  private awaitHandovers(held: HeldRole): void {
-    if (this.scoped === undefined) return;
-    const { roleHandOver: handOver, roleHeld } = this.scoped;
-    roleHeld(held.role, claimPair(held.claim));
-    for (const project of Object.keys(held.claim.projects)) {
-      const mailbox = roleMailboxSubject(project, held.role);
-      if (this.roles.holds(mailbox)) continue;
-      const handover = handOver(mailbox);
-      if (handover === undefined) continue;
-      this.roles.holdBack(mailbox);
-      void handover.then(() => {
-        if (!this.stopped) this.actRoles(this.roles.handedOver(mailbox));
-      });
-    }
-  }
-
-  releaseRole(role: string): void {
-    if (this.stopped || this.receipts === undefined) return;
-    const before = this.roles.holdsOf(role);
-    const decisions = this.roles.release(role);
-    this.holdReceipts(role, before);
-    this.actRoles(decisions);
-  }
-
-  /** Brings the receipt queues of `role` to the mailboxes the role adapter holds now: a mailbox
-   *  let go ends its queue, and a mailbox at a new pair ends the earlier pair's queue and starts
-   *  its own. */
-  private holdReceipts(role: string, before: readonly RoleHold[]): void {
-    const receipts = this.receipts as RoleReceipts;
-    const held = this.roles.holdsOf(role);
-    for (const hold of before) {
-      if (!held.some((now) => now.project === hold.project)) receipts.release(hold.project, role);
-    }
-    for (const hold of held) receipts.hold(hold);
-  }
-
-  roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined {
-    return this.receipts?.queue(project, role);
   }
 
   prepareSend(subject: string, body: Uint8Array): PreparedSendResult {
@@ -1012,14 +854,12 @@ class Session implements HeldContext {
     await this.stop({ reason: "closed" });
   }
 
-  /** The end operation's hold of the context (`endNativeSession`): every background step stops
-   *  now, the receipt queues a handover left running among them, and only the connection and the
-   *  context inbox stay, for the retirement. Undefined when the context had already stopped, or a
-   *  handover stopped it and its hold was taken. */
+  /** The end operation's hold of the context (`endNativeSession`): every background step stops now,
+   *  and only the connection and the context inbox stay, for the retirement. Undefined when the
+   *  context had already stopped, or a handover stopped it and its hold was taken. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined {
     if (!this.halt() && !this.handedOver) return undefined;
     this.handedOver = false;
-    this.receipts?.close();
     const client = this.client as CatchupClient;
     return {
       context: this.context,
@@ -1049,11 +889,11 @@ class Session implements HeldContext {
    * The context's handover to a change of scope's new context or to the legacy path. It hands its
    * host nothing more and waits for every open host call, whose answer counts here: a `wait`, and
    * a call that ends in an error, leaves its message to whoever takes over. Then the writes and
-   * dead letters those answers owe have until `limit`, or the end of the connection, to be
-   * durable; one that is not counts as not made. The context then stops but for its role
-   * receipts, which go on until `limit`. The counts of withheld copies still queued are told, since
-   * no later context counts those copies. What it resolves with is every copy of session mail
-   * left, though the stream should still have it, and every gap report the host has not saved.
+   * dead letters those answers owe have until `limit`, or the end of the connection, to be durable;
+   * one that is not counts as not made. The context then stops. The counts of withheld copies still
+   * queued are told, since no later context counts those copies. What it resolves with is every
+   * copy of session mail left, though the stream should still have it, and every gap report the
+   * host has not saved.
    */
   private async handOver(limit: Promise<void>): Promise<HandedOver> {
     this.handing = false;
@@ -1062,8 +902,7 @@ class Session implements HeldContext {
     await Promise.race([written, limit, this.halted.promise]);
     this.tellWithheld();
     const left = [...this.queue];
-    this.handedOver = this.halt(true);
-    void limit.then(() => this.receipts?.close());
+    this.handedOver = this.halt();
     for (const work of left) {
       if (work.kind === "withheld") {
         this.host.withheldCopies(this.session, this.context, work.count);
@@ -1076,12 +915,9 @@ class Session implements HeldContext {
     const unsaved = this.unsavedChallenge === undefined ? [] : [this.unsavedChallenge];
     return {
       mail: items.filter(({ accepted }) => isAcceptedCopy(accepted)),
-      // A role mailbox's gap goes with the mailbox, whose next reader is told of it.
       gaps: [
         ...unsaved,
-        ...left.flatMap((work) =>
-          work.kind === "gap" && work.report.mailbox !== "role" ? [work.report] : []
-        ),
+        ...left.flatMap((work) => (work.kind === "gap" ? [work.report] : [])),
         ...items.flatMap(({ accepted }) =>
           isAcceptedGap(accepted) ? [this.markerReport(accepted)] : []
         ),
@@ -1100,20 +936,6 @@ class Session implements HeldContext {
       return undefined;
     }
     return { accepted, context: work.heldFrom ?? this.context };
-  }
-
-  [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined {
-    const works = !this.stopped && this.roles.holds(mailbox);
-    if (!works && this.receipts?.owes(mailbox) !== true) return undefined;
-    return this.halted.promise.then(() => this.receipts?.settled(mailbox));
-  }
-
-  [NATIVE_ROLE_HELD](role: string, pair: RoleEpochPair): void {
-    this.receipts?.heldLater(role, pair);
-  }
-
-  [NATIVE_RECEIPTS_SETTLED](): Promise<void> {
-    return this.halted.promise.then(() => this.receipts?.settled());
   }
 
   /** A change of scope's new context takes what each context before it left, and reads its merged
@@ -1200,14 +1022,6 @@ class Session implements HeldContext {
           this.positionWriteFailures += 1;
         },
       });
-      this.receipts = new RoleReceipts({
-        session: this.session,
-        transport: inboxRoleServiceTransport(inbox, this.session, this.context, periods),
-        clock: this.clock,
-        periods,
-        onCommitted: (hold, position) => this.actRoles(this.roles.committed(hold, position)),
-      });
-      for (const hold of this.roles.holdsOf()) this.receipts.hold(hold);
       const position = await this.loadPosition(connection);
       checkOpen();
       this.acceptance = new FrameAcceptance({
@@ -1225,7 +1039,6 @@ class Session implements HeldContext {
               },
             }),
         bound: options.liveBuffer,
-        heldRole: (mailbox) => this.roles.holds(mailbox),
       });
       this.subscriptions.push(
         connection.subscribe(sessionLiveSubject(this.session, this.context), {
@@ -1281,15 +1094,11 @@ class Session implements HeldContext {
 
   private async watchConnection(connection: NatsConnection): Promise<void> {
     void connection.closed().then((error) => {
-      if (!this.stopped) {
-        void this.stop({
-          reason: "failed",
-          error: error ?? new Error("the NATS connection closed"),
-        });
-      } else {
-        // The receipt queues a handover left running can send nothing more.
-        this.receipts?.close();
-      }
+      if (this.stopped) return;
+      void this.stop({
+        reason: "failed",
+        error: error ?? new Error("the NATS connection closed"),
+      });
     });
     for await (const status of connection.status()) {
       if (this.stopped) return;
@@ -1297,7 +1106,6 @@ class Session implements HeldContext {
         // nats.js reports the loss before it dials again, so no frame of the next connection
         // reaches the acceptance machine while it still holds this connection's identity.
         this.acceptance?.disconnected();
-        this.roles.pause();
       } else if (status.type === "reconnect") {
         // nats.js has subscribed again; the flush confirms it before a tail answer may decide a
         // frame.
@@ -1308,7 +1116,6 @@ class Session implements HeldContext {
             if (this.registered && this.acceptance !== undefined) {
               this.act(this.acceptance.connected());
             }
-            this.receipts?.reconnected();
           })
           .catch(() => {});
       }
@@ -1939,9 +1746,6 @@ class Session implements HeldContext {
         case "gap_again":
           this.queueGapBefore(decision.frame);
           break;
-        case "role":
-          this.actRoles(this.roles.receive(decision.frame, decision.bytes));
-          break;
         case "stream_replaced":
           this.streamReplaced(decision.current);
           break;
@@ -1957,9 +1761,6 @@ class Session implements HeldContext {
         case "buffer_overflow":
           this.attempt = undefined;
           this.requestCatchup();
-          break;
-        case "role_discarded":
-          this.actRoles(this.roles.discarded(decision.mailbox, decision.sequence));
           break;
         case "merged_read":
           this.requestCatchup();
@@ -2111,90 +1912,6 @@ class Session implements HeldContext {
       }),
     });
     this.requestCatchup();
-    this.actRoles(this.roles.streamReplaced());
-  }
-
-  // ---- the role adapter's decisions ----
-
-  private actRoles(decisions: readonly RoleDecision[]): void {
-    for (const decision of decisions) {
-      switch (decision.type) {
-        case "deliver":
-          this.queue.push({ kind: "role_copy", accepted: decision.copy, hold: decision.hold });
-          break;
-        case "gap":
-          this.queue.push({ kind: "gap", report: decision.report });
-          break;
-        case "drop":
-          break;
-        case "read":
-          this.later(decision.delayed, () => this.readRole(decision.request));
-          break;
-        case "retry_read":
-          this.later(
-            true,
-            () => this.actRoles(this.roles.retryRead(decision.request)),
-            decision.afterMs
-          );
-          break;
-      }
-    }
-    this.drain();
-  }
-
-  /** Runs `run` now or after the role retry interval, preserving a wire interval across timer arms. */
-  private later(delayed: boolean, run: () => void, retryAfterMs?: number): void {
-    if (retryAfterMs !== undefined) {
-      const arm = Math.min(retryAfterMs, NATIVE_TIMER_MAX_MS);
-      this.after(arm, () => {
-        if (retryAfterMs > arm) this.later(true, run, retryAfterMs - arm);
-        else run();
-      });
-    } else if (delayed) this.after(this.periods.unavailableRetryMs, run);
-    else run();
-  }
-
-  /**
-   * Sends the ordered role read `request` on the context inbox while the role adapter still wants
-   * it. While the context holds no stream identity the adapter's reads pause instead, since no
-   * frame of the read could be decided before its answer came. An answer under another identity
-   * than the one held completes nothing, and the tail check settles which is current.
-   */
-  private readRole(request: RoleCatchupRequest): void {
-    const acceptance = this.acceptance as FrameAcceptance;
-    if (this.stopped || !this.roles.reading(request.request)) return;
-    if (acceptance.heldIdentity() === undefined) {
-      this.roles.pause();
-      return;
-    }
-    let read: Promise<InboxOutcome<RoleCatchupAnswer>>;
-    try {
-      read = readRoleCatchup(
-        this.inbox as ContextInbox,
-        this.session,
-        this.context,
-        request,
-        this.periods
-      );
-    } catch {
-      this.actRoles(this.roles.catchupLost(request.request));
-      return;
-    }
-    void read.then((outcome) => {
-      if (this.stopped || outcome.type === "closed" || !this.roles.reading(request.request)) {
-        return;
-      }
-      if (outcome.type === "answer") {
-        const answer = outcome.value;
-        const held = acceptance.heldIdentity();
-        if (answer.outcome === "unavailable" || answer.mailbox_stream_id === held) {
-          this.actRoles(this.roles.catchupAnswered(answer));
-          return;
-        }
-        if (held !== undefined) void this.sendTail();
-      }
-      this.actRoles(this.roles.catchupLost(request.request));
-    });
   }
 
   // ---- tail checks ----
@@ -2250,7 +1967,6 @@ class Session implements HeldContext {
         this.takeStartPair(result);
       }
       this.act(acceptance.tailAnswered(requestId, result));
-      if (acceptance.heldIdentity() !== undefined) this.actRoles(this.roles.resume());
       this.tailAnswered(result, sentAt);
       return;
     }
@@ -2307,10 +2023,7 @@ class Session implements HeldContext {
     if (this.viewRestarting) return;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
       if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
-    } else if (
-      this.attempt === undefined &&
-      !this.queue.some((work) => this.orderOf(work) === this.ownMailbox)
-    ) {
+    } else if (this.attempt === undefined && this.queue.length === 0) {
       // Nothing was stored since the context accounted for the stream: the check itself
       // accounts for the mailbox through its tail.
       keeper.offerWatermark(result.mailbox_stream_id, result.tail_seq, result.tail_at);
@@ -2537,7 +2250,7 @@ class Session implements HeldContext {
   private sendInherited(): void {
     const client = this.client;
     const acceptance = this.acceptance;
-    const ownQueued = this.queue.some((work) => this.orderOf(work) === this.ownMailbox);
+    const ownQueued = this.queue.length > 0;
     if (
       this.stopped ||
       !this.handing ||
@@ -2657,7 +2370,7 @@ class Session implements HeldContext {
   }
 
   /** The predecessor whose mailbox `accepted`'s frame names, which only an inherited read
-   *  brings: none for a mailbox of the context's own session or a role's. */
+   *  brings: none for a mailbox of the context's own session. */
   private predecessorOf(accepted: AcceptedFrame): string | undefined {
     const { frame } = accepted;
     if (frame.mailbox !== "session" || frame.mailbox_session === this.session) return undefined;
@@ -2776,8 +2489,8 @@ class Session implements HeldContext {
   }
 
   /**
-   * Hands queued items to the host in queue order, but for the items of a parked order, which stay
-   * queued. An item `stepOf` lets go beside others starts at once, while fewer than
+   * Hands queued items to the host in queue order, up to a copy only a newer reader reads
+   * (`parkBehind`). An item `stepOf` lets go beside others starts at once, while fewer than
    * HANDLE_CALLS_IN_FLIGHT calls are out when it makes one, and writes its receipt once every item
    * started before it wrote its own; any other item goes alone, once nothing started is out.
    * Nothing starts while the context is not registered, has handed its handler over or waits out
@@ -2796,14 +2509,11 @@ class Session implements HeldContext {
           this.registered &&
           this.handing &&
           !this.hostWaiting &&
+          !this.parked &&
+          !this.mailHeld &&
           !this.started.some((started) => started.stops);
         const work = mayStart
-          ? this.queue.find(
-              (item) =>
-                !this.parked.has(this.orderOf(item)) &&
-                !(this.mailHeld && this.orderOf(item) === this.ownMailbox) &&
-                !this.started.some((started) => started.work === item)
-            )
+          ? this.queue.find((item) => !this.started.some((started) => started.work === item))
           : undefined;
         const step = work === undefined ? undefined : this.stepOf(work);
         const callsOut = this.started.filter((started) => started.call).length;
@@ -2890,7 +2600,7 @@ class Session implements HeldContext {
   private async runAlone(work: Work, alone: () => Promise<Handled>): Promise<boolean> {
     const handled = await this.orWait(alone());
     if (handled === "parked") {
-      this.parked.add(this.orderOf(work));
+      this.parked = true;
       return true;
     }
     if (handled === "wait") {
@@ -2943,15 +2653,6 @@ class Session implements HeldContext {
     this.readInWait = false;
   }
 
-  /** The order `work` keeps: its role mailbox's, whose position the role service keeps, or else
-   *  the context's own, named by its own mailbox, whose position record and predecessor progress
-   *  take every other item. */
-  private orderOf(work: Work): string {
-    if (work.kind === "role_copy") return work.accepted.frame.subject;
-    if (work.kind === "gap" && work.report.mailbox === "role") return work.report.subject;
-    return this.ownMailbox;
-  }
-
   /** How the drain takes `work`, decided once for each item, so a copy's refusal is counted once
    *  however often a `wait` before it has it started again. */
   private stepOf(work: Work): Step {
@@ -2962,8 +2663,7 @@ class Session implements HeldContext {
     return step;
   }
 
-  /** An item of the context's own order goes beside others, but for a gap and a frame
-   *  `frameStep` keeps alone; a role copy goes alone, as role receipts go one at a time. */
+  /** An item goes beside others, but for a gap and a frame `frameStep` keeps alone. */
   private decideStep(work: Work): Step {
     switch (work.kind) {
       case "accounted":
@@ -2979,8 +2679,6 @@ class Session implements HeldContext {
         return { alone: () => this.reportGap(work.report) };
       case "frame":
         return this.frameStep(work);
-      case "role_copy":
-        return { alone: () => this.handleRoleCopy(work.accepted, work.hold) };
     }
   }
 
@@ -3060,12 +2758,10 @@ class Session implements HeldContext {
 
   private async reportGap(report: NativeGapReport): Promise<Handled> {
     if (!(await this.tellGap(report))) return "wait";
-    if (report.mailbox !== "role") {
-      const keeper = this.keeper as PositionKeeper;
-      const mailboxStreamId =
-        report.mailbox === "context" ? keeper.current().mailbox_stream_id : report.mailboxStreamId;
-      if (mailboxStreamId !== undefined) await keeper.commit({ type: "gap", mailboxStreamId });
-    }
+    const keeper = this.keeper as PositionKeeper;
+    const mailboxStreamId =
+      report.mailbox === "context" ? keeper.current().mailbox_stream_id : report.mailboxStreamId;
+    if (mailboxStreamId !== undefined) await keeper.commit({ type: "gap", mailboxStreamId });
     return "done";
   }
 
@@ -3186,26 +2882,6 @@ class Session implements HeldContext {
     });
   }
 
-  /**
-   * A held role's copy: shown to the host with its verified origin, then its handled receipt
-   * queued under `hold`. A copy the host must never see (`verifyCopy`) reaches no host callback;
-   * its refusal receipt takes the copy's place in the receipt order, since only the role service
-   * moves a role mailbox's position past a refused copy.
-   */
-  private async handleRoleCopy(accepted: AcceptedCopy, hold: RoleHold): Promise<Handled> {
-    const receipts = this.receipts as RoleReceipts;
-    const { sequence } = accepted.frame;
-    const verified = this.verifyCopy(accepted);
-    if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
-    if ("refused" in verified) {
-      receipts.enqueue(hold, sequence, verified.refused);
-      return "done";
-    }
-    if ((await this.show(accepted, verified.origin)) === "wait") return "wait";
-    receipts.enqueue(hold, sequence);
-    return "done";
-  }
-
   /** `readCopy` of `accepted`, its refusal counted. */
   private verifyCopy(accepted: AcceptedCopy): CopyRead {
     const read = readCopy(accepted);
@@ -3289,14 +2965,13 @@ class Session implements HeldContext {
     if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
   }
 
-  /** The position event of a copy of one of the session's mailboxes, none for a replay or a
-   *  role copy. */
+  /** The position event of a copy of one of the session's mailboxes, none for a replay. */
   private copyEvent(
     accepted: AcceptedCopy,
     outcome: "handled" | "repeat" | "refused"
   ): PositionEvent | undefined {
     const { frame, replay } = accepted;
-    if (replay || frame.mailbox !== "session") return undefined;
+    if (replay) return undefined;
     const place = this.placeOf(frame);
     if (outcome === "refused") return { type: "copy", outcome, place };
     const source = copySource(accepted);
@@ -3388,10 +3063,7 @@ class Session implements HeldContext {
    * `refused` record. `recover` when it was refused `retired` or `unknown`, which speak of the
    * context: nothing passes the copy, and the context registers again and meets the copy again.
    */
-  private async deadLetter(
-    accepted: AcceptedCopy,
-    refusal: RoleReceiptRequestRefusal
-  ): Promise<DeadLetterEnd> {
+  private async deadLetter(accepted: AcceptedCopy, refusal: CopyRefusal): Promise<DeadLetterEnd> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
     const { subject, sequence, mailbox_stream_id, stored_at_ns, item } = accepted.frame;
@@ -3501,12 +3173,11 @@ class Session implements HeldContext {
 
   /**
    * Stops every step the session runs on its own: its waits and timers, the registration and the
-   * registration again, the reconnect recovery, catch-up, handing items to the host, the role
-   * receipts unless `keepReceipts`, the position writes, the sends and its live and control
-   * subscriptions. The connection and the context inbox stay, for `release` or the end's
-   * retirement. False when the session had stopped already.
+   * registration again, the reconnect recovery, catch-up, handing items to the host, the position
+   * writes, the sends and its live and control subscriptions. The connection and the context inbox
+   * stay, for `release` or the end's retirement. False when the session had stopped already.
    */
-  private halt(keepReceipts = false): boolean {
+  private halt(): boolean {
     if (this.stopped) return false;
     this.stopped = true;
     const key = servedKey(this.session, this.context);
@@ -3514,7 +3185,6 @@ class Session implements HeldContext {
     for (const cancel of this.timers) cancel();
     this.timers.clear();
     for (const wake of [...this.sleepers]) wake();
-    if (!keepReceipts) this.receipts?.close();
     this.halted.resolve();
     this.keeper?.close();
     for (const subscription of this.subscriptions) subscription.unsubscribe();
@@ -3532,8 +3202,6 @@ class Session implements HeldContext {
 
   private async stop(end: NativeSessionEnd): Promise<void> {
     if (!this.halt()) {
-      // The receipt queues a handover left running would hold back the retirement awaited here.
-      this.receipts?.close();
       await this.ended;
       return;
     }

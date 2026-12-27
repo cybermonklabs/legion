@@ -1,7 +1,6 @@
 import {
   ENVOY_CATCHUP_PREFIX,
   ENVOY_POSITIONS_BUCKET,
-  ENVOY_ROLE_SERVICE_PREFIX,
   FRAME_HEADER,
   NATS_SEQUENCE_HEADER,
 } from "@legion/contracts/envoy-native";
@@ -24,8 +23,7 @@ import { connect } from "@nats-io/transport-node";
  * or a catch-up frame, before the session reads it, as a slow or lossy route would. The service
  * answers each request it gets itself; the gate touches only what crosses the session's connection.
  *
- * It takes a session's other durable acts as it does a catch-up request: a write of a position
- * record is verb `position`, and a request to the role service `role.<verb>`.
+ * It takes a write of a position record as it does a catch-up request, under the verb `position`.
  */
 
 /** A request the gate holds: its verb, its subject, the reply subject the session's inbox reads its
@@ -105,19 +103,13 @@ interface Held {
 }
 
 /** The verb a session request's subject names: `<verb>` of
- *  `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, `role.<verb>` for the role service's, and
- *  `position` for a write of a position record. */
+ *  `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, and `position` for a write of a position
+ *  record. */
 function sessionVerb(subject: string): string | undefined {
   if (subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)) return "position";
-  for (const [prefix, group] of [
-    [ENVOY_CATCHUP_PREFIX, ""],
-    [ENVOY_ROLE_SERVICE_PREFIX, "role."],
-  ] as const) {
-    if (!subject.startsWith(prefix)) continue;
-    const [verb, kind] = subject.slice(prefix.length).split(".");
-    return kind === "session" ? `${group}${verb}` : undefined;
-  }
-  return undefined;
+  if (!subject.startsWith(ENVOY_CATCHUP_PREFIX)) return undefined;
+  const [verb, kind] = subject.slice(ENVOY_CATCHUP_PREFIX.length).split(".");
+  return kind === "session" ? verb : undefined;
 }
 
 /** The stream sequence a catch-up frame names, undefined for any other message. */

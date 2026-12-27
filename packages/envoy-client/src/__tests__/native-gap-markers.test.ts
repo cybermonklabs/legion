@@ -105,6 +105,7 @@ const AGAIN = contextOf(NAMED, "sess-finished-view-again");
 const AGAIN_SIBLING = contextOf(SIBLING, AGAIN.sid);
 const REPLACED = contextOf(NAMED, "sess-finished-stream-replaced");
 const NEW_CONTEXT = contextOf(NAMED, "sess-finished-new-context");
+const MARKER_ALONE = contextOf(NAMED, "sess-finished-marker-alone");
 const RESTORED = (["resumed", "view again"] as const).map((view) => ({
   view,
   user: contextOf(NAMED, `sess-finished-restored-${view.replace(" ", "-")}`),
@@ -151,6 +152,7 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
         AGAIN,
         REPLACED,
         NEW_CONTEXT,
+        MARKER_ALONE,
         ...RESTORED.map(({ user }) => user),
         ...ORDINARY.map(({ user }) => user),
         ...[KINDS, PAGE, WAITED, ...ITSELF].flatMap(({ earlier, now }) => [earlier, now]),
@@ -436,6 +438,29 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
       expect(events[told]).toMatchObject({ step: "told", key: NEW_CONTEXT.ctx });
       expect(events[told]?.source).toBeUndefined();
       expect(told).toBeLessThan(firstCall);
+    });
+
+    test("a restart after the context passed only its registration marker tells its host, before its first handle call, that there is no saved source place", async () => {
+      const directory = hostDirectory();
+      const first = await begin(MARKER_ALONE, directory);
+      await activated(MARKER_ALONE, first.clock);
+      const marker = service.markersOf(MARKER_ALONE).at(-1) ?? 0;
+      await positionWhen(harness, MARKER_ALONE, "the registration marker passed", (p) => {
+        return marker > 0 && p.mailbox_seq === marker;
+      });
+      await stopAll();
+      const from = first.host.events().length;
+      const { host, clock } = await begin(MARKER_ALONE, directory);
+      await activated(MARKER_ALONE, clock);
+      const mail = await store(MARKER_ALONE, "first mail", 1);
+      await until("the first mail", () => shown(host, MARKER_ALONE.sid).includes(mail.digest));
+      const events = host.events().slice(from);
+      const told = events.filter((event) => event.item === "source");
+      expect(told).toEqual([expect.objectContaining({ step: "told", key: MARKER_ALONE.ctx })]);
+      expect(told[0]?.source).toBeUndefined();
+      expect(events.findIndex((event) => event.item === "source")).toBeLessThan(
+        events.findIndex((event) => event.item === "copy")
+      );
     });
 
     for (const { view, user } of RESTORED) {

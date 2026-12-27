@@ -237,10 +237,7 @@ async function beginOn(
     ...start,
     ...(options.bufferFrames === undefined
       ? {}
-      : {
-          liveBuffer: { ...start.liveBuffer, frames: options.bufferFrames },
-          rolePage: { ...start.rolePage, frames: 1, reserve: { frames: 0, bytes: 0 } },
-        }),
+      : { liveBuffer: { ...start.liveBuffer, frames: options.bufferFrames } }),
   });
   started = session;
   sessions.push(session);

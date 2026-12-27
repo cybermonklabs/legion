@@ -1116,7 +1116,6 @@ const UNREACHED_HOST: NativeHost = {
   reportGap: async () => "applied",
   follows: async () => [],
   waitsForNewerReader: () => {},
-  claimRoles: async () => {},
   savedSourcePlace: () => {},
   withheldCopies: () => {},
   contextIsNew: async () => "known",
@@ -1158,7 +1157,6 @@ otherDescribe("the bounded dial at a native session's start", () => {
       periods: nativePeriods(),
       random: cryptoRandomBytes,
       liveBuffer: { frames: 64, bytes: 1 << 20 },
-      rolePage: { frames: 48, bytes: 3 << 18, reserve: { frames: 16, bytes: 1 << 18 } },
       presence: PRESENCE,
       onAgentStreamControl: () => {},
     });

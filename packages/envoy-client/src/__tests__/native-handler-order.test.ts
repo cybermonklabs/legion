@@ -54,10 +54,9 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // their receipts are written in stored order, a refused copy's dead letter is durable before the
 // position passes it, and after a wait to one copy no later copy starts until the retry period,
 // when the calls go again from that copy. The rows (after a crash) are cases 1 and 3 of the
-// after-crash check, whose role case is in native-roles-retention.test.ts, and whose gap report is
-// in native-gap-markers.test.ts. The service answers a dead letter once it is durable, so
-// a row that keeps one out holds its request on the session's connection (`connectionGate`). Run
-// it alone:
+// after-crash check, whose gap report is in native-gap-markers.test.ts. The service answers a dead
+// letter once it is durable, so a row that keeps one out holds its request on the session's
+// connection (`connectionGate`). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 src/__tests__/native-handler-order.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();

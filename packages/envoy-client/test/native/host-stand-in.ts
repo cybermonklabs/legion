@@ -156,9 +156,6 @@ export interface HostStandIn extends NativeHost {
   waitOn(key: string | undefined): void;
   /** Crashes the host at `point` of the next copy or gap that reaches it. */
   crashAt(point: HostCrashPoint): void;
-  /** Has `claim` answer each later claim call of a change of scope; every one is answered at once
-   *  with no claim made unless given. */
-  onClaimRoles(claim: NativeHost["claimRoles"]): void;
   /** Sets the topics `follows` answers. */
   setFollows(follows: readonly string[]): void;
   /** Holds each copy's call open from the call on, until {@link answerHeld} answers it: every one
@@ -244,7 +241,6 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   const eventsFile = join(directory, EVENTS_FILE);
   const contextsFile = join(directory, CONTEXTS_FILE);
   let follows = [...(options.follows ?? [])];
-  let claimRoles: NativeHost["claimRoles"] = async () => {};
   let away = false;
   let waitingOn: string | undefined;
   let crashPoint: HostCrashPoint | undefined;
@@ -436,10 +432,6 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       }),
     withheldCopies: (session: string, ctx: string, count: number) =>
       event({ item: "withheld", session, key: ctx, step: "told", count }),
-    claimRoles: (context) => claimRoles(context),
-    onClaimRoles(claim) {
-      claimRoles = claim;
-    },
     follows: async () => [...follows],
     events: () =>
       readOr(eventsFile, "")
