@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,13 +27,55 @@ import (
 // the request asks for no task, and the daemon confirms that delivery by that turn
 // (supervise.Machine.AskCarried), the only way a turn no prompt of the daemon's started is taken
 // for an answered task.
+// Read, where true, asks the new read-only form: the daemon answers what the claim's agent should
+// be doing now (ClaimTaskReadResponse), for every claim and every kind of pending delivery, and
+// changes nothing. Started, where set, is the delivery id of a task the plugin has seen its agent
+// take: the daemon records that the task started, a repeat changes nothing, and an id that is not
+// the claim's current task is refused.
+//
+// A body names at most one of Forget, Carried, Read and Started (UnmarshalJSON).
 type ClaimTaskRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
 	Secret     string      `json:"secret"`
 	Forget     string      `json:"forget,omitempty"`
 	Carried    string      `json:"carried,omitempty"`
+	Read       bool        `json:"read,omitempty"`
+	Started    string      `json:"started,omitempty"`
 }
+
+// ClaimTaskState is what the read-only form says the claim's agent should be doing: TaskStateTask,
+// a task to start or continue; TaskStateNone, nothing to start; TaskStateHeld, a pause or a
+// release of the project's pods holds whatever the claim has; TaskStateUnknown, the daemon cannot
+// say, which the pending-delivery form of #13801 answers when Dispatch does not reply.
+type ClaimTaskState string
+
+const (
+	TaskStateTask    ClaimTaskState = "task"
+	TaskStateNone    ClaimTaskState = "none"
+	TaskStateHeld    ClaimTaskState = "held"
+	TaskStateUnknown ClaimTaskState = "unknown"
+)
+
+// ClaimTaskKind names which pending delivery the answer carries, so the plugin can tell a task it
+// reports on from one that ends with an event of its own.
+type ClaimTaskKind string
+
+const (
+	TaskKindPhase           ClaimTaskKind = "phase"
+	TaskKindOperator        ClaimTaskKind = "operator"
+	TaskKindRestart         ClaimTaskKind = "restart"
+	TaskKindNews            ClaimTaskKind = "news"
+	TaskKindControllerStart ClaimTaskKind = "controller-start"
+)
+
+// ClaimTaskHeld says what holds a claim whose state is TaskStateHeld.
+type ClaimTaskHeld string
+
+const (
+	TaskHeldPause   ClaimTaskHeld = "pause"
+	TaskHeldRelease ClaimTaskHeld = "release"
+)
 
 // UnmarshalJSON reads the body strictly, a member the request does not name refused, and refuses
 // a body whose claimToken, sessionId or secret is absent or empty, by the field's name: the request
@@ -53,6 +96,18 @@ func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
 			return errors.New(f.name + " is required")
 		}
 	}
+	named := []string{}
+	for _, f := range []field{{"forget", body.Forget}, {"carried", body.Carried}, {"started", body.Started}} {
+		if f.value != "" {
+			named = append(named, f.name)
+		}
+	}
+	if body.Read {
+		named = append(named, "read")
+	}
+	if len(named) > 1 {
+		return errors.New("a task request names at most one of forget, carried, read and started, and this one names " + strings.Join(named, " and "))
+	}
 	*r = ClaimTaskRequest(body)
 	return nil
 }
@@ -64,6 +119,24 @@ func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
 type ClaimTaskResponse struct {
 	Task       string `json:"task"`
 	DeliveryID string `json:"deliveryId,omitempty"`
+}
+
+// ClaimTaskReadResponse is the body the read-only form answers. State says what the agent should
+// be doing. DeliveryID and Task are the claim's current task and its text, set only where State is
+// TaskStateTask. Started says that this delivery was already reported started, so the agent
+// continues it rather than beginning it again. Kind names which pending delivery it is. Directory
+// is the working copy the turn runs in, answered for every claim, including one with no issue tree
+// of its own. Wait is the claim's declared wait, where one stands. Held says what holds a claim
+// whose State is TaskStateHeld.
+type ClaimTaskReadResponse struct {
+	State      ClaimTaskState `json:"state"`
+	DeliveryID string         `json:"deliveryId,omitempty"`
+	Task       string         `json:"task"`
+	Started    bool           `json:"started"`
+	Kind       ClaimTaskKind  `json:"kind,omitempty"`
+	Directory  string         `json:"directory,omitempty"`
+	Wait       *WaitView      `json:"wait,omitempty"`
+	Held       ClaimTaskHeld  `json:"held,omitempty"`
 }
 
 // ClaimTaskReader is the workflow's half of POST /legion/v1/claims/task (workflow.Engine), each

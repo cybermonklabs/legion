@@ -34,7 +34,11 @@ import (
 )
 
 type HandoffCompleteRequest struct {
-	GrantID           string                   `json:"grantId"`
+	GrantID string `json:"grantId"`
+	// DeliveryID is the delivery whose task this completion reports. The daemon checks it against
+	// the claim's current task before any effect of the completion. Only a plugin whose contract
+	// predates the entry that added it may leave it out.
+	DeliveryID        string                   `json:"deliveryId,omitempty"`
 	Summary           string                   `json:"summary"`
 	Verdict           string                   `json:"verdict"`
 	Commit            string                   `json:"commit,omitempty"`
