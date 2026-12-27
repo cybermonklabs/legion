@@ -336,7 +336,8 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	if s.caseMessages == nil {
 		s.caseMessages = make(map[heldMessageKey]bool)
 	}
-	first := c.redeliver(t, s, views, send)
+	subjects := c.heldSubjects(t, s, c.Publishes...)
+	first := c.redeliver(t, s, views, subjects, send)
 	afterFirst := s.caseCounts(t, views, first)
 	c.check(t, s, "after the stream delivered each message again")
 	envelopes := map[string]bool{}
@@ -344,7 +345,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 		envelopes[envelopeID(message)] = true
 	}
 	all, newEnvelope := slices.Clone(first), false
-	for _, message := range c.publishAgain(t, s, views, send, first, afterFirst) {
+	for _, message := range c.publishAgain(t, s, views, subjects, send, first, afterFirst) {
 		s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
 		newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
 		all = append(all, message)
@@ -372,10 +373,9 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	return counts
 }
 
-func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, send Sender) []Message {
+func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, subjects []string, send Sender) []Message {
 	t.Helper()
 	name := filepath.Base(c.Dir)
-	subjects := c.allHeldSubjects(t, s)
 	for _, table := range slices.Sorted(maps.Keys(TypedTables)) {
 		s.exec(t, "SYSTEM STOP MERGES events."+table)
 	}
@@ -385,27 +385,50 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, send Se
 		}
 	}()
 	began := s.Query(t, Admin, "SELECT now64(3, 'UTC')")
+	stored := s.storedOn(t, subjects)
 	baseline := s.deliveryBaseline(t, subjects)
 	release := func() {}
 	if len(subjects) > 0 {
 		release = s.HoldAcks(t, subjects, ackWait, ackHold)
 	}
 	defer release()
-	var held, unread []Message
-	publishOf := map[string]int{}
-	for index, publish := range c.Publishes {
-		again, sent := c.deliveredAgain(t, s, publish, send, subjects)
-		held = append(held, again...)
-		for _, message := range again {
-			publishOf[bodyHash(message.Data)] = index
-		}
-		for _, message := range sent {
-			if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-				unread = append(unread, message)
-			}
-		}
+	var held [][]Message
+	for _, publish := range c.Publishes {
+		again := c.deliveredAgain(t, s, publish, send)
+		stored = s.storedSince(t, c.publishName(publish)+": first way", subjects, stored, again)
+		held = append(held, again)
 	}
 	release()
+	s.awaitEveryDelivery(t, name, subjects, baseline)
+	s.Settle(t)
+	s.storedSince(t, name+": first way, after the last publish", subjects, stored, nil)
+	s.insertTimes(t, views, name, began, held)
+	return slices.Concat(held...)
+}
+
+func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sender) []Message {
+	t.Helper()
+	name := c.publishName(publish)
+	subjects := c.heldSubjects(t, s, publish)
+	baseline := s.deliveryBaseline(t, subjects)
+	sent := send(t, s, publish)
+	if sent.Duplicate || sent.Stored != len(sent.Messages) {
+		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
+	}
+	held := s.read(sent.Messages)
+	for _, message := range held {
+		requireUniqueHeld(t, s.caseMessages, message)
+	}
+	deadline := time.Now().Add(redeliveryDeadline)
+	for _, message := range held {
+		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
+			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
+			if copies < 2 && time.Now().After(deadline) {
+				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
+			}
+			return copies, copies >= 2
+		})
+	}
 	received := s.awaitEveryDelivery(t, name, subjects, baseline)
 	s.Settle(t)
 	for _, d := range slices.SortedFunc(maps.Keys(received), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
@@ -421,70 +444,48 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, send Se
 			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages, want each at least twice", name, made, d.name, heldOn)
 		}
 	}
-	if len(held) > 0 {
-		for line := range strings.Lines(s.Query(t, Admin, "SELECT hex(MD5(body)) AS hash, subject, count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE hash IN ("+bodyHashes(held)+") GROUP BY hash, subject ORDER BY min(written_at), subject")) {
-			row := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-			if len(row) != 5 {
-				t.Fatalf("%s: read the copies of the case's messages: %q", name, row)
-			}
-			t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", c.publishName(c.Publishes[publishOf[row[0]]]), row[1], row[2], row[3], row[4])
+	for _, message := range held {
+		row := strings.Split(s.Query(t, Admin, "SELECT count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE "+copiesOf(message)), "\t")
+		if len(row) != 3 {
+			t.Fatalf("%s: read the copies of the message on %s: %q", name, message.Subject, row)
 		}
+		t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", name, message.Subject, row[0], row[1], row[2])
 	}
-	s.insertTimes(t, views, name, began, held, publishOf)
-	for _, message := range unread {
-		if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-			t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+	for _, message := range sent.Messages {
+		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
+				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+			}
 		}
 	}
 	return held
 }
 
-func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sender, subjects []string) (held, messages []Message) {
+func (s *Store) storedSince(t testing.TB, name string, subjects []string, before map[string]uint64, messages []Message) map[string]uint64 {
 	t.Helper()
-	name := c.publishName(publish)
-	own := c.heldSubjects(t, s, publish)
-	storedBefore := s.storedOn(t, own)
-	sent := send(t, s, publish)
-	if sent.Duplicate || sent.Stored != len(sent.Messages) {
-		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
-	}
-	held = s.read(sent.Messages)
-	for _, message := range held {
-		requireUniqueHeld(t, s.caseMessages, message)
-	}
-	deadline := time.Now().Add(redeliveryDeadline)
-	for _, message := range held {
-		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
-			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
-			if copies < 2 && time.Now().After(deadline) {
-				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
-			}
-			return copies, copies >= 2
-		})
-	}
-	s.Settle(t)
-	storedAfter := s.storedOn(t, own)
-	for _, subject := range own {
-		want := uint64(onSubject(held, subject))
-		if got := storedAfter[subject] - storedBefore[subject]; got != want {
-			t.Errorf("%s: first way: the stream stored %d messages on %s, want the %d the publish stored: the copies in events.bus are not one message delivered again", name, got, subject, want)
+	after := s.storedOn(t, subjects)
+	for _, subject := range subjects {
+		want := uint64(onSubject(messages, subject))
+		if got := after[subject] - before[subject]; got != want {
+			t.Errorf("%s: the stream stored %d messages on %s since its last count, want the %d the publish stored", name, got, subject, want)
 		}
 	}
-	t.Logf("%s: first way: the stream stored %d messages on %v, the %d the publish stored", name, len(held), own, sent.Stored)
-	return held, sent.Messages
+	return after
 }
 
-func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held []Message, publishOf map[string]int) {
+func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held [][]Message) {
 	t.Helper()
-	if len(held) == 0 {
+	var messages, publishes []string
+	for index, again := range held {
+		for _, message := range again {
+			messages, publishes = append(messages, quote(message.Subject+" "+bodyHash(message.Data))), append(publishes, strconv.Itoa(index))
+		}
+	}
+	if len(messages) == 0 {
 		return
 	}
-	hashes := bodyHashes(held)
-	var bodies, publishes []string
-	for _, hash := range slices.Sorted(maps.Keys(publishOf)) {
-		bodies, publishes = append(bodies, quote(hash)), append(publishes, strconv.Itoa(publishOf[hash]))
-	}
-	publish := "transform(c.body_md5, [" + strings.Join(bodies, ", ") + "], [" + strings.Join(publishes, ", ") + "], -1)"
+	hashes := bodyHashes(slices.Concat(held...))
+	publish := "transform(concat(c.bus_subject, ' ', c.body_md5), [" + strings.Join(messages, ", ") + "], [" + strings.Join(publishes, ", ") + "], -1)"
 	for _, table := range slices.Sorted(maps.Keys(TypedTables)) {
 		owner := TypedTables[table].Owner
 		answer := s.Query(t, Admin, "SELECT owner_id, arrayStringConcat(arraySort(groupUniqArrayArray(times)), ', '), min(length(times)) FROM ("+
@@ -522,37 +523,26 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 	}
 }
 
-func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, send Sender, first []Message, afterFirst CaseCounts) []Message {
+func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subjects []string, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
 	name := filepath.Base(c.Dir)
-	subjects := c.allHeldSubjects(t, s)
-	storedBefore := s.storedOn(t, subjects)
-	wantOn := map[string]uint64{}
+	stored := s.storedOn(t, subjects)
 	var held []Message
 	for _, publish := range c.Publishes {
 		sent := send(t, s, publish)
-		want := len(sent.Messages)
+		anew := sent.Messages
 		if sent.Duplicate {
-			want = 0
+			anew = nil
 		}
-		if sent.Stored != want {
+		if sent.Stored != len(anew) {
 			t.Errorf("%s: second way: the route answered %d stored of the %d messages it holds for the publish, duplicate %t: a duplicate stores none, and a new publish each", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
 		}
+		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
-		for _, message := range s.read(sent.Messages) {
-			held = append(held, message)
-			if !sent.Duplicate {
-				wantOn[message.Subject]++
-			}
-		}
+		held = append(held, s.read(sent.Messages)...)
 	}
 	s.Settle(t)
-	storedAfter := s.storedOn(t, subjects)
-	for _, subject := range subjects {
-		if got := storedAfter[subject] - storedBefore[subject]; got != wantOn[subject] {
-			t.Errorf("%s: second way: the stream stored %d messages on %s, want the %d the routes answered", name, got, subject, wantOn[subject])
-		}
-	}
+	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
@@ -688,32 +678,21 @@ func durableOf(s *Store, subject string) durable {
 	return durable{stream, name}
 }
 
-func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
-	t.Helper()
-	planned, err := publish.Messages()
-	if err != nil {
-		t.Fatalf("%s: %v", c.publishName(publish), err)
-	}
-	var subjects []string
-	for _, message := range planned {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
-			continue
-		}
-		if !slices.Contains(subjects, message.Subject) {
-			subjects = append(subjects, message.Subject)
-		}
-	}
-	return subjects
-}
-
-func (c Case) allHeldSubjects(t testing.TB, s *Store) []string {
+func (c Case) heldSubjects(t testing.TB, s *Store, publishes ...Publish) []string {
 	t.Helper()
 	var subjects []string
-	for _, publish := range c.Publishes {
-		for _, subject := range c.heldSubjects(t, s, publish) {
-			if !slices.Contains(subjects, subject) {
-				subjects = append(subjects, subject)
+	for _, publish := range publishes {
+		planned, err := publish.Messages()
+		if err != nil {
+			t.Fatalf("%s: %v", c.publishName(publish), err)
+		}
+		for _, message := range planned {
+			if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+				t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
+				continue
+			}
+			if !slices.Contains(subjects, message.Subject) {
+				subjects = append(subjects, message.Subject)
 			}
 		}
 	}
