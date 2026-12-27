@@ -1042,9 +1042,24 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
 }
 
+type treeStop struct {
+	root    record.Issue
+	members []record.Issue
+}
+
 // ApplyStop marks the entire reached set with the original issue key. The caller owns the
 // status and phase of the named issue: a verification park releases it without leaving.
 func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) error {
+	marked, err := e.applyStop(ctx, tx, issue, in)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
+		"cause", string(in.Cause), "stopped", marked)
+	return nil
+}
+
+func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) (int64, error) {
 	status := in.LeaveStatus
 	if status == "" {
 		status = labelRemovedLeave
@@ -1057,30 +1072,46 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	}
 	root, members, err := e.openStopMembers(ctx, tx, issue)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	type treeStop struct {
-		root    record.Issue
-		members []record.Issue
+	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
+	trees, below, err := e.treeStops(ctx, tx, roots)
+	if err != nil {
+		return 0, err
 	}
-	trees := make([]treeStop, 0, len(roots))
-	keys := make([]string, 1, 1+len(members)+len(roots))
+	keys := make([]string, 1, 1+len(members)+len(below))
 	keys[0] = in.Issue
 	for _, member := range members {
 		keys = append(keys, member.Key)
 	}
-	// RootsBeneath already includes every depth; each root contributes just its own members.
-	for _, below := range roots {
-		if below.Tree == issue.Tree {
-			continue
+	marked, err := e.store.MarkStopped(ctx, tx, append(keys, below...), in.By)
+	if err != nil {
+		return 0, err
+	}
+	if in.LeaveStatus == "" && issue.StoppedBy == "" {
+		if err := e.endClaims(ctx, tx, issue, "end_session", true, stopClaimStarts, leftReason(in.By, status)); err != nil {
+			return 0, err
 		}
+	}
+	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
+		return 0, err
+	}
+	return marked, e.stopTrees(ctx, tx, trees, status, in.By)
+}
+
+// treeStops reads, for each tree root, the open members of its own tree, and the keys a stop
+// marks among the roots and those members. RootsBeneath already answers every depth.
+func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue) ([]treeStop, []string, error) {
+	trees := make([]treeStop, 0, len(roots))
+	var keys []string
+	for _, below := range roots {
 		_, open, err := e.openStopMembers(ctx, tx, below)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		trees = append(trees, treeStop{root: below, members: open})
 		if below.StoppedBy == "" && stopReaches(below) {
@@ -1090,41 +1121,32 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			keys = append(keys, member.Key)
 		}
 	}
-	marked, err := e.store.MarkStopped(ctx, tx, keys, in.By)
-	if err != nil {
-		return err
-	}
-	if in.LeaveStatus == "" && issue.StoppedBy == "" {
-		if err := e.endClaims(ctx, tx, issue, "end_session", true, stopClaimStarts, leftReason(in.By, status)); err != nil {
-			return err
-		}
-	}
-	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
-		return err
-	}
+	return trees, keys, nil
+}
+
+func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, status, by string) error {
 	for _, tree := range trees {
-		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, in.By); err != nil {
+		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, by); err != nil {
 			return err
 		}
 		if tree.root.StoppedBy != "" || !stopReaches(tree.root) {
 			continue
 		}
 		if !tree.root.Lingers() && tree.root.Phase != phase.Done {
-			if err := e.leaveCutting(ctx, tx, tree.root, status, in.By, true, in.By); err != nil {
+			if err := e.leaveCutting(ctx, tx, tree.root, status, by, true, by); err != nil {
 				return err
 			}
-		} else if err := e.stopMembers(ctx, tx, tree.root, []record.Issue{tree.root}, status, in.By); err != nil {
+		} else if err := e.stopMembers(ctx, tx, tree.root, []record.Issue{tree.root}, status, by); err != nil {
 			return err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
-		"cause", string(in.Cause), "stopped", marked)
 	return nil
 }
 
-// stopReached takes a stop that an issue of another project named. An issue this daemon does not
-// record is not an error and not a retry: a supplier sends a fact for each issue a stop reaches,
-// and only some of them are this project's.
+// stopReached takes a stop that an issue of another project named. Dispatch names the topmost
+// open issue of each project the stop reaches, and counts what runs beneath it as reached by this
+// daemon's walk: so the stop walks beneath an issue that a stop already holds, and beneath an
+// issue this daemon does not record.
 //
 // Unlike a verification park, this stop also leaves the issue's run.
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
@@ -1133,40 +1155,97 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	if issue == nil {
-		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
-			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
-		return intake.Result{}, nil
+		return intake.Result{}, e.stopBeneathUnrecorded(ctx, tx, fact)
 	}
 	held := issue.StoppedBy != ""
 	if !held && !stopReaches(*issue) {
 		return intake.Result{}, nil
 	}
 	if fact.BySeq <= 0 {
-		return intake.Result{}, fmt.Errorf("the stop of %s by %s carries no Dispatch sequence of %s's own event", fact.Issue, fact.By, fact.By)
+		return intake.Result{}, unsequencedStop(fact)
 	}
-	claimed, err := e.store.ClaimStopSeen(ctx, tx, fact.Issue, fact.By, fact.BySeq, e.now())
-	if err != nil {
+	claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
+	if err != nil || !claimed {
 		return intake.Result{}, err
 	}
-	if !claimed {
-		e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
-			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
-		return intake.Result{}, nil
-	}
-	if held {
-		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; the stop is recorded as seen and applies nothing",
-			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
-		return intake.Result{}, nil
-	}
 	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause}
+	if held {
+		in.LeaveStatus = receivedLeave(fact.Cause)
+		marked, err := e.applyStop(ctx, tx, *issue, in)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop, and the stop reaches what runs beneath it",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause), "stopped", marked)
+		return intake.Result{}, nil
+	}
 	if issue.Phase == phase.Done && record.OutOfWorkflow(issue.Status) {
 		return intake.Result{}, e.ApplyStop(ctx, tx, *issue, in)
 	}
-	status := labelRemovedLeave
-	if fact.Cause != record.StopLabelRemoved {
-		status = "backlog"
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
+}
+
+// stopBeneathUnrecorded takes a stop that names an issue this daemon does not record. The stop
+// reaches each tree of this project beneath that issue, and each tree root is fenced on its own:
+// a replay after a root's own todo stops nothing of that root's tree.
+func (e *Engine) stopBeneathUnrecorded(ctx context.Context, tx pgx.Tx, fact intake.StopReached) error {
+	roots, err := e.store.RootsBeneath(ctx, tx, e.cfg.Project, fact.Issue)
+	if err != nil {
+		return err
 	}
-	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, status, fact.By, in)
+	if len(roots) == 0 {
+		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
+			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+		return nil
+	}
+	if fact.BySeq <= 0 {
+		return unsequencedStop(fact)
+	}
+	claimed := make([]record.Issue, 0, len(roots))
+	for _, below := range roots {
+		ok, err := e.claimStop(ctx, tx, fact, below.Key)
+		if err != nil {
+			return err
+		}
+		if ok {
+			claimed = append(claimed, below)
+		}
+	}
+	trees, keys, err := e.treeStops(ctx, tx, claimed)
+	if err != nil {
+		return err
+	}
+	marked, err := e.store.MarkStopped(ctx, tx, keys, fact.By)
+	if err != nil {
+		return err
+	}
+	if err := e.stopTrees(ctx, tx, trees, receivedLeave(fact.Cause), fact.By); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a stop that names an issue this project does not record reached the trees beneath it",
+		"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause), "roots", len(claimed), "stopped", marked)
+	return nil
+}
+
+func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {
+	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, fact.By, fact.BySeq, e.now())
+	if err != nil || claimed {
+		return claimed, err
+	}
+	e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
+		"issue", key, "named", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
+	return false, nil
+}
+
+func unsequencedStop(fact intake.StopReached) error {
+	return fmt.Errorf("the stop of %s by %s carries no Dispatch sequence of %s's own event", fact.Issue, fact.By, fact.By)
+}
+
+func receivedLeave(cause record.StopCause) string {
+	if cause == record.StopLabelRemoved {
+		return labelRemovedLeave
+	}
+	return "backlog"
 }
 
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {

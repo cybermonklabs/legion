@@ -78,7 +78,14 @@ func newReplayRig(t *testing.T) *replayRig {
 		Tree: xprojRoot, Parent: &parent, Project: "LEGION", Title: replayMember, Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 7}, phase.Implementing)
 	seedWorkingClaim(t, pool, replayMember, xprojRoot)
-	r := &replayRig{t: t, pool: pool, fence: &stopFence{Store: record.NewStore()}, logged: &bytes.Buffer{}, seq: 7}
+	r := fencedStopRig(t, pool)
+	r.seq = 7
+	return r
+}
+
+func fencedStopRig(t *testing.T, pool *pgxpool.Pool) *replayRig {
+	t.Helper()
+	r := &replayRig{t: t, pool: pool, fence: &stopFence{Store: record.NewStore()}, logged: &bytes.Buffer{}}
 	r.engine = New(r.fence, Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }},
@@ -93,9 +100,14 @@ func (r *replayRig) deliver(bySeq int64) error {
 
 func (r *replayRig) deliverBy(by string, bySeq int64) error {
 	r.t.Helper()
+	return r.deliverTo(replayMember, by, bySeq)
+}
+
+func (r *replayRig) deliverTo(issue, by string, bySeq int64) error {
+	r.t.Helper()
 	r.facts++
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "dispatch", fmt.Sprintf("stop-%d", r.facts),
-		intake.StopReached{Issue: replayMember, By: by, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, admissionStub{})
+		intake.StopReached{Issue: issue, By: by, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, admissionStub{})
 	return err
 }
 
@@ -239,6 +251,121 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 			t.Fatalf("the stop of %s with no source sequence was applied without an error, want it refused", replayMember)
 		}
 		r.applied("after a stop with no source sequence", false, 0, 0)
+		r.fenceAnswered()
+	})
+}
+
+const (
+	beneathRecipient = "LEGION-300"
+	beneathClosed    = "LEGION-301"
+	beneathRoot      = "LEGION-302"
+)
+
+// newBeneathRig seeds a running root of its own tree beneath the recipient, under a root Dispatch
+// shows closed, and the recipient as a running root of this project only when recorded is true.
+func newBeneathRig(t *testing.T, recorded bool) *replayRig {
+	t.Helper()
+	pool := migratedPool(t)
+	if recorded {
+		liveRootOf(t, pool, beneathRecipient, 0)
+		seedWorkingClaim(t, pool, beneathRecipient, beneathRecipient)
+	}
+	for _, seeded := range []struct {
+		key, parent string
+		at          phase.Phase
+		status      string
+	}{
+		{beneathClosed, beneathRecipient, phase.Done, record.DoneStatus},
+		{beneathRoot, beneathClosed, phase.Implementing, "in_progress"},
+	} {
+		parent := seeded.parent
+		seedAt(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: seeded.key, Parent: &parent, Project: "LEGION", Title: seeded.key, Phase: seeded.at, Generation: 1,
+			Status: seeded.status, DispatchStatus: seeded.status, Rank: "W", LastDispatchSeq: 1}, seeded.at)
+	}
+	seedSlot(t, pool, record.Slot{Issue: beneathRoot, Index: 1})
+	seedWorkingClaim(t, pool, beneathRoot, beneathRoot)
+	return fencedStopRig(t, pool)
+}
+
+func (r *replayRig) mustDeliverTo(issue, by string, bySeq int64) {
+	r.t.Helper()
+	if err := r.deliverTo(issue, by, bySeq); err != nil {
+		r.t.Fatalf("deliver the stop of %s by %s at %d: %v", issue, by, bySeq, err)
+	}
+}
+
+func (r *replayRig) resumeRoot(key, parent string) {
+	r.t.Helper()
+	recorded := issueRecord(r.t, r.pool, key)
+	r.facts++
+	applyFacts(r.t, r.pool, r.engine)(fmt.Sprintf("root-todo-%d", r.facts), intake.DispatchIssue{Key: key, Seq: recorded.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "todo", Title: recorded.Title, Parent: parent, Rank: recorded.Rank, PersonActor: "smoke", StatusChanged: true})
+	if got := issueRecord(r.t, r.pool, key); got.StoppedBy != "" {
+		r.t.Fatalf("%s after its person's todo is stopped by %q, want no stop", key, got.StoppedBy)
+	}
+}
+
+func (r *replayRig) releases(key string) int {
+	r.t.Helper()
+	n := 0
+	for _, row := range superviseRowsOf(r.t, r.pool, key, "end_session") {
+		if row.Release {
+			n++
+		}
+	}
+	return n
+}
+
+// holds checks which stop holds the issue, that a stopped root left its run, and that the issue's
+// ends that release its process changed by released since before.
+func (r *replayRig) holds(when, key, by string, before int, released bool) int {
+	r.t.Helper()
+	got, n := issueRecord(r.t, r.pool, key), r.releases(key)
+	if got.StoppedBy != by || (n > before) != released || by != "" && got.Phase == phase.Implementing {
+		r.t.Fatalf("%s %s stands at %s stopped by %q with %d ends that release its process, %d before; want stopped by %q, out of its run if stopped, released again: %t",
+			key, when, got.Phase, got.StoppedBy, n, before, by, released)
+	}
+	return n
+}
+
+func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T) {
+	t.Parallel()
+	t.Run("a recipient this project does not record", func(t *testing.T) {
+		t.Parallel()
+		r := newBeneathRig(t, false)
+		r.mustDeliverTo(beneathRecipient, replaySource, 3)
+		released := r.holds("after the stop of the unrecorded issue above it", beneathRoot, replaySource, 0, true)
+		r.holds("after the stop of the unrecorded issue above it", beneathClosed, "", 0, false)
+
+		r.resumeRoot(beneathRoot, beneathClosed)
+		r.mustDeliverTo(beneathRecipient, replaySource, 3)
+		r.holds("after its own todo and the stop's replay under another delivery", beneathRoot, "", released, false)
+	})
+	t.Run("a recipient another stop holds", func(t *testing.T) {
+		t.Parallel()
+		r := newBeneathRig(t, true)
+		r.mustDeliverTo(beneathRecipient, replaySource, 3)
+		recipient := r.holds("after the first stop", beneathRecipient, replaySource, 0, true)
+		root := r.holds("after the first stop", beneathRoot, replaySource, 0, true)
+		r.resumeRoot(beneathRoot, beneathClosed)
+
+		r.mustDeliverTo(beneathRecipient, replayOther, 4)
+		root = r.holds("after a second project's stop", beneathRoot, replayOther, root, true)
+		r.holds("after a second project's stop", beneathRecipient, replaySource, recipient, false)
+		r.holds("after a second project's stop", beneathClosed, "", 0, false)
+
+		r.resumeRoot(beneathRoot, beneathClosed)
+		r.mustDeliverTo(beneathRecipient, replayOther, 4)
+		r.holds("after its own todo and the second stop's replay", beneathRoot, "", root, false)
+	})
+	t.Run("a stop with no source sequence that names an unrecorded issue", func(t *testing.T) {
+		t.Parallel()
+		r := newBeneathRig(t, false)
+		if err := r.deliverTo(beneathRecipient, replaySource, 0); err == nil {
+			t.Fatalf("the stop of %s with no source sequence was applied without an error, want it refused", beneathRecipient)
+		}
+		r.holds("after a stop with no source sequence", beneathRoot, "", 0, false)
 		r.fenceAnswered()
 	})
 }
