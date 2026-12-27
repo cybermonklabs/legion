@@ -11,9 +11,10 @@
 // with other flags, another toolchain or other module versions, and the action compiled everything.
 //
 // "seedcache keep <seed> <command> [argument]..." does the same for the action that makes a seed, and
-// then leaves in the seed only the entries the command took, each index entry without its time. go
-// keys some entries by the paths of the build that wrote them, so a second build at other paths takes
-// just what a later action can take, and the seed's bytes do not depend on where it was built.
+// then leaves in the seed only the entries the command took. go keys some entries by the paths of the
+// build that wrote them, so a second build at other paths takes just what a later action can take, and
+// the seed's bytes do not depend on where it was built. The index entries, a small file each in a
+// GOCACHE, become the lines of one file, index, without their times: a seed is fetched file by file.
 //
 // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
 // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
@@ -31,9 +32,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +85,11 @@ func (s store) get(action []byte) (e entry, ok bool) {
 	if err != nil {
 		return entry{}, false
 	}
-	fields := strings.Fields(string(data))
+	return s.read(string(data), action)
+}
+
+func (s store) read(index string, action []byte) (e entry, ok bool) {
+	fields := strings.Fields(index)
 	if len(fields) != 5 || fields[0] != "v1" || fields[1] != hex.EncodeToString(action) {
 		return entry{}, false
 	}
@@ -118,6 +125,40 @@ func (s store) get(action []byte) (e entry, ok bool) {
 	}
 	f.Close()
 	return entry{output: output, size: size, time: time.Unix(0, nanos), path: path}, true
+}
+
+const indexFile = "index"
+
+type indexed struct {
+	store
+	lines map[string]string
+}
+
+func (s indexed) get(action []byte) (e entry, ok bool) {
+	line, ok := s.lines[hex.EncodeToString(action)]
+	if !ok {
+		return entry{}, false
+	}
+	return s.read(line, action)
+}
+
+func openSeed(dir string) (interface{ get([]byte) (entry, bool) }, error) {
+	data, err := os.ReadFile(filepath.Join(dir, indexFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return store(dir), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seed := indexed{store: store(dir), lines: map[string]string{}}
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) != 5 {
+			return nil, fmt.Errorf("seedcache: %s of %s holds %q", indexFile, dir, line)
+		}
+		seed.lines[fields[1]] = line
+	}
+	return seed, nil
 }
 
 type quoted struct {
@@ -280,9 +321,10 @@ func writeAtomic(path string, data []byte) error {
 }
 
 type server struct {
-	own, seed store
-	now       func() time.Time
-	uses      *uses
+	own  store
+	seed interface{ get([]byte) (entry, bool) }
+	now  func() time.Time
+	uses *uses
 }
 
 type uses struct{ seeded, missed [][]byte }
@@ -385,7 +427,11 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("seedcache: linking the seed into GOCACHE: %w", err)
 	}
-	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now, uses: &uses{}}
+	held, err := openSeed(seed)
+	if err != nil {
+		return err
+	}
+	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: held, now: time.Now, uses: &uses{}}
 	if err := s.serve(os.Stdin, os.Stdout); err != nil {
 		return err
 	}
@@ -469,7 +515,8 @@ func execute(name string, args []string) (seeded map[string]bool, err error) {
 
 func (s store) keep(actions map[string]bool) error {
 	kept := map[string]bool{}
-	for name := range actions {
+	var index []byte
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
 		action, err := hex.DecodeString(name)
 		if err != nil {
 			return err
@@ -478,13 +525,10 @@ func (s store) keep(actions map[string]bool) error {
 		if !ok {
 			return fmt.Errorf("seedcache: the seed no longer holds %s", name)
 		}
-		index := s.file(action, "-a")
-		if err := os.WriteFile(index, fmt.Appendf(nil, "v1 %x %x %20d %20d\n", action, e.output, e.size, 0), 0o666); err != nil {
-			return err
-		}
-		kept[index], kept[s.file(e.output, "-d")] = true, true
+		index = fmt.Appendf(index, "v1 %x %x %d 0\n", action, e.output, e.size)
+		kept[s.file(e.output, "-d")] = true
 	}
-	return filepath.WalkDir(string(s), func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(string(s), func(path string, d os.DirEntry, err error) error {
 		fanOut := d != nil && d.IsDir() && len(d.Name()) == 2
 		switch {
 		case err != nil || path == string(s) || fanOut:
@@ -497,6 +541,10 @@ func (s store) keep(actions map[string]bool) error {
 		}
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(string(s), indexFile), index, 0o666)
 }
 
 func command(args []string) error {

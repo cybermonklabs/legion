@@ -573,15 +573,18 @@ func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
 	if len(after) == 0 || len(after) >= before/2 {
 		t.Fatalf("a seed of %d files holds %d once it keeps what math/bits takes\n%s", before, len(after), kept)
 	}
+	index, err := os.ReadFile(filepath.Join(seed, indexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(index)) {
+		if fields := strings.Fields(line); len(fields) != 5 || fields[4] != "0" {
+			t.Errorf("a line of the index keeps a time: %q", line)
+		}
+	}
 	for path := range after {
 		if strings.HasSuffix(path, "-a") {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fields := strings.Fields(string(data)); len(fields) != 5 || fields[4] != "0" {
-				t.Errorf("the index entry %s keeps a time: %q", path, data)
-			}
+			t.Errorf("the kept seed still holds the index entry %s", path)
 		}
 	}
 	served := func(log string) string {
