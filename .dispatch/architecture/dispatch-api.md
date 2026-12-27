@@ -6,6 +6,6 @@ paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/d
 ---
 
 Caller-introspection declarations admit limited credentials, including deploys-only tokens, without requiring a signed-in person or granting the advised write.
-Authentication and restricted-service gates still apply.
+The judge's and publisher's service tokens reach these routes in their required form, because every class of credential may ask what it may do; their own route limits still hold on each advised step.
 Each capability step runs its write's limited-token refusal before target resolution, so denied limited credentials learn no hidden target.
 Deploy recorder authorization remains a separate verified-service/session grant for each repository/program pair, with a refusal distinct from route admission.

@@ -113,6 +113,10 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
 		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
+	writingJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
+		Credential: &model.Credential{ProjectScope: ciphertoken.ProjectScopeNone}}
+	projectJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Projects: []string{"D"}}}
 	writingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{}}
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
@@ -126,6 +130,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		want              layerVerdict
 	}{
 		{"the Dispatch judge's read-only credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", dispatchJudge, true, unauthorized},
+		{"the Dispatch judge's credential that is not read-only on caller introspection", introspectionCheck, capabilityChecksPath, writingJudge, true, unauthorized},
+		{"the Dispatch judge's credential that names a project on caller introspection", introspectionCheck, capabilityChecksPath, projectJudge, true, unauthorized},
 		{"the Legion publisher's writing credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", writingPublisher, true, publisherRefused},
 		{"the Legion publisher's read-only credential on a read other than its staging records", "GET /api/v2/issues/{key}", "/api/v2/issues/D-1", readingPublisher, true, publisherRefused},
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",

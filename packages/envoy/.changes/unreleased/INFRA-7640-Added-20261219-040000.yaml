@@ -12,8 +12,12 @@ body: |-
   - `denied`, with the code that the request would be refused with
   - `at-call`, with a reason, where the check leaves the answer to the call
 
-  Read-only and other limited caller tokens can ask too. The judge's and publisher's service tokens
-  keep their existing named-read limits. The route takes no `Idempotency-Key`.
+  Read-only and other limited caller tokens can ask too. So can the service tokens of the broker's
+  model judge and of Legion's staging publisher, which may now also read `GET /api/v2/openapi`.
+  On both routes the judge's token must still be read-only under project scope `none`, with no named
+  project, and the publisher's token must still be read-only. Their route restrictions remain on
+  every other route and on each advised step outside caller introspection. The route takes no
+  `Idempotency-Key`.
 
   The `403 READ_ONLY_TOKEN` message now names the reads that refuse a read-only token. It also names
   the caller-introspection routes, which tell a caller what its own credential may do. The messages

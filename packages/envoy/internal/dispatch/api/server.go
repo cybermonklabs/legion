@@ -2728,18 +2728,19 @@ func limitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 	if err := deploysScopeRefusal(actor.Credential, facts.deploysScope || facts.introspection, messages.deploys); err != nil {
 		return err
 	}
-	if err := limitedServiceRefusal(actor, facts.name, method, values); err != nil {
+	if err := limitedServiceRefusal(actor, facts, method, values); err != nil {
 		return err
 	}
 	return limitedTokenRefusal(actor.Credential, facts, messages)
 }
 
-func limitedServiceRefusal(actor model.Actor, name, method string, values pathValues) error {
-	if isDispatchJudge(actor) && !servesDispatchJudge(actor.Credential, name, method, values) {
+func limitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, method string, values pathValues) error {
+	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
+		(!facts.introspection && !servesDispatchJudge(facts.name, method, values))) {
 		return &apiError{code: apicode.Unauthorized, message: "invalid bearer token"}
 	}
 	if isLegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
-		method != http.MethodGet || name != "GET /api/v2/merge-bot/staging") {
+		(!facts.introspection && (method != http.MethodGet || facts.name != "GET /api/v2/merge-bot/staging"))) {
 		return &apiError{code: apicode.ReadOnlyToken, message: legionPublisherReadRefusal}
 	}
 	return nil
