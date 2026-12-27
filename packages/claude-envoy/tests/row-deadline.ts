@@ -10,18 +10,25 @@ export function rowStarted(): void {
   rowStartedAt = performance.now()
 }
 
-export function collected(stream: ReadableStream<Uint8Array>): {
+export interface Collected {
   readonly text: () => string
   readonly ended: Promise<string>
-} {
+  readonly cancel: () => void
+}
+
+export function collected(stream: ReadableStream<Uint8Array>): Collected {
   let text = ""
   const decoder = new TextDecoder()
+  const reader = stream.getReader()
   const ended = (async () => {
-    for await (const chunk of stream) text += decoder.decode(chunk, { stream: true })
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      text += decoder.decode(chunk.value, { stream: true })
+    }
     text += decoder.decode()
     return text
   })()
-  return { text: () => text, ended }
+  const cancel = () => void reader.cancel().catch(() => undefined)
+  return { text: () => text, ended, cancel }
 }
 
 export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {

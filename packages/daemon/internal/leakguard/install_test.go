@@ -468,6 +468,7 @@ func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []b
 }
 
 func TestAnInstallNamingNoDirectoryIsRefused(t *testing.T) {
+	// Not parallel: t.Chdir changes the process's working directory to check what the refused install leaves there.
 	working := t.TempDir()
 	t.Chdir(working)
 	_, err := install(t, "", theTag, served(t, wholeCheck(t, answersItsHelp)))
@@ -493,6 +494,7 @@ func TestAnInstallNamingNoBuildDirectoryIsRefused(t *testing.T) {
 }
 
 func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
+	// Not parallel: t.Setenv plants process-wide secrets to check that the help run inherits neither.
 	t.Setenv("LEGION_LAUNCHER_TOKEN", "a token the check must never see")
 	t.Setenv("GH_TOKEN", "another")
 	printsItsEnvironment := strings.Replace(answersItsHelp, "echo '# Usage:", "env > \"$TMPDIR/help-env\"\necho '# Usage:", 1)
