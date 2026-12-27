@@ -489,17 +489,19 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
-	v1Only := []string{"project", "root", "waiting_on_person"}
+	v1Only := []string{"project", "root"}
 	for _, row := range old.Items {
 		for _, property := range v1Only {
 			if _, exists := row[property]; exists {
 				t.Fatalf("a v2 answer carries v1-only %s: %s", property, v2.Body)
 			}
 		}
-		// agreement is v2's alone, and v1 omits the through_token that v2 names null.
+		// agreement is v2's alone, and v1 omits the through_token and waiting_on_person that v2 names null.
 		delete(row, "agreement")
-		if token, named := row["through_token"]; named && token == nil {
-			delete(row, "through_token")
+		for _, nullable := range []string{"through_token", "waiting_on_person"} {
+			if value, named := row[nullable]; named && value == nil {
+				delete(row, nullable)
+			}
 		}
 	}
 	for _, row := range current.Rows {

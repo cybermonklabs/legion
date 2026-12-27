@@ -211,18 +211,29 @@ func (item myAnswerItemV2) MarshalJSON() ([]byte, error) {
 }
 
 // myAnswerV2 is an answer the caller gave: the id of its ask.answered event, which an agree mark
-// names; the personal token it was made through, null for an answer given in the browser; and the
-// caller's agree mark on it, null where they made none.
+// names; the personal token it was made through, null for an answer given in the browser; the
+// caller's agree mark on it, null where they made none; and the person its ask waits on.
 type myAnswerV2 struct {
 	displaymodel.MyAnswerItem
-	EventID      int64                `json:"event_id"`
-	ThroughToken *model.MyAnswerToken `json:"through_token"`
-	Agreement    *myAgreementV2       `json:"agreement"`
+	EventID         int64                `json:"event_id"`
+	ThroughToken    *model.MyAnswerToken `json:"through_token"`
+	Agreement       *myAgreementV2       `json:"agreement"`
+	WaitingOnPerson *string              `json:"waiting_on_person"`
 }
 
-// myReplyV2 is a reply the caller wrote on an ask.
+// myReplyV2 is a reply the caller wrote on an ask, with the person that ask waits on.
 type myReplyV2 struct {
 	displaymodel.MyAnswerItem
+	WaitingOnPerson *string `json:"waiting_on_person"`
+}
+
+// waitingOnPerson is the person an ask waits on, as /api/v1 gives it (its asked-of person, else its
+// issue's assignee, else its project's default assignee), and null where it has none of them.
+func waitingOnPerson(row displaymodel.MyAnswerRow) *string {
+	if row.WaitingOnPerson == "" {
+		return nil
+	}
+	return &row.WaitingOnPerson
 }
 
 // myAgreementV2 is the caller's agree mark on one answer: when they made it, the first answer the
@@ -264,10 +275,13 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	items := make([]myAnswerItemV2, len(answers.Rows))
 	for index, row := range answers.Rows {
 		if row.Kind != "answer" {
-			items[index] = myAnswerItemV2{Kind: row.Kind, arm: myReplyV2{row.MyAnswerItem}}
+			items[index] = myAnswerItemV2{Kind: row.Kind, arm: myReplyV2{MyAnswerItem: row.MyAnswerItem, WaitingOnPerson: waitingOnPerson(row)}}
 			continue
 		}
-		answer := myAnswerV2{MyAnswerItem: row.MyAnswerItem, EventID: *row.EventID, ThroughToken: row.ThroughToken}
+		answer := myAnswerV2{
+			MyAnswerItem: row.MyAnswerItem, EventID: *row.EventID, ThroughToken: row.ThroughToken,
+			WaitingOnPerson: waitingOnPerson(row),
+		}
 		if mark, marked := marks[*row.EventID]; marked {
 			answer.Agreement = &myAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
 		}

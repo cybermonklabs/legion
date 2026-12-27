@@ -239,12 +239,17 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(items), len(page.Rows))
 	}
 	for _, item := range items {
-		for _, property := range []string{"waiting_on_person", "project", "root"} {
+		for _, property := range []string{"project", "root"} {
 			if _, carried := item[property]; carried {
 				t.Fatalf("an item of /api/v2's answers read carries %s, which only /api/v1 carries: %v", property, item)
 			}
 		}
 		kind, askID := itemMember[string](t, item, "kind"), itemMember[string](t, item, "ask_id")
+		v1 := doneRowOf(t, page, askID, kind)
+		if waiting := itemMember[*string](t, item, "waiting_on_person"); (waiting == nil) != (v1.WaitingOnPerson == nil) ||
+			(waiting != nil && *waiting != *v1.WaitingOnPerson) {
+			t.Fatalf("/api/v2's %s on ask %s waits on %s, want /api/v1's %s", kind, askID, personOrNone(waiting), personOrNone(v1.WaitingOnPerson))
+		}
 		if kind == "reply" {
 			for _, property := range []string{"event_id", "through_token", "agreement"} {
 				if _, carried := item[property]; carried {
@@ -253,13 +258,19 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			}
 			continue
 		}
-		v1 := doneRowOf(t, page, askID, "answer")
 		event, token := itemMember[int64](t, item, "event_id"), itemMember[*doneToken](t, item, "through_token")
 		if event != *v1.EventID || !sameDoneToken(token, v1.ThroughToken) {
 			t.Fatalf("/api/v2's answer to ask %s carries event_id %d and through_token %+v, want /api/v1's %d and %+v",
 				askID, event, token, *v1.EventID, v1.ThroughToken)
 		}
 	}
+}
+
+func personOrNone(person *string) string {
+	if person == nil {
+		return "nobody (null or absent)"
+	}
+	return *person
 }
 
 // v2AnswerItems reads login's answers on /api/v2 with query, each item as its members.
@@ -930,8 +941,9 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2Response.Code, v2Response.Body.String())
 	}
 	v2 := recordedAnswersRead(t, v2Response)
-	if strings.Contains(string(v2), `"waiting_on_person"`) {
-		t.Fatalf("the recorded /api/v2 answers read carries waiting_on_person, which only /api/v1 carries:\n%s", v2)
+	if strings.Count(string(v2), `"waiting_on_person"`) != 3 {
+		t.Fatalf("the recorded /api/v2 answers read names waiting_on_person %d times, want once on each of its three items:\n%s",
+			strings.Count(string(v2), `"waiting_on_person"`), v2)
 	}
 	for _, property := range []string{"event_id", "through_token", "agreement"} {
 		if strings.Count(string(v2), `"`+property+`"`) != 2 {

@@ -59,6 +59,12 @@
     },
     "reply": {
       "$ref": "#/components/schemas/MyAnswerReply"
+    },
+    "waiting_on_person": {
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
@@ -71,7 +77,8 @@
     "ask_state",
     "edited_at",
     "owner",
-    "current"
+    "current",
+    "waiting_on_person"
   ],
   "type": "object"
 }

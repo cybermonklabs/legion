@@ -21,7 +21,8 @@
         "body": "Alice's reply.",
         "id": "00000000-0000-4000-8000-000000000003",
         "question_document": "00000000-0000-4000-8000-000000000002"
-      }
+      },
+      "waiting_on_person": "alice"
     },
     {
       "agreement": null,
@@ -66,7 +67,8 @@
         ],
         "session": "session-owner-proxy",
         "token_name": "owner-proxy"
-      }
+      },
+      "waiting_on_person": "bob"
     },
     {
       "agreement": null,
@@ -95,7 +97,8 @@
       "question": "Which transport?",
       "question_document": "00000000-0000-4000-8000-000000000002",
       "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006",
-      "through_token": null
+      "through_token": null,
+      "waiting_on_person": "alice"
     }
   ],
   "limit": 50,

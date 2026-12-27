@@ -83,6 +83,12 @@
           "type": "null"
         }
       ]
+    },
+    "waiting_on_person": {
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
@@ -98,7 +104,8 @@
     "current",
     "event_id",
     "through_token",
-    "agreement"
+    "agreement",
+    "waiting_on_person"
   ],
   "type": "object"
 }
