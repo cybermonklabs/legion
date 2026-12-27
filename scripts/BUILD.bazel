@@ -295,6 +295,74 @@ test_suite(
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
 )
 
+DELIVERY_INTENTS_CASES = [
+    "mention-session",
+    "mention-session-killed",
+    "mention-role",
+    "mention-role-moved",
+    "message-direct",
+    "message-direct-during-registration",
+    "message-direct-killed",
+    "broadcast",
+    "broadcast-killed",
+    "order-burst",
+    "order-burst-killed",
+    "rolled-back",
+    "killed-before-the-commit",
+]
+
+# keep
+bun_build(
+    name = "delivery_intents_driver_bundle",
+    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    command = [
+        "bun",
+        "build",
+        "e2e/dispatch-delivery-intents.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/dispatch-delivery-intents.js",
+    ],
+    out_dir = "bundle",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "dispatch_delivery_intents_" + case.replace("-", "_") + "_test",
+        size = "small",
+        args = ["scripts/e2e/dispatch-delivery-intents.sh"],
+        data = [
+            "e2e/dispatch-delivery-intents.sh",
+            ":delivery_intents_driver_bundle",
+            "//:bazel_pins",
+            "//packages/envoy:delivery_intents_binaries",
+            "//scripts/e2e/lib:reads_delivery_intents",
+        ],
+        deadline = 60,
+        env = {
+            "DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)",
+            "DELIVERY_INTENTS_E2E_CASE": case,
+            "DELIVERY_INTENTS_E2E_DECLARED_CASES": " ".join(DELIVERY_INTENTS_CASES),
+            "DELIVERY_INTENTS_E2E_DRIVER": "$(rlocationpath :delivery_intents_driver_bundle)/dispatch-delivery-intents.js",
+        },
+        services = ["postgres"],
+        tags = ["resources:memory:4400"],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "bun",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for case in DELIVERY_INTENTS_CASES
+]
+
+test_suite(
+    name = "dispatch_delivery_intents_test",
+    tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
