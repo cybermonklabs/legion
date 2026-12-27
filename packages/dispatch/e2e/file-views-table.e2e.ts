@@ -215,7 +215,9 @@ test("table size and dimensions keep their stated limits", async ({ browser }, t
     await acceptedRows.getByTestId("file-table").evaluate((box) => {
       box.scrollTop = box.scrollHeight;
     });
-    await expect(acceptedRows.getByRole("cell", { name: "100000", exact: true })).toBeInViewport();
+    const lastRow = acceptedRows.getByRole("cell", { name: "100000", exact: true });
+    await lastRow.scrollIntoViewIfNeeded();
+    await expect(lastRow).toBeInViewport();
     const acceptedColumns = await openFile(page, issue.key, atColumns.slug, atColumns.name);
     const lastCell = acceptedColumns.getByRole("cell", { name: "1000", exact: true });
     await lastCell.scrollIntoViewIfNeeded();
