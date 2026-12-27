@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/lint/eventtypes",
         "//packages/envoy/internal/lint/expectsreply",
         "//packages/envoy/internal/lint/fixtureimports",
+        "//packages/envoy/internal/lint/flusherror",
         "//packages/envoy/internal/lint/formgate",
         "//packages/envoy/internal/lint/goingauthorrule",
         "//packages/envoy/internal/lint/headcuts",
