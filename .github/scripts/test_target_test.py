@@ -302,14 +302,16 @@ class TestTargetProof(unittest.TestCase):
             'echo "$answer"\n'
         )
         for name, heads, status, given in (
-            ("the head of a branch", "1", "diverged", "use=true\n"),
-            ("an earlier commit of main", "0", "behind", "use=true\n"),
-            ("the tip of main", "0", "identical", "use=true\n"),
-            ("a commit of a fork", "0", "diverged", "use=false\n"),
-            ("a commit of a fork made on main", "0", "ahead", "use=false\n"),
+            ("the head of a branch", '[{"name": "topic"}]', "diverged", "use=true\n"),
+            ("an earlier commit of main", "[]", "behind", "use=true\n"),
+            ("the tip of main", "[]", "identical", "use=true\n"),
+            ("a commit of a fork", "[]", "diverged", "use=false\n"),
+            ("a commit of a fork made on main", "[]", "ahead", "use=false\n"),
             ("no answer about its branches", "", "behind", ""),
+            ("an object in place of its branches", '{"message": "moved"}', "diverged", ""),
+            ("a list of something else than branches", "[null]", "diverged", ""),
             ("a refused question about its branches", "refused", "behind", ""),
-            ("a refused question about main", "0", "refused", ""),
+            ("a refused question about main", "[]", "refused", ""),
         ):
             with self.subTest(name):
                 answer = self.root / "github-output"
@@ -1022,7 +1024,7 @@ class TestTargetProof(unittest.TestCase):
             events, files = self.request_fixture(mode)
             for payload, path, value in variants:
                 duration_field = path[0] in {"testAttemptDurationMillis", "testAttemptDuration"}
-                if duration_field != (mode == "go-cases"):
+                if path[0] != "totalNumCached" and duration_field != (mode == "go-cases"):
                     continue
                 with self.subTest(evidence=mode, payload=payload, path=path, value=value):
                     changed = json.loads(json.dumps(events))

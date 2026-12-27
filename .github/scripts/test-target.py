@@ -97,12 +97,13 @@ def cache(args):
     sha = request_at(args.output)["tested_sha"]
     repository = os.environ["GITHUB_REPOSITORY"]
 
-    def ask(path, field):
-        return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", "--jq", field], text=True).strip()
+    def ask(path, *options):
+        return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", *options], text=True).strip()
 
-    use = int(ask(f"commits/{sha}/branches-where-head", "length")) > 0 or ask(
-        f"compare/main...{sha}?per_page=1", ".status"
-    ) in {"behind", "identical"}
+    branches = json.loads(ask(f"commits/{sha}/branches-where-head"))
+    if not isinstance(branches, list) or not all(isinstance(branch, dict) and "name" in branch for branch in branches):
+        raise ValueError(f"GitHub answered with no list of branches for {sha}")
+    use = bool(branches) or ask(f"compare/main...{sha}?per_page=1", "--jq", ".status") in {"behind", "identical"}
     write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"use={str(use).lower()}\n")

@@ -1097,7 +1097,7 @@ The setup restores the Bazel repository cache.
 
 The `trust` job decides whether the run also uses the shared remote build cache.
 It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
-If GitHub does not answer, the job fails and nothing is tested.
+If GitHub does not answer, or answers with anything but a list of branches, the job fails and nothing is tested.
 The tests then run on another runner, in `test-target-run.yaml`, which one of two jobs calls:
 
 - `with-cache`, for this repository's own commit, passes the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so the run can take an artifact that `ci.yaml` built.
@@ -1113,6 +1113,7 @@ It retains the request key, exact labels, both full actual commit SHAs, the Baze
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
+Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
 An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.
