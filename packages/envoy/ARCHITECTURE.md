@@ -94,6 +94,10 @@ The three share one module, which pins their dependency versions, and one image;
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
+- The listener calls Dispatch for one thing, its report of a delivery (`listenerwire.DeliveryReport`): that it withheld the frame of an attempt, or that it handed a `btw` on as an ordinary comment, which no answer follows.
+  It reports before it acknowledges the frame, so a report that fails for now gives the frame back to the stream; a refusal, or a Dispatch without the route, acknowledges the frame once.
+  Dispatch takes the listener's machine from its service account alone, never from the request, because a report ends an attempt of any session on that machine.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
@@ -186,6 +190,15 @@ The three share one module, which pins their dependency versions, and one image;
   Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
   A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+  A send that Dispatch marks with its comment, target and mode is named by those marks and not by its key, because the hosts tell a repeat by the event's key, and two sends of one event would otherwise be one message of the stream.
+
+- Dispatch serves beside a later release that keeps every message as a comment, on one database.
+  It asks the catalog which of that release's columns are there, in each transaction that writes an attempt and once in each request that reads the past, so it finds a migration that commits while it serves and names no column that is absent.
+  An attempt then has a row on each side of its post, and that release's mirror writes the second row inside the statement that writes the first.
+  So each writer of the attempt takes both rows in the order of whoever sends it (`model.MessageRowFirstSQL`), or two writers can wait for each other.
+
+- The secrets broker's NATS callout refuses a listener whose connection name carries no protocol marker at or above `bus.ListenerProtocolFloor`, and no setting turns that off.
+  An older listener hands a marked send on as the stream holds it, so a session whose plugin is from before the marks shows the comment twice, and nothing else tells an operator that such a listener still runs.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
