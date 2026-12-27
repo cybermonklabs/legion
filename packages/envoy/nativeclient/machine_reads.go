@@ -428,10 +428,7 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 // takeRegistration takes r, the registration in force, as the answer of the context's
 // registration, which the context admits once it is idle (admit).
 func (m *Machine) takeRegistration(c *contextState, r *listenerwire.CatchupRegisterResult) {
-	n := notice{kind: noticeRegistered, reg: r}
-	if !c.reg.moved {
-		n.topics = c.reg.topics
-	}
+	n := notice{kind: noticeRegistered, reg: r, topics: c.reg.topics}
 	c.reg = nil
 	c.registrations++
 	// The commit answer's watermark is the pair the service captured just before the

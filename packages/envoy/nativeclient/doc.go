@@ -119,10 +119,12 @@
 // writes, dead letters and role receipts; a message whose last answer is wait or an error stays
 // unhandled and goes to the new context. An accepted, unfinished copy is kept over a lost
 // connection, a new start of the view and a change of scope until the view brings it again or
-// passes its place. It then goes to the host in stored order, where the new context's access and
-// topics admit it; one of an earlier stream identity goes first and moves no position. A return to
-// a scope that the session still leaves is a new run of its context, with a start's own
-// SavedSourcePlace call, once the earlier run writes no more and its sent retirement is answered.
+// passes its place. It then goes to the host in stored order, where the new context's access and the
+// topics that its registration asked for admit it, also when catch-up answers that another
+// instance's registration is in force and names none of its topics; one of an earlier stream
+// identity goes first and moves no position. A return to a scope that the session still leaves is a
+// new run of its context, with a start's own SavedSourcePlace call, once the earlier run writes no
+// more and its sent retirement is answered.
 //
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with

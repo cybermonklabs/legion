@@ -3,7 +3,9 @@ package nativeclient_test
 import (
 	"bytes"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -365,10 +367,40 @@ func TestAHeldCopyOfAnEarlierStreamGoesFirstAndMovesNoPosition(t *testing.T) {
 	})
 }
 
-func TestAccessChangeAdmitsByTheRegistrationsTopicsNotLaterFollows(t *testing.T) {
+// accessMoved connects context cid, whose first registration meets a challenge and whose acknowledged
+// one meets the registration of another instance, which the next tail check then names.
+func accessMoved(r *rig, cid string, seq, tail uint64) []nativeclient.Effect {
+	r.t.Helper()
+	out := r.step(nativeclient.Subscribed{Now: r.now, Context: cid})
+	b := bindingOf(r.t, cid, native.ContextChallengeUnknown, digestOf([]byte(`{"lost":"loss-1"}`)), r.now)
+	effects := r.challengeTail(cid, one[nativeclient.SendTail](r.t, out).Request.RequestID, b)
+	effects = append(effects, r.challengeRegistration(cid, one[nativeclient.SendRegistration](r.t, out).Request, b, time.Time{})...)
+	ack := one[nativeclient.SendRegistration](r.t, r.hostOf(cid, one[nativeclient.ReportGap](r.t, effects).Ticket, nativeclient.HostApplied)).Request
+	check := one[nativeclient.SendTail](r.t, r.movedRegistration(cid, ack)).Request.RequestID
+	out = r.step(nativeclient.TailAnswer{Now: r.now, Context: cid, Answer: listenerwire.CatchupTailAnswer{RequestID: check, Result: &listenerwire.CatchupTailResult{
+		MailboxStreamID: streamA, TailSeq: tail, TailAt: r.now,
+		Registration: tailRegistrationOf(native.ContextRetirementPair{Seq: seq, Stream: registrationStream}, streamA, r.now),
+	}}})
+	for i := 0; i < len(out); i++ {
+		if w, ok := out[i].(nativeclient.WritePosition); ok && w.Context == cid {
+			out = append(out, r.step(nativeclient.PositionWritten{Now: r.now, Context: cid, Write: w.Write})...)
+		}
+	}
+	return out
+}
+
+func TestAccessChangeAdmitsByTheRequestedTopicsNotLaterFollows(t *testing.T) {
 	t.Parallel()
-	for _, registered := range []bool{true, false} {
-		t.Run(map[bool]string{true: "the registration names the topic", false: "a later follow added it"}[registered], func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		requested, moved bool
+	}{
+		{"the registration names the topic", true, false},
+		{"a later follow added it", false, false},
+		{"the refused registration named the topic", true, true},
+		{"a later follow added it to another instance's registration", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, activatedAt(9))
 			r.settle()
@@ -378,16 +410,21 @@ func TestAccessChangeAdmitsByTheRegistrationsTopicsNotLaterFollows(t *testing.T)
 			}
 			d := one[nativeclient.Deliver](t, r.live(frame(10)))
 			topics := []string{originTopic}
-			if registered {
+			if tc.requested {
 				topics = append(topics, accessTopic)
 			}
-			accessMove(r, r.ctx, accessContext(c, []string{"INFRA"}, topics), 20)
-			if !registered {
+			accessChange(r, r.ctx, accessContext(c, []string{"INFRA"}, topics))
+			if tc.moved {
+				accessMoved(r, c, 20, 12)
+			} else {
+				accessRegister(r, c, 20, streamA, 12)
+			}
+			if !tc.requested {
 				r.followAnswer(one[nativeclient.SendFollow](t, r.follow(c, 1, accessTopic)), nil)
 			}
 			read := accessRead(r, r.host(d.Ticket, nativeclient.HostWait), c)
 			want := []uint64{12}
-			if registered {
+			if tc.requested {
 				want = []uint64{10, 12}
 			}
 			accessWant(t, accessDrain(r, accessLater(r, c, read, 12)), c, want...)
