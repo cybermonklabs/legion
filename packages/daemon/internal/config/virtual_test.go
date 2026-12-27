@@ -17,25 +17,25 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	}{
 		{
 			name:    "an issue on a gVisor project that no canary moves",
-			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			control: "    sandbox:\n      canary_issues: [LEGSMOKE-7, LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "a canary a microVM project moves into gVisor",
-			refused: "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-9]\n      microvm: {compute_class: example-microvm}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "an issue with no microvm block beside it",
-			refused: "    sandbox:\n      virtual: {issues: [LEGSMOKE-9]}\n",
+			refused: "    sandbox:\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			control: microVMProjectBlock + "      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n",
 			want:    notInMicroVM,
 		},
 		{
 			name:    "a repository on a gVisor project",
-			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {repositories: [acme/widgets]}\n",
+			refused: "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm: {compute_class: example-microvm}\n      virtual: {repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n",
 			control: microVMProjectBlock + "      virtual: {repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n",
 			want: "runtime.kubernetes.sandbox.virtual.repositories names a repository while runtime.kubernetes.sandbox.type is gvisor:" +
 				" a virtual workspace runs only in a microVM, and every issue of a named repository but a canary runs in gVisor",
