@@ -435,7 +435,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 
 func holderName(fn *funcNode) string {
 	if fn.wrapper {
-		return syntheticName(fn.fn)
+		return fn.syntheticName()
 	}
 	pkg, _, _ := strings.Cut(fn.pkg.id, " ")
 	if decl := fn.holder(); decl != nil {

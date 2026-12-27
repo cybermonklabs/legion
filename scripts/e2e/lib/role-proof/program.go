@@ -34,6 +34,8 @@ type funcNode struct {
 	takes   []*typedPkg
 	hidden  []*typedPkg
 	wrapper bool
+	recv    types.Type
+	bound   *types.Var
 }
 
 func (n *funcNode) holder() *ast.FuncDecl {
@@ -54,7 +56,7 @@ func (n *funcNode) pos() token.Pos {
 	case n.yield != nil:
 		return n.yield.Pos()
 	case n.fn != nil:
-		return syntheticPos(n.fn, n.pkg)
+		return n.syntheticPos()
 	}
 	return token.NoPos
 }
@@ -69,7 +71,7 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 	case n.yield != nil:
 		return n.outer.describe(fset)
 	case n.wrapper:
-		return syntheticName(n.fn)
+		return n.syntheticName()
 	}
 	return "the initializer of the package-level " + specKey(n.spec) + " of " + n.pkg.id
 }
@@ -81,26 +83,24 @@ func (n *funcNode) name(fset *token.FileSet) string {
 	case n.yield != nil:
 		return n.outer.name(fset)
 	case n.wrapper:
-		return syntheticName(n.fn)
+		return n.syntheticName()
 	}
 	return n.describe(fset)
 }
 
-func syntheticPos(fn *ssa.Function, holder *typedPkg) token.Pos {
-	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && named.Obj().Pos().IsValid() {
+func (n *funcNode) syntheticPos() token.Pos {
+	if named, ok := types.Unalias(derefType(n.recv)).(*types.Named); ok && named.Obj().Pos().IsValid() {
 		return named.Obj().Pos()
 	}
-	return holder.files[0].Package
+	return n.pkg.files[0].Package
 }
 
-func syntheticName(fn *ssa.Function) string {
+func (n *funcNode) syntheticName() string {
+	fn := n.fn
 	recv := "?"
-	switch t := types.Unalias(derefType(receiverOf(fn))).(type) {
+	switch t := types.Unalias(derefType(n.recv)).(type) {
 	case *types.Named:
-		recv = t.Obj().Name()
-		if pkg := t.Obj().Pkg(); pkg != nil {
-			recv = pkg.Path() + "." + recv
-		}
+		recv = declaredName(t.Obj())
 	case nil:
 	default:
 		recv = typeText(t)
@@ -163,15 +163,12 @@ func (p *program) referred(o *object) []reference {
 	switch {
 	case o.kind == objLit && o.lit.fn != nil:
 		fn := o.lit.fn
+		if o.lit.bound != nil {
+			return []reference{{p.varNodeOf(o.lit.bound), o.lit.bound.Type()}}
+		}
 		var out []reference
-		for i, fv := range fn.FreeVars {
-			var v *types.Var
-			if strings.HasPrefix(fn.Synthetic, "bound") {
-				v = p.freeVarVar(fn, i)
-			} else {
-				v = p.localVar(fv.Pos(), fv.Type(), fn)
-			}
-			if v != nil {
+		for _, fv := range fn.FreeVars {
+			if v := p.localVar(fv.Pos(), fv.Type(), fn); v != nil {
 				out = append(out, reference{p.varNodeOf(v), v.Type()})
 			}
 		}
@@ -750,6 +747,52 @@ func (p *program) intern(t types.Type) types.Type {
 	return t
 }
 
+func declaredName(obj *types.TypeName) string {
+	pkg := obj.Pkg()
+	if pkg == nil {
+		return obj.Name()
+	}
+	if pkg.Scope().Lookup(obj.Name()) == obj {
+		return pkg.Path() + "." + obj.Name()
+	}
+	in, name := enclosingFunc(pkg, obj.Pos())
+	name += obj.Name()
+	if n := typesBefore(in, obj); n > 0 {
+		name += fmt.Sprintf("#%d", n+1)
+	}
+	return pkg.Path() + "." + name
+}
+
+func enclosingFunc(pkg *types.Package, pos token.Pos) (*types.Scope, string) {
+	for _, name := range pkg.Scope().Names() {
+		switch obj := pkg.Scope().Lookup(name).(type) {
+		case *types.Func:
+			if obj.Scope() != nil && obj.Scope().Contains(pos) {
+				return obj.Scope(), name + "."
+			}
+		case *types.TypeName:
+			named, ok := obj.Type().(*types.Named)
+			for i := 0; ok && i < named.NumMethods(); i++ {
+				if m := named.Method(i); m.Scope() != nil && m.Scope().Contains(pos) {
+					return m.Scope(), name + "." + m.Name() + "."
+				}
+			}
+		}
+	}
+	return pkg.Scope(), "the initializers."
+}
+
+func typesBefore(scope *types.Scope, obj *types.TypeName) int {
+	n := 0
+	if other, ok := scope.Lookup(obj.Name()).(*types.TypeName); ok && scope != obj.Pkg().Scope() && other.Pos() < obj.Pos() {
+		n++
+	}
+	for i := range scope.NumChildren() {
+		n += typesBefore(scope.Child(i), obj)
+	}
+	return n
+}
+
 func typeText(t types.Type) string {
 	var b strings.Builder
 	writeType(&b, t, nil)
@@ -763,10 +806,7 @@ func writeType(b *strings.Builder, t types.Type, open []*types.Interface) {
 	case *types.Basic:
 		b.WriteString(types.Typ[t.Kind()].Name())
 	case *types.Named:
-		if pkg := t.Obj().Pkg(); pkg != nil {
-			b.WriteString(pkg.Path() + ".")
-		}
-		b.WriteString(t.Obj().Name())
+		b.WriteString(declaredName(t.Obj()))
 		if args := t.TypeArgs(); args.Len() > 0 {
 			b.WriteByte('[')
 			for i := range args.Len() {

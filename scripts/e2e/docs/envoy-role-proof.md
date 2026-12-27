@@ -348,6 +348,7 @@ A call resolves through these rules, and through nothing else:
   SSA keeps one body for identical types, so the packages a body takes are read from what makes types identical: an interface counts by its methods, whatever interfaces it embeds.
   An unexported method or field counts the package that declares it by its import path, as Go's type identity does, so the binary of a package's test variant links it as well.
   `<type>`, each other type a finding's text gives, and the receiver of an interface call are written from that identity too, so a finding's key is the same whichever package's code SSA read first.
+  A type declared in a function is written with that function's name, as `<package>.<function>.<type>`, and with `#2` and so on where the function declares several of that name.
   A wrapper, thunk or bound method has no syntax, so its one call is named by its name and placed at the declaration of its receiver's named type, which both ends of a range hold while they hold the type.
   Where that type has no name, the call is placed at the package clause of the first file of the package that has the body.
   The base comparison counts that call as one occurrence of its key wherever it is placed, so the wrappers of `T` and `*T`, which have one name, count once.
@@ -379,7 +380,7 @@ Where these rules are silent, the inventory reads code as follows:
 - A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the clock row names it, as `net.Conn`'s methods, and otherwise one the walk does not enter.
   It reaches that method of each type the reach converts to an interface too, so no repository type hides behind such an interface.
   A call through an interface written with no name that has an unexported method of a package outside the repository does not resolve, since which package declares the called method is no part of that type's identity.
-  A method value of an interface written with no name is a value the walk cannot see, for the same reason: SSA binds the method to the interface that declares it, not to the one it was selected from.
+  A method value of an interface is bound to the interface it was selected from, which SSA's nil check of it names, not to the one that declares the method, which SSA binds it to, so its call resolves as a direct call through that interface does.
   A value of a repository type converted to an interface declared outside the repository has each method that interface names join the reach from the body that converts it, since code outside may call them, with a function-typed receiver holding the converted value.
   An interface value changed or asserted to an interface the repository does not declare, such as `error` or `io.Writer`, converts each dynamic type it holds that implements that interface the same way, and any other value converted to a type the walk does not follow is handed to code outside the repository.
 

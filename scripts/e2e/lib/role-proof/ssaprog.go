@@ -267,7 +267,7 @@ func (p *program) bodyNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	case fn.Origin() != nil:
 		return p.instanceNode(fn)
 	case fn.Synthetic != "":
-		return p.syntheticNode(fn, holder)
+		return p.syntheticNode(fn, holder, receiverOf(fn))
 	}
 	if obj, ok := fn.Object().(*types.Func); ok {
 		return p.decls[obj]
@@ -294,28 +294,32 @@ func (p *program) instanceNode(fn *ssa.Function) *funcNode {
 }
 
 type synthKey struct {
-	fn  *ssa.Function
-	pkg *typedPkg
+	fn   *ssa.Function
+	pkg  *typedPkg
+	recv types.Type
 }
 
-func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
+func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg, recv types.Type) *funcNode {
 	if len(fn.Blocks) == 0 {
 		return nil
 	}
 	t := holder
-	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && !types.IsInterface(named) {
+	if named, ok := types.Unalias(derefType(recv)).(*types.Named); ok && !types.IsInterface(named) {
 		t = p.repo[named.Obj().Pkg()]
 	}
 	if t == nil {
 		return nil
 	}
-	key := synthKey{fn, t}
+	key := synthKey{fn, t, p.intern(recv)}
 	if n := p.synth[key]; n != nil {
 		return n
 	}
 	n := p.newFunc(t, nil)
-	n.fn, n.sig, n.wrapper = fn, fn.Signature, true
-	n.takes, n.hidden = p.typePkgs(receiverOf(fn))
+	n.fn, n.sig, n.wrapper, n.recv = fn, fn.Signature, true, recv
+	if len(fn.FreeVars) == 1 {
+		n.bound = types.NewParam(fn.FreeVars[0].Pos(), t.types, fn.FreeVars[0].Name(), recv)
+	}
+	n.takes, n.hidden = p.typePkgs(recv)
 	n.takes = slices.DeleteFunc(n.takes, func(taken *typedPkg) bool { return taken == t })
 	p.synth[key] = n
 	p.markFunc(t, fn)
@@ -516,11 +520,6 @@ func (p *program) paramVar(fn *ssa.Function, i int) *types.Var {
 		return v
 	}
 	return p.instVar(fn, nil, i, prm.Name(), prm.Pos(), prm.Type())
-}
-
-func (p *program) freeVarVar(fn *ssa.Function, i int) *types.Var {
-	fv := fn.FreeVars[i]
-	return p.instVar(fn, nil, -1-i, fv.Name(), fv.Pos(), fv.Type())
 }
 
 func rootOf(fn *ssa.Function) *ssa.Function {

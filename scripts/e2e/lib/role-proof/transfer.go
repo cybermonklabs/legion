@@ -331,10 +331,10 @@ func (g *generator) read(v ssa.Value) []source {
 		*ssa.BinOp, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice, *ssa.Next, *ssa.Range, *ssa.Select:
 		return nil
 	case *ssa.FreeVar:
-		if !strings.HasPrefix(g.fn.Synthetic, "bound") || !g.p.tracked(x.Type()) {
+		if g.node.bound == nil || !g.p.tracked(g.node.recv) {
 			return nil
 		}
-		return nodeSource(g.p.varNode(g.p.freeVarVar(g.fn, slices.Index(g.fn.FreeVars, x))))
+		return nodeSource(g.p.varNode(g.node.bound))
 	case *ssa.Function:
 		return g.funcValue(x)
 	case *ssa.MakeClosure:
@@ -646,24 +646,42 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	if !ok || len(mc.Bindings) != 1 || !strings.HasPrefix(fn.Synthetic, "bound") {
 		defect("the closure %s in %s is neither a literal nor a method value", mc, g.fn)
 	}
-	from := mc.Bindings[0]
-	switch conv := from.(type) {
-	case *ssa.ChangeInterface:
-		from = conv.X
-	case *ssa.ChangeType:
-		from = conv.X
-	}
-	if _, unnamed := types.Unalias(from.Type()).(*types.Interface); unnamed {
-		return []source{{obj: g.p.unknown(mc.Pos(), place{}, "a method value of an interface with no name")}}
-	}
-	recv := g.srcOf(mc.Bindings[0])
-	if n := g.p.bodyNode(fn, g.node.pkg); n != nil {
-		if g.p.tracked(fn.FreeVars[0].Type()) {
-			g.flowAll(recv, g.p.varNode(g.p.freeVarVar(fn, 0)))
+	from := selectedFrom(mc)
+	recv := g.srcOf(from)
+	if n := g.p.syntheticNode(fn, g.node.pkg, from.Type()); n != nil {
+		if g.p.tracked(n.recv) {
+			g.flowAll(recv, g.p.varNode(n.bound))
 		}
 		return []source{{obj: g.p.bodyObj(n)}}
 	}
-	return []source{{obj: g.bound(m, mc.Bindings[0].Type(), recv)}}
+	return []source{{obj: g.bound(m, from.Type(), recv)}}
+}
+
+func selectedFrom(mc *ssa.MakeClosure) ssa.Value {
+	bound := mc.Bindings[0]
+	if !types.IsInterface(bound.Type()) {
+		return bound
+	}
+	before := mc.Block().Instrs[:slices.Index(mc.Block().Instrs, ssa.Instruction(mc))]
+	if conv, ok := bound.(ssa.Instruction); ok && len(before) > 0 && before[len(before)-1] == conv {
+		if _, asserted := bound.(*ssa.TypeAssert); !asserted {
+			before = before[:len(before)-1]
+		}
+	}
+	if len(before) == 0 {
+		return bound
+	}
+	check, ok := before[len(before)-1].(*ssa.TypeAssert)
+	switch {
+	case !ok || check.CommaOk || check.Pos().IsValid() && check.Pos() != mc.Pos():
+		return bound
+	case check.Pos().IsValid():
+		return check.X
+	}
+	if conv, ok := check.X.(*ssa.ChangeInterface); ok {
+		return conv.X
+	}
+	return bound
 }
 
 func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {
@@ -819,8 +837,11 @@ func (g *generator) site(instr ssa.CallInstruction) *callSite {
 		m := c.Method
 		s.sig, _ = m.Type().(*types.Signature)
 		s.method, s.iface = m, c.Value.Type()
-		s.recv, s.hasRecv, s.recvType = g.srcOf(c.Value), true, c.Value.Type()
-		s.natsRecv = isNATS(c.Value.Type())
+		if g.node.bound != nil {
+			s.iface = g.node.recv
+		}
+		s.recv, s.hasRecv, s.recvType = g.srcOf(c.Value), true, s.iface
+		s.natsRecv = isNATS(s.iface)
 		_, unnamed := types.Unalias(s.iface).(*types.Interface)
 		switch {
 		case g.p.repoInterface(s.iface):
@@ -998,9 +1019,9 @@ func (g *generator) callExpr(instr ssa.CallInstruction) *ast.CallExpr {
 				}
 			}
 		}
-		if fn := rootOf(g.fn); fn.Synthetic != "" && fn.Origin() == nil {
-			at := syntheticPos(fn, g.node.pkg)
-			name := syntheticName(fn)
+		if g.node.wrapper {
+			at := g.node.syntheticPos()
+			name := g.node.syntheticName()
 			return &ast.CallExpr{Fun: &ast.Ident{Name: name, NamePos: at}, Lparen: at, Rparen: at}
 		}
 	}
