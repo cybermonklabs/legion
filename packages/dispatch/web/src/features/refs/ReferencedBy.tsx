@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -27,9 +28,8 @@ import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./refer
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
-import { Timestamp } from "./Timestamp";
 import { EMPTY_CUT } from "./task-comments";
-import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, type TextSource } from "./text-references";
 
 const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
@@ -232,13 +232,6 @@ function excerptIsWholeText(edge: GraphEdge): boolean {
   if (kind === "artifact") return (edge.excerpt?.block_id ?? "") === "";
   if (kind !== "block") return true;
   return parent?.kind !== "artifact" && parent?.kind !== "comment" && parent?.kind !== "message";
-}
-
-function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
-  const holder = node.kind === "block" ? node.parent : node;
-  return holder === null
-    ? undefined
-    : textSourceOf(textSourceKind(holder.kind), holder.id, node.issue_key);
 }
 
 function Excerpt({

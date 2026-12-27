@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -22,11 +22,11 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import codexPkg from "../codex/package.json" with { type: "json" }
@@ -72,23 +72,24 @@ import {
   openDelivery,
   recordingClient,
   sessionOptions,
+  settledWithState,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import { collected } from "./row-deadline"
+import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-
-setDefaultTimeout(ROW_GUARD_MS)
-beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 isolatePaneEnvironment()
 
+const releases = rowReleases()
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
+reportReleaseFailures(releases)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 function relayed(
@@ -517,15 +518,14 @@ async function paneSendHarness(
       takeStarted: takeStarted.promise,
       stateDirectory,
       writes,
-      async stop() {
-        try {
-          await channel.shutdown()
-        } finally {
-          Object.assign(configFile, { path: null, error: "the harness stopped" })
-          server.stop(true)
-          firstWrite.resolve()
-          secondWrite.resolve()
-        }
+      async stop(stopping = channel.shutdown()) {
+        await settled("the harness's session to shut down", stopping).catch((error: unknown) => {
+          releases.push(() => Promise.reject(error))
+        })
+        Object.assign(configFile, { path: null, error: "the harness stopped" })
+        server.stop(true)
+        firstWrite.resolve()
+        secondWrite.resolve()
       },
     }
   } catch (error) {
@@ -1430,12 +1430,12 @@ function heldOnTurnRecord(
         (failure: unknown) => failure,
       )
       if (unreleased !== undefined && unreleased !== error) failures.push(unreleased)
-      const late = await beforeTheGuard(
+      const late = await settledWithState(
+        "the held start to end once its turn record was released",
         starting.then(
           (session) => session.shutdown(),
           () => undefined,
         ),
-        "the held start to end once its turn record was released",
         () =>
           unreleased === undefined
             ? "the release wrote the empty record"
@@ -1618,8 +1618,7 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
       }
     } finally {
       accept.resolve()
-      await shutdown
-      await cleanUp()
+      await cleanUp(shutdown)
     }
   })
 }
@@ -2487,8 +2486,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-beforeEach(rowStarted)
-
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
@@ -2546,7 +2543,7 @@ async function runChannelServer(
         clientInfo: { name: "test", version: "0" },
       },
     })
-    await beforeTheGuard(answered(1), "the channel server's answer to initialize", state)
+    await settledWithState("the channel server's answer to initialize", answered(1), state)
     send({ jsonrpc: "2.0", method: "notifications/initialized" })
     send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
     send({
@@ -2558,15 +2555,15 @@ async function runChannelServer(
     for (const [index, call] of calls.entries()) {
       send({ jsonrpc: "2.0", id: 4 + index, method: "tools/call", params: call })
     }
-    await beforeTheGuard(
-      Promise.all([answered(2), answered(3), ...calls.map((_, index) => answered(4 + index))]),
+    await settledWithState(
       "the channel server's answers to requests 2 and on",
+      Promise.all([answered(2), answered(3), ...calls.map((_, index) => answered(4 + index))]),
       state,
     )
     await server.stdin.end()
-    const [exitCode] = await beforeTheGuard(
-      Promise.all([server.exited, stderr.ended, reading]),
+    const [exitCode] = await settledWithState(
       "the channel server's exit once stdin ended",
+      Promise.all([server.exited, stderr.ended, reading]),
       state,
     )
     return { exitCode, responses, stderr: stderr.text() }
@@ -2729,7 +2726,8 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     const stderr = collected(running.stderr)
     const state = () => `stderr: ${stderr.text()}`
 
-    await beforeTheGuard(
+    await settledWithState(
+      "the channel server's registration and its NATS sign-in",
       Promise.race([
         Promise.all([registered.promise, broker.until(() => broker.connects.length > 0)]),
         running.exited.then(async (code) => {
@@ -2738,7 +2736,6 @@ test("the server calls the listener with the file's envoy.token and signs in to 
           )
         }),
       ]),
-      "the channel server's registration and its NATS sign-in",
       state,
     )
     expect(broker.connects[0]).toMatchObject({ nkey: user.getPublicKey() })
@@ -2746,7 +2743,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     expect(plugins[0]).toEqual({ plugin: "@sjawhar/claude-envoy", plugin_version: "source" })
     server.kill("SIGTERM")
     expect(
-      await beforeTheGuard(running.exited, "the channel server's exit on SIGTERM", state),
+      await settledWithState("the channel server's exit on SIGTERM", running.exited, state),
     ).toBe(0)
   } finally {
     server?.kill("SIGKILL")

@@ -17,6 +17,11 @@ import (
 
 const ciJobs = "\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
+const (
+	stagingPush = "  push:\n    branches: ['automation/merge-bot/**']\n"
+	stagingOn   = "on:\n  pull_request:\n" + stagingPush
+)
+
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -106,6 +111,15 @@ func rulesetRule(r *requiredSetRecord, kind string) int {
 	panic("the base record has no " + kind + " rule")
 }
 
+func mainRule(r *requiredSetRecord, kind string) int {
+	for i, rule := range *r.MainRules {
+		if rule.Type == kind {
+			return i
+		}
+	}
+	panic("the base record has no " + kind + " rule on main")
+}
+
 func withoutRule(kind string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		i := rulesetRule(r, kind)
@@ -150,7 +164,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
-			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"verification-not-required-in-ruleset", "stage-d-b", func(r *requiredSetRecord) {
@@ -165,25 +179,29 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.Rules, r.MainRules = nil, &[]branchRule{} }, 3, "enumerated no rules"},
 		{"ruleset-no-required-checks", "cutover", withoutRule("required_status_checks"), 3, "enumerated no required checks"},
 		{"bypass-null", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset bypass_actors is unreadable"},
-		{"bypass-admin-pull-request", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), 0, ""},
-		{"bypass-admin-always", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "always" is not RepositoryRole 5 in mode "pull_request"`},
+		{"bypass-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, 1, "ruleset has 0 bypass actors, not exactly one"},
+		{"bypass-admin-pull-request", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
+		{"bypass-admin-always", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}), 0, ""},
+		{"bypass-admin-twice", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}, bypassActor{new(int64(5)), "RepositoryRole", "always"}), 1, "ruleset has 2 bypass actors, not exactly one"},
 		{"bypass-admin-exempt", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "exempt"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "exempt" is not`},
-		{"bypass-admin-no-id", "cutover", withBypass(bypassActor{nil, "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole with no id in mode "pull_request" is not`},
+		{"bypass-admin-no-id", "cutover", withBypass(bypassActor{nil, "RepositoryRole", "always"}), 1, `ruleset bypass actor RepositoryRole with no id in mode "always" is not RepositoryRole 5 in mode "always"`},
 		{"bypass-role-2", "cutover", withBypass(bypassActor{new(int64(2)), "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole 2 in mode "pull_request" is not`},
+		{"bypass-role-2-always", "cutover", withBypass(bypassActor{new(int64(2)), "RepositoryRole", "always"}), 1, `ruleset bypass actor RepositoryRole 2 in mode "always" is not`},
 		{"bypass-integration", "cutover", withBypass(bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"bypass-team", "cutover", withBypass(bypassActor{new(int64(5)), "Team", "pull_request"}), 1, `ruleset bypass actor Team 5 in mode "pull_request" is not`},
+		{"bypass-team-always", "cutover", withBypass(bypassActor{new(int64(5)), "Team", "always"}), 1, `ruleset bypass actor Team 5 in mode "always" is not`},
 		{"bypass-deploy-key", "cutover", withBypass(bypassActor{nil, "DeployKey", "always"}), 1, `ruleset bypass actor DeployKey with no id in mode "always" is not`},
 		{"bypass-user", "cutover", withBypass(bypassActor{new(int64(5)), "User", "pull_request"}), 1, `ruleset bypass actor User 5 in mode "pull_request" is not`},
 		{"bypass-org-admin", "cutover", withBypass(bypassActor{new(int64(1)), "OrganizationAdmin", "pull_request"}), 1, `ruleset bypass actor OrganizationAdmin 1 in mode "pull_request" is not`},
-		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}, bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
+		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}, bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"main-unread", "cutover", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "holds no rules for main"},
 		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check ci"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
 			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
-		}, 1, "main has required checks from ruleset 99"},
-		{"main-not-12331919", "cutover", func(r *requiredSetRecord) { (*r.MainRules)[0].RulesetID = 99 }, 1, "main has required checks from ruleset 99"},
+		}, 1, "main has a required_status_checks rule from ruleset 99"},
+		{"main-not-12331919", "cutover", func(r *requiredSetRecord) { (*r.MainRules)[0].RulesetID = 99 }, 1, "main has a deletion rule from ruleset 99"},
 		{"main-extra-check", "cutover", func(r *requiredSetRecord) {
-			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = append(*checks, requiredCheck{Context: "unexpected-check", IntegrationID: new(githubActionsAppID)})
 		}, 1, "main has extra required check unexpected-check"},
 		{"main-merge-queue-other-ruleset", "cutover", func(r *requiredSetRecord) {
@@ -201,7 +219,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"lacks-ci", "stage-d-b", withoutCheck("ci"), 1, "ruleset lacks required check ci"},
 		{"ci-other-app", "cutover", checkFrom("ci", new(legionAppID)), 1, "ruleset accepts ci from App 5341240, not App 15368"},
 		{"ci-any-app", "cutover", checkFrom("ci", nil), 1, "ruleset accepts ci from any App, not only App 15368"},
-		{"known-private-names", "cutover", withCheck("private-names", githubActionsAppID), 0, ""},
+		{"private-names-is-extra", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
@@ -234,22 +252,23 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-push", "cutover", withCI("on: [pull_request, push]" + ciJobs), 1, ".github/workflows/ci.yaml has a push trigger"},
 		{"old-pr-title-required", "cutover", withCheck("pr-title", githubActionsAppID), 1, "ruleset has extra required check pr-title"},
-		{"known-merge-bot", "cutover", withCheck("merge-bot", legionAppID), 0, ""},
-		{"merge-bot-other-app", "cutover", withCheck("merge-bot", githubActionsAppID), 1, "merge-bot from App 15368"},
+		{"merge-bot-is-extra-under-cutover-rollback", "cutover", withCheck("merge-bot", legionAppID), 1, "ruleset has extra required check merge-bot"},
+		{"merge-bot-other-app", "profile-cutover", withCheck("merge-bot", githubActionsAppID), 1, "merge-bot from App 15368"},
 		{"dispatch-verification-other-app-with-review", "cutover", withCheck("Dispatch verification", githubActionsAppID), 1, "Dispatch verification from App 15368"},
 		{"ci-merge-group", "cutover", withCI("on: [pull_request, merge_group]" + ciJobs), 1, "has a merge_group trigger"},
 		{"ci-unsupported-event", "cutover", withCI("on: [pull_request, workflow_dispatch]" + ciJobs), 1, "has a workflow_dispatch trigger"},
-		{"ci-pr-list", "cutover", withCI("on: [pull_request]" + ciJobs), 0, ""},
+		{"ci-pr-list", "cutover", withCI("on: [pull_request]" + ciJobs), 1, "has no push trigger for automation/merge-bot/**"},
+		{"ci-staging-push", "cutover", withCI(stagingOn + ciJobs), 0, ""},
 		{"ci-push-scalar-only", "cutover", withCI("on: push" + ciJobs), 1, "has no pull_request trigger"},
-		{"ci-alias-list", "cutover", withCI("run-name: &event pull_request\non: [*event]" + ciJobs), 0, ""},
-		{"ci-alias-key", "cutover", withCI("run-name: &event pull_request\non:\n  *event : {}" + ciJobs), 0, ""},
-		{"ci-alias-on", "cutover", withCI("x-events: &events [pull_request]\non: *events" + ciJobs), 0, ""},
-		{"ci-alias-on-key", "cutover", withCI("run-name: &key on\n*key : [pull_request]" + ciJobs), 0, ""},
+		{"ci-alias-list", "cutover", withCI("x-branch: &staging 'automation/merge-bot/**'\non:\n  pull_request:\n  push:\n    branches: [*staging]" + ciJobs), 0, ""},
+		{"ci-alias-key", "cutover", withCI("run-name: &event pull_request\non:\n  *event : {}\n" + stagingPush + ciJobs), 0, ""},
+		{"ci-alias-on", "cutover", withCI("x-events: &events {pull_request: {}, push: {branches: ['automation/merge-bot/**']}}\non: *events" + ciJobs), 0, ""},
+		{"ci-alias-on-key", "cutover", withCI("run-name: &key on\n*key :\n  pull_request:\n" + stagingPush + ciJobs), 0, ""},
 		{"ci-merge-key", "cutover", withCI("jobs:\n  test:\n    strategy:\n      matrix:\n        events: &events {merge_group: {}}\non:\n  <<: *events\n  pull_request: {}"), 3, "merge key"},
 		{"ci-missing", "cutover", func(r *requiredSetRecord) { r.CIWorkflow = workflowFile{} }, 3, "holds no text"},
 		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 1, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
 		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 1, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
-		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 6ace826a9acf182dad4e429a32cd415a8f2fb9be, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -279,7 +298,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 }
 
 func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
-	const workflow = "on: pull_request" + ciJobs + "\n"
+	const workflow = stagingOn + ciJobs + "\n"
 	for _, tc := range []struct {
 		name, text string
 		edit       func(*requiredSetRecord)
@@ -287,36 +306,43 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		fault      string
 	}{
 		{"ci is required", workflow, nil, 0, ""},
-		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
-			withCheck("private-names", 15368)(r)
-			withCheck("Dispatch verification", 5341305)(r)
-		}, 0, ""},
-		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
-		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
+		{"Dispatch verification from its own App", workflow, both(withCheck("Dispatch verification", 5341305), withBeforeCheck("Dispatch verification", 5341305)), 0, ""},
+		{"private-names is not in any profile", workflow, withCheck("private-names", 15368), 1, "extra required check private-names"},
+		{"merge-bot beside ci is not cutover-rollback's set", workflow, withCheck("merge-bot", legionAppID), 1, "extra required check merge-bot"},
+		{"unreadable YAML", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
+		{"unreadable jobs", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			(*r.MainRules)[mainRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			editBefore(func(before *ruleset) {
+				for i := range before.Rules {
+					if before.Rules[i].Type == "pull_request" {
+						before.Rules[i].Parameters.RequiredApprovingReviewCount = new(0)
+					}
+				}
+			})(r)
 			withCheck("Dispatch verification", 5341305)(r)
+			withBeforeCheck("Dispatch verification", 5341305)(r)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
-		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
-		{"merge bot from any App", workflow, checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
-		{"merge bot is optional", workflow, withoutCheck("merge-bot"), 0, ""},
 		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
 		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
 		{"staging status is not a pull request check", workflow, withCheck("legion/full-suite", legionAppID), 1, "extra required check legion/full-suite"},
 		{"no required ci", workflow, func(r *requiredSetRecord) {
 			withoutCheck("ci")(r)
+			withCheck("Dispatch verification", 5341305)(r)
 		}, 1, "lacks required check ci"},
 		{"ci not required on main", workflow, func(r *requiredSetRecord) {
-			(*r.MainRules)[0].Parameters.RequiredChecks = nil
+			(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks = nil
 		}, 1, "main lacks required check ci"},
-		{"missing pull request", strings.Replace(workflow, "pull_request", "push", 1), nil, 1, "has no pull_request trigger"},
-		{"old queue trigger", strings.Replace(workflow, "on: pull_request", "on: [pull_request, merge_group]", 1), nil, 1, "has a merge_group trigger"},
+		{"no ci job", stagingOn + "jobs:\n  other: {runs-on: ubuntu-24.04}\n", nil, 1, "has no job ci"},
+		{"missing pull request", strings.Replace(workflow, "  pull_request:\n", "", 1), nil, 1, "has no pull_request trigger"},
+		{"missing staging push", strings.Replace(workflow, stagingPush, "", 1), nil, 1, "has no push trigger for automation/merge-bot/**"},
+		{"old queue trigger", strings.Replace(workflow, "  pull_request:\n", "  pull_request:\n  merge_group:\n", 1), nil, 1, "has a merge_group trigger"},
 		{"a second pull-request job fails", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `unexpected job "other"`},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			withCI(tc.text)(&r)
-			withCheck("merge-bot", legionAppID)(&r)
 			if tc.edit != nil {
 				tc.edit(&r)
 			}
@@ -329,41 +355,47 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 	}
 }
 
-func TestRequiredSetSeparatesPullRequestAndMainPushJobs(t *testing.T) {
+// The merge bot judges a staging push's run of ci.yaml by its jobs, and GitHub lists a skipped job
+// too: the workflow runs on pushes to automation/merge-bot/** alone, and ci is its one job.
+func TestRequiredSetRunsCIOnStagingPushes(t *testing.T) {
 	t.Parallel()
 	const workflow = `
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: ['automation/merge-bot/**']
 jobs:
   ci:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    steps: &affected-checks
+    steps:
       - run: "true"
-  main-cache:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    steps: *affected-checks
 `
+	const (
+		push       = "  push:\n    branches: ['automation/merge-bot/**']\n"
+		mainCache  = "  main-cache:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n"
+		notStaging = "has a push trigger other than branches: ['automation/merge-bot/**'] alone"
+	)
 	for _, tc := range []struct {
 		name, text string
 		code       int
 		fault      string
 	}{
-		{"main cache job does not count on a pull request", workflow, 0, ""},
+		{"ci runs on pull requests and staging pushes", workflow, 0, ""},
+		{"no staging push trigger", strings.Replace(workflow, push, "", 1), 1, "has no push trigger for automation/merge-bot/**"},
+		{"pushes to main", strings.Replace(workflow, "['automation/merge-bot/**']", "[main]", 1), 1, notStaging},
+		{"pushes to main start no staging run", strings.Replace(workflow, "['automation/merge-bot/**']", "[main]", 1), 1, "has no push trigger for automation/merge-bot/**"},
+		{"pushes to main beside staging pushes", strings.Replace(workflow, "['automation/merge-bot/**']", "[main, 'automation/merge-bot/**']", 1), 1, notStaging},
+		{"pushes to every automation branch", strings.Replace(workflow, "automation/merge-bot/**", "automation/**", 1), 1, notStaging},
+		{"pushes to one level of staging branches", strings.Replace(workflow, "automation/merge-bot/**", "automation/merge-bot/*", 1), 1, notStaging},
+		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notStaging},
+		{"a path filter on staging pushes", strings.Replace(workflow, push, push+"    paths: ['docs/**']\n", 1), 1, notStaging},
+		{"a push trigger with no filter", strings.Replace(workflow, push, "  push:\n", 1), 1, notStaging},
+		{"main cache job beside ci", workflow + mainCache, 1, `unexpected job "main-cache"`},
 		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 1, `unexpected job "extra"`},
-		{"main cache job routed to pull requests", strings.Replace(workflow, "github.event_name == 'push'", "github.event_name == 'pull_request'", 1), 1, `job "main-cache" must run only on main push`},
-		{"main cache job without a main guard", strings.Replace(workflow, " && github.ref == 'refs/heads/main'", "", 1), 1, `job "main-cache" must run only on main push`},
-		{"main cache job is missing", strings.Replace(workflow, "  main-cache:", "  retired-job:", 1), 1, "has a push trigger but no main-cache job"},
-		{"main cache job shadows the required check", strings.Replace(workflow, "  main-cache:\n", "  main-cache:\n    name: ci\n", 1), 1, `job "main-cache" must keep the check name "main-cache"`},
 		{"old report job is no longer accepted", workflow + "  ci-ok:\n    if: always() && github.event_name == 'push'\n", 1, `unexpected job "ci-ok"`},
-		{"required check not limited to pull requests", strings.Replace(workflow, "    if: github.event_name == 'pull_request'\n", "", 1), 1, `job "ci" must run only on pull_request`},
-		{"required check waits for a push job", strings.Replace(workflow, "  ci:\n", "  ci:\n    needs: [main-cache]\n", 1), 1, `job "ci" must not depend on other jobs`},
-		{"pushes beyond main", strings.Replace(workflow, "branches: [main]", "branches: [main, 'automation/**']", 1), 1, "has a push trigger not restricted to main"},
-		{"tag pushes", strings.Replace(workflow, "branches: [main]", "branches: [main]\n    tags: ['*']", 1), 1, "has a push trigger not restricted to main"},
+		{"required check limited to pull requests", strings.Replace(workflow, "  ci:\n", "  ci:\n    if: github.event_name == 'pull_request'\n", 1), 1, `job "ci" must run on every pull request and every push to automation/merge-bot/**`},
+		{"required check waits for another job", strings.Replace(workflow, "  ci:\n", "  ci:\n    needs: [main-cache]\n", 1) + mainCache, 1, `job "ci" must not depend on other jobs`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -375,19 +407,202 @@ jobs:
 	}
 }
 
-func TestRequiredSetReplaysSplitWorkflow(t *testing.T) {
+// The repository's own ci.yaml. Any change to it that this check refuses fails here, in the pull
+// request that makes it, and not later in an operator's reading of main: a new job or trigger, needs
+// on a job, a ci job that a ready pull request can skip, rename or never start, or a workflow that no
+// merge bot staging push runs.
+func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
+	t.Parallel()
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
+	if err != nil {
+		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
+	}
+	for _, tc := range []struct {
+		name, old, new string
+		code           int
+		fault          string
+	}{
+		{"as it is", "", "", 0, ""},
+		{"without ready_for_review", ", ready_for_review]", "]", 1, `the trigger leaves out ready_for_review`},
+		{"with branches-ignore: [main]", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore: [main]\n", 1, "has a branches-ignore filter"},
+		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
+		{"without the staging push trigger", "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1, "has no push trigger for automation/merge-bot/**"},
+		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has a push trigger other than branches: ['automation/merge-bot/**'] alone"},
+		{"with ci kept off staging pushes", "    if: github.event_name == 'push' || ", "    if: ", 1, "so it must run with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workflow := string(text)
+			if tc.old != "" {
+				if workflow = strings.Replace(workflow, tc.old, tc.new, 1); workflow == string(text) {
+					t.Fatalf("the repository's ci.yaml holds no %q to replace", tc.old)
+				}
+			}
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(workflow)(&r)
+			code, out := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, out)
+		})
+	}
+}
+
+func TestRequiredSetSkipsDraftsOnlyUnderTheDraftName(t *testing.T) {
+	t.Parallel()
+	const (
+		draftName      = `${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}`
+		draftCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
+		needsCondition = `must run with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`
+		skippedDraft   = `job "ci" skips a draft under the check name "ci", which GitHub reports as a passing check`
+		keepName       = `job "ci" must keep the check name "ci", or skip only a draft under the name ` + draftName
+	)
+	const workflow = `
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ['automation/merge-bot/**']
+jobs:
+  ci:
+    name: ` + draftName + `
+    if: ` + draftCondition + `
+    runs-on: ubuntu-24.04
+`
+	for _, tc := range []struct {
+		name, text string
+		code       int
+		fault      string
+	}{
+		{"main's job skips drafts under the draft name", workflow, 0, ""},
+		{"the same job without the staging push trigger", strings.Replace(workflow, "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1), 1, "has no push trigger for automation/merge-bot/**"},
+		{"a condition that also skips a ready pull request", strings.Replace(workflow, draftCondition+"\n", draftCondition+" && github.actor != 'dependabot[bot]'\n", 1), 1, needsCondition},
+		{"a condition that skips every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'push' || github.event_name == 'pull_request' && false", 1), 1, needsCondition},
+		{"a condition that skips staging pushes", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'pull_request' && !github.event.pull_request.draft", 1), 1, needsCondition},
+		{"no condition", strings.Replace(workflow, "    if: "+draftCondition+"\n", "", 1), 1, needsCondition},
+		{"the draft name on every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'push' || github.event_name == 'pull_request'", 1), 1, needsCondition},
+		{"the check name ci on a job that skips drafts", strings.Replace(workflow, "    name: "+draftName, "    name: ci", 1), 1, skippedDraft},
+		{"no name on a job that skips drafts", strings.Replace(workflow, "    name: "+draftName+"\n", "", 1), 1, skippedDraft},
+		{"a name that gives a ready pull request another check", strings.Replace(workflow, "&& 'ci' ||", "&& 'ci-renamed' ||", 1), 1, keepName},
+		{"a name that does not test for a draft", strings.Replace(workflow, " && !github.event.pull_request.draft)", ")", 1), 1, keepName},
+		{"main's old name, which no staging push takes", strings.Replace(workflow, "    name: "+draftName, "    name: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}", 1), 1, keepName},
+		{"no ready_for_review", strings.Replace(workflow, ", ready_for_review]", "]", 1), 1, "must run on the pull_request types opened, synchronize, reopened, ready_for_review, but the trigger leaves out ready_for_review"},
+		{"GitHub's default pull_request types", strings.Replace(workflow, "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n", "  pull_request:\n", 1), 1, "the trigger leaves out ready_for_review"},
+		{"ready_for_review alone", strings.Replace(workflow, "[opened, synchronize, reopened, ready_for_review]", "[ready_for_review]", 1), 1, "the trigger leaves out opened, synchronize, reopened"},
+		{"more types than main's", strings.Replace(workflow, "ready_for_review]", "ready_for_review, labeled]", 1), 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.code != 0 && tc.text == workflow {
+				t.Fatal("the refusal changes nothing in its workflow")
+			}
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(tc.text)(&r)
+			code, text := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+// The ci job's if is read whatever it says: a condition that can skip a ready pull request or a
+// staging push fails.
+func TestRequiredSetChecksTheCICondition(t *testing.T) {
+	t.Parallel()
+	const (
+		workflow = stagingOn + "jobs:\n  ci:\n    name: ci\n    runs-on: ubuntu-24.04\n"
+		everyRun = `job "ci" must run on every pull request and every push to automation/merge-bot/**, with no if, or skip only a draft with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`
+		runsOn   = "    runs-on: ubuntu-24.04\n"
+		trigger  = "  pull_request:\n"
+	)
+	for _, tc := range []struct {
+		name, old, new string
+		code           int
+		fault          string
+	}{
+		{"no condition", "", "", 0, ""},
+		{"the pull_request condition", runsOn, "    if: github.event_name == 'pull_request'\n" + runsOn, 1, everyRun},
+		{"the push condition", runsOn, "    if: github.event_name == 'push'\n" + runsOn, 1, everyRun},
+		{"a label skips a pull request", runsOn, "    if: \"!contains(github.event.pull_request.labels.*.name, 'skip-ci')\"\n" + runsOn, 1, everyRun},
+		{"a condition that is false", runsOn, "    if: false\n" + runsOn, 1, everyRun},
+		{"a condition on the draft alone", runsOn, "    if: \"!github.event.pull_request.draft\"\n" + runsOn, 1, everyRun},
+		{"a draft compared with false", runsOn, "    if: github.event.pull_request.draft == false\n" + runsOn, 1, everyRun},
+		{"the draft condition in an expression", runsOn, "    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft }}\n" + runsOn, 1, everyRun},
+		{"a merge_group condition", runsOn, "    if: github.event_name != 'merge_group'\n" + runsOn, 1, everyRun},
+		{"types that leave out synchronize", trigger, "  pull_request:\n    types: [opened, reopened]\n", 1, "must run on the pull_request types opened, synchronize, reopened, but the trigger leaves out synchronize"},
+		{"one type as a string", trigger, "  pull_request:\n    types: opened\n", 1, "the trigger leaves out synchronize, reopened"},
+		{"GitHub's default types listed", trigger, "  pull_request:\n    types: [opened, synchronize, reopened]\n", 0, ""},
+		{"types this check cannot read", trigger, "  pull_request:\n    types: {opened: true}\n", 3, "UNKNOWN: .github/workflows/ci.yaml's pull_request trigger: its types are not a string or a list of strings"},
+		{"a pull_request trigger that is not a mapping", trigger, "  pull_request: opened\n", 3, "UNKNOWN: .github/workflows/ci.yaml's pull_request trigger: not a YAML mapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text := workflow
+			if tc.old != "" {
+				if text = strings.Replace(workflow, tc.old, tc.new, 1); text == workflow {
+					t.Fatalf("the workflow holds no %q to replace", tc.old)
+				}
+			}
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(text)(&r)
+			code, out := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, out)
+		})
+	}
+}
+
+// A pull_request filter applies to the whole workflow, and ci must run for every pull request into
+// main, so the trigger takes no branch or path filter at all, whatever its value.
+func TestRequiredSetRefusesEveryPullRequestFilter(t *testing.T) {
+	t.Parallel()
+	const (
+		types    = "    types: [opened, synchronize, reopened]\n"
+		workflow = "on:\n  pull_request:\n" + types + stagingPush + "jobs:\n  ci:\n    runs-on: ubuntu-24.04\n"
+	)
+	refused := func(key string) string {
+		return fmt.Sprintf(`.github/workflows/ci.yaml's pull_request trigger has a %s filter, but job "ci" must run for every pull request into main, so the trigger takes no branch or path filter`, key)
+	}
+	for _, tc := range []struct {
+		name, filter string
+		code         int
+		fault        string
+	}{
+		{"no filter", "", 0, ""},
+		{"branches naming main", "    branches: [main]\n", 1, refused("branches")},
+		{"branches with an empty pattern", "    branches: ['main', '']\n", 1, refused("branches")},
+		{"branches with a bare negation", "    branches: ['main', '!']\n", 1, refused("branches")},
+		{"branches with a star before an optional letter", "    branches: ['ma*?in']\n", 1, refused("branches")},
+		{"an empty branches list", "    branches: []\n", 1, refused("branches")},
+		{"null branches", "    branches:\n", 1, refused("branches")},
+		{"branches-ignore naming main", "    branches-ignore: [main]\n", 1, refused("branches-ignore")},
+		{"an empty branches-ignore list", "    branches-ignore: []\n", 1, refused("branches-ignore")},
+		{"paths", "    paths: ['docs/**']\n", 1, refused("paths")},
+		{"an empty paths list", "    paths: []\n", 1, refused("paths")},
+		{"paths-ignore", "    paths-ignore: ['docs/**']\n", 1, refused("paths-ignore")},
+		{"an empty paths-ignore list", "    paths-ignore: []\n", 1, refused("paths-ignore")},
+		{"a key this check does not read", "    tags: [v1]\n", 3, `UNKNOWN: .github/workflows/ci.yaml's pull_request trigger has the key "tags", which this check does not read`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			text := strings.Replace(workflow, types, types+tc.filter, 1)
+			if tc.filter != "" && text == workflow {
+				t.Fatal("the filter changes nothing in its workflow")
+			}
+			withCI(text)(&r)
+			code, out := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, out)
+		})
+	}
+}
+
+func TestRequiredSetRefusesTheSplitLayout(t *testing.T) {
+	t.Parallel()
 	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 	withoutCheck("ci")(&r)
 	withCheck("ci-ok", githubActionsAppID)(&r)
 	withCheck("pr-title", githubActionsAppID)(&r)
 	withCheck("merge-bot", legionAppID)(&r)
-	const jobs = "\njobs:\n  ci-ok: {runs-on: ubuntu-24.04}\n  pr-title: {runs-on: ubuntu-24.04}\n"
-	withCI("on: merge_group" + jobs)(&r)
+	withCI("on: merge_group\njobs:\n  ci-ok: {runs-on: ubuntu-24.04}\n  pr-title: {runs-on: ubuntu-24.04}\n")(&r)
 	code, text := runRequiredSet(t, r, nil)
-	checkResult(t, fixtureCase{"split layout", 0, ""}, code, text)
-	withCI("on: pull_request" + jobs)(&r)
-	code, text = runRequiredSet(t, r, nil)
-	checkResult(t, fixtureCase{"missing split trigger", 1, "has no merge_group trigger"}, code, text)
+	checkResult(t, fixtureCase{"split layout", 1, "ruleset has extra required check ci-ok"}, code, text)
 }
 
 func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
@@ -459,7 +674,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	}{
 		{name: "push trigger", edit: withCI("on: [pull_request, push]" + ciJobs), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has a push trigger"},
 		{name: "contents GitHub did not send", contents: `{"path":".github/workflows/ci.yaml","sha":"abc123","encoding":"none","content":""}`, protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "ci.yaml"},
-		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6ace826a9acf182dad4e429a32cd415a8f2fb9be, not its sha abc123"},
+		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha abc123"},
 		{name: "main not protected", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: "PASS: required-set"},
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},
 		{name: "protection hidden as not found", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},
@@ -467,7 +682,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := readFixture[requiredSetRecord](t, "required-set", "cutover")
+			fixture := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			if tc.edit != nil {
 				tc.edit(&fixture)
 			}
@@ -494,7 +709,11 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			defer server.Close()
 			record := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			before := filepath.Join(t.TempDir(), "before.json")
+			if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", fixture.Profile, "--before", before, "--record", record}, &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
 			}
@@ -514,6 +733,10 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 			if recorded.MainRules == nil || len(*recorded.MainRules) != len(*fixture.MainRules) {
 				t.Fatalf("record lost main's rules: %+v", recorded.MainRules)
+			}
+			var wantBefore, gotBefore bytes.Buffer
+			if recorded.Profile != fixture.Profile || json.Compact(&wantBefore, fixture.Before) != nil || json.Compact(&gotBefore, recorded.Before) != nil || wantBefore.String() != gotBefore.String() {
+				t.Fatalf("record lost its profile or --before record: %q %s", recorded.Profile, recorded.Before)
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(data, &fields); err != nil {

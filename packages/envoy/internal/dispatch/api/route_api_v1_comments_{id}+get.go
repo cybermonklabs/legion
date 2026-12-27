@@ -13,7 +13,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/comments/{id}",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "Read one comment with its thread." +
 		" With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read " +

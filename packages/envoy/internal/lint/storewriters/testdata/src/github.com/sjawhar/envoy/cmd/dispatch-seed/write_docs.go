@@ -10,5 +10,5 @@ func writeDocument(batch any) error { return graphstore.Write(batch) } // allowe
 
 // plantedSeedWrite is a writer of the store outside internal/dispatch the register does not list.
 func plantedSeedWrite(batch any) error {
-	return graphstore.QueueWrite(batch) // want `^storewriters: cmd/dispatch-seed/write_docs\.go#plantedSeedWrite writes the store \(graphstore\.QueueWrite at cmd/dispatch-seed/write_docs\.go:13\) and graphstoretest\.StoreWriteCallSites does not list it`
+	return graphstore.QueueWrite(batch) // want `^storewriters: cmd/dispatch-seed/write_docs\.go#plantedSeedWrite writes the store \(graphstore\.QueueWrite at cmd/dispatch-seed/write_docs\.go:13\) and the register StoreWriteCallSites does not list it`
 }

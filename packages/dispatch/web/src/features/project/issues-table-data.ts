@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useMemo } from "react";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
-import { claimIsTakeable } from "../issue/ClaimChip";
+import { claimIsTakeable } from "../../components/list/holder";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
@@ -56,14 +56,20 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const page = first.data?.pages[0];
   const complete = page !== undefined && (page.issues ?? []).length >= page.total;
   const rows = whole.data ?? page?.issues ?? undefined;
-  return {
-    data: rows,
-    allIn: whole.data !== undefined || complete,
-    total: whole.data?.length ?? page?.total,
-    isPending: rows === undefined && !whole.isError,
-    isError: whole.isError,
-    refetch: () => whole.refetch(),
-  };
+  const allIn = whole.data !== undefined || complete;
+  const total = whole.data?.length ?? page?.total;
+  const { isError, refetch } = whole;
+  return useMemo(
+    () => ({
+      data: rows,
+      allIn,
+      total,
+      isPending: rows === undefined && !isError,
+      isError,
+      refetch: () => refetch(),
+    }),
+    [rows, allIn, total, isError, refetch]
+  );
 }
 
 export const listingName = (listing: IssueListing): string =>
@@ -77,13 +83,17 @@ export const listingName = (listing: IssueListing): string =>
 
 export function useIssueTableItems(
   listing: IssueListing,
-  { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
+  {
+    openRead,
+    readsRegistry,
+    wantsDone,
+  }: { openRead: ListingRead | undefined; readsRegistry: boolean; wantsDone: boolean }
 ) {
   const queryClient = useQueryClient();
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useListingRead(listing, true, !doneLoaded);
-  const issues = doneLoaded ? everyIssue : openIssues;
+  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
+  const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);

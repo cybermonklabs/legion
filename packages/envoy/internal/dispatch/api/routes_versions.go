@@ -203,7 +203,7 @@ const (
 type routeRow struct {
 	Method       string
 	Pattern      string
-	Auth         routeAuth
+	Caller       callerRule
 	Sight        sightClass
 	Description  string
 	Handler      http.HandlerFunc
@@ -224,8 +224,6 @@ type routeRow struct {
 	Refusals []apicode.Refusal
 	List     listBounds
 
-	OAuthScopes             routeScopeSet
-	OAuthAlternative        scopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -235,41 +233,44 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
 	Judge               *JudgeAdmission
 	PublisherReads      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit routeBodyLimit
-	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner   bool
-	NoRequestKey         bool
-	NoSession            bool
-	ProjectScopedCallers bool
-	Replay               keyedReplay
-	Reread               keyedReread
-	Resumes              bool
-	RefuseKey            func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor             func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
-	StatusChangeForm     bool
-	AnswersLatency       bool
-	RefusesCut           bool
-	AbsentFields         []asof.AbsentField
-	Freshness            Freshness
-	Deadline             Deadline
-	DecisionBlockExempt  string
-	GoingExempt          string
+	BodyLimit              routeBodyLimit
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	OwnProjectOnly         bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	CacheControl           string
+	DocumentOwner          documentOwnerKind
+	StatusChangeForm       bool
+	AnswersLatency         bool
+	RefusesCut             bool
+	AbsentFields           []asof.AbsentField
+	Freshness              Freshness
+	Deadline               Deadline
+	DecisionBlockExempt    string
+	GoingExempt            string
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -326,16 +327,16 @@ func (route apiRoute) shape() routeShape {
 
 func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Shape: declaration.Shape,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -352,6 +353,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	}
 	row.RefuseKey = declaration.RefuseKey
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
+	}
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
 		handlerKey: declaration.HandlerKey,

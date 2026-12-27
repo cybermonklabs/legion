@@ -180,8 +180,11 @@ func StoredReadPageTake(itemBytes []int64, budgetBytes int64, maxItems int) (int
 	if maxItems < 1 || maxItems > StoredReadPageMaxItems {
 		return 0, fmt.Errorf("native: max %d is not from 1 to %d", maxItems, StoredReadPageMaxItems)
 	}
-	used := int64(StoredReadPageMetadataMaxBytes)
-	taken := 0
+	return pageTake(itemBytes, StoredReadPageMetadataMaxBytes, budgetBytes, maxItems), nil
+}
+
+func pageTake[N int | int64](itemBytes []N, overhead, budget N, maxItems int) int {
+	used, taken := overhead, 0
 	for _, size := range itemBytes {
 		if taken == maxItems {
 			break
@@ -190,11 +193,10 @@ func StoredReadPageTake(itemBytes []int64, budgetBytes int64, maxItems int) (int
 		if taken > 0 {
 			next++
 		}
-		if next > budgetBytes {
+		if next > budget {
 			break
 		}
-		used = next
-		taken++
+		used, taken = next, taken+1
 	}
-	return taken, nil
+	return taken
 }

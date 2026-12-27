@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/access", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: callerRule{Kind: callerPersonApprove},
 		Sight: sightPath, AdminsReach: true,
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
@@ -24,7 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       scopeProject,
 		ProjectOf:   projectPathProject,
-		OAuthScopes: v2SettlesScope,
 		Resource:    "access", Kind: kindSingleton,
 		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
 	}

@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  After the controller parks a verifying issue in `backlog` or `icebox`, its production check starts
+  no new look. The check's bound queues no further bound while a look is open, and a checker start
+  queued before the park finishes without acting; a start that read the issue before the park
+  committed can still launch the checker, which the park's own stop then ends. A last look that
+  ends while the issue is parked, by its bound, a pending report, a failed claim or a held start,
+  leaves the check open instead of closing it as not run, and the resume starts that look again;
+  the notices of the failed claim and the held start, and the refusal of a wake on that look, say
+  so. A result that comes while the issue is parked, after a not-run close or after that last look
+  ended, wakes the look the resume starts. A resume with a look open and no checker on it queues
+  that look's start again, and a resume with a look open past the check's bound makes the bound due
+  at once. Any move of a parked issue to a status of the workflow that the daemon does not set
+  back, not only `todo`, restarts its checks as a resume does, and a status other than `todo`
+  stands; a session that claims no tree is no longer set back there, on a root as on a child. On
+  an issue in `verifying`, the status repair keeps a status the daemon took as it is. An issue that
+  leaves the park another way, by a person's `done`, `triage`, `backlog` or `icebox`, gets the same
+  restart of its checks as a resume, so no check waits for a resume that cannot come.
+time: 2026-12-24T17:46:59Z
+custom:
+  Issue: INFRA-3570

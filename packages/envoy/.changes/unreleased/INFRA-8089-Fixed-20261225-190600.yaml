@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The concurrent index-drop timeout test checks PostgreSQL's actual lock_timeout on each DROP instead of timing the whole call.
+  A correct database timeout followed by a delayed caller no longer fails the test.
+  The test still checks the shorter concurrent-drop bound, the INVALID leftover index and a successful retry.
+time: 2026-12-25T19:06:00Z
+custom:
+    Issue: INFRA-8089

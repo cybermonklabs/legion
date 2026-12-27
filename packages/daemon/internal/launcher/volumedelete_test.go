@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,26 +46,25 @@ type trimDeleteHelperPlan struct {
 	SaysProc   bool      `json:"saysProc,omitempty"`
 }
 
-func useContainedDeleter(t *testing.T) {
+func useContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
-	launchTestDeleter(t, trimDeleteHelperPlan{})
+	return launchTestDeleter(t, trimDeleteHelperPlan{})
 }
 
-func useFollowingContainedDeleter(t *testing.T) {
+func useFollowingContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
-	launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
+	return launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
 }
 
-func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
+func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) trimDeleteLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := trimDeleteLaunch
-	trimDeleteLaunch = func(cover RoleCover, microVM bool) ([]string, []string, error) {
+	return func(cover RoleCover, microVM bool) ([]string, []string, error) {
 		each := plan
-		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, roleSystemRoot
+		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, cover.systemRoot
 		body, err := json.Marshal(each)
 		if err != nil {
 			return nil, nil, err
@@ -72,32 +72,84 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
 		return append([]string{self}, reentry(t, "TestVolumeTrimDeleteHelper")...),
 			[]string{volumeTrimDeleteEnv + "=" + string(body)}, nil
 	}
-	t.Cleanup(func() { trimDeleteLaunch = previous })
 }
 
 func followingRemoval(dir *os.File, name string, _ []byte) error {
-	if err := dir.Chdir(); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(".")
-	if back := os.Chdir("/"); back != nil {
-		if err == nil {
-			_ = root.Close()
-		}
-		return back
-	}
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return root.RemoveAll(name)
+	return followingRemovalAt(int(dir.Fd()), name)
 }
 
-func useRoleSystemRoot(t *testing.T, cover RoleCover, root string) {
+const followingRemovalBatch = 1024
+
+func followingRemovalAt(parent int, name string) error {
+	unlinked := unlinkRetrying(parent, name, 0)
+	if unlinked == nil || unlinked == unix.ENOENT {
+		return nil
+	}
+	if unlinked != unix.EISDIR && unlinked != unix.EPERM && unlinked != unix.EACCES {
+		return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
+	}
+	var failed error
+	for {
+		fd, err := openRetrying(func() (int, error) {
+			return unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		})
+		if err == unix.ENOENT {
+			return nil
+		}
+		if err == unix.ENOTDIR {
+			return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
+		}
+		if err != nil {
+			failed = &os.PathError{Op: "openat", Path: name, Err: err}
+			break
+		}
+		held := os.NewFile(uintptr(fd), name)
+		read := 0
+		for {
+			names, err := held.Readdirnames(followingRemovalBatch)
+			if err != nil && err != io.EOF {
+				_ = held.Close()
+				if errors.Is(err, unix.ENOENT) {
+					return nil
+				}
+				return &os.PathError{Op: "readdirnames", Path: name, Err: err}
+			}
+			read = len(names)
+			unremoved := 0
+			for _, child := range names {
+				if err := followingRemovalAt(fd, child); err != nil {
+					var each *os.PathError
+					if errors.As(err, &each) {
+						each.Path = name + "/" + each.Path
+					}
+					unremoved++
+					if failed == nil {
+						failed = err
+					}
+				}
+			}
+			if unremoved != followingRemovalBatch {
+				break
+			}
+		}
+		_ = held.Close()
+		if read < followingRemovalBatch {
+			break
+		}
+	}
+	removed := unlinkRetrying(parent, name, unix.AT_REMOVEDIR)
+	if removed == nil || removed == unix.ENOENT {
+		return nil
+	}
+	if failed != nil {
+		return failed
+	}
+	return &os.PathError{Op: "unlinkat", Path: name, Err: removed}
+}
+
+func useRoleSystemRoot(t *testing.T, cover *RoleCover, root string) {
 	t.Helper()
-	previous := roleSystemRoot
-	roleSystemRoot = root
-	t.Cleanup(func() { roleSystemRoot = previous })
+	cover.systemRoot = root
 	for _, path := range cover.requiredUnder(root) {
 		mkdirFixture(t, path)
 	}
@@ -114,7 +166,7 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete: what this deleter was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Cover.systemRoot = plan.SystemRoot
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
@@ -502,7 +554,9 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 	t.Helper()
 	sub := filepath.Join(victim, "sub")
 	landed, trials := 0, 0
-	deadline := time.Now().Add(testwait.Bounded(t, 2*time.Minute, 10*time.Second))
+	began := time.Now()
+	bound := testwait.Bounded(t, 2*time.Minute, 10*time.Second)
+	deadline := began.Add(bound)
 	for landed < enough && trials < tries && time.Now().Before(deadline) {
 		trials++
 		buildRacedEntry(t, victim, sub, at)
@@ -521,7 +575,10 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 		}
 	}
 
-	t.Logf("the swap to %s landed inside the removal in %d of %d trials", target, landed, trials)
+	t.Logf("the swap to %s landed inside the removal in %d of %d trials, which took %s", target, landed, trials, time.Since(began).Round(time.Millisecond))
+	if trials == 0 {
+		t.Fatalf("the swap to %s was tried in no trial: its bound, the earlier of 2m and the test binary's deadline less 10s, was %s when the target began, so the case's time ran out before its first trial", target, bound)
+	}
 	if landed == 0 {
 		t.Fatalf("the swap to %s landed in none of %d trials: the window this case drives never opened, so it shows nothing", target, trials)
 	}
@@ -531,13 +588,14 @@ func racedVictim(f *trimFixture) string {
 	return filepath.Join(f.roots[3].Path, "racer-victim")
 }
 
-func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string][]baitFile, deletions *int, microVM bool) func(int, <-chan bool) bool {
+func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target string, planted map[string][]baitFile, deletions *int,
+	microVM bool) func(int, <-chan bool) bool {
 	sub := filepath.Join(racedVictim(f), "sub")
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	return func(_ int, swapped <-chan bool) bool {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM)
+		tr.removals = startRemover(&pidGuard{}, microVM, launch)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		*deletions += out.deletions
 
@@ -563,7 +621,7 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 	return true
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useFollowingContainedDeleter), which parallel tests read.
+//nolint:paralleltest // parallel test load can prevent the link swap from reaching the kernel's removal window (raceSwaps).
 func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles(t *testing.T) {
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
@@ -572,15 +630,15 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 			}
 			f := newTrimFixture(t, 1)
 			system := filepath.Join(f.coverRoot, "system")
-			useRoleSystemRoot(t, f.cover, system)
-			useFollowingContainedDeleter(t)
+			useRoleSystemRoot(t, &f.cover, system)
+			deleter := useFollowingContainedDeleter(t)
 			at := f.clock.at.Add(-2 * time.Hour)
 			planted := plantReplacedBait(t, f.cover, system, at)
 
 			deletions := 0
 			for _, under := range roleReplacedBait(f.cover, system) {
 				target := under.swapTarget()
-				raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, target, planted, &deletions, mode.microVM))
+				raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, deleter, target, planted, &deletions, mode.microVM))
 			}
 
 			if deletions == 0 {
@@ -595,14 +653,15 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 }
 
 func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
+	// Not parallel: it changes the whole process's working directory (t.Chdir), which every deleter
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
 				return
 			}
 			f := newTrimFixture(t, 1)
-			useRoleSystemRoot(t, f.cover, filepath.Join(f.coverRoot, "system"))
-			useFollowingContainedDeleter(t)
+			useRoleSystemRoot(t, &f.cover, filepath.Join(f.coverRoot, "system"))
+			deleter := useFollowingContainedDeleter(t)
 			at := f.clock.at.Add(-2 * time.Hour)
 			const inside = "tester"
 			planted := plantBait(t, f.cover.RolesDir, at,
@@ -615,7 +674,7 @@ func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 			deletions := 0
 			target := filepath.Join("/proc/self/cwd", inside)
 			raceSwaps(t, racedVictim(f), target, 4, 4, at,
-				sweepTrial(t, f, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions, mode.microVM))
+				sweepTrial(t, f, deleter, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions, mode.microVM))
 			if deletions == 0 {
 				t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
 			}
@@ -624,16 +683,16 @@ func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
-	useContainedDeleter(t)
+	deleter := useContainedDeleter(t)
 	f := newTrimFixture(t, 4)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
-	tr.removals = startRemover(&pidGuard{}, false)
+	tr.removals = startRemover(&pidGuard{}, false, deleter)
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 
 	if out.deletions != len(f.entries) {
@@ -645,12 +704,12 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 	f.assertProtected()
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (launchTestDeleter, useFollowingContainedDeleter), which parallel tests read.
+//nolint:paralleltest // parallel test load can prevent the link swap from reaching the kernel's removal window (raceSwaps).
 func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.T) {
 	if !inMicroVMStage(t) {
 		return
 	}
-	launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
+	launch := launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
 	f := newTrimFixture(t, 4)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
 	f.useVolume(steady(90))
@@ -659,7 +718,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	var deleter *containedRemover
 	var deleterPID, deleterUser string
 	tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
-		remover, err := startContainedRemover(&pidGuard{}, true, cover, dirs)
+		remover, err := startContainedRemover(&pidGuard{}, true, launch, cover, dirs)
 		if err != nil {
 			return nil, err
 		}
@@ -694,7 +753,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 
 	g := newTrimFixture(t, 1)
 	system := filepath.Join(g.coverRoot, "system")
-	useRoleSystemRoot(t, g.cover, system)
+	useRoleSystemRoot(t, &g.cover, system)
 	proc := filepath.Join(system, "proc")
 	if err := os.Remove(proc); err != nil {
 		t.Fatal(err)
@@ -702,7 +761,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	if err := os.Symlink("/proc", proc); err != nil {
 		t.Fatal(err)
 	}
-	useFollowingContainedDeleter(t)
+	following := useFollowingContainedDeleter(t)
 	at := g.clock.at.Add(-2 * time.Hour)
 	planted := map[string][]baitFile{}
 	var targets []string
@@ -716,7 +775,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	targets = append(targets, filepath.Join("/proc/1/root", g.cover.RolesDir))
 	deletions := 0
 	for _, target := range targets {
-		raceSwaps(t, racedVictim(g), target, 1, 4, at, sweepTrial(t, g, target, planted, &deletions, true))
+		raceSwaps(t, racedVictim(g), target, 1, 4, at, sweepTrial(t, g, following, target, planted, &deletions, true))
 	}
 	if deletions == 0 {
 		t.Fatal("the racing sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
