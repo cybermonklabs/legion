@@ -46,7 +46,6 @@ const (
 	owedUnresolved  = "unresolved"
 	owedHeldUpdate  = "held update"
 	owedWaiting     = "waiting for the auth service"
-	owedDenyRead    = "deny read"
 )
 
 func owedReason(owing reconcile.Owing) string {
@@ -57,10 +56,8 @@ func owedReason(owing reconcile.Owing) string {
 		return owedLaneKey
 	case reconcile.OwedHeldUpdate:
 		return owedHeldUpdate
-	case reconcile.OwedAdmissionWaits:
+	case reconcile.OwedWithheld:
 		return owedWaiting
-	case reconcile.OwedAdmissionRefused:
-		return owedDenyRead
 	case reconcile.OwedStoreUnmade:
 		return owedTopologyJob
 	}
@@ -110,7 +107,6 @@ type outcome struct {
 	missing []*reconcile.MissingBucket
 	owed    []owedEntry
 	failure []error
-	denied  bool
 }
 
 func outcomeOf(changes []reconcile.Change, err error) outcome {
@@ -124,7 +120,6 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			o.failure = append(o.failure, fmt.Errorf("%s holds an owed kind (%d) the record names no reason of", change, change.Owing))
 			continue
 		}
-		o.denied = o.denied || change.Owing == reconcile.OwedAdmissionRefused
 		o.owed = append(o.owed, owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
 	}
 	var walk func(error)
@@ -171,7 +166,7 @@ func (o outcome) result() string {
 	switch {
 	case len(o.failure) > 0:
 		return resultFailed
-	case len(o.refused) > 0 || len(o.missing) > 0 || o.denied:
+	case len(o.refused) > 0 || len(o.missing) > 0:
 		return resultRefused
 	}
 	return resultPassed

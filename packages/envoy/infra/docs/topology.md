@@ -32,15 +32,16 @@ it at that byte limit with the row's other settings; the flag takes only a strea
 is owed and is never for production.
 
 `ENVOY_MAILBOXES` captures `notifications.envoy.mailbox.>` for 72 hours of duplicates, with
-per-message TTL, purges denied, atomic batches and the republish of
+per-message TTL, purges denied and the republish of
 `notifications.envoy.mailbox.session.>` to `envoy.live.session.>`. Its byte limit waits for counts
-that INFRA-8633 and INFRA-8538 owe, so the row is unresolved: `apply` makes no such store, under
+that INFRA-8633 and INFRA-9913 owe, so the row is unresolved: `apply` makes no such store, under
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
 
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
-retained source and at least 87,791 B, and of `ENVOY_MAILBOXES`, that source limit plus the
-largest per-copy growth of a copy writer and the header its import adds
+retained source and at least 87,791 B plus the header an import adds to a fast batch's message
+(`topology.FastBatchRequestInfoHeaderMaxBytes`), and of `ENVOY_MAILBOXES`, that source limit plus
+the largest per-copy growth of a copy writer and the header its own import adds
 (`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved too:
 `apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
 `check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
@@ -171,8 +172,6 @@ pre-cut grant, and only where its create captures no protected family:
 its first creation, one create of the complete row but its keyed lanes, which the hub refuses where
 the stream exists, so `apply` holds a stream another client made and never updates it; then a read
 back compared with the row, then its declared consumers.
-Where its create captures one, `apply` makes nothing of the stream, prints the stream and each
-declared consumer owed, and refuses the absent stream.
 After the cut it refuses the missing stream and its declared consumers, naming held provisioning.
 `off` holds nothing, makes no missing reserved stream and refuses it. Any other value is a usage
 error.
@@ -180,10 +179,18 @@ error.
 A protected family is a capture production does not hold: `notifications.envoy.mailbox.>`, the
 private wake capture, each `notifications.envoy.` family the table adds to `ENVOY_NOTIFICATIONS`,
 the old catch-up pair, `notifications.envoy.control.>` and both hold barriers.
-This release cannot read that the auth service denies one, so `apply` makes nothing of a stream
-whose create captures one, whatever the inputs: it owes the stream as `waiting for the auth service`
-and exits 0 for it.
-A create that captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead.
+This release cannot read that the auth service denies one, so it withholds each row that adds one to
+its stream, by making the stream or by widening its subjects, whatever the inputs.
+For a withheld row `apply` sends no create and no update of the stream, under the hold, after the cut
+and under `off`.
+It owes an absent stream as `waiting for the auth service`, with its declared consumers, and a
+standing one's subjects and each other field its update would have set.
+It refuses none of them, goes on to the next row and exits 0 for it.
+Under the hold it still refuses every other difference of a standing withheld stream.
+`check` prints an absent withheld stream, or a standing one's subjects, as owed and exits 0 for it;
+any other difference of that stream exits 1, so a limit that drifts shows while the row waits.
+A row whose stream holds each of its captures already is not withheld, and neither is one that
+captures no protected family, such as `ENVOY_CI_EVENTS` or a bucket.
 
 The deny read, which `deny-check` runs, looks for a fault in each protected family a capture adds.
 It finds one where no row of the release's family table covers the family; where a builder of the
@@ -261,15 +268,14 @@ from `ENVOY_TOPOLOGY_AUTH_GENERATIONS`.
 Under the stand-up input and on a stack with no callout the run writes no `job-hold`; elsewhere,
 empty or missing generations write no `job-hold`, record `failed` naming the input and exit 1.
 Its end write sets `result`: `passed`; `refused`, where it refused a difference, found a copied
-bucket missing, or left a reserved stream absent, one that waits for the auth service included; or
+bucket missing, or left a reserved stream absent that is not withheld; or
 `failed`, where another error ended it.
 `refused` lists `{"store","consumer","field","hub","row"}` for each refused difference, the field
 `room` for an update or a create the hub had no room for, whose `row` is `declared` for a create, and `{"missingBucket":"<bucket>"}` for each missing
 copied bucket.
 `owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store whose
 byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` (a
-stream whose create captures a protected family), or `topology job` (a declared consumer of such a stream).
-A reader also accepts `deny read`, a stream whose captures were refused, which no run of this release writes.
+withheld row's stream or field), or `topology job` (a declared consumer of a withheld absent stream).
 `failure` holds the error, with `failed` alone.
 The end write is an update on the version the run read with its own run id; where another run's
 id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
@@ -301,6 +307,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or a stream that waits for the auth service, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or whose row is withheld, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
 Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a family deny-check refuses, a failed request, record write or admission, or a run that exits without acting.
 Exit `2` means a usage error, including both credential flags or neither credential flag, and a malformed pod input.
