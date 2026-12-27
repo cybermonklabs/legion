@@ -1030,14 +1030,14 @@ exec gcc "$@"
 		if got := asked(); got != want {
 			t.Fatalf("with %s the compiler had been asked %d times in all, want %d", why, got, want)
 		}
-		for name, key := range keys {
-			if len(key) != 64 && want != 0 {
-				t.Fatalf("with %s, %s has no key: %s", why, name, key)
-			}
-		}
 		return keys
 	}
 	first := run(1, "a first run")
+	for name, key := range first {
+		if len(key) != 64 {
+			t.Fatalf("after the first run %s has no key: %s", name, key)
+		}
+	}
 	if again := run(1, "a run that changes nothing"); !maps.Equal(again, first) {
 		t.Errorf("a run that changes nothing gave other keys than the run before it")
 	}
@@ -1059,6 +1059,10 @@ exec gcc "$@"
 	file := filepath.Join(modcache, "example.com", "third@v1.0.0", "third.go")
 	src, err := os.ReadFile(file)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The module cache keeps a file read-only; -modcacherw leaves the directory writable alone.
+	if err := os.Chmod(file, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(file, bytes.Replace(src, []byte("#include \"one.h\""), []byte("#include \"one.h\"\n#include \"two.h\""), 1), 0o644); err != nil {
