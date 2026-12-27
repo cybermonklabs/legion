@@ -37,6 +37,8 @@ import (
 // A reply whose answers names the comment its replies_to names is listed once, by replies_to,
 // wherever replies_to is listed.
 type Query struct {
+	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
+	// excerpt is cut around as references (itemExcerpt).
 	Origins        text.Origins
 	Direction      string
 	Kind           string
@@ -54,6 +56,8 @@ type Query struct {
 // the ask's own text. The count on a card and the rows its panel opens read the same exclusion.
 var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 
+// resolvedEdge is an edge a read answers plus the ref_key of an artifact node, which the legacy
+// referenced-by shape still reports.
 type resolvedEdge struct {
 	Edge
 	refKey string
@@ -103,13 +107,21 @@ type edgeRow struct {
 	dependencyKind *string
 }
 
+// itemKinds is every item kind whose blocks the graph reads, in the order a predicate over all
+// three writes them.
 var itemKinds = []ItemKind{ItemComment, ItemMessage, ItemAsk}
 
+// itemBlockKinds is the SQL list of the storage kind of every item kind's blocks
+// (ItemKind.BlockKind), and blockNodeKinds that list with a document's block kind too, the kinds
+// a block node of any kind is stored under. A predicate over them is written from these, so an
+// item kind a later build adds reaches every one of them at once.
 var (
 	itemBlockKinds = blockKindList()
 	blockNodeKinds = blockKindList("block")
 )
 
+// blockKindList is the parenthesised SQL list of kinds, each item kind's block kind after the
+// ones it is given.
 func blockKindList(kinds ...string) string {
 	listed := slices.Clone(kinds)
 	for _, item := range itemKinds {
@@ -118,6 +130,14 @@ func blockKindList(kinds ...string) string {
 	return `(` + store.QuoteLiterals(listed) + `)`
 }
 
+// heldByABlock is true of a document's, comment's, message's or ask's mention edge (graph_edges
+// row alias) when a block of that item holds a link of any kind to the same target, listed or
+// not: that block's own edge is listed and counted in its place, so each link shows once. A
+// typed block's pointer is also written in the document's text, so the document's mention of the
+// target is hidden behind the pointer's edge, and stays hidden while the pointer's target has a
+// type the pointer does not allow (block_ref_listed). An item the block index has not reached
+// holds no block link, so its own edge stays; an ask's question part holds the links its row
+// holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
 	holders := []string{blockHolds(alias, "artifact", "block_refs", "artifact_id")}
 	for _, item := range itemKinds {
@@ -127,40 +147,106 @@ func heldByABlock(alias string) string {
 	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
 }
 
+// blockHolds is true of a graph_edges row alias written by an item of fromKind when one of the
+// item's blocks holds a link of any kind to its target in table, whose column keys the item.
 func blockHolds(alias, fromKind, table, column string) string {
 	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
 		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
 		and b.` + column + `::text = ` + alias + `.from_id))`
 }
 
+// edgeFrom is the from end of the graph_edges row alias as the from side names a node everywhere
+// else: an artifact by its uuid (Query, resolveNodes). The view's tuple arm names a node as
+// graph_nodes keys it, and the store keys a document's node by its ref_key
+// (graphstore.ArtifactNode), so the one relation the store states out of a document with no
+// projection row behind it - the changed_by_run a write made for a run appends
+// (graphstore.TupleChangedByRun), the only kind of the view's store class whose from end may be a
+// document - names the document by its ref_key. This reads that one back as the document's uuid,
+// so an inbound read checks and resolves its from end as it does every other and lists the edge
+// the run's count holds (changedByRun). A ref_key no artifact holds any more is left as it is, and
+// the read drops its edge as it drops one at a node that no longer exists.
 func edgeFrom(alias string) string {
 	return `(case when ` + alias + `.from_kind = 'artifact' and ` + alias + `.kind = '` + graphstore.TupleChangedByRun + `'
 		then coalesce((select edge_artifact.id::text from artifacts edge_artifact where edge_artifact.ref_key = ` + alias + `.from_id), ` + alias + `.from_id)
 		else ` + alias + `.from_id end)`
 }
 
+// blockRefListed is whether the block_refs row alias is listed: the types test of a typed
+// block's pointer, made the way the arm of graph_edges that answers the row makes it, so a read
+// of the rows themselves and a read of the view cannot answer one link differently. target is
+// the node id of the block the link reaches: the row's own to_id, or, for a read that follows a
+// target no row holds through its moved_to tuples (refs.BlockLinks), the block it reaches there.
+//
+// A row that names its node is the tuple arm's (migration 20261109215947): a mention is listed
+// whatever its target's type, and a pointer only while block_ref_listed holds of the targets the
+// attribute node declares now (block_pointer_targets), so a change of an attribute's targets
+// reaches every link of that attribute at its next read, with no pass over documents nobody
+// edits. A row that names no node, which a build before the store wrote, is the old block_refs
+// arm's, whose test reads the to_types the index copied into the row: such a row follows a
+// change of the targets only once a version is indexed again. Beyond a mention it tests no row's
+// kind, as the view does not, so a decision's decided_by and from_ask, whose attributes declare no
+// targets, are listed as graph_edges lists them; the references read admits only mentions and the
+// pointer kinds the schema declares (blockRefLinked).
 func blockRefListed(alias, target string) string {
 	return `(case when ` + alias + `.node_kind is null
 		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + target + `)
 		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
 }
 
+// documentBlockIDs is the node id of every current block of the document whose ref_key is the
+// numbered parameter param: the set an "in" read of the document reads once, and then reads the
+// links into each of its blocks by, one id at a time (keyedBlockArm), as the ask parts that cite
+// them are read (asksCitingTheDocument). A deleted block has no row, so the edges at it drop out
+// of every list until a version holds its id again.
 func documentBlockIDs(param string) string {
 	return `(select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = ` + param + `)`
 }
 
+// itemBlockIDs is the node id of every current block of the item of kind whose uuid is the
+// numbered parameter param: the set an "in" read of the item reads once, and then reads the links
+// into each of its blocks by, one id at a time (keyedBlockArm), and the set the read's replies
+// rule and answers fold test a reply's block against. A removed block keeps its row with no
+// position, and the edges at it drop out of every list until a revision holds its id again.
 func itemBlockIDs(kind ItemKind, param string) string {
 	tables, _ := kind.tables()
 	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
 }
 
+// itemBlockLinks and itemBlockCurrent are the rule that a link a block of an item holds stands
+// while that block is one of the item's current ones. itemBlockLinks is the from of a read of
+// the links the blocks of an item of kind hold, its link table aliased r joined to its blocks
+// table aliased b by the item and the block id, and itemBlockCurrent the condition on b. A
+// removed block keeps its row with no position, so the links it held drop out until a revision
+// holds the block again. The words are graph_edges' own for its three arms over these tables; the
+// caller selects its columns and writes its own conditions beside itemBlockCurrent. An ask's own
+// refs row holds the links of its question alone, so a link written in an option or in the answer
+// is in ask_block_refs and in no edge of the ask's row, where a comment's or a message's row holds
+// every link its blocks hold.
 func itemBlockLinks(kind ItemKind) string {
 	tables, _ := kind.tables()
 	return tables.refs + ` r join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 }
 
+// itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
+// ones: itemBlockLinks' reader writes it on the block holding a link, and itemBlockIDs on the
+// blocks it selects.
 const itemBlockCurrent = `b.position is not null`
 
+// keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
+// kind blockKind, whose node ids ids selects (documentBlockIDs, itemBlockIDs): each edge that
+// ends at one of those blocks, at that block, narrowed by source, the read's filter of a source
+// written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
+// of graph_edges that can end at a block of that kind through its own index of targets, keyed by
+// to_kind and to_id (a reply by replies_to_block), each with the view's own rule for a current
+// block (migration 20261105014808): a block's pointer while block_ref_listed lists it, a link an
+// item's block holds while that block is current (itemBlockLinks), and a reply to an ask's part
+// told from one to a comment's block by its prefix. The view's arm over block_refs answers only
+// the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
+// (keyedTupleArm), so this reads both, each by the row's target, as the view answers them; and the
+// view answers the store's own relations into the block from the tuples alone, a lens invoked on
+// it and a risk whose check it is, which this reads by the tuple's far end (keyedStoreArm). Each
+// edge comes once: a node's block ids are distinct, document_blocks being keyed by document and
+// block and an item's blocks table holding one row for each item and block id.
 func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
@@ -174,6 +260,7 @@ func keyedBlockArm(blockKind, ids, source string) string {
 				from `+itemBlockLinks(item)+`
 				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id and `+itemBlockCurrent)
 	}
+	// A reply names a block of an item, never a document's block.
 	for _, item := range itemKinds {
 		if item.BlockKind() == blockKind {
 			arms = append(arms, blockRepliesArm(item))
@@ -196,6 +283,18 @@ const (
 					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
 )
 
+// keyedTupleArm is graph_edges' tuple arm (migration 20261126050007, which restates
+// 20261125163554's arm with the store's own class beside it, keyedStoreArm) for the edges that
+// end at the block k.node_id, of storage kind blockKind: its class block_ref, the links of the
+// block_refs rows that name their node, read by the row's target through block_refs_to_source as
+// the arm beside it reads the rows that name none. Such a row is the projection of the tuple of
+// the node it names (node_kind and node_address), a block's link or an answered ask's shaped, and
+// while the row stands the view answers the edge from that node, as the tuple states it: while the
+// newest tuple of its relation asserts (graphstore.CurrentTupleRead), while the node is not
+// gone, as the view's join to graph_nodes keeps it, and, for a
+// pointer, while block_ref_listed lists its target among the targets its attribute declares now.
+// Its time and its sequence are that tuple's, as the view answers them. The source's visibility is
+// the read's filter of a source, as for every other arm.
 func keyedTupleArm(blockKind string) string {
 	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at, newest.legacy_source_seq
 				from block_refs b
@@ -209,6 +308,19 @@ func keyedTupleArm(blockKind string) string {
 					where live.kind = b.node_kind and live.id = b.node_address and live.state <> '` + graphstore.StateGone + `')`
 }
 
+// keyedStoreArm is graph_edges' two arms of the store alone (migration 20261126050007) for the
+// edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
+// the relations the view answers from the tuples with no projection row behind them, and the arm
+// beside it that answers the same relations out of a finding of a lens, as lens_block. A lens
+// invoked on the block stands on it by its part_of, and a risk whose check the block is points at
+// it by its prevented_by, so the "in" read of a document or an item lists both at the block, as
+// the view does. Each relation is read by its far end and its kind through graph_tuples_as_of_in:
+// the newest tuple of it, kept while that one asserts (graphstore.CurrentTupleRead), out of a node
+// that is not gone, as the view's join to graph_nodes keeps it. A finding is a block row of the
+// store whose id names its lens, and the view writes its kind as lens_block. The source's
+// visibility, and a standing kind's staleness, is the read's filter of a source, as for every
+// other arm (VisibleEnd over AnyKind). The kinds it reads are storeArmPointers out of any node,
+// and storeArmPlacements and authored_by only out of a node of the store's own kinds or a finding.
 func keyedStoreArm(blockKind string) string {
 	finding := `t.from_kind = '` + BlockNodeKind + `' and ` + graphstore.FindingIDSQL(`t.from_id`)
 	pointers := store.QuoteLiterals(storeArmPointers)
@@ -225,10 +337,31 @@ func keyedStoreArm(blockKind string) string {
 					where live.kind = newest.from_kind and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`
 }
 
+// storeArmPointers are the relations keyedStoreArm reads out of a node of any kind: each pointer
+// graphstore.PointerKinds lists, read once, and changed_by_run. changed_by_run is listed because
+// the view's store class answers it from the tuples alone, out of any node, as it answers each
+// pointer (migration 20261126050007), and TupleKinds (backlink_counts.go) reads the store's own
+// kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
+// changed_by_run out of each node it created or changed to the run's interaction (graphstore's
+// changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
+// pointer route moves one, so graphstore's pointerRules holds no rule for it and PointerKinds does
+// not list it. Each pointer of pointerRules is here by construction.
 var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore.PointerKinds()...)
 
+// storeArmPlacements are the kinds of graphstore's pointerRules that keyedStoreArm leaves out of
+// storeArmPointers: part_of, which the table holds as a placement (graphstore.PlacementKinds), a
+// risk's place under a pre-mortem lens, not as a pointer, so PointerKinds leaves it out. The arm
+// reads it, beside authored_by, only out of a node of the store's own kinds or out of a finding,
+// because the view renders no part_of tuple out of any other node: a session's, a page's and a
+// block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go).
+// Add any new placement in graphstore's pointerRules to this list too.
 var storeArmPlacements = []string{graphstore.TuplePartOf}
 
+// blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
+// by the block's node id k.node_id through the replies' partial index on replies_to_block
+// (comments_replies_to_block, messages_replies_to_block). A comment answers a comment's block and
+// an ask's part, both named in comments.replies_to_block, and the node id's prefix tells the two
+// apart, as the view's two arms over comments tell them; a message answers a message's block.
 func blockRepliesArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
@@ -243,12 +376,20 @@ func blockRepliesArm(owner ItemKind) string {
 				from ` + tables.items + ` x where x.replies_to_block = k.node_id` + prefix
 }
 
+// repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply of
+// kind replies naming a current block of the item of kind owner whose uuid is the numbered
+// parameter param: the reply is listed under that block, by its replies_to edge to it. The two
+// kinds are the same for a comment's blocks and a message's; an ask's thread is comments, so a
+// reply to one of its parts is a comment.
 func repliesToABlockOf(replies, owner ItemKind, alias, param string) string {
 	tables, _ := replies.tables()
 	return `(` + alias + `.kind = 'replies_to' and ` + alias + `.from_kind = '` + string(replies) + `' and ` + alias + `.from_id in (
 		select r.id::text from ` + tables.items + ` r where r.replies_to_block in ` + itemBlockIDs(owner, param) + `))`
 }
 
+// repliesFrom is the kind of item that replies to a block of an item of kind: a comment answers a
+// comment's block and an ask's part, both in comments.replies_to_block, and a message answers a
+// message's block.
 func repliesFrom(kind ItemKind) ItemKind {
 	if kind == ItemMessage {
 		return ItemMessage
@@ -256,6 +397,10 @@ func repliesFrom(kind ItemKind) ItemKind {
 	return ItemComment
 }
 
+// itemRead is the item whose blocks' edges a query's read lists with its own: an ask, a comment
+// or a message, named by its uuid as the item's own edges name it (canonical, lowercase), as
+// every item that holds blocks is. An ask, comment or message reference whose id is no such uuid
+// names no item with blocks.
 func itemRead(query Query) (ItemKind, bool) {
 	kind := ItemKind(query.Kind)
 	if !slices.Contains(itemKinds, kind) {
@@ -267,6 +412,8 @@ func itemRead(query Query) (ItemKind, bool) {
 	return kind, true
 }
 
+// blockKindAt is the storage kind of the blocks a read of a node of kind lists edges at: a
+// document's blocks, or an ask's, a comment's or a message's.
 func blockKindAt(kind string) string {
 	if item := ItemKind(kind); slices.Contains(itemKinds, item) {
 		return item.BlockKind()
@@ -348,9 +495,14 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	return edges, nil
 }
 
+// excerptOf is the excerpt an edge at node shows: its name under origins, the server's
+// (resolvedNode.name), a block's stored excerpt with its block id and the head of any other
+// node's own text, and nil for a node that has no text.
 func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	switch {
 	case node.BlockID != "":
+		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
+		// mention shows.
 		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins)}
 	case node.text != "":
 		return &model.GraphExcerpt{Text: node.name(origins)}
@@ -358,6 +510,10 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	return nil
 }
 
+// excerptSourceOf is what the excerpt an edge at node shows was cut from (excerptOf): the node's
+// own text, where the read cuts the excerpt from it (resolvedNode.name), and for a block's stored
+// excerpt the sum of the text its document's index cut it from, which only a document's block
+// carries (resolvedNode.textSum).
 func excerptSourceOf(node resolvedNode) ExcerptSource {
 	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" {
 		return ExcerptSource{Head: node.text}
@@ -372,20 +528,80 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
 
+// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
+// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
+// ask's parts among them (see Query) — and every inbound read lists an item's mention from the
+// block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends opens with `select` and then EdgesTag.
+//
+// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
+// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// to_id in those ids: the planner does not push that set into the view's arms, so that form read
+// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
+// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
+// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
+// anchored document, and it grew with every block link of that kind in the database. The arm over
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+//
+// Every arm carries the visibility predicate of the end it answers, bound from the registry
+// (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
+// no row of this read, and neither is one at a block who may not see. Each predicate is bound
+// through the gate (authorOnlyGate), so it reads `graph_nodes` only for an end that can be
+// reserved for its author: the far end of an edge, whose kind is a column, is tested on its kind
+// in SQL first, and an end whose kind is a literal of the build - a block of the node read, or the
+// block holding an edge out of it - binds its kind's predicate only where the gate keeps it
+// (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
+// store reserves for nobody, binds none. The count binds each source's predicate whole
+// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
+// behind it agree on every such row.
+//
+// The node's own kind is written into the statement as a literal and only its id is bound, as
+// the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
+// arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
+// statement states lets the planner throw every arm that cannot match away before it plans it.
+// With the kind bound instead, it can only do that while it plans for the values in hand, so
+// Postgres finds its generic plan far dearer than the custom one, keeps making a custom plan
+// for every execution, and the read pays for planning the whole view again every time:
+// measured on this pod over the chain of 200 blocks, 6.9 ms a step of which 6.5 ms was that
+// planning, against 0.4 ms a step once the statement is one plan the connection keeps.
+//
+// An inbound read compares the far end with its id as a value Postgres reads once, before the
+// read, `(select $1::text)`, and not with $1 itself, so the plan it makes for the id in hand is the
+// plan it makes for any id. With $1, the custom plan of a node with a handful of edges into it is
+// costed far below the generic plan, whose estimate of the edges into a node is the store's
+// average (the 5,000 into one node of the read-cost corpus among them), while the custom plan of
+// that 5,000-edge node costs far above it. Postgres keeps the generic plan or a custom plan for
+// each execution by comparing the two costs over the executions each pooled connection has made of
+// the statement, so which plan a read got depended on which nodes that connection happened to read
+// first: a connection that had read the 5,000-edge node kept the generic plan, 1.5 ms; one that
+// had read only small nodes planned the whole view again for every execution, 20 ms (on this pod,
+// for a node with 7 edges into it). With the id read as a value, the custom plan is the generic
+// plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
+// graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
+// (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	known := slices.Index(nodeKinds, query.Kind)
 	if known < 0 {
+		// A kind no loader resolves is the address of no node this build knows, and the
+		// arms answer nothing for it, which is what the read answered while the kind was
+		// bound: every arm of the view states a kind of its own. The route reaches this
+		// read for a node it has already resolved (resolveNodes drops such an end), so this
+		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
 	query.Kind = nodeKinds[known]
 	kind := `'` + query.Kind + `'`
 	args := []any{query.ID}
+	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
+	// by, for the reads that need it.
 	id, blocks := "$1", "$2"
 	document := query.Kind == "artifact"
 	item, itemBlocks := itemRead(query)
 	if itemBlocks || (query.Direction == "out" && document) {
 		args = append(args, query.ID)
 	}
+	// The acting credential, bound once and named by every predicate this read renders.
 	seen := "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
 	var arms string
@@ -393,8 +609,12 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	case query.Direction == "in":
 		source := `not ` + heldByABlock("g")
 		if document && query.WholeDocuments {
+			// The document's citers, each by its own edges: a document's, an ask's, a comment's
+			// or a message's blocks are listed by their item.
 			source = `g.from_kind not in ` + blockNodeKinds
 		}
+		// The citer is the far end of an inbound edge, and the from side of an edge names an
+		// artifact by its uuid (edgeFrom).
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
@@ -409,6 +629,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			union all
 			` + keyedBlockArm("block", documentBlockIDs(id), source+` and `+gatedKind("block", "g.to_id", seen))
 			if query.WholeDocuments {
+				// An ask's row holds its question's links alone, so the only edge from an ask
+				// that cites the document in an option or in its answer is that part's.
 				arms += `
 			union all
 			` + asksCitingTheDocument(id, seen)
@@ -419,6 +641,9 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
 		}
 	case query.Direction == "out" && document:
+		// The document's own edges name it by its uuid, but the one the store states out of it
+		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
+		// that ref_key.
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
@@ -721,6 +946,11 @@ func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	return resolved, nil
 }
 
+// resolveTargets resolves each of targets for who through its kind's loader, as Node resolves one
+// and as the other end of an edge resolves (resolveNodes), byRefKey saying how a target names an
+// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid. It
+// is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
+// keyed by each target's kind and id.
 func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
@@ -729,12 +959,22 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
 }
 
+// itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
+// an ask's, a comment's or a message's (itemKinds), or that of a block of one
+// (ItemKind.BlockKind): the targets a TargetName names the Author of.
 func itemTarget(kind string) bool {
 	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
 		return kind == string(item) || kind == item.BlockKind()
 	})
 }
 
+// deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
+// edit's) and its post's project, each of targets that is a block of a comment or a message
+// (ParseItemBlockNode) with no entry in names, whose post its author deleted. A post targets
+// names too has its marks in names already; the others are read as nodes of their own kind for
+// who (resolveNodes), in one statement per kind of post, and none when every block resolved or
+// every such post is named. A post who may not see resolves to nothing, so its blocks get no
+// entry.
 func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, names map[Target]TargetName) error {
 	var posts []edgeRow
 	blocks := map[[2]string][]Target{}
@@ -842,6 +1082,18 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 	return names, rows.Err()
 }
 
+// resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
+// excerpt, already cut, and a finding's (graphstore.KindLensBlock) its whole text, since the store
+// holds no excerpt of a finding (loadReasoningNodes). wholeText says a read of the node's own
+// address answers that text whole as the node's Text (Node), which an interaction's loader says
+// of a run's words (spec requirement r-interaction): an edge at the run cuts them at excerptRunes,
+// and the run's own address answers every word of them. askPart is the type of a part of an ask
+// (AskParts), on that part's node alone, and documentName the name of the project document an ask
+// or a comment is written on (projectDocumentName), on that item's node and on the node of a block
+// of it; each is "" on every other node. An issue's carries its status too, as its issues.status
+// column stores it. Only loadIssueNodes reads a status, so every other node's is "". A document's
+// block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
+// and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
@@ -853,6 +1105,12 @@ type resolvedNode struct {
 	status       string
 }
 
+// name is the words shown for the node in place of its text: its own text's first excerptRunes
+// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
+// dashboard URLs are references). A block's text is its stored excerpt, already cut by
+// BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
+// so it is cut here, at the read, to a block excerpt's length, as the whole text it is
+// (findingExcerpt).
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
@@ -888,6 +1146,9 @@ func (scopes nodeScopes) named(scope *string) model.NamedDocument {
 	return model.NamedDocumentOf(model.ScopeNamed(scope))
 }
 
+// resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry,
+// as a build whose registry is registry would: a test reads an older build's answer through it
+// without writing the package's registry under every other test of the process.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
@@ -1218,6 +1479,8 @@ func BlockRef(document, blockID string) string {
 	return document + "#b-" + text.EncodeBlockID(blockID)
 }
 
+// anchorVersion is the version an item's anchor (alias.anchor) names, null when it names none a
+// version number can be: the anchor is written by the server, and the read never fails on it.
 func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
@@ -1480,6 +1743,7 @@ func scanComponentNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	return rows.Err()
 }
 
+// componentRef is the reference to component id of project.
 func componentRef(project, id string) string {
 	return "dispatch://" + project + "/component/" + id
 }
@@ -1519,11 +1783,15 @@ func documentParentNamed(id string) model.NamedDocument {
 	return model.NamedDocumentOf(model.TextScope{Named: true, Document: id})
 }
 
+// documentColumns selects, from the artifacts row aliased alias, what a document parent's node
+// id and reference are made of, in documentParent.targets' order.
 func documentColumns(alias string) string {
 	return alias + `.id::text, ` + alias + `.issue_key, coalesce(` + alias + `.project_key, ''), ` +
 		alias + `.session_id, ` + alias + `.slug, ` + alias + `.kind, ` + alias + `.is_primary`
 }
 
+// documentParent is the document a node belongs to, as documentColumns selects it; a left join
+// that found no document leaves id nil.
 type documentParent struct {
 	id, issueKey, session, slug, kind *string
 	project                           string
@@ -1534,6 +1802,8 @@ func (d *documentParent) targets() []any {
 	return []any{&d.id, &d.issueKey, &d.project, &d.session, &d.slug, &d.kind, &d.primary}
 }
 
+// parent is the document as a node's parent: its uuid and its reference, absent when it has
+// none; nil when there is no document.
 func (d documentParent) parent() *model.NodeParent {
 	if d.id == nil {
 		return nil
@@ -1541,6 +1811,10 @@ func (d documentParent) parent() *model.NodeParent {
 	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary), NamedDocument: documentParentNamed(*d.id)}
 }
 
+// storedActor decodes a single-actor column (a creator, an author, an event's actor, an edit's
+// editor) as a node's actors, a list of that one actor. SQL NULL (a left join that found no row,
+// an edit that names no editor) and JSON null are nobody recorded, the empty list; any other value
+// that does not decode as a model.Actor fails the read.
 func storedActor(raw []byte) ([]model.Actor, error) {
 	var actor *model.Actor
 	if raw != nil {
@@ -1554,6 +1828,9 @@ func storedActor(raw []byte) ([]model.Actor, error) {
 	return []model.Actor{*actor}, nil
 }
 
+// storedActors decodes a list column (a version's authors) as a node's actors. SQL NULL (a left
+// join that found no version) and JSON null are nobody recorded, the empty list, as is an empty
+// list; any other value that does not decode as a list of model.Actor fails the read.
 func storedActors(raw []byte) ([]model.Actor, error) {
 	var actors []model.Actor
 	if raw != nil {
@@ -1567,6 +1844,9 @@ func storedActors(raw []byte) ([]model.Actor, error) {
 	return actors, nil
 }
 
+// setMadeAndChanged sets node's maker, the single-actor column madeBy (storedActor), and its last
+// change, which is the maker until changedAt is set and then changedBy as decodeChanged reads it
+// (storedActor or storedActors). A column that does not decode fails, naming node's kind and id.
 func setMadeAndChanged(node *model.GraphNode, madeBy []byte, madeAt time.Time, changedBy []byte, changedAt *time.Time, decodeChanged func([]byte) ([]model.Actor, error)) error {
 	makers, err := storedActor(madeBy)
 	if err != nil {
@@ -1593,6 +1873,7 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 	}
 	if issueKey == nil {
 		if project == "" {
+			// The row's owner is one a later schema adds (LEGION-541); main names no address for it.
 			return ""
 		}
 		return "dispatch://" + project + "/artifact/" + slug
@@ -1603,6 +1884,9 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 	return "dispatch://" + *issueKey + "/artifact/" + slug
 }
 
+// itemRef addresses an ask, comment, or message: under its issue, or under the project document
+// that owns it. An issue-less message has no address, nor has an item on an artifact with no
+// project, whose owner is one a later schema adds (LEGION-541).
 func itemRef(kind string, issueKey *string, project, slug, id string) string {
 	if issueKey != nil {
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
@@ -1613,10 +1897,16 @@ func itemRef(kind string, issueKey *string, project, slug, id string) string {
 	return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
 }
 
+// documentOwned reports whether itemRef addresses an item of no issue under the project document
+// that owns it, `dispatch://<project>/artifact/<slug>/…`: one with a project and a slug.
 func documentOwned(issueKey *string, project, slug string) bool {
 	return issueKey == nil && slug != "" && project != ""
 }
 
+// projectDocumentName is name, the name of the document that owns an ask or a comment, where
+// itemRef addresses that item under the document (documentOwned): an item of a project document.
+// It is "" for an item of an issue, whose reference names the issue and no document, and for an
+// item itemRef gives no address.
 func projectDocumentName(issueKey *string, project, slug, name string) string {
 	if !documentOwned(issueKey, project, slug) {
 		return ""
