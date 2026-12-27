@@ -83,7 +83,7 @@ Relay a client's removal at the last clock recorded for that client, because a p
 
 Settlement resumption can share one lease because each settlement reads the current document under its lock, whichever process runs it.
 Persist each settlement try so the next lease holder keeps the same order instead of starting again with the first documents.
-A leased fill with an end follows its progress row rather than a recurring period, because the cursor says when its finite job is complete; the display tree fill alone runs on a period.
+A leased fill that keeps a progress row follows that row rather than a recurring period, because the cursor says when its finite job is complete; the display tree fill alone runs on a period.
 A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot.
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
@@ -127,7 +127,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
-  The status change's `include_parent` is the exception: it stays declared, and no route moves a parent for it.
+  The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
 
 - **Routes.**

@@ -20,7 +20,7 @@ cd packages/envoy
 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
 ```
 
-The runner needs that exact old Git object and the build script's release-floor tag, the pushed checkout and its Bun dependencies, Go, Bun, NATS, and an isolated test Postgres server with Dispatch's extensions.
+The runner needs that exact old Git object and the build script's release-floor tag, the pushed checkout and its Bun dependencies, Go, Bun, and an isolated test Postgres server with Dispatch's extensions.
 A shallow checkout must fetch the history joining its head to the rollback commit and release-floor tag; fetching those two objects alone does not establish their ancestry.
 Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
 Never use the sessions database or a production database.
@@ -38,7 +38,7 @@ Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from ano
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
+A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and is never sent until an operator restores its document or deletes its rows.
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 

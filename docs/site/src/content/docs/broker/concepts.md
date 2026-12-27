@@ -186,7 +186,7 @@ A trade of any subject but a registered session's may also ask for the OAuth sco
 - A result entry's run's trade is refused with `invalid_scope`, whether it asks for a token or for its proxy placeholder, since that run is granted `results` alone.
 - A deploy entry's run's trade is refused with `invalid_scope`, since that run is granted `deploys` alone.
 - A trade of the configured actor-pilot account is refused with `invalid_scope`, since it exchanges only for its configured session access token.
-- A trade of a Dispatch sign-in's token is refused with `invalid_request`, since that token is minted whole with the scopes its person approved.
+- A trade of a Dispatch sign-in's token is refused with `invalid_request`, since that token is minted whole with the scopes its person approved; a broker with `BROKER_DISPATCH_SIGNIN` off refuses every trade of one with `invalid_scope`.
 - A trade for the [approve capability](#the-airlock)'s proxy placeholder is refused with `invalid_request`, since a trade narrowed to reading approves nothing.
 
 Registered-session delegation accepts no `scope` field.
@@ -201,6 +201,7 @@ trade.
 Dispatch answers a token with a cut as of its cut on each route that answers `as_of`: the `/api/v1` routes that do, and `GET /api/v2/me/inbox`, the one `/api/v2` route that does.
 `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
 Every other read, `GET /ws/live` and `GET /ws/doc/{room}` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`, but for the two mounts of the read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`), which leave each single read they run to answer it as its own route does.
+Before any of this, Dispatch holds the tokens of the services `dispatch-judge` and `legion-full-suite-publisher` to the few routes that each needs.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A

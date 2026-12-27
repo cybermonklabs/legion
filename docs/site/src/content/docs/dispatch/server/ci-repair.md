@@ -2,7 +2,7 @@
 title: CI repair
 ---
 
-Dispatch reads from GitHub the CI objects whose copies the hub no longer holds, where a retained receipt names them.
+Dispatch reads from GitHub the CI objects whose copies left the hub before Dispatch applied them, where a retained receipt names them.
 
 ## What proves a loss
 
@@ -10,7 +10,7 @@ A sequence names a copy only within one incarnation of the stream, so a receipt 
 
 ## Logs
 
-- The `dispatch-ci-intake-gap` alarm with the reason `receipt_window_incomplete` means that the receipts do not cover the lost range, so the repair cannot name every object that was lost.
+- The `dispatch-ci-intake-gap` alarm with the reason `receipt_window_incomplete` means that Dispatch cannot prove that the receipts cover the lost range, so the repair may not name every object that was lost.
 
 - An empty `dispatch ci loss recovery: scan` does not prove that every lost sequence held a recoverable receipt.
 

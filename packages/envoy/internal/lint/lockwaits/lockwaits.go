@@ -28,11 +28,12 @@ import (
 // It reads only the files that a vetted build compiles, and only lock text that it can fold from the
 // source. So it misses a lock whose clause a parameter, a call, a range variable, `+=`, fmt.Sprintf
 // on a local, strings.Builder or strings.Join gives, as in api's goingTokenCaller, unless the
-// clause's words are string literals in that expression; an advisory or row lock in a text with no
-// select or perform; an owner_lock call whose mode is no literal; a lock that a SQL comment splits;
-// and a table lock with no mode, where `lock issues` reads as English such as `lock owners` does or
-// the name is filled at run time. No pass reports an entry whose whole package is gone, or a helper
-// site's package with no test file of its own. Review holds these.
+// clause's words are string literals inside an operand of `+` or an argument of a fmt.Sprintf that it
+// folds; an advisory or row lock in a text with no select or perform; an owner_lock call whose mode
+// is no literal; a lock that a SQL comment splits; and a table lock with no mode, where `lock issues`
+// reads as English such as `lock owners` does or the name is filled at run time. No pass reports an
+// entry whose whole package is gone, or a helper site's package with no test file of its own. Review
+// holds these.
 var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
 
 func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {

@@ -4,7 +4,7 @@ title: Identity
 ## Identity
 
 Keep the signing keys and origin settings consistent across processes so a sign-in started on one can complete on another.
-Hourly re-confirmation is measured on the database's clock (`people.confirmed_at`), so processes whose wall clocks differ agree on when it lapses.
+A request's hourly re-confirmation is measured on the database's clock (`people.confirmed_at`), so processes whose wall clocks differ agree on when it lapses; the push sender first compares that column with its own clock.
 The code exchange must use the callback URL the sign-in started with.
 When `DISPATCH_SERVER_URL` is unset, `dispatch.serverUrl` in `envoy.json` supplies the canonical origin; the request's `Host` stands in for it only when neither supplies one.
 Register the callback of each served origin with the sign-in client.
@@ -15,11 +15,12 @@ A client registered for `client_secret_post` alone cannot use Dispatch with an i
 An issuer that lists neither method is asked by Basic and, where it refuses, by form, until one of them has worked in the process, so its slow refusal can pass a refresh's time limit and leave the person signed in.
 A Cognito app client with a secret accepts both methods; Google's discovery document names both, and a 2026-11-21 probe of Google's installed-app client accepted both (no web client was probed).
 
-Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode records no account subject, so reassignment alone does not end the old holder's cookies.
+Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 
-Only the error `invalid_grant` on a refresh ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
+Of the errors that a refresh can answer, only `invalid_grant` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
+A refresh whose claims no longer name an admitted member ends them too.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
 A token removed from `people` by a logout, or by a sign-in whose revocation failed or ran on an earlier release, remains redeemable at the issuer until it expires or is revoked there.
@@ -37,7 +38,7 @@ With IAP, use its signed assertion rather than its unsigned identity headers: a 
 An IAP assertion carries no `email_verified`; Google directs apps to take its `email` as the person.
 Google's guide names no `nbf` among its claims either, so an assertion without one is complete.
 `IAPClockSkew` is the skew that the guide tells an app to allow for `exp` and `iat`.
-A refused assertion logs only its reason class, because an unverified assertion's `iss` and `aud` are chosen by its sender.
+An assertion whose signature, issuer or audience does not verify logs only its reason class, because an unverified assertion's `iss` and `aud` are chosen by its sender.
 IAP publishes its keys at a fixed address and provides no discovery document ([Google's signed-header guide](https://cloud.google.com/iap/docs/signed-headers-howto)).
 
 Under `DISPATCH_IDENTITY=iap`, leave every OAuth client whose tokens a box holds out of IAP's programmatic-access list.

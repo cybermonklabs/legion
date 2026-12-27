@@ -7,7 +7,7 @@ sidebar:
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
 GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, the jobs whose success counts as a production deploy, and whose merged pull requests count.
+workflows, the jobs whose success counts as a production deploy (with the step of theirs that must succeed, where one is named), and whose merged pull requests count.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 

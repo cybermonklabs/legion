@@ -78,7 +78,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		flags.PrintDefaults()
 	}
 	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
-	dryRun := flags.Bool("dry-run", false, "decide every delivery without requesting a redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
+	dryRun := flags.Bool("dry-run", false, "decide deliveries without requesting a redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}

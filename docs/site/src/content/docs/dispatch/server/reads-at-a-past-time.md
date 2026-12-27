@@ -9,7 +9,7 @@ PostgreSQL's timestamp precision is one microsecond.
 
 `asOfGate` resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 
-An answer at a cut leaves a member that the records cannot supply out of its object, and never writes it as `null`, because `null` already means "none" on these answers.
+An answer at a cut leaves a member that the records cannot supply out of its object rather than write it as `null`, because `null` already means "none" on these answers; a delivery attempt that no event dates is the exception, and still gives `error` as `null` and `duplicate` as `false`.
 
 ## Fields left out at a cut
 
@@ -42,7 +42,7 @@ A client must require `Dispatch-As-Of` when it asks for a cut, because a build w
 ## Search at a cut
 
 The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
-The present-time fallback's allowance cannot cover that measured keyword read.
+The present-time fallback's one-second allowance cannot cover that measured keyword read, unless a hedge (`DISPATCH_SEARCH_HEDGE_AFTER`) started the keyword read early.
 The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.

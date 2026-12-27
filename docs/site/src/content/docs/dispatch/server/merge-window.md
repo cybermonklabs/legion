@@ -27,7 +27,8 @@ Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing 
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
 Do not roll the listener back alone to a build that omits the push's `forced` flag: a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
-A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists, so empty `DISPATCH_MERGE_WINDOW_REPOS` before you return to one, and set it again only with a build that heeds them.
+A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
+So before you return to one, empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap, CI-gate and merge-bot settings, which Dispatch refuses at startup while the window serves no repository; set them again only with a build that heeds invalidations.
 When crossing from a Dispatch build that cannot record or check invalidations, stop its intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
 The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.
 

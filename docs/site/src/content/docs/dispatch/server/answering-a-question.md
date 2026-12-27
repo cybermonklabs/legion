@@ -3,7 +3,7 @@ title: Answering a question
 ---
 ## Answering a question
 
-The [keyed-write layer](/legion/dispatch/server/keyed-writes/) buffers the question's create response, so its answer stream uses a separate request.
+The [keyed-write layer](/legion/dispatch/server/keyed-writes/) buffers the response of a create that carries an `Idempotency-Key`, so the answer stream uses a separate request.
 The requests may reach different pods, so frames must be stored outside the answering process.
 A credential that names nobody cannot own a readable run, so the create request refuses it.
 Stored actors omit credentials, so an answer's searches retain the asking request's credential to recheck access.

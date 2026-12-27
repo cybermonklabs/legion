@@ -15,7 +15,7 @@ The setting changes the Dispatch credential alone: the daemon and every pod pres
 
 Under `runtime: kubernetes` the loader takes the setting beside `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`, and never beside `dispatch_token_file`.
 Under `runtime: tmux` it takes the setting beside `dispatch_url`, and beside `dispatch_token_file` too unless `worker_backends` names Codex and no Claude Code.
-It needs no exchange audience there, and the daemon's own calls present only its traded token.
+It needs no exchange audience there, and the daemon's own Dispatch calls present only its traded token.
 Each refusal names the setting.
 Each Oh My Pi pane trades for a token of its own Oh My Pi session, proved with a key of its own: before the pane opens, the daemon registers that session and the key at the secrets broker under the box's machine identity (`POST /v1/oauth/exchange/pane-sessions`), and the pane is told `DISPATCH_TOKEN_BROKER=1` and `AGENT_SECRETS_MACHINE_IDENTITY=pane` in place of `DISPATCH_TOKEN_FILE` ([deployment.md](../deployment.md), "What a pane's Dispatch credential is").
 A Claude Code pane still presents the bearer `dispatch_token_file` names.

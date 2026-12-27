@@ -677,8 +677,7 @@ each unit not merged yet it:
    of the merge-window lease left; the lease ends the step at the bound
    [`Evaluator.LeasedPass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go)
    sets, and a unit the bot does not start waits for the next step.
-   A plain merge, and each reset of a `merge-bot` success, runs on a context of its own bounded at `landUnitBudget`, so the end of the lease stops neither.
-   A stack's success stands until a step reads that GitHub merged or failed its request.
+   A merge call, and a reset of the success that follows a failed one in the same step, runs on a context of its own bounded at `landUnitBudget`, so that the end of the lease does not cut it off.
 5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each
@@ -742,8 +741,8 @@ first staging is therefore built at land's N.
 
 Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
 counts as the bot's own merge when every layer merged at its tested head and each squash commit
-has one parent: for the first layer, the commit that the unit's latest journal row records as read
-before its post (or, where no journal row records the unit, the staging's base for the group's first
+has one parent: for the first layer, the commit that the unit's latest journal row in this staging
+records as read before its post (or, with no such row, the staging's base for the group's first
 unit and the commit of the group's last merge for a later one), and for each later layer,
 the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
@@ -778,7 +777,7 @@ group and posts failure on each tested head where it posted success and did not 
 that never reached GitHub also clears those checks if the unit did not merge. The bot does not
 track the request after discard.
 
-In land or drain mode, each landing step sets `merge-bot` back to failure on every head whose success no running stack merge holds and whose pull request did not merge.
+In land or drain mode, each landing step sets `merge-bot` back to failure on every head that its staging's journal rows name, whose success no running stack merge holds and whose pull request did not merge.
 Each staging step in drain mode, and in land mode once landing is allowed ([Before the cutover](#before-the-cutover-and-stagings-another-mode-started)), also sets `merge-bot` back to failure on each head that did not merge of every journal row of another staging that is neither confirmed nor `failure_posted` and whose stack merge GitHub is not still running: a process that stopped between a post and its merge, or a landing that ended, leaves such a success behind.
 Where every layer of such a row
 merged, the row is confirmed only where the squash commits chain from the commit the bot read
@@ -983,7 +982,7 @@ The verdict-producing checks take `--from-file` to read recorded JSON and `--rec
   at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the repository and UTC day.
   Without that capture, or if the credited pull request list changes between pages, the check reports UNKNOWN.
-  A captured event missing from the checker's timing inputs fails the check.
+  A captured event missing from the checker's timing inputs is a failure, but the check reports UNKNOWN where any evidence is also unread.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

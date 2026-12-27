@@ -778,13 +778,13 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 // TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
 // index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
 // part of an ask either (reasonParts, leaveOutAskParts), whether or not the ask changed after the
-// cut (one ask answered after it, one not). So every route that shows a reply to such a block, but
-// for a block of a deleted post, leaves out the block's text and whether it is removed, and names
-// both absent (reasonReplyBlock), for a
-// comment or a message edited after the cut and for a comment that was not. A read with display
-// trees leaves out the tree of that text too, and names it absent, so no word written after the
-// cut reaches the answer through the tree; a read with none gives no tree and names none. The
-// block's node and id are the reply's own, and are given.
+// cut (one ask answered after it, one not). So every comment, message, ask and inbox route that
+// shows a reply to such a block, but for a block of a deleted post, leaves out the block's text and
+// whether it is removed, and names both absent (reasonReplyBlock), for a comment or a message edited
+// after the cut and for a comment that was not. A read with display trees leaves out the tree of
+// that text too, and names it absent, so no word written after the cut reaches the answer through
+// the tree; a read with none gives no tree and names none. The block's node and id are the reply's
+// own, and are given.
 func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOB")

@@ -507,8 +507,9 @@ var (
 
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
-	// stores; no route of this build answers it. It is no outage: use a new key to retry while the
-	// old key is retained, since replay cannot write a handoff after a later settle.
+	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
+	// outage: use a new key to retry while the old key is retained, since replay cannot write a
+	// handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)

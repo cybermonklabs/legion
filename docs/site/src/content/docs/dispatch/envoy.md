@@ -488,7 +488,7 @@ names the new form; nothing is refused for it yet.
 A stream acknowledgement proves storage, not that a holder took a role message or acted on it.
 Do not start a replacement merely because a role publish was kept for an `unresponsive` holder: that holder can still be running and retain its role.
 Name `source_session` when a kept role publish needs a dead letter, because a copy with no sender can expire without notifying anyone.
-Set `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` only where every sender accepts that risk: the listener then keeps a role publish that names no `source_session` where it asks for a keep and no live session holds the role.
+Set `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` only where every sender accepts that risk: the listener can then keep a role publish that names no `source_session` when no live session holds the role.
 For a role publish whose sender owns the retry queue, use `keep: false`: when no live session holds the role and no Legion daemon takes the message, Envoy then refuses the publish and keeps no copy.
 Use `handoff: false` when a stopped agent's daemon must not take the request.
 The handoff opt-out belongs to the request, not the stored envelope, so do not rely on it to prohibit a later handoff.

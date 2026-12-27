@@ -216,7 +216,7 @@ A database locale that reads tag characters differently can prevent source place
 
 Because the check scores no issue key, titles filed from one template, one for each issue they concern, would score as copies of each other, which `duplicateNamesAnotherIssue` prevents.
 The check uses equality below `duplicateMinTerms` because sharing one or two picked terms can otherwise score 1.0.
-The check's read runs under one bound, `duplicateGateTimeout`, both on its context and as its `statement_timeout`, so that neither outlives the other.
+The check's read runs under one bound, `duplicateGateTimeout`, set both on its context and as the `statement_timeout` of its statements.
 Forced creates and unforced creates share one near-copy read so the recorded override cannot disagree with the refusal an unforced create would meet.
 Keep a nudge out of `title_matches`: released clients describe that member as a near copy the filer forced past.
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
@@ -230,7 +230,7 @@ The related-item check prefers open-issue owners because a filer can act on them
 
 Near the edge of a time window, `other_project_offers` can differ by a write from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build their text with `search_document_text`, as the stored document vectors were built, so that the two compare like with like.
-The related-term frequency budget bounds the sum of the terms' counted frequencies; the related-item check counts a term with no statistics as 1, however many rows hold it.
+The related-term frequency budget bounds the sum of the terms' counted frequencies; the related-item check looks up at most `relatedProbeLimit` terms with no statistics, counts each one that an item holds as 1, however many hold it, and leaves out the others.
 A term-statistics pass applies the queued changes because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the check takes each older item as counted and subtracts it.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.

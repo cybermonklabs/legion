@@ -15,8 +15,9 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// MaxDocumentElements counts a non-text node as two to four inline nodes, because lower weights can
-// admit documents that exceed the 256 MiB per-request memory bound.
+// MaxDocumentElements counts a block, table cell, hard line break, image, autolink, inline HTML or
+// footnote reference as more than one inline node, because lower weights can admit documents that
+// exceed the 256 MiB per-request memory bound.
 const MaxDocumentElements = 65_536
 
 const nodeGuard = 2

@@ -13,7 +13,7 @@ A session named only in a request body is not proof of its author, so record bro
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's `approve` authority.
 On a broker that serves no approve capability, a process holding the file creates or approves no credential, since such a credential would outlive the sign-in's revoke.
 On a broker that serves the approve capability, its approve-only proxy can instead approve a machine login or a `dispatch login` sign-in without releasing the approve token to the box.
-A machine token with no signed-in person and no job or personless-account grant cannot write, because nobody stands behind the write.
+A machine token with no signed-in person and no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 
 A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 
@@ -21,11 +21,11 @@ GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accep
 
 ## Read-only tokens
 
-The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend.
+The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
 Use the measured per-poll request count when caches or issue state change it.
-Repeated results reads can exhaust that installation's budget and hold other callers off GitHub.
+Repeated results reads can exhaust that budget and hold its other callers off GitHub.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
 - Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`.

@@ -7,7 +7,7 @@ GitHub does not redeliver a failed webhook delivery by itself.
 Its endpoints that list an App webhook's deliveries and redeliver one accept only the App's JWT, so Dispatch runs the redelivery sweep where it has NATS and the App's private key.
 The App delivers to the Envoy listener's `/webhook/github`.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of a GitHub envelope from it.
-So redelivering a delivery that did reach the stream adds nothing to `ENVOY_NOTIFICATIONS`.
+So redelivering a delivery adds no second copy of an envelope that already reached `ENVOY_NOTIFICATIONS`.
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.

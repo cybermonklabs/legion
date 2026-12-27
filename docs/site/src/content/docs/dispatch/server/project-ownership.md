@@ -28,6 +28,6 @@ Carry each `project` record's visibility into derived rows so a private project'
 Key imported events by issue and `seq`, hand-offs and runs by `id`, so a second import does not create duplicates.
 
 Dispatch's own derived facts (`issue_facts`) are not among the records, and the reader's derivation can differ from them.
-Each event carries its stored payload, marked where its comment or message was edited or deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
+Each event carries its stored payload, marked where its comment or message was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
 Name each private project with `--project`: without that flag, the command reads public projects only.
 

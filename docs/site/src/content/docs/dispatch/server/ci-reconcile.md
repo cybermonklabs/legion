@@ -45,8 +45,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   With the finished runs alone, the listener can announce `checks settled` while GitHub still runs CI.
 
 - The merge window's and the merge bot's own checks depend on the head's other checks or staging runs.
-  The listener marks each such run that it records first, to keep it out of the head's settled CI snapshot, since it would otherwise make the result that it judges stale.
-  A run that a read of Dispatch's recorded first keeps no mark.
+  With `ENVOY_MERGE_WINDOW_APP_ID` and `ENVOY_MERGE_BOT_APP_ID` set, the listener marks such a run that it records first, to keep it out of the head's settled CI snapshot, since it would otherwise make the result that it judges stale.
 
 - Dispatch stops a verify episode with the hash that the listener's claim holds and does not hash the record again, because another listener build can hash the same record differently.
 
@@ -60,7 +59,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   The bucket sends no event when it expires a record, so the check states that Dispatch computed from the record would otherwise stand.
   A webhook can make the record again later, and the new record then holds only the runs written since.
   The pass cannot tell such a record from one that later writes kept alive, so once a head's deadline has passed it reads the head whole even where a record is there.
-  It leaves the passed deadline of a head whose record is gone at `-infinity` and does not clear it: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
+  It leaves the passed deadline of a head whose record is gone at `-infinity` and does not clear it until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
 
 - A whole read that a request asked for marks the issues that hold the pull request even where its writes change nothing, because an earlier pass can have written the record and stopped before its mark.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
@@ -75,7 +74,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
 
 - Beside a listener that writes no webhook marks, the pass remembers when it read each open head and reads the others first.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round, which takes about 70 minutes for 2,700 open heads.
-  The pass's log line then reads `listener_marks=false`, and `heads_waiting` counts every head that the pass read whose record has not overflowed; no `ci reconcile reads a head again later` line names them.
+  The pass's log line then reads `listener_marks=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   It reads the stamped heads again too, because such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
   Where a read leaves a record that carries nothing, the pass clears the head's stamp, so that a pass reads the head again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` also ends that memory, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
@@ -83,7 +82,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
   Otherwise nats.go can create the consumer of a stalled read again before the watcher retires it, and a consumer that delivered nothing starts again at the stream's first sequence.
   The watcher backs off its rereads so it limits fresh scans while a NATS hub stalls.
-  The CI bucket expires or purges an old request with no delete marker, so the watch drops a finished verify request immediately and forgets any request older than the bucket's `MaxAge`.
+  The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
 - Keep `ENVOY_CI_VERIFY=on` on the listener wherever legacy settlement must see required commit statuses, until the guarded listener is ready for the [CI lane switch](/legion/dispatch/server/ci-lane/#recovery).
   A record cannot tell "no more checks" from "their webhooks never reached me".
