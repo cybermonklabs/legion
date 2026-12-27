@@ -370,11 +370,11 @@ func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
 	logged := capturePushLogs(t)
 	importer.Close()
 
-	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main")
+	importer.recordEvent(EnabledSource{Project: "CORE", Repo: archRepo}, "main", eventPush)
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
 	}
-	pushWarning(t, logged, eventRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main"})
+	pushWarning(t, logged, eventRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "event": "push"})
 }
 
 func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
