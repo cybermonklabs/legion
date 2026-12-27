@@ -105,7 +105,12 @@ func (s *plainSession) drain(ctx context.Context, heartbeat bool) bool {
 	}
 	first := time.Now()
 	var page plainReadAnswer
-	_, timeouts := s.ask(ctx, plainRead, func() any { return plainReadRequest{SID: s.sid, Held: s.held, Place: s.run.placeOf(s.sid).id} }, &page, func() bool { return !page.Busy && page.Error == "" })
+	_, timeouts := s.ask(ctx, plainRead, func() any {
+		if s.run.config.stored {
+			return plainReadRequest{SID: s.sid, Stored: true}
+		}
+		return plainReadRequest{SID: s.sid, Held: s.held, Place: s.run.placeOf(s.sid).id}
+	}, &page, func() bool { return !page.Busy && page.Error == "" })
 	if ctx.Err() != nil {
 		return false
 	}
@@ -117,13 +122,16 @@ func (s *plainSession) drain(ctx context.Context, heartbeat bool) bool {
 		s.run.quietRead(first, answered)
 	}
 	s.run.unfound.Add(uint64(page.Unfound))
+	if s.run.config.stored {
+		s.run.observe(s.sid, plainSeen{page.Mark, page.Revision})
+	}
 	for _, read := range page.Copies {
 		position := s.run.position.Load()
 		known := plainKind(read.ID) == 'c'
 		if known {
-			s.run.ledger.read(read, answered, page.Replica)
+			s.run.ledger.read(read, first, answered, page.Replica)
 		}
-		receipt := plainReceiptRequest{SID: s.sid, plainCopy: plainCopy{Seq: read.Seq, ID: read.ID, Stored: read.Stored}, Position: position}
+		receipt := plainReceiptRequest{SID: s.sid, plainCopy: plainCopy{Seq: read.Seq, ID: read.ID, Stored: read.Stored}, Position: position, Move: s.run.config.stored}
 		sent := time.Now()
 		if known {
 			s.run.ledger.receiptSent(read.ID, sent, position)
@@ -143,9 +151,12 @@ func (s *plainSession) drain(ctx context.Context, heartbeat bool) bool {
 			continue
 		}
 		s.run.ledger.receiptAnswered(read.ID, now, answer.Replica, took, tries, timeouts, answer.Ended)
-		if position && s.run.places {
+		switch {
+		case s.run.config.stored:
+			s.run.moved(plainMoved{sid: s.sid, id: read.ID, sent: sent, answered: now, tries: tries}, answer)
+		case position && s.run.places:
 			s.run.setPlace(s.sid, plainPlace{id: read.ID, seq: read.Seq})
-		} else if position {
+		case position:
 			s.held = append(s.held, read.ID)
 		}
 	}
@@ -196,7 +207,8 @@ func sleepPlain(ctx context.Context, least time.Duration) {
 
 // plainEntry is one copy of the run, from its planned moment to the answer on its receipt. A zero
 // time is an answer that never came. swept says that the program deleted the copy itself, after a
-// receipt that wrote a position, and left that no session was to read it.
+// receipt that wrote a position, and left that no session was to read it. again is when a read last
+// returned it that began after the answer on its receipt.
 type plainEntry struct {
 	id, sid string
 	phase   string
@@ -204,6 +216,7 @@ type plainEntry struct {
 	// readSeq is the sequence that the session read first, which its receipt names.
 	readSeq                                      uint64
 	due, acked, stored, read, receipt, confirmed time.Time
+	again                                        time.Time
 	signal, readReplica, receiptReplica          string
 	deleteTook                                   time.Duration
 	receiptTries, receiptTimeouts                int
@@ -237,9 +250,12 @@ func (l *plainLedger) change(id string, change func(*plainEntry)) {
 	}
 }
 
-func (l *plainLedger) read(read plainCopy, at time.Time, replica string) {
+func (l *plainLedger) read(read plainCopy, began, at time.Time, replica string) {
 	l.change(read.ID, func(e *plainEntry) {
 		e.reads++
+		if !e.confirmed.IsZero() && !began.Before(e.confirmed) {
+			e.again = at
+		}
 		if e.read.IsZero() {
 			e.read, e.stored, e.readSeq, e.readReplica = at, read.Stored, read.Seq, replica
 		}

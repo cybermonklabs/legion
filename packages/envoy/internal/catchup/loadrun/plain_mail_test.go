@@ -24,12 +24,34 @@ import (
 // read is fast enough; question 3, whether a session gets its mail when a replica stops; question 4,
 // whether every session comes back at once. A failed question 1 ends the run.
 func TestPlainMail(t *testing.T) {
-	r := startPlainRun(t, plainConfig{
+	config := plainConfig{
 		aged: *plainAged, unread: *plainUnread, present: *plainPresent, away: *plainAway, replicas: *plainReplicas,
 		steady: *plainSteady, busy: *plainBusy, after: *plainAfter, reference: *plainReference, passes: *plainPasses,
 		copies: *plainCopies, outage: *plainOutage, copyBytes: *plainCopyBytes, messageBytes: *plainMessageBytes, messages: *plainStored, oldReceipts: *plainOldReceipts, state: 820, busyCopies: *plainBusyCopies, busyMessages: *plainBusyStored, receipt: *plainReceiptBy,
 		hour: cmp.Or(*plainHour, int(*plainCopies*3600)), clears: *plainClears, ramp: plainRates(), rampTime: *plainRampTime,
-	}, artifactDir(t))
+	}
+	if strings.Contains(*plainQuestions, "positions") {
+		if *plainQuestions != "positions" {
+			t.Fatalf("-plain.questions=%s: positions runs alone", *plainQuestions)
+		}
+		config.stored, config.agedPositions, config.oldReads = true, *plainAgedPositions, *plainOldReads
+		if !explicitlySet("plain.aged") {
+			config.aged = 0
+		}
+		if explicitlySet("plain.old-receipts") {
+			t.Fatal("the question positions sends no receipt for an old copy, and takes no -plain.old-receipts")
+		}
+		settings := "always,2m"
+		if explicitlySet("plain.sync") {
+			settings = *plainSync
+		}
+		r := startPlainRun(t, config, artifactDir(t))
+		defer r.writeAll()
+		r.positionsHold(strings.Split(settings, ","))
+		r.requireBounds()
+		return
+	}
+	r := startPlainRun(t, config, artifactDir(t))
 	defer r.writeAll()
 	r.prepare()
 	passed := true
@@ -236,7 +258,11 @@ func (r *plainRun) measure(question, way, interval string, besides []func(contex
 		r.judgeClears(question, phase, from, until)
 		r.judgeServers(question, phase, from, until, 0.7, time.Minute)
 		r.reportDisks(question, phase, from, until)
-		if i == 0 && !r.comparing {
+		switch {
+		case i != 0 || r.comparing:
+		case r.config.stored:
+			r.judgePositionFiles(question, phase, from, until)
+		default:
 			r.judgeFiles(question, phase, from, until)
 		}
 	}

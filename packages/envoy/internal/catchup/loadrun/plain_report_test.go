@@ -231,7 +231,12 @@ func (r *plainRun) judgeOthers(question, phase string, from, until time.Time) {
 			}
 		}
 		worst, longest, count := byMinute(times, from, until)
-		r.report(question, fmt.Sprintf("%s: worst minute's p99 of %d %s writes beside the copies", phase, count, kind), worst, "s")
+		what := fmt.Sprintf("%s: worst minute's p99 of %d %s writes beside the copies", phase, count, kind)
+		if question == "positions" && kind == "message" {
+			r.atMost(question, what, worst, 1, "s")
+		} else {
+			r.report(question, what, worst, "s")
+		}
 		r.report(question, fmt.Sprintf("%s: longest of the %s writes", phase, kind), longest, "s")
 	}
 }
@@ -297,9 +302,12 @@ func (r *plainRun) judgeServers(question, phase string, from, until time.Time, s
 	for i := range 3 {
 		mean, worst := processors(samples, i, span)
 		what := fmt.Sprintf("%s: processors of %s, worst %s", phase, plainMember(i), span)
-		if i == 0 && (question == "1" || question == "D2") {
+		switch {
+		case i == 0 && (question == "1" || question == "D2"):
 			r.atMost(question, what+", the leader", worst, 0.7*plainServerProcs, "CPUs")
-		} else {
+		case question == "positions":
+			r.atMost(question, what, worst, 0.7*plainServerProcs, "CPUs")
+		default:
 			r.report(question, what, worst, "CPUs")
 		}
 		r.report(question, fmt.Sprintf("%s: processors of %s, mean", phase, plainMember(i)), mean, "CPUs")
@@ -585,6 +593,11 @@ func (r *plainRun) judgeHolding(question, label string) {
 // reads one of the three, which the servers choose, so a copy that another one lost shows only here.
 func (r *plainRun) judgeEachServer(question, label string) {
 	r.t.Helper()
+	r.judgeEachServerOf(question, label, plainMail, "mailbox stream")
+}
+
+func (r *plainRun) judgeEachServerOf(question, label, name, called string) {
+	r.t.Helper()
 	type holding struct{ Messages, First, Last uint64 }
 	read := func(i int) (holding, error) {
 		response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/jsz?accounts=true&streams=true", r.cluster.monitor[i]))
@@ -598,12 +611,12 @@ func (r *plainRun) judgeEachServer(question, label string) {
 		}
 		for _, account := range info.AccountDetails {
 			for _, stream := range account.Streams {
-				if stream.Name == plainMail {
+				if stream.Name == name {
 					return holding{stream.State.Msgs, stream.State.FirstSeq, stream.State.LastSeq}, nil
 				}
 			}
 		}
-		return holding{}, fmt.Errorf("%s names no stream %s", plainMember(i), plainMail)
+		return holding{}, fmt.Errorf("%s names no stream %s", plainMember(i), name)
 	}
 	var held [3]holding
 	var errs [3]error
@@ -621,7 +634,7 @@ func (r *plainRun) judgeEachServer(question, label string) {
 		}
 	}
 	r.event("%s: n1, n2 and n3 say that they hold %+v (%v)", label, held, errors.Join(errs[:]...))
-	r.atMost(question, label+": servers whose own count of the mailbox stream is not that of n1 a minute after the load", float64(differ), 0, "servers")
+	r.atMost(question, label+": servers whose own count of the "+called+" is not that of n1 a minute after the load", float64(differ), 0, "servers")
 }
 
 func (r *plainRun) writeMachine() {
@@ -695,6 +708,9 @@ func (r *plainRun) writeAll() {
 		if err != nil {
 			r.t.Errorf("write the rows: %v", err)
 		}
+	}
+	if r.config.stored {
+		keep(r.writePositions())
 	}
 	keep(r.writeRows("copies.tsv", "id\tsession\tphase\tseq\tdue\tpublish_answered\tpublish_tries\tsignal\tstored\tread_answered\tread_replica\treads\treceipt_sent\treceipt_answered\treceipt_replica\treceipt_tries\treceipt_unanswered\tpurged\tdelete_ns\tposition\tswept\tread_seq", func(row func(string, ...any)) {
 		for _, e := range r.ledger.snapshot("") {

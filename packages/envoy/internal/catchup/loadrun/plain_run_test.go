@@ -62,7 +62,7 @@ var (
 	plainSync         = flag.String("plain.sync", "always", "sync_interval of the three servers, always or 2m; of two separated by a comma the second runs question 1 again on the same store where it failed with the first")
 	plainReceiptBy    = flag.String("plain.receipt", plainByPurge, "how a receipt ends its copy, also in the ageing: purge, one purge of the copy's own subject, or delete, a read, a comparison and a delete of its sequence")
 	plainRoot         = flag.String("plain.disk", "", "directories on disks that take the stores, one for all three servers or one for each, separated by commas; empty takes the temporary directory")
-	plainQuestions    = flag.String("plain.questions", "1,3,4,away,rates", "the questions to run, in order; 1 holds question 2 as well, away is the return of sessions that were away for days, and rates raises the load past plain.busy-copies once all is judged; these two are reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
+	plainQuestions    = flag.String("plain.questions", "1,3,4,away,rates", "the questions to run, in order; 1 holds question 2 as well, away is the return of sessions that were away for days, and rates raises the load past plain.busy-copies once all is judged; these two are reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another; positions runs alone too, with each setting of plain.sync: receipts that write a position, on a store of positions aged by plain.aged-positions, where plain.aged is 0 and plain.sync is always,2m unless they are given")
 	plainHour         = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
 	plainClears       = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
 	plainRampTime     = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above the busiest minutes, 750, 1,000 and 1,500 copies a second; 0 runs none")
@@ -81,6 +81,12 @@ type plainConfig struct {
 	fault, receipt                         string
 	// small says that the store is too small for its files to show whether they grow.
 	small bool
+	// stored says that a receipt moves the stored position and that a read takes it from the store, and
+	// agedPositions how often the ageing overwrites these. oldReads is how many old copies are read a
+	// second beside it, with no receipt.
+	stored        bool
+	agedPositions int
+	oldReads      float64
 }
 
 // plainWrite is one write beside the copies: a stored message or a key-value write.
@@ -185,8 +191,19 @@ type plainRun struct {
 	writing  sync.Map
 	events   []plainEvent
 
+	// marks is the last position of each session that the store has shown, and wentBack each step back.
+	marks    map[string]plainSeen
+	wentBack []plainWentBack
+	// agedAt is the revision at which the ageing stored the position of each session that is away.
+	agedAt     []uint64
+	moves      []plainMoved
+	oldRead    []plainOldRead
+	oldReadsAt int
+	blockUsed  map[uint64]time.Time
+
 	samplesMu sync.Mutex
 	samples   []plainSample
+	looks     []plainPositions
 	checks    []plainCheck
 
 	replicasMu sync.Mutex
@@ -212,7 +229,7 @@ func startPlainRun(t *testing.T, config plainConfig, artifacts string) *plainRun
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	r := &plainRun{t: t, ctx: ctx, config: config, artifacts: artifacts, sessions: map[string]*plainSession{}, ended: map[int]bool{}, cut: map[string]uint64{}, lastRead: map[string]plainPlace{}, ledger: &plainLedger{entries: map[string]*plainEntry{}}}
+	r := &plainRun{t: t, ctx: ctx, config: config, artifacts: artifacts, sessions: map[string]*plainSession{}, ended: map[int]bool{}, cut: map[string]uint64{}, lastRead: map[string]plainPlace{}, marks: map[string]plainSeen{}, blockUsed: map[uint64]time.Time{}, ledger: &plainLedger{entries: map[string]*plainEntry{}}}
 	r.setPhase("setup")
 	for i := range given {
 		r.disks = append(r.disks, measureDisk(t, roots[i]))
@@ -597,7 +614,7 @@ func (r *plainRun) offer(ctx context.Context, phase string, duration time.Durati
 // that the subject holds a copy already, which then is this one, and then sends the session's signal,
 // but for one in a thousand that it loses on purpose. Without signal no session is to read the copy.
 func (r *plainRun) writeCopy(phase, sid string, due time.Time, signal bool) {
-	if r.places {
+	if r.places || r.config.stored {
 		// A place stands for every copy before it, so one session's copies are stored in the order of
 		// their names, as the one writer of its mailbox stores them.
 		order, _ := r.writing.LoadOrStore(sid, new(sync.Mutex))

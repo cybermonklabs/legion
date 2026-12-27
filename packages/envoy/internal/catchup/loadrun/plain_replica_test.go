@@ -57,11 +57,13 @@ type plainCopy struct {
 }
 
 // plainReadRequest asks for the copies of sid but those it holds, read and not confirmed yet, and those
-// up to its place, the name of the last copy that it confirmed.
+// up to its place, the name of the last copy that it confirmed. With Stored it names neither, and the
+// replica takes the session's position from the store.
 type plainReadRequest struct {
-	SID   string   `json:"sid"`
-	Held  []string `json:"held,omitempty"`
-	Place string   `json:"place,omitempty"`
+	SID    string   `json:"sid"`
+	Held   []string `json:"held,omitempty"`
+	Place  string   `json:"place,omitempty"`
+	Stored bool     `json:"stored,omitempty"`
 }
 
 type plainReadAnswer struct {
@@ -72,6 +74,9 @@ type plainReadAnswer struct {
 	More    bool        `json:"more"`
 	// Unfound is how many copies the list named that were not there when they were read.
 	Unfound int `json:"unfound,omitempty"`
+	// Mark is the position that the store held for the read, and Revision its revision.
+	Mark     plainMark `json:"mark,omitzero"`
+	Revision uint64    `json:"revision,omitempty"`
 }
 
 type plainReceiptRequest struct {
@@ -79,6 +84,8 @@ type plainReceiptRequest struct {
 	plainCopy
 	// Position asks for a write of the session's position in place of the delete.
 	Position bool `json:"position,omitempty"`
+	// Move asks for that write on the revision that the replica reads, and only to a later position.
+	Move bool `json:"move,omitempty"`
 }
 
 type plainReceiptAnswer struct {
@@ -90,6 +97,12 @@ type plainReceiptAnswer struct {
 	Ended uint64 `json:"ended"`
 	// Took is the time from the request of the delete, or of the position write, to its answer.
 	Took time.Duration `json:"took"`
+	// Before and After are the stored position when the receipt came and once it was answered, each with
+	// its revision.
+	Before         plainMark `json:"before,omitzero"`
+	BeforeRevision uint64    `json:"before_revision,omitempty"`
+	After          plainMark `json:"after,omitzero"`
+	Revision       uint64    `json:"revision,omitempty"`
 }
 
 // plainClearRequest asks for the end of every copy of sid below the sequence Before: those that it has
@@ -236,12 +249,13 @@ func plainDelete(ctx context.Context, nc *natsgo.Conn, seq uint64) error {
 
 // plainFault is what a replica does wrong on purpose, for the run that shows that the program sees
 // it: lose removes the last copy of every nth page and leaves it out of the answer, so that no
-// receipt ever names it; slow holds every nth delete for 1.5 s; far has every purge over a branch go on
-// to its end, whatever is unfinished there.
+// receipt ever names it; slow holds every nth delete, or every nth move of a position, for 1.5 s; far has
+// every purge over a branch go on to its end, whatever is unfinished there; forget answers the receipt of
+// every nth copy and stores no position.
 type plainFault struct {
-	lose, slow     uint64
-	far            bool
-	pages, deletes atomic.Uint64
+	lose, slow, forget uint64
+	far                bool
+	pages, deletes     atomic.Uint64
 }
 
 type plainReplica struct {
@@ -269,6 +283,8 @@ func TestPlainReplicaProcess(t *testing.T) {
 			r.fault.slow = n
 		case "far":
 			r.fault.far = true
+		case "forget":
+			r.fault.forget = n
 		}
 	}
 	r.nc = must(natsgo.Connect(os.Getenv("PLAIN_URLS"), plainOptions(name)...))
@@ -336,6 +352,12 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	if err := json.Unmarshal(msg.Data, &request); err != nil {
 		return fail(err)
 	}
+	if request.Stored {
+		var err error
+		if answer.Mark, answer.Revision, err = plainMarkOf(ctx, r.nc, request.SID); err != nil {
+			return fail(err)
+		}
+	}
 	listed, err := plainList(ctx, r.nc, request.SID)
 	if err != nil {
 		return fail(err)
@@ -346,6 +368,12 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	if request.Place != "" {
 		place := plainSubject(request.SID, request.Place)
 		maps.DeleteFunc(listed, func(name string, _ uint64) bool { return name <= place })
+	}
+	if request.Stored {
+		maps.DeleteFunc(listed, func(name string, _ uint64) bool {
+			_, id := parsePlain(name)
+			return plainPlaceOf(id) <= answer.Mark.Place
+		})
 	}
 	names := slices.Sorted(maps.Keys(listed))
 	if len(names) > plainPageMax {
@@ -378,6 +406,9 @@ func (r *plainReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 	if err := json.Unmarshal(msg.Data, &request); err != nil {
 		answer.Error = err.Error()
 		return answer
+	}
+	if request.Move {
+		return r.move(ctx, request)
 	}
 	if r.form == plainByDelete {
 		stored, sid, err := plainGetAt(ctx, r.nc, request.Seq)
