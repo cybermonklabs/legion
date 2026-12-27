@@ -454,6 +454,18 @@ class StageChangeBaseTest(unittest.TestCase):
                     self.assertEqual((files / "first").read_bytes(), b"committed source\n")
                     self.assertFalse((files / "third").exists())
 
+    def test_plain_declaration_names_only_the_attributes_that_older_tooling_reads(self):
+        self.write("MODULE.bazel", b'change_base(name = "plain", paths = ["a/"], blobs = False, suffixes = [])\n')
+        self.write("a/note.txt", b"note\n")
+        commit = self.commit_all("plain")
+        destination = Path(self.temp.name) / "out"
+        self.stage.stage(self.root, commit, destination, False, "plain")
+        with tarfile.open(destination / "plain.tar") as archive:
+            self.assertEqual(
+                json.load(archive.extractfile("snapshot.json")),
+                {"archive": False, "commit": commit, "name": "plain", "names": [], "paths": ["a/"]},
+            )
+
     def test_matching_symlink_fails_closed(self):
         self.write(
             "MODULE.bazel",

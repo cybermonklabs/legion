@@ -72,13 +72,15 @@ def _extract_snapshot(rctx, commit):
         fail("change_base: %s has no snapshot.json" % archive)
     expected = {
         "archive": rctx.attr.archive,
-        "blobs": rctx.attr.blobs,
         "commit": commit,
         "name": name,
         "names": rctx.attr.names,
         "paths": rctx.attr.paths,
-        "suffixes": rctx.attr.suffixes,
     }
+    if rctx.attr.blobs:
+        expected["blobs"] = True
+    if rctx.attr.suffixes:
+        expected["suffixes"] = rctx.attr.suffixes
     if rctx.attr.include_revision:
         expected["include_revision"] = True
     if rctx.attr.exclude_paths:

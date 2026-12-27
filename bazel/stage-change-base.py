@@ -56,7 +56,10 @@ def declarations(module):
         for suffix in config.get("suffixes", []):
             if not suffix or "/" in suffix or "\n" in suffix:
                 raise ValueError(f"{module}:{stmt.lineno}: invalid file-name suffix {suffix!r}")
-        repos[name] = {"archive": False, "blobs": False, "names": [], "suffixes": [], **config}
+        for optional in ("blobs", "suffixes"):
+            if not config.get(optional):
+                config.pop(optional, None)
+        repos[name] = {"archive": False, "names": [], **config}
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
@@ -185,14 +188,14 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                 args.append("--preserve-symlinks")
             for pattern in config["names"]:
                 args.extend(["--name", pattern])
-            for suffix in config["suffixes"]:
+            for suffix in config.get("suffixes", []):
                 args.extend(["--suffix", suffix])
             for excluded in config.get("exclude_paths", []):
                 args.extend(["--exclude-path", excluded])
-            if config["blobs"]:
+            if config.get("blobs"):
                 args.append("--oids-only")
             listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
-            if config["blobs"]:
+            if config.get("blobs"):
                 rows = {}
                 for entry in listing.removesuffix(b"\0").split(b"\0") if listing else []:
                     oid, file_name = entry.split(b"\t", 1)
