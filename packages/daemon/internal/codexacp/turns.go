@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
+
+const steerLimit = time.Minute
 
 // Turns runs the turns of one Codex session. What a turn's model was given, and which of its messages entered the
 // conversation, comes from Uptake, because ACP says neither.
@@ -86,6 +89,9 @@ func (t *Turns) Extension(method string, _ json.RawMessage) {
 // Prompt starts a turn with m and returns when it ended. Where m names a working copy, the session moves there first,
 // and a later prompt tries again where it could not: the working copy may not exist yet, and a move would end the
 // background work that runs. The turn itself does not wait for a move.
+//
+// An error says that nothing of m reached Codex. Where ctx ends during the turn, the turn runs on and nobody hears its
+// end, so it is Lost.
 func (t *Turns) Prompt(ctx context.Context, s *acpclient.Session, m acpbridge.Message) (acpbridge.Turn, error) {
 	return t.prompt(ctx, s, m)
 }
@@ -135,14 +141,17 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 	case AgentLost(failed), errors.Is(failed, acpclient.ErrLost):
 		turn.Lost = true
 		return turn, nil
+	case answer.StopReason != "":
+		return turn, nil
 	case errors.As(failed, &refused):
 		data, _ := json.Marshal(refused.Data)
-		turn.Failure = TurnError(refused.Code, refused.Message, data)
-	case ctx.Err() == nil:
+		if turn.Failure = TurnError(refused.Code, refused.Message, data); turn.Failure == nil {
+			return t.withhold(turn, m), failed
+		}
+	case ctx.Err() != nil:
+		turn.Lost = true
+	default:
 		turn.Failure = &acpbridge.TurnFailure{Message: failed.Error()}
-	}
-	if turn.Failure == nil && !slices.Contains(turn.Taken, m.ID) {
-		return t.withhold(turn, m), failed
 	}
 	return turn, nil
 }
@@ -173,7 +182,8 @@ func (t *Turns) follow(ctx context.Context, s OpenSession) (open bool) {
 	return true
 }
 
-// Steer puts m into the turn that runs.
+// Steer puts m into the turn that runs. It waits a minute at most for Codex's answer, because the end of the turn waits
+// for it: only then can the turn say what became of m.
 func (t *Turns) Steer(ctx context.Context, s *acpclient.Session, m acpbridge.Message) error {
 	return t.steer(ctx, s, m)
 }
@@ -188,7 +198,9 @@ func (t *Turns) steer(ctx context.Context, s steerer, m acpbridge.Message) error
 	}
 	t.asking.Lock()
 	defer t.asking.Unlock()
-	err := s.Steer(ctx, m.Blocks, nil)
+	bounded, cancel := context.WithTimeout(ctx, steerLimit)
+	defer cancel()
+	err := s.Steer(bounded, m.Blocks, nil)
 	for _, refused := range []error{acpclient.ErrIdle, acpclient.ErrNoSteering, acpclient.ErrSteerRefused, acpclient.ErrNotSent} {
 		if errors.Is(err, refused) {
 			return err

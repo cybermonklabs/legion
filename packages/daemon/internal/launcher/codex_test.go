@@ -29,13 +29,11 @@ func TestCodexStartRefusesAnIncompleteImageAndDoesNotEnterTheOhMyPiSQLGate(t *te
 	write(filepath.Join(plugin, ".codex-plugin", "plugin.json"))
 	write(filepath.Join(plugin, "hooks", "hooks.json"))
 	write(filepath.Join(plugin, "dist", "envoy-channel.js"))
-	adapter := filepath.Join(assets, "codex-acp", "index.js")
-	write(adapter)
 	childMarker := filepath.Join(t.TempDir(), "child-started")
 	codexEnv := []string{
 		"LEGION_CODEX_THREAD_FILE=" + filepath.Join(assets, "thread-1.json"),
 		"LEGION_CODEX_BINARY=/bin/true", "LEGION_CODEX_BUN=/bin/true",
-		"LEGION_CODEX_PLUGIN_DIR=" + plugin, "LEGION_CODEX_ROLE_ENTRY=" + role, "LEGION_CODEX_ACP_ADAPTER=" + adapter,
+		"LEGION_CODEX_PLUGIN_DIR=" + plugin, "LEGION_CODEX_ROLE_ENTRY=" + role,
 	}
 	incomplete := g.childStart(1, childMarker, nil)
 	incomplete.Env = append(incomplete.Env, codexEnv...)

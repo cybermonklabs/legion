@@ -23,6 +23,9 @@ import (
 
 const claimFileEnv = "LEGION_CODEX_CLAIM_FILE"
 
+// AdapterVariable names codex-acp's entry, which Node runs. No launch of today sets it.
+const AdapterVariable = "LEGION_CODEX_ACP_ADAPTER"
+
 // Program is Codex, for the bridge that runs an agent program through ACP.
 type Program struct{}
 
@@ -52,10 +55,10 @@ type Launch struct {
 
 func open(ctx context.Context, env []string, dir string, start func(context.Context) (io.ReadWriteCloser, error), registerLimit time.Duration) (launch *Launch, err error) {
 	bun, entry := shimwire.EnvValue(env, runtime.CodexBunVariable), shimwire.EnvValue(env, runtime.CodexRoleEntryVariable)
-	marketplace, adapter := shimwire.EnvValue(env, runtime.CodexMarketplaceVariable), shimwire.EnvValue(env, runtime.CodexAdapterVariable)
+	marketplace, adapter := shimwire.EnvValue(env, runtime.CodexMarketplaceVariable), shimwire.EnvValue(env, AdapterVariable)
 	for name, path := range map[string]string{
 		runtime.CodexBunVariable: bun, runtime.CodexRoleEntryVariable: entry,
-		runtime.CodexMarketplaceVariable: marketplace, runtime.CodexAdapterVariable: adapter,
+		runtime.CodexMarketplaceVariable: marketplace, AdapterVariable: adapter,
 	} {
 		if !filepath.IsAbs(path) {
 			return nil, fmt.Errorf("a Codex launch needs an absolute path in %s", name)

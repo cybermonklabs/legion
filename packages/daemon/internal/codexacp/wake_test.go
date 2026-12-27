@@ -217,24 +217,6 @@ func TestAnEndWhileATurnRunsIsDueWhenTheTurnEnds(t *testing.T) {
 	requireNothingDue(t, w)
 }
 
-func TestAReplayedHistoryArmsNothingAndStartsNothing(t *testing.T) {
-	t.Parallel()
-	w, _ := newWakes(t)
-	w.Replaying(true)
-	w.Update(recordedUpdate(t, "subagent-started"))
-	w.Update(recordedUpdate(t, "subagent-completed"))
-	if running := w.Running(); len(running) != 0 {
-		t.Errorf("Running() is %v while the stored conversation replays", running)
-	}
-	w.Replaying(false)
-	requireNothingDue(t, w)
-	if running := w.Running(); len(running) != 0 {
-		t.Errorf("Running() is %v once the replay ended", running)
-	}
-	w.Update(recordedUpdate(t, "subagent-completed"))
-	requireNothingDue(t, w)
-}
-
 func TestSeveralEndsTogetherStartOneWakeThatNamesEachOfThem(t *testing.T) {
 	t.Parallel()
 	w, _ := newWakes(t)

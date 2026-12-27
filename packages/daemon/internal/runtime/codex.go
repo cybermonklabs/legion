@@ -29,7 +29,6 @@ const (
 	CodexPluginVariable        = "LEGION_CODEX_PLUGIN_DIR"
 	CodexBunVariable           = "LEGION_CODEX_BUN"
 	CodexRoleEntryVariable     = "LEGION_CODEX_ROLE_ENTRY"
-	CodexAdapterVariable       = "LEGION_CODEX_ACP_ADAPTER"
 	CodexBinaryVariable        = "LEGION_CODEX_BINARY"
 	CodexWorkDirectoryVariable = "LEGION_CODEX_WORK_DIR"
 	CodexURLVariable           = "LEGION_CODEX_BASE_URL"
@@ -47,7 +46,7 @@ var CodexRuntimeVariables = []string{
 	CodexThreadFileVariable, CodexResumeIDVariable, CodexResumeFileVariable, CodexPromptVariable,
 	CodexResumeMarkerVariable, CodexFreshGenerationVariable,
 	"LEGION_CODEX_LAUNCH_LOCK_FD",
-	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable, CodexAdapterVariable,
+	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
 	CodexRepositoryVariable, CodexRoleFilesVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
@@ -123,10 +122,8 @@ func CodexHome(root string, spec SpawnSpec) (string, error) {
 	return filepath.Join(root, generation), nil
 }
 
-// CodexInstall is where a launch finds Codex and what Legion runs beside it. Adapter is the entry of
-// @agentclientprotocol/codex-acp, which Node runs.
 type CodexInstall struct {
-	Binary, Bun, Plugin, RoleEntry, Adapter string
+	Binary, Bun, Plugin, RoleEntry string
 }
 
 func (i CodexInstall) Validate() error {
@@ -141,7 +138,6 @@ func (i CodexInstall) Validate() error {
 		{"codex-envoy hooks", filepath.Join(i.Plugin, "hooks", "hooks.json")},
 		{"codex-envoy server", filepath.Join(i.Plugin, "dist", "envoy-channel.js")},
 		{"Legion role server", i.RoleEntry},
-		{"Codex ACP adapter", i.Adapter},
 	} {
 		info, err := os.Stat(asset.path)
 		if !filepath.IsAbs(asset.path) || err != nil || !info.Mode().IsRegular() {
@@ -166,7 +162,6 @@ func CodexInstallFromEnv(env []string) CodexInstall {
 	return CodexInstall{
 		Binary: shimwire.EnvValue(env, CodexBinaryVariable), Bun: shimwire.EnvValue(env, CodexBunVariable),
 		Plugin: shimwire.EnvValue(env, CodexPluginVariable), RoleEntry: shimwire.EnvValue(env, CodexRoleEntryVariable),
-		Adapter: shimwire.EnvValue(env, CodexAdapterVariable),
 	}
 }
 
@@ -187,7 +182,6 @@ func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string 
 		CodexBunVariable + "=" + i.Bun,
 		CodexPluginVariable + "=" + i.Plugin,
 		CodexRoleEntryVariable + "=" + i.RoleEntry,
-		CodexAdapterVariable + "=" + i.Adapter,
 		CodexRepositoryVariable + "=" + spec.Repository.StringOrEmpty(),
 		CodexRoleFilesVariable + "=" + i.roleFiles(spec.Role),
 	}
@@ -199,7 +193,7 @@ const codexStartup = `set -eu
 umask 077
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 [ -z "$3" ] || { [ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ]; } || fail 'Codex worker needs a readable gateway credential file'
-[ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] && [ -r "$LEGION_CODEX_ACP_ADAPTER" ] &&
+[ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] &&
   [ -r "$LEGION_CODEX_PLUGIN_DIR/.codex-plugin/plugin.json" ] && [ -r "$LEGION_CODEX_PLUGIN_DIR/hooks/hooks.json" ] &&
   [ -r "$LEGION_CODEX_PLUGIN_DIR/dist/envoy-channel.js" ] &&
   [ -d "$LEGION_CODEX_PLUGIN_ROLE_DIR/agents" ] && [ -d "$LEGION_CODEX_PLUGIN_ROLE_DIR/skills" ] || fail 'Codex worker bundle is incomplete'

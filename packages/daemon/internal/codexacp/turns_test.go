@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -444,6 +445,75 @@ func TestAPromptThatWentOutBeforeTheConnectionEndedIsAccountedFor(t *testing.T) 
 			t.Errorf("%s: the turn is %+v", name, turn)
 		}
 	}
+}
+
+func TestAPromptWhoseCallerStopsWaitingIsATurnThatNobodyHears(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		entered     []string
+		taken, left []string
+	}{
+		"before the prompt entered": {nil, nil, []string{"prompt", "steer"}},
+		"after both entered":        {[]string{"work", "a"}, []string{"prompt", "steer"}, []string{}},
+	} {
+		f := newTurns(t)
+		ctx, stop := context.WithCancel(t.Context())
+		session := &scriptedSession{err: context.Canceled}
+		session.during = func() {
+			if err := f.steer(ctx, session, say("steer", "a")); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			f.entered(t, tc.entered...)
+			stop()
+		}
+		turn, err := f.prompt(ctx, session, say("prompt", "work"))
+		if err != nil || !turn.Lost || turn.Failure != nil {
+			t.Errorf("%s: the turn is %+v, %v: an error says that nothing entered, and the turn still runs", name, turn, err)
+		}
+		if !slices.Equal(turn.Taken, tc.taken) || !slices.Equal(ids(turn.Left), tc.left) {
+			t.Errorf("%s: taken %q and left out %q, want %q and %q", name, turn.Taken, ids(turn.Left), tc.taken, tc.left)
+		}
+	}
+}
+
+func TestATurnThatEndedWhileItsCallerLeftIsNotLost(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	ctx, stop := context.WithCancel(t.Context())
+	session := &scriptedSession{answer: well, err: context.Canceled, during: func() { f.entered(t, "work"); stop() }}
+	turn, err := f.prompt(ctx, session, say("prompt", "work"))
+	if err != nil || turn.Lost || turn.Failure != nil || !slices.Equal(turn.Taken, []string{"prompt"}) {
+		t.Errorf("Codex answered, and the turn is %+v, %v", turn, err)
+	}
+}
+
+type silentSession struct{ *scriptedSession }
+
+func (silentSession) Steer(ctx context.Context, _ []acp.ContentBlock, _ map[string]any) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestASteerThatIsNeverAnsweredDoesNotHoldItsTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newTurns(t)
+		session := silentSession{&scriptedSession{answer: well}}
+		session.during = func() {
+			f.entered(t, "work")
+			if err := f.steer(context.Background(), session, say("steer", "a")); err != nil {
+				t.Error(err)
+			}
+		}
+		began := time.Now()
+		turn, err := f.prompt(t.Context(), session, say("prompt", "work"))
+		if err != nil || !slices.Equal(ids(turn.Left), []string{"steer"}) {
+			t.Errorf("the turn is %+v, %v", turn, err)
+		}
+		if waited := time.Since(began); waited > 5*time.Minute {
+			t.Errorf("the turn waited %v for its steer", waited)
+		}
+	})
 }
 
 type movedSession struct {

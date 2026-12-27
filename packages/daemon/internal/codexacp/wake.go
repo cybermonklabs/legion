@@ -74,16 +74,15 @@ type endedItem struct {
 //
 // A Wakes is used from one goroutine at a time, and Running may be read from another.
 type Wakes struct {
-	mu        sync.Mutex
-	log       *slog.Logger
-	replaying bool
-	inTurn    bool
-	commands  map[string]*liveCommand
-	sessions  string
-	since     string
-	adapter   int
-	children  []*liveChild
-	ended     []endedItem
+	mu       sync.Mutex
+	log      *slog.Logger
+	inTurn   bool
+	commands map[string]*liveCommand
+	sessions string
+	since    string
+	adapter  int
+	children []*liveChild
+	ended    []endedItem
 }
 
 // New makes the wake decider of one Codex session. sessions is the directory in the Codex home that holds the threads.
@@ -99,15 +98,6 @@ func (w *Wakes) Watch(adapter int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.adapter = adapter
-}
-
-// Replaying tells the decider whether the session is replaying its stored history. An update that
-// arrives while it replays starts no turn, then or later: a replayed start arms nothing, a replayed end
-// is not due when the replay ends, and Running names neither.
-func (w *Wakes) Replaying(replaying bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.replaying = replaying
 }
 
 // TurnStarted tells the decider that a turn of this session runs. An end that arrives now is kept, and
@@ -134,10 +124,6 @@ func (w *Wakes) TurnEnded() {
 func (w *Wakes) Update(u Update) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.replaying {
-		w.log.Debug("codex: an update of the replayed history starts no turn", "sessionUpdate", u.Kind)
-		return
-	}
 	switch u.Kind {
 	case updateAsyncTaskSpawned:
 		w.commandSpawned(u)
@@ -152,14 +138,10 @@ func (w *Wakes) Update(u Update) {
 
 // Due answers the text of the turn the client must start and true, where work this session started has ended and no
 // turn runs, and clears the ends that text names: a later call with nothing new answers false. So a caller whose turn
-// failed keeps the text and starts a turn with it again. It answers false while a turn runs and while the session
-// replays its history.
+// failed keeps the text and starts a turn with it again. It answers false while a turn runs.
 func (w *Wakes) Due() (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.replaying {
-		return "", false
-	}
 	w.readChildren()
 	if w.inTurn || len(w.ended) == 0 {
 		return "", false

@@ -304,7 +304,7 @@ func launchFixture(t *testing.T, root, codex, base string) Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	install := runtime.CodexInstall{Binary: codex, Bun: "/bin/true", Plugin: plugin, RoleEntry: filepath.Join(root, "role.js"), Adapter: filepath.Join(root, "role.js")}
+	install := runtime.CodexInstall{Binary: codex, Bun: "/bin/true", Plugin: plugin, RoleEntry: filepath.Join(root, "role.js")}
 	token := filepath.Join(root, "token")
 	argv := install.Argv(legion, base, selected, filepath.Join(root, "prompt.md"), runtime.CodexCredential{TokenFile: token})
 	launch := exec.CommandContext(t.Context(), argv[0], argv[1:]...)

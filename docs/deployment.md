@@ -1485,7 +1485,6 @@ On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH
 Enable `dispatch_token_broker: true` so the worker can trade credentials under the thread it registers. See [What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is).
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
-Set `LEGION_CODEX_ACP_ADAPTER` to the `dist/index.js` of the `@agentclientprotocol/codex-acp` that `packages/daemon/docker/codex-acp` pins; the worker image has it already.
 A replacement pane resumes the exact native thread recorded by the daemon.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.

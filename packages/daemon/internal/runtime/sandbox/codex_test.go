@@ -77,7 +77,6 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 		"LEGION_CODEX_THREAD_FILE=" + home + "/thread-1.json",
 		"LEGION_CODEX_PROMPT_FILE=" + systemPromptPath(spec.Generation),
 		"LEGION_CODEX_ROLE_ENTRY=/opt/legion/claude-envoy/legion/codex-role-server.js",
-		"LEGION_CODEX_ACP_ADAPTER=/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js",
 	} {
 		if !slices.Contains(start.Env, pair) {
 			t.Errorf("Codex start omitted %s", pair)
