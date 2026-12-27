@@ -630,9 +630,8 @@ Runs outside Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright. They then run two current server
-executables with different web distributions and a fresh database. The launcher
-prepares that database with the current server's migrations before starting A or B.
-It does not use the earlier-binary archive.
+executables with different web distributions and a fresh database. The web
+comparison does not use the earlier-binary archive.
 To supply B's web app outside Bazel:
 
 ```bash

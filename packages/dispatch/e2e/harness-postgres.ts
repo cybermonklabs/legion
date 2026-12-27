@@ -647,7 +647,6 @@ function binariesProvider(
                 "postgres"
               );
               await seed(db.url, url, signal);
-              await prepare?.(url);
             }
           } catch (error) {
             await db?.stop(true);
