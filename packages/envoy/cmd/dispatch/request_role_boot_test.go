@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -40,5 +41,18 @@ func TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges(t *te
 				t.Fatalf("Dispatch exited %d, want 1 and a refusal that says %q:\n%s", code, row.want, process.Output.String())
 			}
 		})
+	}
+}
+
+func TestTheServerRefusesToServeRequestsOnTheOwnersStore(t *testing.T) {
+	t.Parallel()
+	owner := storetest.Open(t)
+	if err := requireRequestStore(storetest.Request(t, owner)); err != nil {
+		t.Errorf("the request store is refused: %v", err)
+	}
+	for name, served := range map[string]*store.Store{"the owner's store": owner, "no store": nil} {
+		if err := requireRequestStore(served); err == nil {
+			t.Errorf("%s may serve requests, want a refusal: row security does not hold it", name)
+		}
 	}
 }

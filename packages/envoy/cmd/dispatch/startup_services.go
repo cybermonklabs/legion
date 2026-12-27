@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -86,6 +88,13 @@ func (startup *startupState) prepareServices() {
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
+}
+
+func requireRequestStore(served *store.Store) error {
+	if served == nil || !served.Pool.IsRequest() {
+		return errors.New("the API's store is not a request store: its statements would run as the tables' owner, which row security does not hold")
+	}
+	return nil
 }
 
 func (startup *startupState) configureRuntime() {
@@ -162,6 +171,10 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+	}
+	if err := requireRequestStore(built.Store); err != nil {
+		slog.Error("dispatch: check the store the API serves requests on; refusing to start", "error", err)
+		startup.exitBoot()
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps

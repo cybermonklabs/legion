@@ -434,7 +434,10 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges"],
+        cases = [
+            "TestTheServerRefusesToServeRequestsOnTheOwnersStore",
+            "TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges",
+        ],
         rule = dict(
             name = "dispatch_request_role_boot_test",
             size = "small",

@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch refuses to start when its API would serve requests on the tables' owner login, which row security does not hold. The error names the store that is wrong.
+time: 2026-12-27T10:30:00Z
+custom:
+  Issue: INFRA-10022
