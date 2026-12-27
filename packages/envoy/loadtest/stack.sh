@@ -1209,7 +1209,7 @@ cmd_reset() {
 
 cmd_restart_dispatch() {
   need_stack
-  local old log direct rtt binary db healthz started=$SECONDS
+  local old log direct rtt binary db healthz build_versions started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1218,6 +1218,10 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
+  if [ "$binary" = "$BIN/envoy-dispatch" ]; then
+    build_versions=$(stack_build_migration_versions) || exit 1
+    seed_template_check sql "$db" "$build_versions"
+  fi
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append

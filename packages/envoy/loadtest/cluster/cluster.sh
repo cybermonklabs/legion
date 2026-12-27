@@ -160,7 +160,7 @@
 # Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
-# checks before the lock as it checks the one it builds (loadgen_mints).
+# checks before the lock as it checks the one it builds (loadgen_mints, loadgen_finishes).
 # LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
 # of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
@@ -1583,6 +1583,13 @@ loadgen_mints() {
   help=$("$1" oidc-mint -h 2>&1 || true)
   [[ $help == *"-sub <subject>=<file>"* ]] ||
     die "up: the loadgen up would run ($1) answers no 'oidc-mint -sub <subject>=<file>', which mints the copy's token issuer once the lock is taken; give a loadgen built from a tree that has loadgen oidc-mint"
+}
+
+loadgen_finishes() {
+  local help
+  help=$("$1" seed-finish -h 2>&1 || true)
+  [[ $help == *-boot-fills* ]] ||
+    die "up: the loadgen up would run ($1) takes no 'seed-finish -boot-fills', which ends the seed of this copy; give a loadgen built from a tree that has it"
 }
 
 mint_identity() {
@@ -3688,6 +3695,7 @@ up_run() {
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
   fi
   loadgen_mints "$CHECKER_TMP/loadgen"
+  loadgen_finishes "$CHECKER_TMP/loadgen"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take

@@ -623,11 +623,24 @@ case_start_dispatch() (
   }
   cmd_start_dispatch
   expect_trace 'start dispatch_kept'
+  json_set "$STACK" '.dispatch_log = $log' --arg log "$ROOT/dispatch.log"
+  pid_of() { echo 41; }
+  stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
+  launch_dispatch() { printf 'launch %s %s\n' "${4##*/}" "$5" >>"$trace"; }
+  : >"$trace"
+  cmd_restart_dispatch 2>"$ROOT/notes"
+  expect_trace $'stop dispatch\nlaunch envoy-dispatch dispatch_kept'
   : >"$trace"
   kept_ledger='[114]'
   if (cmd_start_dispatch) 2>"$ROOT/notes"; then fail 'start-dispatch started a build on a database that lacks a creator the build holds'; fi
   grep -qF 20261206095644 "$ROOT/notes" || fail 'the start-dispatch refusal did not name the missing creator'
   expect_trace ''
+  if (cmd_restart_dispatch) 2>"$ROOT/notes"; then fail 'restart-dispatch started a build on a database that lacks a creator the build holds'; fi
+  grep -qF 20261206095644 "$ROOT/notes" || fail 'the restart-dispatch refusal did not name the missing creator'
+  expect_trace ''
+  json_set "$STACK" '.dispatch_binary = "/elsewhere/older-dispatch"'
+  cmd_restart_dispatch 2>"$ROOT/notes"
+  expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
 case_boot_fills() (

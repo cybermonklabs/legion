@@ -736,10 +736,14 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints its usage without adding a
-# subcommand to loadgen.log.
+# up's checks of what loadgen takes (loadgen_mints, loadgen_finishes): oidc-mint -h and
+# seed-finish -h print their usage without adding a subcommand to loadgen.log.
 if [ "$*" = "oidc-mint -h" ]; then
   echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
+  exit 0
+fi
+if [ "$*" = "seed-finish -h" ]; then
+  [ -n "${FAKE_LOADGEN_NO_BOOT_FILLS:-}" ] || echo '  -boot-fills string' >&2
   exit 0
 fi
 printf '%s\n' "$*" >>"$FAKE_DIR/loadgen.log"
@@ -1349,6 +1353,14 @@ grep -qF -- "67ac05a4" "$tmp/out" || fail "up's refusal of a browsertype without
 no_create || fail "up created something before refusing a browsertype without -person"
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype without -person"
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
+
+reset_fake
+FAKE_LOADGEN_NO_BOOT_FILLS=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) || fail "up accepted a loadgen whose seed-finish takes no -boot-fills"
+grep -qF -- "takes no 'seed-finish -boot-fills'" "$tmp/out" || fail "up's refusal of a loadgen without seed-finish -boot-fills does not say so: $(tail -3 "$tmp/out")"
+no_create || fail "up created something before refusing a loadgen without seed-finish -boot-fills"
+[ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a loadgen without seed-finish -boot-fills"
+pass "up refuses a loadgen whose seed-finish takes no -boot-fills before the lock, not when the seed ends"
 
 reset_fake
 write_lock "$other_run" "$(date -u -d "@$((clock_start - 120))" +%Y-%m-%dT%H:%M:%SZ)"

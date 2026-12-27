@@ -1562,7 +1562,7 @@ checkout: it runs `setup`, which builds that checkout's Dispatch, listener and l
 Before reusing the template, `seed` reads its own `schema_migrations` ledger.
 The shared guard refuses a seed missing any retired fill's creating migration that this build holds, even when the ledger's maximum is higher.
 `stack.sh reset`, cluster resets and redeploys, and VM resets and seed adoption apply the same guard before stopping services or dropping a database.
-`stack.sh start-dispatch` applies it to the database it starts Dispatch on, which an older build may have left there.
+`stack.sh start-dispatch` and `restart-dispatch` apply it to the database they start the stack's own Dispatch build on, which an older build may have left there.
 A matching old build and old seed still work: creators absent from both do not count.
 Fresh seeds made by this release are valid even where compatibility fill markers remain unfinished; this guard reads no fill marker.
 
@@ -5519,8 +5519,8 @@ read, so those metric columns stay empty.
   anything, `up` refuses a nonempty value that does not name an executable regular file and
   tells you to build the binary first or unset the variable to build it on the worker.
   `up` also refuses a `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no
-  `-sub <subject>=<file>`, as it refuses a built one (Dispatch's identity at the copy's listener,
-  below).
+  `-sub <subject>=<file>` (Dispatch's identity at the copy's listener, below) or whose
+  `seed-finish -h` lists no `-boot-fills`, as it refuses a built one.
   `LOADTEST_CLUSTER_CHECKER` must be built from the tree the checker would be built from (The
   stored-order check, below); `state.json`'s `stored_order` records `prebuilt: true`, since the
   caller vouches for that tree. `redeploy` with `LOADTEST_CLUSTER_CHECKER` set installs that file
