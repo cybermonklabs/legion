@@ -1565,7 +1565,7 @@ _CROSS_BUILD_RUNFILES = _BUILT_RUNFILES | {
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
 
-_SELECTED_QUESTION_FEEDBACK_PARTS = 12
+_SELECTED_QUESTION_FEEDBACK_PARTS = 11
 
 [
     bun_script_test(
