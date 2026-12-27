@@ -1,6 +1,5 @@
 kind: Changed
 body: |-
-  internal/bus's tests end each wait at the test's give-up rather than at a bound the bus fixes.
   A client start with the new WithStartDeadline option tries to connect until a clock.Deadline, not
   ten times, and until it connects for a deadline with no end; the tests' answered options set it,
   and no deployment does, so a production start keeps its ten tries. The new

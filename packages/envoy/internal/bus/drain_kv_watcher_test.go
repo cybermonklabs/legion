@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -32,14 +33,18 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			t.Parallel()
 			_, uri := testnats.Start(t)
 			logs := captureBusLogs()
+			keepClock := clocktest.New(time.Now())
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))...)
+			client, err := bus.ConnectOwningStream([]string{uri}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1), bus.WithKeepClock(keepClock), bus.WithName(name), bus.WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
 			constructorEnd := logs.written.Len()
+			if events, _ := bus.HookCoverage(client); events != 0 {
+				constructorEnd = 0
+			}
 			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
