@@ -753,3 +753,13 @@ exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "host-tools.sh",
+        "omp-home.sh",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
