@@ -10,10 +10,10 @@ The public test runs packages/envoy/scripts/dispatch-build-test.sh, which export
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
 over the tag's tests (wrapper.sh --tagged), or over one named test, which
 require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
-the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
-writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
-under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
-sandbox under block-network, composed as every shell service owner's is (service_runner_test,
+the go_test of the package compiled with the tag, which dispatch_build_inner writes, tagged
+ci-inner, so only a public test runs it. With services, the runner runs under a rules_itest
+service_test that starts the servers first (bazel/go/services.bzl), in the sandbox under
+block-network, composed as every shell service owner's is (service_runner_test,
 //bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
 The deadline bounds service startup and the test run.
 
@@ -43,6 +43,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
+load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
@@ -58,6 +59,34 @@ _WRAPPER = "//bazel/go:wrapper.sh"
 
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
+
+def dispatch_build_inner(name, of, gotags, data):
+    """Compile a scenario's inner with the servers' whole build tag set.
+
+    This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
+    all Go targets.
+    """
+    build = native.existing_rule(of)
+    if not build:
+        fail("%s: no go_test %s is written before it in this package" % (name, of))
+    inner = native.existing_rule(of + "_inner")
+    if build["kind"] in ["sh_test", "service_test", "timed_service_test"] and inner and "ci-inner" in (inner.get("tags") or []):
+        build = inner
+    go_test_binary(
+        name = name,
+        srcs = build["srcs"],
+        embed = build.get("embed", []),
+        embedsrcs = build.get("embedsrcs", []),
+        deps = build.get("deps", []),
+        data = merge_data(data, [":all_files"]),
+        x_defs = dict(build.get("x_defs", {})),
+        gc_goopts = build.get("gc_goopts", []),
+        gotags = gotags,
+        target_compatible_with = build.get("target_compatible_with", []),
+        tags = ["ci-inner"],
+        testonly = True,
+        visibility = None,
+    )
 
 def dispatch_build_test(
         name,
@@ -79,8 +108,8 @@ def dispatch_build_test(
 
     Args:
       name: the scenario's public test.
-      inner: the go_test the scenario runs, a go_tagged_inner of this package compiled with the
-        scenario's build tag; several scenarios may share one.
+      inner: the go_test binary the scenario runs, compiled with the scenario's build tags;
+        several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to its Bazel label.
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
