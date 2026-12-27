@@ -638,6 +638,11 @@ func (r *schedulingRig) logLines(message, round string) []map[string]any {
 	}
 	return found
 }
+
+func (r *schedulingRig) schedulerLines(message, round string) []map[string]any {
+	return slices.DeleteFunc(r.logLines(message, round), func(line map[string]any) bool { return line["atLaunch"] == true })
+}
+
 func schedulingLineTime(line map[string]any, key string) (time.Time, bool) {
 	s, ok := line[key].(string)
 	if !ok {
@@ -769,8 +774,8 @@ func (r *schedulingRig) newRoundRow(issue, round string, opened, bound time.Time
 }
 func (r *schedulingRig) decide(row map[string]any, earliest, deadline time.Time) {
 	round := row["round"].(string)
-	r.until(deadline, func() bool { return len(r.logLines(schedulingDecisionLog, round)) > 0 })
-	lines := r.logLines(schedulingDecisionLog, round)
+	r.until(deadline, func() bool { return len(r.schedulerLines(schedulingDecisionLog, round)) > 0 })
+	lines := r.schedulerLines(schedulingDecisionLog, round)
 	row["decisions"] = lines
 	r.require("decision/"+row["issue"].(string), len(lines) > 0, "no scheduling decision by "+deadline.Format(time.RFC3339Nano))
 	for _, line := range lines {
@@ -842,7 +847,7 @@ func (r *schedulingRig) finish() {
 
 func (r *schedulingRig) fillRound(row map[string]any) {
 	round, issue := row["round"].(string), row["issue"].(string)
-	decisions := r.logLines(schedulingDecisionLog, round)
+	decisions := r.schedulerLines(schedulingDecisionLog, round)
 	row["decisions"] = decisions
 	r.recordCompletions(row)
 	var decided []time.Time
@@ -861,7 +866,7 @@ func (r *schedulingRig) fillRound(row map[string]any) {
 			finishes = append(finishes, line)
 		}
 	}
-	for _, line := range r.logLines(schedulingOperationLog, round) {
+	for _, line := range r.schedulerLines(schedulingOperationLog, round) {
 		started, a := schedulingLineTime(line, "startedAt")
 		completed, b := schedulingLineTime(line, "completedAt")
 		next := slices.IndexFunc(decided, completed.Before)

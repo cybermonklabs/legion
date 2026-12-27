@@ -152,6 +152,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		o.sandboxOptions(&opts)
 	}
 	opts.RoundPodEnds = p.launchRounds.ends
+	opts.RoundPodTook = p.launchRounds.ended
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused

@@ -78,6 +78,7 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
+	podUpdateLaunchOps      map[string]launchOperation
 	reportStore             capabilityReportStore
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)

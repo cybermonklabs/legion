@@ -58,10 +58,12 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 		t.Fatalf("an unbound holder's takes = %v, want nothing refused", err)
 	}
 	holder.took(ctx, taken)
+	holder.ended(ctx, podUpdatePod, nil)
 
-	var asked, recorded, told int
+	var asked, ended, recorded, told int
 	refused := errors.New("the store refuses the record")
 	holder.bind(func(context.Context, claim.Token, string, ghrepo.Repository) (bool, error) { asked++; return true, nil },
+		func(context.Context, string, error) { ended++ },
 		func(context.Context, runtime.TakenPod) error { recorded++; return refused },
 		func(context.Context, runtime.TakenPod) { told++ })
 	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); !ends || err != nil || asked != 1 {
@@ -69,6 +71,9 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	}
 	if err := holder.takes(ctx, taken); !errors.Is(err, refused) || recorded != 1 {
 		t.Fatalf("the bound holder's takes = %v after %d records; want the bound record's error, once", err, recorded)
+	}
+	if holder.ended(ctx, podUpdatePod, nil); ended != 1 {
+		t.Fatalf("the bound holder told the end of %d replacements, want one", ended)
 	}
 	if holder.took(ctx, taken); told != 1 {
 		t.Fatalf("the bound holder told %d times, want once", told)

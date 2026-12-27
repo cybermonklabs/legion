@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,26 +67,63 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 	})
 }
 
+type actingLogHandler struct {
+	slog.Handler
+	line string
+	act  func()
+}
+
+func (h actingLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.line {
+		h.act()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
 func TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord(t *testing.T) {
 	t.Parallel()
-	rig := podlessBreakingRound(t)
-	release := &projectRelease{}
-	rig.s.plan.release = release
-	rig.rt.OnWorkspaceWork(func() { release.mark() })
-	rig.intoRoundPod(claim.RoleImplementer)
+	for _, tc := range []struct {
+		name     string
+		marks    func(rig *podUpdateRig, release *projectRelease)
+		outcomes []string
+	}{
+		{name: "during_the_workspace_read", marks: func(rig *podUpdateRig, release *projectRelease) {
+			rig.rt.OnWorkspaceWork(func() { release.mark() })
+		}},
+		{name: "after_the_decision", outcomes: []string{"released"}, marks: func(rig *podUpdateRig, release *projectRelease) {
+			rig.s.log = slog.New(actingLogHandler{Handler: rig.s.log.Handler(), line: "supervise: pod update replacement decided", act: func() { release.mark() }})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podlessBreakingRound(t)
+			release := &projectRelease{}
+			rig.s.plan.release = release
+			tc.marks(rig, release)
+			rig.intoRoundPod(claim.RoleImplementer)
 
-	token := rig.tokens[claim.RoleImplementer]
-	_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
-	if !release.held() {
-		t.Fatal("the workspace read did not run to set the project release mark")
-	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("the launch whose RoundPodEnds read raced with the project release = %v, want runtime.ErrProjectReleased", err)
-	}
-	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d pod_replacements record(s) after RoundPodEnds saw the project release, want none", records)
-	}
-	if got, marked := rig.s.launchReplaced(podUpdateIssue, podUpdateRound); marked {
-		t.Fatalf("launchReplaced marked %+v after RoundPodEnds saw the project release, want none", got)
+			token := rig.tokens[claim.RoleImplementer]
+			_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
+			if !release.held() {
+				t.Fatal("nothing set the project release mark, or this case proves nothing")
+			}
+			if !errors.Is(err, runtime.ErrProjectReleased) {
+				t.Fatalf("the launch whose RoundPodEnds read raced with the project release = %v, want runtime.ErrProjectReleased", err)
+			}
+			if records := rig.replacementRecords(); records != 0 {
+				t.Fatalf("the store holds %d pod_replacements record(s) after RoundPodEnds saw the project release, want none", records)
+			}
+			if got, marked := rig.s.launchReplaced(podUpdateIssue, podUpdateRound); marked {
+				t.Fatalf("launchReplaced marked %+v after RoundPodEnds saw the project release, want none", got)
+			}
+			decided := rig.decisions()
+			var outcomes []string
+			for _, op := range rig.operations() {
+				outcomes = append(outcomes, fmt.Sprint(op["outcome"]))
+			}
+			if len(decided) != len(tc.outcomes) || !slices.Equal(outcomes, tc.outcomes) {
+				t.Fatalf("the launch logged the decisions %+v and the outcomes %q, want one decision for each of %q: a project release holds every decision from its start", decided, outcomes, tc.outcomes)
+			}
+		})
 	}
 }

@@ -261,6 +261,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	kind := launchReplacement
+	roundPod := ""
+	tellRound := func(failed error) {
+		if roundPod != "" && r.roundPodTook != nil {
+			r.roundPodTook(ctx, roundPod, failed)
+		}
+		roundPod = ""
+	}
+	defer func() { tellRound(failed) }()
 	if !replace && covered && r.roundPodEnds != nil {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
@@ -272,7 +280,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if ends {
 			r.log.Info("sandbox runtime: this launch replaces the pod of an update round that its bound or its answers ended; the role starts in a new pod",
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim)
-			replace, kind = true, roundReplacement
+			replace, kind, roundPod = true, roundReplacement, string(pod.UID)
 		}
 	}
 	if !replace {
@@ -374,6 +382,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err != nil {
 			return fail("wait out its previous pod", err)
 		}
+		tellRound(nil)
 		if replacement != "" {
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
 				return fail("replace its sandbox ("+string(replacement)+")", err)

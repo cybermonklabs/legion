@@ -63,6 +63,7 @@ type Runtime struct {
 	RefuseLookupByID      bool
 	RefuseRunningPrevious bool
 	RoundPodEnds          runtime.RoundPodEnds
+	RoundPodTook          runtime.RoundPodTook
 
 	mu                    sync.Mutex
 	pending               *sync.Cond
@@ -540,7 +541,7 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	if !live {
 		pod = r.buildIn(pod)
 	}
-	ends := r.RoundPodEnds
+	ends, took := r.RoundPodEnds, r.RoundPodTook
 	r.mu.Unlock()
 	if live && ends != nil {
 		over, err := ends(ctx, spec.Claim, pod, spec.Repository)
@@ -552,8 +553,12 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 			r.calls = append(r.calls, Call{Method: "ReplaceRoundPodAtLaunch", Spec: spec, PodUID: pod})
 			r.replaced[pod] = ""
 			r.roundTook[pod] = true
+			replaced := pod
 			pod = r.buildIn(pod)
 			r.mu.Unlock()
+			if took != nil {
+				took(ctx, replaced, nil)
+			}
 		}
 	}
 	if pod == loc.Sandbox.PodUID {

@@ -287,6 +287,7 @@ Pods with virtual workspaces use a different cache and do not wait for the repos
 Until the round ends, its claims carry it as `updateRound`, so a pod uid on the claims that has not changed is a round still open, not a keep; it is a keep only once no claim of the issue carries the round.
 After replacement finishes, each role in the pod is reported displaced and resumed uncharged on its own session, and the first of those resumes provisions a fresh pod from the current configuration.
 `supervise: pod update replacement decided` names the decision time, opening, effective bound and each unanswered claim's identity, session, state, last ready and delivery state before workspace or runtime work.
+A launch that replaces the round's pod itself writes both lines too, with `atLaunch`, and decides after its read of the workspace.
 The later replacement-operation line names its durable operation identity, actual duration and outcome separately; it starts at the decision, or at a probe's start, so it covers the read, and an operation a gate or a cache hold stops before any read writes none.
 Completed orphan sweeps and independent scheduling passes log their actual step durations separately.
 These records and the live-process proof's log fields are described in `scripts/e2e/docs/pod-update-scheduling-kind.md`.

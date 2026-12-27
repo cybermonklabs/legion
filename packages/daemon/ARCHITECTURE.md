@@ -304,7 +304,8 @@ A fact passes through one pipeline:
   While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
   In the scheduler, only an operation that a walk has just started decides a round, at most once and at its start, and only while the replacement's repository cache is ready; anything that would call for a later decision ends the operation for the next walk to decide.
-  A launch can also replace a round's pod, before it starts its claim: once nothing of the round holds the pod, it does so on a workspace read of its own and with no decision line (`roundPodEndsAtLaunch`).
+  A launch can also replace a round's pod, before it starts its claim: once nothing of the round holds the pod, it does so on a workspace read of its own (`roundPodEndsAtLaunch`).
+  It decides after that read and after its cache check, and it logs the same decision and operation lines as the scheduler, marked `atLaunch`.
   Past the bound a member's busy machine holds no decision.
   Where the replacement goes by the issue, only its runtime call still waits for a launch: it runs under the pod's launch turn, and it refuses while a member whose stored row is launching is in a decision, since that launch can have started a process in the pod that no claim records yet.
   A claim whose process starts or ends in the pod after the walk changes the replacement's route, so the operation then asks for a walk at once.

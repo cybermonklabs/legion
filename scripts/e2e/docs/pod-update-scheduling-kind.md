@@ -393,6 +393,8 @@ The lookup failure also keeps its error log and does not hold an otherwise-autho
 A preserved hold emits no replacement decision.
 The line is emitted only after the operation's cache check finds the replacement repository's cache ready and the fresh replacement gates pass, before workspace and runtime work, never for an asynchronous dispatch alone.
 A cache hold and a probe emit none.
+A launch that replaces the round's pod itself writes this line and the operation line with `atLaunch` set to `true`, and decides after its read of the workspace, not before it.
+The proof judges the scheduler, so it leaves out each line that carries `atLaunch`.
 
 ### Completed orphan sweep
 

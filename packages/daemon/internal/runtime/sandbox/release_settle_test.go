@@ -101,8 +101,9 @@ func TestSuspendIssueRunsItsSettleUnderThePodsLaunchTurnBeforeItsFirstWrite(t *t
 func TestALaunchTheProjectReleaseRefusesAfterRoundPodEndsLeavesItsPodForTheSettle(t *testing.T) {
 	t.Parallel()
 	var asked []roundAsk
+	var ended []roundEnded
 	held := &atomic.Bool{}
-	g := newRig(t, nil, withOptions(func(o *Options) {
+	g := newRig(t, nil, withRoundPodTook(&ended, func() int { return 0 }), withOptions(func(o *Options) {
 		o.ProjectReleaseHolds = held.Load
 		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string, _ ghrepo.Repository) (bool, error) {
 			asked = append(asked, roundAsk{token: token, pod: podUID})
@@ -118,6 +119,9 @@ func TestALaunchTheProjectReleaseRefusesAfterRoundPodEndsLeavesItsPodForTheSettl
 	wantReleased(t, g, "the launch the mark refused after RoundPodEnds answered yes", err)
 	if want := []roundAsk{{token: workerToken, pod: loc.Sandbox.PodUID}}; !slices.Equal(asked, want) {
 		t.Fatalf("the launch asked RoundPodEnds %+v, want %+v", asked, want)
+	}
+	if len(ended) != 1 || ended[0].pod != loc.Sandbox.PodUID || !errors.Is(ended[0].failed, runtime.ErrProjectReleased) {
+		t.Fatalf("the launch told the ends %+v, want one, of pod %s and refused by the release", ended, loc.Sandbox.PodUID)
 	}
 	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() != modeRunning {
 		t.Fatalf("the refused launch left the Sandbox %+v, want it running its pod", s)

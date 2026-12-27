@@ -518,6 +518,11 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
+// RoundPodTook tells the end of the replacement that a launch makes of an update round's pod, once
+// for each pod RoundPodEnds let it replace: failed is nil once that pod is gone, and otherwise why
+// the launch ended first.
+type RoundPodTook func(ctx context.Context, podUID string, failed error)
+
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }

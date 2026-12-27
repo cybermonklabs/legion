@@ -331,9 +331,12 @@ func (s *supervision) logPodReplacementDecision(replace podReplacement, group []
 	if at := clock.roundBound(group, replace.round); at != nil {
 		bound = at.UTC()
 	}
-	s.log.Info("supervise: pod update replacement decided",
-		"issue", replace.issue, "round", replace.round, "pod", replace.pod,
+	attrs := []any{"issue", replace.issue, "round", replace.round, "pod", replace.pod,
 		"decidedAt", decided, "roundOpenedAt", opening,
 		"effectiveBound", bound, "atTheBound", clock.pastBound(group, replace.round),
-		"unanswered", unanswered, "deliveryStateError", err)
+		"unanswered", unanswered, "deliveryStateError", err}
+	if replace.by == viaLaunch {
+		attrs = append(attrs, replace.by.String(), true)
+	}
+	s.log.Info("supervise: pod update replacement decided", attrs...)
 }

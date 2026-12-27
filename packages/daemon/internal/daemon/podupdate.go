@@ -663,6 +663,9 @@ func (s *supervision) logPodOperation(replace podReplacement, started time.Time,
 	if err != nil {
 		attrs = append(attrs, "error", err)
 	}
+	if replace.by == viaLaunch {
+		attrs = append(attrs, replace.by.String(), true)
+	}
 	s.log.Info("supervise: pod update replacement operation completed", attrs...)
 }
 
@@ -1456,22 +1459,65 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 			return s.keepAtLaunch(issue, round, token, err.Error())
 		}
 	}
+	if s.plan.release.held() {
+		return false, fmt.Errorf("launch into the pod of round %s: %w", round, runtime.ErrProjectReleased)
+	}
+	replace := podReplacement{issue: issue, round: round, pod: podUID, reasons: reasons, by: viaLaunch, origin: origin}
+	queued, deliveryErr := s.readPodUpdateDelivery(ctx, replace)
+	decided := s.plan.clock.Now().UTC()
+	s.logPodReplacementDecision(replace, group, clock, decided, queued, deliveryErr)
 	recorded, ok := s.recordRoundReplacement(ctx, issue, round, podUID, reasons, read)
 	if !ok {
+		s.logPodOperation(replace, decided, "", "unrecorded", errors.New("the record of the replacement cannot be written"))
 		return s.keepAtLaunch(issue, round, token, "the record of the replacement cannot be written")
 	}
 	if s.plan.release.held() {
 		s.forgetReplacement(ctx, recorded)
+		s.logPodOperation(replace, decided, recorded.Operation, "released", runtime.ErrProjectReleased)
 		return false, fmt.Errorf("launch into the pod of round %s: %w", round, runtime.ErrProjectReleased)
 	}
 	if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
 		s.forgetReplacement(ctx, recorded)
+		s.logPodOperation(replace, decided, recorded.Operation, "refused", err)
 		return s.keepAtLaunch(issue, round, token, err.Error())
 	}
 	s.replacedAtLaunch(issue, round, replacedLaunch{ended: readRoundEnd(group, round, clock), read: read, record: recorded})
+	s.launchOperationBegan(launchOperation{replace: replace, decided: decided, operation: recorded.Operation})
 	s.log.Info("supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod",
 		append([]any{"issue", issue, "round", round, "pod", podUID, "claim", token}, read.attrs()...)...)
 	return true, nil
+}
+
+func (s *supervision) roundPodTookAtLaunch(_ context.Context, podUID string, failed error) {
+	launch, began := s.takeLaunchOperation(podUID)
+	if !began {
+		return
+	}
+	outcome := "completed"
+	switch {
+	case errors.Is(failed, runtime.ErrProjectReleased):
+		outcome = "released"
+	case failed != nil:
+		outcome = "error"
+	}
+	s.logPodOperation(launch.replace, launch.decided, launch.operation, outcome, failed)
+}
+
+func (s *supervision) launchOperationBegan(launch launchOperation) {
+	s.podUpdateLaunchMu.Lock()
+	defer s.podUpdateLaunchMu.Unlock()
+	if s.podUpdateLaunchOps == nil {
+		s.podUpdateLaunchOps = map[string]launchOperation{}
+	}
+	s.podUpdateLaunchOps[launch.replace.pod] = launch
+}
+
+func (s *supervision) takeLaunchOperation(podUID string) (launchOperation, bool) {
+	s.podUpdateLaunchMu.Lock()
+	defer s.podUpdateLaunchMu.Unlock()
+	launch, began := s.podUpdateLaunchOps[podUID]
+	delete(s.podUpdateLaunchOps, podUID)
+	return launch, began
 }
 
 func launchRoundPodEnds(group []supervise.Claim, launching supervise.Claim, round string, clock roundClock) (bool, string) {
@@ -1590,6 +1636,12 @@ type replacedLaunch struct {
 	ended  roundEnd
 	read   workspaceRead
 	record store.PodReplacement
+}
+
+type launchOperation struct {
+	replace   podReplacement
+	decided   time.Time
+	operation string
 }
 
 func (s *supervision) launchRecord(issue, round string, write func(*launchRound)) {

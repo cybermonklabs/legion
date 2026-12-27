@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -231,6 +232,15 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	if replaced := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 1 || replaced[0].PodUID != podUpdatePod {
 		t.Fatalf("the launch replaced %+v, want the round's pod %s once", replaced, podUpdatePod)
 	}
+	decided, ops := rig.decisions(), rig.operations()
+	if len(decided) != 1 || decided[0]["atLaunch"] != true || decided[0]["pod"] != podUpdatePod || decided[0]["decidedAt"] == nil ||
+		decided[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		t.Fatalf("the launch's decision was logged as %+v, want one line of a launch over pod %s with the round's bound %s", decided, podUpdatePod, podUpdateBound)
+	}
+	if len(ops) != 1 || ops[0]["atLaunch"] != true || ops[0]["outcome"] != "completed" || ops[0]["operation"] == "" ||
+		ops[0]["startedAt"] != decided[0]["decidedAt"] || ops[0]["seconds"] == nil {
+		t.Fatalf("the launch's replacement was logged as %+v, want one completed operation timed from its decision", ops)
+	}
 }
 
 func replacementOver(by roundReplacer) podReplacement {
@@ -254,12 +264,12 @@ func TestPastTheBoundABusyMachineDelaysNoReplacementByIssue(t *testing.T) {
 	})
 	answered, replaced := make(chan error, 1), make(chan struct{})
 	go func() {
-		answered <- m.Handle(rig.ctx, supervise.PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: podUpdateRound, Head: "a1b2c3d"})
+		answered <- m.Handle(pg.Worker(rig.ctx, pg.ClassSupervise), supervise.PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: podUpdateRound, Head: "a1b2c3d"})
 	}()
 	testwait.Eventually(t, "the implementer's machine to stay in the write of its answer", func() bool { return m.Deciding() != nil })
 	go func() {
 		defer close(replaced)
-		rig.s.makePodReplacement(rig.ctx, replacementOver(viaIssue))
+		rig.s.makePodReplacement(pg.Worker(rig.ctx, pg.ClassSupervise), replacementOver(viaIssue))
 	}()
 	t.Cleanup(func() { letGo(); <-replaced })
 	testwait.Eventually(t, "the pod to be replaced by issue while that machine stays busy", func() bool { return len(rig.issueReplacements()) == 1 })

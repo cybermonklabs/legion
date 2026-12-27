@@ -36,7 +36,7 @@ func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bo
 
 func (r *schedulingRig) decidedAt(issue, round string, opened time.Time) (time.Time, bool) {
 	first, found := r.firstCall(issue, opened)
-	for _, line := range r.logLines(schedulingDecisionLog, round) {
+	for _, line := range r.schedulerLines(schedulingDecisionLog, round) {
 		if at, ok := schedulingLineTime(line, "decidedAt"); ok && (!found || at.Before(first)) {
 			first, found = at, true
 		}
@@ -253,7 +253,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			qAskChecked = true
 		}
 		if !pDecisionChecked && !now.Before(pb) {
-			lines := r.logLines(schedulingDecisionLog, pr)
+			lines := r.schedulerLines(schedulingDecisionLog, pr)
 			pRow["decisions"] = lines
 			r.require("P-decision", pAnswered && len(lines) > 0, "missing P decision after settled C answer and before P bound")
 			for _, line := range lines {
@@ -266,7 +266,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 				pb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			pDecisionChecked = true
 		}
-		if now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 {
+		if now.Before(qb) && len(r.schedulerLines(schedulingDecisionLog, qr)) > 0 {
 			r.failOnce("Q-no-early-decision", "Q decided before its bound with C unanswered")
 		}
 		if !qDecisionChecked && !now.Before(qb.Add(schedulingLimit)) {
@@ -277,7 +277,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 				fmt.Sprintf("Q's decision, seen as its decision line or its first runtime replacement call, must come between its bound %s and two minutes after; first seen %s",
 					qb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			r.require("Q-both-barriers", !pReleased && !orphanReleased && schedulingEntered(pCall), "Q deadline must be observed while both actual runtime barriers stand")
-			for _, line := range r.logLines(schedulingDecisionLog, qr) {
+			for _, line := range r.schedulerLines(schedulingDecisionLog, qr) {
 				r.checkUnanswered(line, r.token(q, c))
 			}
 			fmt.Println("Q-BOUND-OBSERVED")
@@ -331,7 +331,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		return false
 	})
 	r.checkDurations(p, qb.Add(schedulingLimit))
-	for _, line := range r.logLines(schedulingDecisionLog, pr) {
+	for _, line := range r.schedulerLines(schedulingDecisionLog, pr) {
 		if at, ok := schedulingLineTime(line, "decidedAt"); ok && at.After(pb) {
 			delete(pRow, "endedBeforeBound")
 			pRow["dueAtBound"] = true
@@ -477,7 +477,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 				fmt.Sprintf("C's ask row must be committed no later than 30 s after its deadline %s; first seen %s", cDeadline.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			cLateChecked = true
 		}
-		if now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 {
+		if now.Before(qb) && len(r.schedulerLines(schedulingDecisionLog, qr)) > 0 {
 			r.failOnce("Q-no-early-decision", "Q decided before its bound with C unanswered")
 		}
 		if !qDecisionChecked && !now.Before(qb.Add(schedulingLimit)) {
@@ -487,7 +487,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 			r.require("decided-by-deadline/"+q, ok && !at.Before(qb) && !at.After(qb.Add(schedulingLimit)),
 				fmt.Sprintf("Q's decision, seen as its decision line or its first runtime replacement call, must come between its bound %s and two minutes after; first seen %s",
 					qb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
-			for _, line := range r.logLines(schedulingDecisionLog, qr) {
+			for _, line := range r.schedulerLines(schedulingDecisionLog, qr) {
 				r.checkUnanswered(line, cToken)
 			}
 			qDecisionChecked = true
@@ -528,7 +528,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		}
 		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, its end, and seconds within one second of the time between them, across the held read")
 		var late []string
-		for _, line := range r.logLines(schedulingDecisionLog, "") {
+		for _, line := range r.schedulerLines(schedulingDecisionLog, "") {
 			if line["issue"] != issue {
 				continue
 			}
@@ -690,7 +690,7 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 		schedulerLogged = true
 	}
 	r.require("scheduler-pass-log", schedulerLogged, "independent scheduling pass timings are required separately from orphan work")
-	for _, line := range r.logLines(schedulingOperationLog, "") {
+	for _, line := range r.schedulerLines(schedulingOperationLog, "") {
 		start, a := schedulingLineTime(line, "startedAt")
 		end, b := schedulingLineTime(line, "completedAt")
 		seconds, ok := line["seconds"].(float64)

@@ -317,6 +317,20 @@ type roundAsk struct {
 	pod   string
 }
 
+type roundEnded struct {
+	pod    string
+	failed error
+	after  int
+}
+
+func withRoundPodTook(ended *[]roundEnded, written func() int) rigOption {
+	return withOptions(func(o *Options) {
+		o.RoundPodTook = func(_ context.Context, podUID string, failed error) {
+			*ended = append(*ended, roundEnded{pod: podUID, failed: failed, after: written()})
+		}
+	})
+}
+
 func withRoundPodEnds(ends bool, err error, asked *[]roundAsk) rigOption {
 	return withOptions(func(o *Options) {
 		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string, _ ghrepo.Repository) (bool, error) {
@@ -416,7 +430,9 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 	})
 	t.Run("replace", func(t *testing.T) {
 		var asked []roundAsk
-		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
+		var ended []roundEnded
+		var g *rig
+		g = newRig(t, nil, withRoundPodEnds(true, nil, &asked), withRoundPodTook(&ended, func() int { return len(g.writes()) }))
 		loc := g.spawn(workerSpec(t))
 		name, old := loc.Sandbox.Name, loc.Sandbox.PodUID
 		g.clearActions()
@@ -429,6 +445,12 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		}
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
+		}
+		if len(ended) != 1 || ended[0].pod != old || ended[0].failed != nil {
+			t.Fatalf("the launch told the daemon of the ends %+v, want one, of the round's pod %s and with no failure", ended, old)
+		}
+		if before := steps(t, g.writes()[:ended[0].after], name); !slices.Equal(before, []string{"suspend"}) {
+			t.Errorf("the launch told the end after the steps %q, want it once the old pod is gone and before the new one is written", before)
 		}
 		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {

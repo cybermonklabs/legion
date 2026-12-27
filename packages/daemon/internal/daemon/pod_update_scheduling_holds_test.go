@@ -93,7 +93,7 @@ func (r *schedulingRig) watchHold(h schedulingHold, kind, crossed string) time.T
 	r.require("watch-before-bound/"+kind, start.Before(h.bound), fmt.Sprintf("the watch of the %s hold must start before the bound %s; it started %s",
 		kind, h.bound.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano)))
 	r.until(h.bound.Add(schedulingLimit+time.Second), func() bool {
-		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(schedulingHoldIssue)) > 0 {
+		if len(r.schedulerLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(schedulingHoldIssue)) > 0 {
 			r.failOnce("hold-crossed/"+kind, crossed)
 		}
 		return false
@@ -312,7 +312,7 @@ func schedulingUnansweredCase(t *testing.T) {
 			"setup: U's C must give its accepted answer and settled report at least two minutes before the bound")
 	}
 	r.until(h.bound, func() bool {
-		for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+		for _, line := range r.schedulerLines(schedulingDecisionLog, h.round) {
 			if at, ok := schedulingLineTime(line, "decidedAt"); !ok || at.Before(h.bound) {
 				r.failOnce("U-no-early-decision", "U decided before its bound while B remained unanswered")
 			}
@@ -400,7 +400,7 @@ func schedulingNearBoundCase(t *testing.T) {
 	}
 	h.row["dueAtBound"] = true
 	r.decide(h.row, h.bound, h.bound.Add(schedulingLimit))
-	for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+	for _, line := range r.schedulerLines(schedulingDecisionLog, h.round) {
 		logged, ok := schedulingLineTime(line, "effectiveBound")
 		r.require("nearbound-no-new-grace", ok && sameSchedulingTime(logged, h.bound), "near-bound readiness must not extend grace")
 	}
@@ -513,7 +513,7 @@ func schedulingPauseCase(t *testing.T) {
 		if !solePrebound() {
 			r.failOnce("pause-active-through-pause", "B's independently read real turn ended while the project pause stood")
 		}
-		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(issue)) > 0 {
+		if len(r.schedulerLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(issue)) > 0 {
 			r.failOnce("hold-crossed/pause", "replacement decision or runtime replacement crossed the project pause")
 		}
 		return false
@@ -591,7 +591,7 @@ func schedulingPauseCase(t *testing.T) {
 		if observedActive {
 			replacement.letGo()
 		}
-		return observedActive && len(r.logLines(schedulingDecisionLog, h.round)) > 0
+		return observedActive && len(r.schedulerLines(schedulingDecisionLog, h.round)) > 0
 	})
 	replacement.letGo()
 	h.row["activeTurnObservations"] = activeObservations
@@ -599,7 +599,7 @@ func schedulingPauseCase(t *testing.T) {
 		"an independent post-clearance observation must show B's same real unanswered working turn")
 	r.decide(h.row, firstClear, deadline)
 	decision := deadline
-	for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+	for _, line := range r.schedulerLines(schedulingDecisionLog, h.round) {
 		if at, ok := schedulingLineTime(line, "decidedAt"); ok && at.Before(decision) {
 			decision = at
 		}
@@ -636,10 +636,10 @@ func schedulingPauseCase(t *testing.T) {
 	r.require("pause-scheduler-only", len(h.row["launches"].([]map[string]any)) == 0,
 		"no Spawn or Resume may reach the runtime before the changed scheduler's decision or its deadline")
 	h.row["decisionOrigin"] = "unknown"
-	if len(r.logLines(schedulingDecisionLog, h.round)) > 0 && len(h.row["launches"].([]map[string]any)) == 0 {
+	if len(r.schedulerLines(schedulingDecisionLog, h.round)) > 0 && len(h.row["launches"].([]map[string]any)) == 0 {
 		h.row["decisionOrigin"] = "scheduler"
 	}
-	for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+	for _, line := range r.schedulerLines(schedulingDecisionLog, h.round) {
 		bound, known := schedulingLineTime(line, "effectiveBound")
 		r.require("pause-no-new-grace", known && sameSchedulingTime(bound, h.bound), "the resumed decision must retain the independent opening plus grace")
 		rows, _ := line["unanswered"].([]any)

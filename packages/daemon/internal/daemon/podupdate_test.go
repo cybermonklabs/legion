@@ -190,7 +190,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		refreshGate: supervise.NewRefreshGate(0),
 		planRole:    planRoleOf(st),
 	}
-	rt.RoundPodEnds = s.roundPodEndsAtLaunch
+	rt.RoundPodEnds, rt.RoundPodTook = s.roundPodEndsAtLaunch, s.roundPodTookAtLaunch
 	var pace supervise.WakePace
 	if opts.wakePace != nil {
 		pace = opts.wakePace(clock)
@@ -1368,7 +1368,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		refreshGate: supervise.NewRefreshGate(0),
 		planRole:    planRoleOf(st),
 	}
-	rt.RoundPodEnds = s.roundPodEndsAtLaunch
+	rt.RoundPodEnds, rt.RoundPodTook = s.roundPodEndsAtLaunch, s.roundPodTookAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)

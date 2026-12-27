@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A launch that replaces an update round's pod itself now logs when it decided and how long the
+  replacement took: `supervise: pod update replacement decided` and `supervise: pod update
+  replacement operation completed`, each with `atLaunch`. The decision comes after the launch's
+  read of the workspace, where the scheduler decides before its read.
+time: 2026-12-27T15:10:00Z
+custom:
+    Issue: INFRA-8862
