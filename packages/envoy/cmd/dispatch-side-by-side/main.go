@@ -176,18 +176,26 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		return report{}, err
 	}
 	say(progress, "%d routes of %d selected; recording their requests", len(selected), len(mounts))
+	b, err := newBoth(ctx, opts)
+	if err != nil {
+		return report{}, err
+	}
+	defer b.close(progress)
 	recorder, err := startTest("the recorder", binaries[base], apiDir(opts.base), sidebyside.RecordTest, sidebyside.RecordFlag, recordDir,
 		filepath.Join(opts.out, "record.log"), env)
 	if err != nil {
 		return report{}, err
 	}
 	defer recorder.stop(time.Minute)
-	if err := recorder.waitFile(ctx, filepath.Join(recordDir, sidebyside.RecordFile), opts.recordBound); err != nil {
+	if err := b.record(ctx, recorder, recordDir, opts.recordBound, progress); err != nil {
 		return report{}, err
 	}
 	var record sidebyside.Record
 	if err := readJSON(filepath.Join(recordDir, sidebyside.RecordFile), &record); err != nil {
 		return report{}, err
+	}
+	if record.Form != sidebyside.Form {
+		return report{}, fmt.Errorf("the recording is of form %d, and this run reads form %d", record.Form, sidebyside.Form)
 	}
 	requests, err := readRequests(filepath.Join(recordDir, sidebyside.RequestsFile))
 	if err != nil {
@@ -199,29 +207,35 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	for _, unbuilt := range record.Unbuilt {
 		log.Unbuilt[unbuilt.Mount] = unbuilt.Reason + " (on " + unbuilt.World + ")"
 	}
-	served, err := serveBoth(ctx, opts, record, binaries, env, progress, log)
-	if served != nil {
-		defer served.close(progress)
+	for _, outside := range record.Outside {
+		what := outside.Mount
+		if outside.Step != "" {
+			what += " [" + outside.Step + "]"
+		}
+		log.NotCovered = append(log.NotCovered, notCovered{What: what + " (" + outside.World + ")",
+			Why: "Setup wrote " + strings.Join(outside.Tables, ", ") + " outside a request: not covered"})
 	}
-	if err != nil {
+	if err := b.serve(ctx, opts, record, binaries, env, progress, log); err != nil {
 		return report{}, err
 	}
 	keys, origins := map[string]*ecdsa.PrivateKey{}, map[string]string{}
-	for _, world := range record.Worlds {
-		if keys[world.Name], err = parseKey(world.DPoPKey); err != nil {
-			return report{}, fmt.Errorf("the world %q: %w", world.Name, err)
+	for name, text := range record.Keys {
+		if keys[name], err = parseKey(text); err != nil {
+			return report{}, fmt.Errorf("the recording's key %q: %w", name, err)
 		}
+	}
+	for _, world := range record.Worlds {
 		origins[world.Name] = world.Origin
 	}
-	r := &runner{cmp: served.cmp, client: newClient(), sides: served.sides, shapes: served.shapes, keys: keys, origins: origins, log: log, progress: progress}
+	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origins: origins, log: log, progress: progress}
 	say(progress, "sending %d requests to both sides", len(requests))
 	if err := r.sendAll(ctx, requests, 0); err != nil {
 		return report{}, err
 	}
-	if err := served.compareLater(ctx, len(requests), log); err != nil {
+	if err := b.compareLater(ctx, len(requests), log); err != nil {
 		return report{}, err
 	}
-	found := newReport(selected, served.tables, log)
+	found := newReport(selected, b.tables, log)
 	found.Base, found.Head = baseCommit, headCommit
 	found.Matched = matchedNotHeldEqual
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {
@@ -274,11 +288,13 @@ func readRequests(path string) ([]sidebyside.Request, error) {
 	}
 }
 
-// both is the two served sides: their processes, the clones they serve, and what the run read of
+// both is the two served sides: the clones they serve, their processes, and what the run read of
 // the clones once both had booted.
 type both struct {
 	admin     *pgx.Conn
+	run       string
 	clones    []string
+	addresses map[string][2]string
 	processes []*process
 	sides     [2]*sideServers
 	cmp       *comparer
@@ -286,73 +302,133 @@ type both struct {
 	watched   map[string][2][]string
 	tables    []string
 	worlds    []string
+	server    string
 }
 
-func serveBoth(ctx context.Context, opts options, record sidebyside.Record, binaries [2]string, env []string, progress io.Writer, log *runLog) (*both, error) {
+func newBoth(ctx context.Context, opts options) (*both, error) {
 	admin, err := pgx.Connect(ctx, opts.databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the database server: %w", err)
 	}
-	b := &both{admin: admin, cmp: newComparer(), shapes: map[string]map[string]tableShape{}, watched: map[string][2][]string{}}
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
-		return b, err
+		return nil, err
 	}
-	run := hex.EncodeToString(suffix)
+	b := &both{admin: admin, run: hex.EncodeToString(suffix), server: opts.databaseURL, addresses: map[string][2]string{},
+		cmp: newComparer(), shapes: map[string]map[string]tableShape{}, watched: map[string][2][]string{}}
+	for which := range b.sides {
+		b.sides[which] = &sideServers{which: side(which), pools: map[string]*pgxpool.Pool{}, logged: map[string]int64{}}
+	}
+	return b, nil
+}
+
+// record copies each world's database, the seed, as the recorder writes that it has built the world
+// and before it runs any drive there, until the recorder has written its record.
+func (b *both) record(ctx context.Context, recorder *process, dir string, bound time.Duration, progress io.Writer) error {
+	deadline := time.Now().Add(bound)
+	for k := 0; ; {
+		if _, err := os.Stat(filepath.Join(dir, sidebyside.WorldFile(k))); err == nil {
+			var world sidebyside.World
+			if err := readJSON(filepath.Join(dir, sidebyside.WorldFile(k)), &world); err != nil {
+				return err
+			}
+			if err := b.cloneWorld(ctx, k, world); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dir, sidebyside.ClonedFile(k)), nil, 0o644); err != nil {
+				return err
+			}
+			say(progress, "copied the seed of %s", world.Name)
+			k++
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, sidebyside.RecordFile)); err == nil {
+			return nil
+		}
+		if !recorder.running() {
+			return fmt.Errorf("the recorder ended (%v) before it wrote its record; its log is %s", recorder.err, recorder.log)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the recorder wrote no record within %s; its log is %s", bound, recorder.log)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-recorder.ended:
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (b *both) cloneWorld(ctx context.Context, k int, world sidebyside.World) error {
+	names := [2]string{fmt.Sprintf("side_by_side_%s_%d_base", b.run, k), fmt.Sprintf("side_by_side_%s_%d_head", b.run, k)}
+	b.clones = append(b.clones, names[base], names[head])
+	if err := cloneSeed(ctx, b.admin, world.Database, names[base], names[head]); err != nil {
+		return err
+	}
+	var addresses [2]string
+	for which, name := range names {
+		address, err := databaseURL(b.server, name)
+		if err != nil {
+			return err
+		}
+		pool, err := pgxpool.New(ctx, address)
+		if err != nil {
+			return fmt.Errorf("connect to %s: %w", name, err)
+		}
+		b.sides[which].pools[world.Name] = pool
+		if err := prepareClone(ctx, pool); err != nil {
+			return fmt.Errorf("prepare %s: %w", name, err)
+		}
+		addresses[which] = address
+	}
+	b.addresses[world.Name] = addresses
+	return nil
+}
+
+// serve starts each side's server on its clones, waits for both to boot and settle, adds the change
+// log to each clone and compares the two sides' clones whole, as their boots left them.
+func (b *both) serve(ctx context.Context, opts options, record sidebyside.Record, binaries [2]string, env []string, progress io.Writer, log *runLog) error {
 	var serves [2]sidebyside.Serve
 	for which := range serves {
 		serves[which] = sidebyside.Serve{Form: sidebyside.Form, Ready: filepath.Join(opts.out, "ready-"+side(which).String()+".json")}
-		b.sides[which] = &sideServers{which: side(which), pools: map[string]*pgxpool.Pool{}, logged: map[string]int64{}}
 	}
-	for k, world := range record.Worlds {
+	for _, world := range record.Worlds {
+		addresses, ok := b.addresses[world.Name]
+		if !ok {
+			return fmt.Errorf("the recorder recorded the world %q, which it never wrote as built", world.Name)
+		}
 		b.worlds = append(b.worlds, world.Name)
-		names := [2]string{fmt.Sprintf("side_by_side_%s_%d_base", run, k), fmt.Sprintf("side_by_side_%s_%d_head", run, k)}
-		b.clones = append(b.clones, names[base], names[head])
-		if err := cloneSeed(ctx, admin, world.Database, names[base], names[head]); err != nil {
-			return b, err
-		}
-		for which, name := range names {
-			address, err := databaseURL(opts.databaseURL, name)
-			if err != nil {
-				return b, err
-			}
-			pool, err := pgxpool.New(ctx, address)
-			if err != nil {
-				return b, fmt.Errorf("connect to %s: %w", name, err)
-			}
-			b.sides[which].pools[world.Name] = pool
-			if err := prepareClone(ctx, pool); err != nil {
-				return b, fmt.Errorf("prepare %s: %w", name, err)
-			}
-			serves[which].Worlds = append(serves[which].Worlds, sidebyside.ServeWorld{World: world, DatabaseURL: address})
+		for which := range serves {
+			serves[which].Worlds = append(serves[which].Worlds, sidebyside.ServeWorld{World: world, DatabaseURL: addresses[which]})
 		}
 	}
-	say(progress, "cloned the seed of each world twice; starting both sides")
+	say(progress, "starting both sides on %d worlds", len(b.worlds))
 	var started [2]time.Time
 	for which, roots := range [2]string{opts.base, opts.head} {
 		name := side(which).String()
 		path := filepath.Join(opts.out, "serve-"+name+".json")
 		if err := writeJSON(path, serves[which]); err != nil {
-			return b, err
+			return err
 		}
 		started[which] = time.Now()
 		served, err := startTest("the "+name, binaries[which], apiDir(roots), sidebyside.ServeTest, sidebyside.ServeFlag, path,
 			filepath.Join(opts.out, "serve-"+name+".log"), env)
 		if err != nil {
-			return b, err
+			return err
 		}
 		b.processes = append(b.processes, served)
 	}
 	for which, served := range b.processes {
 		if err := served.waitFile(ctx, serves[which].Ready, opts.bootBound); err != nil {
-			return b, err
+			return err
 		}
 		var ready sidebyside.Ready
 		if err := readJSON(serves[which].Ready, &ready); err != nil {
-			return b, err
+			return err
 		}
 		if ready.Form != sidebyside.Form {
-			return b, fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", side(which), ready.Form, sidebyside.Form)
+			return fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", side(which), ready.Form, sidebyside.Form)
 		}
 		b.sides[which].worlds, b.sides[which].control = ready.Worlds, ready.Control
 	}
@@ -360,10 +436,10 @@ func serveBoth(ctx context.Context, opts options, record sidebyside.Record, bina
 	for which, s := range b.sides {
 		for _, world := range b.worlds {
 			if err := s.settle(ctx, client, world); err != nil {
-				return b, fmt.Errorf("the %s's boot: %w", side(which), err)
+				return fmt.Errorf("the %s's boot: %w", side(which), err)
 			}
 			if _, err := s.published(ctx, client, world); err != nil {
-				return b, fmt.Errorf("the %s's boot: %w", side(which), err)
+				return fmt.Errorf("the %s's boot: %w", side(which), err)
 			}
 		}
 		b.cmp.bootWindow(side(which), started[which], time.Now())
@@ -372,8 +448,9 @@ func serveBoth(ctx context.Context, opts options, record sidebyside.Record, bina
 	for _, world := range b.worlds {
 		var watched [2][]string
 		for which, s := range b.sides {
-			if watched[which], err = installChangeLog(ctx, s.pools[world]); err != nil {
-				return b, fmt.Errorf("the %s's world %q: %w", side(which), world, err)
+			var err error
+			if watched[which], err = sidebyside.InstallChangeLog(ctx, s.pools[world]); err != nil {
+				return fmt.Errorf("the %s's world %q: %w", side(which), world, err)
 			}
 		}
 		b.watched[world] = watched
@@ -382,13 +459,13 @@ func serveBoth(ctx context.Context, opts options, record sidebyside.Record, bina
 		}
 		shapes, err := tableShapes(ctx, b.sides[base].pools[world])
 		if err != nil {
-			return b, err
+			return err
 		}
 		b.shapes[world] = worldShapes(world, shapes)
 		var rows [2][]change
 		for which, s := range b.sides {
 			if rows[which], err = snapshot(ctx, s.pools[world], watched[which]); err != nil {
-				return b, fmt.Errorf("the %s's world %q: %w", side(which), world, err)
+				return fmt.Errorf("the %s's world %q: %w", side(which), world, err)
 			}
 		}
 		for _, found := range b.cmp.rows(atBoot, b.shapes[world], rows[base], rows[head]) {
@@ -404,7 +481,7 @@ func serveBoth(ctx context.Context, opts options, record sidebyside.Record, bina
 		}
 	})
 	say(progress, "both sides serve %d worlds; their boots compared", len(b.worlds))
-	return b, nil
+	return nil
 }
 
 // compareLater compares the tables a server made during the run, which no trigger watched, whole.
@@ -412,7 +489,7 @@ func (b *both) compareLater(ctx context.Context, end int, log *runLog) error {
 	for _, world := range b.worlds {
 		var rows [2][]change
 		for which, s := range b.sides {
-			tables, err := publicTables(ctx, s.pools[world])
+			tables, err := sidebyside.PublicTables(ctx, s.pools[world])
 			if err != nil {
 				return err
 			}

@@ -35,10 +35,13 @@ type routeCount struct {
 	Callers  int    `json:"callers"`
 }
 
-// located is a difference with the request it is charged to.
+// located is a difference with the request it is charged to: a drive's own request, or the Setup-th
+// request its Setup sent before it.
 type located struct {
 	difference
 	Route  string `json:"route"`
+	Step   string `json:"step,omitempty"`
+	Setup  int    `json:"setup,omitempty"`
 	Caller string `json:"caller,omitempty"`
 	Target string `json:"target,omitempty"`
 }
@@ -48,6 +51,7 @@ type report struct {
 	Head            string       `json:"head"`
 	Worlds          []string     `json:"worlds"`
 	Requests        int          `json:"requests"`
+	SetupRequests   int          `json:"setup_requests"`
 	Sent            []routeCount `json:"sent"`
 	NotSent         []notCovered `json:"not_sent"`
 	UnchangedTables []string     `json:"unchanged_tables"`
@@ -66,6 +70,10 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 	worlds := map[string]bool{}
 	for _, request := range run.Requests {
 		worlds[request.World] = true
+		if request.Setup > 0 {
+			r.SetupRequests++
+			continue
+		}
 		count := sent[request.Mount]
 		if count == nil {
 			count = &routeCount{Route: request.Mount}
@@ -122,7 +130,8 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 		default:
 			request := run.Requests[found.Request]
 			found.World = request.World
-			r.Differences = append(r.Differences, located{difference: found, Route: request.Mount, Caller: request.Caller, Target: request.Target})
+			r.Differences = append(r.Differences, located{difference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
+				Caller: request.Caller, Target: request.Method + " " + request.Target})
 		}
 	}
 	return r
@@ -135,7 +144,8 @@ func (r report) markdown() string {
 	line := func(format string, args ...any) { fmt.Fprintf(&text, format+"\n", args...) }
 	line("# Side-by-side run")
 	line("")
-	line("Base `%s`, head `%s`: %d requests to %d routes, in %d worlds.", r.Base, r.Head, r.Requests, len(r.Sent), len(r.Worlds))
+	line("Base `%s`, head `%s`: %d requests to %d routes (%d of them a drive's Setup sent), in %d worlds.", r.Base, r.Head, r.Requests,
+		len(r.Sent), r.SetupRequests, len(r.Worlds))
 	line("")
 	if len(r.Differences) == 0 {
 		line("**No difference.**")
@@ -151,8 +161,7 @@ func (r report) markdown() string {
 			if found.Row != "" {
 				row = " (" + found.Row + ")"
 			}
-			line("- request %d, %s as %s (%s): %s%s: base %s, head %s", found.Request, found.Route, found.Caller, found.World,
-				found.Where, row, clip(found.Base), clip(found.Head))
+			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, row, clip(found.Base), clip(found.Head))
 		}
 	}
 	section := func(title string, items []notCovered) {
@@ -173,6 +182,25 @@ func (r report) markdown() string {
 	section("Background work not covered", r.Background)
 	section("Not covered", r.NotCovered)
 	return text.String()
+}
+
+// drive names what sent the request: its route, its tour step, its caller and its world, and for a
+// Setup's request its place among them and what it sent.
+func (found located) drive() string {
+	name := found.Route
+	if found.Step != "" {
+		name += " [" + found.Step + "]"
+	}
+	if found.Caller != "" {
+		name += " as " + found.Caller
+	}
+	if found.Setup > 0 {
+		name = fmt.Sprintf("Setup request %d (%s) of %s", found.Setup, found.Target, name)
+	}
+	if found.World != "" {
+		name += " (" + found.World + ")"
+	}
+	return name
 }
 
 func clip(text string) string {

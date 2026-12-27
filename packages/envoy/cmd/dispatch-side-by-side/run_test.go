@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,7 @@ type notesServer struct {
 	event   bool
 	digest  func(body string) int
 	answers func(id, made string) any
+	found   *atomic.Int32
 }
 
 func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServers {
@@ -43,7 +45,7 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 	if _, err := pool.Exec(ctx, notesSchema); err != nil {
 		t.Fatalf("make the notes schema: %v", err)
 	}
-	if _, err := installChangeLog(ctx, pool); err != nil {
+	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -71,6 +73,18 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 		_ = json.NewEncoder(w).Encode(server.answers(id, made))
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		if err := pool.QueryRow(r.Context(), `select body from notes where id::text = $1`, r.PathValue("id")).Scan(&body); err != nil {
+			http.Error(w, `{"code":"NOTE_NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		if server.found != nil {
+			server.found.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"body": body})
+	})
 	served := httptest.NewServer(mux)
 	testcleanup.Add(t, served.Close)
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +137,11 @@ var notesRequests = []sidebyside.Request{
 
 func runNotes(t *testing.T, left, right notesServer) *runLog {
 	t.Helper()
+	return runRequests(t, left, right, notesRequests)
+}
+
+func runRequests(t *testing.T, left, right notesServer, requests []sidebyside.Request) *runLog {
+	t.Helper()
 	ctx := t.Context()
 	sides := [2]*sideServers{startNotes(t, ctx, left), startNotes(t, ctx, right)}
 	sides[head].which = head
@@ -130,12 +149,37 @@ func runNotes(t *testing.T, left, right notesServer) *runLog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &runLog{Requests: notesRequests, Changed: map[string]bool{}, Owed: map[string]map[string]bool{}}
+	log := &runLog{Requests: requests, Changed: map[string]bool{}, Owed: map[string]map[string]bool{}}
 	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: map[string]map[string]tableShape{"notes": worldShapes("notes", shapes)}, log: log}
-	if err := r.sendAll(ctx, notesRequests, 0); err != nil {
+	if err := r.sendAll(ctx, requests, 0); err != nil {
 		t.Fatal(err)
 	}
 	return log
+}
+
+func TestASetupRequestThatDiffersIsNamedByItsOwnPositionAndTheStepGetsEachSidesID(t *testing.T) {
+	t.Parallel()
+	const recorded = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
+	requests := []sidebyside.Request{
+		{World: "notes", Mount: "GET /notes/{id}", Step: "read a note", Caller: "cookie", Setup: 1, Method: http.MethodPost,
+			Target: "/notes", Body: []byte(`{"body":"hello"}`), Writes: true,
+			Answer: &sidebyside.Answer{Status: http.StatusCreated, Body: []byte(`{"id":"` + recorded + `","made":"2026-12-27T10:00:00Z"}`)}},
+		{World: "notes", Mount: "GET /notes/{id}", Step: "read a note", Caller: "cookie", Method: http.MethodGet, Target: "/notes/" + recorded},
+	}
+	left, right := alike, alike
+	right.author = "bob"
+	left.found, right.found = new(atomic.Int32), new(atomic.Int32)
+	log := runRequests(t, left, right, requests)
+	if len(log.Differences) != 1 || log.Differences[0].Request != 0 || log.Differences[0].Where != "table notes column author" {
+		t.Fatalf("differences: %+v, want one, the author the Setup's request stored, charged to it", log.Differences)
+	}
+	if left.found.Load() != 1 || right.found.Load() != 1 {
+		t.Fatalf("the step found the note %d times on the base and %d on the head, want once on each: it names each side's own id", left.found.Load(), right.found.Load())
+	}
+	charged := newReport(nil, nil, log).Differences[0]
+	if charged.Setup != 1 || charged.Step != "read a note" || charged.Route != "GET /notes/{id}" {
+		t.Fatalf("the report charges the difference to %+v, want the first Setup request of the step read a note", charged)
+	}
 }
 
 func TestTwoServersThatStoreAlikeDifferInNothingThoughTheirIDsAndTimesDo(t *testing.T) {

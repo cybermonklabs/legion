@@ -23,13 +23,15 @@ import (
 )
 
 // sideServers is one side of the run as the run reaches it: each world's servers and the clone
-// each serves, and the control server of the process that serves them.
+// each serves, the control server of the process that serves them, and the id this side's server
+// made in place of each the recorder's made.
 type sideServers struct {
 	which   side
 	worlds  map[string]map[string]string
 	control string
 	pools   map[string]*pgxpool.Pool
 	logged  map[string]int64
+	ids     map[string]string
 }
 
 // runner sends each request to both sides, one side and then the other, and compares what each
@@ -62,20 +64,25 @@ func newClient() *http.Client {
 func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, first int) error {
 	for k, request := range requests {
 		at := first + k
-		proof, err := r.prove(request)
-		if err != nil {
-			return fmt.Errorf("request %d: %w", at, err)
-		}
 		var answers [2]answer
 		var changes [2][]change
 		var published [2]sidebyside.Published
 		for _, which := range []side{base, head} {
 			s := r.sides[which]
+			if s.ids == nil {
+				s.ids = map[string]string{}
+			}
+			sent := s.rewrite(request)
+			proof, err := r.prove(sent)
+			if err != nil {
+				return fmt.Errorf("request %d: %w", at, err)
+			}
 			start := time.Now()
-			answers[which], err = s.send(ctx, r.client, request, proof)
+			answers[which], err = s.send(ctx, r.client, sent, proof)
 			if err != nil {
 				return fmt.Errorf("request %d (%s as %s) to the %s: %w", at, request.Mount, request.Caller, which, err)
 			}
+			s.learn(request.Answer, answers[which])
 			changed, err := s.changes(ctx, request.World)
 			if err != nil {
 				return fmt.Errorf("request %d on the %s: %w", at, which, err)
@@ -120,15 +127,15 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 	return nil
 }
 
-// prove signs a broker token's DPoP proof for the request, once, for both sides: each side's
-// database keeps the proofs it has seen, so the same proof is new to each.
+// prove signs a broker token's DPoP proof for the request as one side sends it, with the key the
+// recorder bound the token to.
 func (r *runner) prove(request sidebyside.Request) (string, error) {
-	if !request.DPoP {
+	if request.DPoPKey == "" {
 		return "", nil
 	}
-	key := r.keys[request.World]
+	key := r.keys[request.DPoPKey]
 	if key == nil {
-		return "", fmt.Errorf("the world %q has no DPoP key", request.World)
+		return "", fmt.Errorf("the recording holds no DPoP key %q", request.DPoPKey)
 	}
 	return signProof(key, request.Method, r.origins[request.World]+request.Target, request.Header.Get("Authorization"))
 }

@@ -216,6 +216,9 @@ func newBrokerCaller(t *testing.T) *brokerCaller {
 		t.Fatalf("mint the caller's key: %v", err)
 	}
 	caller := ciphertokentest.NewCallerWith(t, key)
+	if *sideBySideRecord != "" {
+		keepSideBySideKey(key)
+	}
 	return &brokerCaller{caller: caller, jkt: caller.JKT(), key: key}
 }
 

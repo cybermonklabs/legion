@@ -5,4 +5,8 @@ go_library(
     srcs = ["sidebyside.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

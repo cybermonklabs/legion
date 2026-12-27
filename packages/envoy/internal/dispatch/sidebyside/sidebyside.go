@@ -1,20 +1,28 @@
 // Package sidebyside holds the files that the side-by-side run (cmd/dispatch-side-by-side) and the
-// list, record and serve modes of package api's test binary exchange.
+// list, record and serve modes of package api's test binary exchange, and the change log both read.
 //
 // The run builds that test binary at a pull request's base and at its head. The base's binary
-// lists the mounts (ListTest), then records the requests of the drives for the mounts the run
-// selected, on worlds whose databases are the seed (RecordTest), and keeps the worlds' fakes up
-// while the run sends. Each side's binary then serves the worlds on clones of the seed
-// (ServeTest). Each mode runs only when its flag names its file.
+// lists the mounts (ListTest), then records, on its own worlds, every request the drives of the
+// selected mounts send: each request a drive's Setup sends, and the request it then sends as each
+// caller, each with the answer the recorder's own server gave (RecordTest). Each world's seed is
+// its database once built, before any Setup: the recorder writes WorldFile and waits for the run's
+// ClonedFile before it runs the drives. It keeps the worlds' fakes up while the run sends. Each
+// side's binary then serves the worlds on clones of the seed (ServeTest). Each mode runs only when
+// its flag names its file.
 package sidebyside
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 1
+const Form = 2
 
 // The flags and tests of package api's test binary.
 const (
@@ -28,12 +36,18 @@ const (
 )
 
 // The files of a recording directory. The run writes Selection before the recorder starts; the
-// recorder writes RequestsFile, then RecordFile once every world is seeded and its fakes serve.
+// recorder writes WorldFile and RequestsFile as it goes, then RecordFile once every world's drives
+// have run and its fakes serve.
 const (
 	SelectionFile = "selection.json"
 	RequestsFile  = "requests.jsonl"
 	RecordFile    = "record.json"
 )
+
+// WorldFile is the file the recorder writes once the world at index k of the recording is built,
+// and ClonedFile the one the run writes once it has copied that world's database.
+func WorldFile(k int) string  { return fmt.Sprintf("world-%d.json", k) }
+func ClonedFile(k int) string { return fmt.Sprintf("world-%d.cloned", k) }
 
 // Mount is one route of the route table, or one of the two sockets.
 type Mount struct {
@@ -63,11 +77,19 @@ type Selection struct {
 	Mounts []string `json:"mounts"`
 }
 
-// Request is one line of RequestsFile: one request, as the recorder built it.
+// Request is one line of RequestsFile: one request the recorder's own server served, as a drive
+// sent it, with the answer it got.
 type Request struct {
-	World  string `json:"world"`
-	Mount  string `json:"mount"`
+	World string `json:"world"`
+	// Mount is the route of the drive that sent the request, and Step the v2 tour's step it
+	// belongs to, if any.
+	Mount string `json:"mount"`
+	Step  string `json:"step,omitempty"`
+	// Caller is the kind of caller the drive's own request is sent as.
 	Caller string `json:"caller"`
+	// Setup numbers the requests a drive's Setup sends before its own, from 1; it is 0 for the
+	// drive's own request.
+	Setup int `json:"setup,omitempty"`
 	// Server names the sign-in server of the world that answers the request: "" for the world's
 	// own, or SignInCookie or SignInIAP.
 	Server string      `json:"server,omitempty"`
@@ -78,9 +100,19 @@ type Request struct {
 	Body   []byte      `json:"body,omitempty"`
 	Writes bool        `json:"writes,omitempty"`
 	Socket bool        `json:"socket,omitempty"`
-	// DPoP is a broker token's request: the run signs its proof when it sends it, with the
-	// world's DPoPKey, for Method and Origin plus Target's path.
-	DPoP bool `json:"dpop,omitempty"`
+	// DPoPKey names, in Record.Keys, the key of a broker token's request: the run signs its proof
+	// when it sends it, for Method and the world's Origin plus Target's path.
+	DPoPKey string `json:"dpop_key,omitempty"`
+	// Answer is what the recorder's own server answered: the run learns from it which id each
+	// server made in place of the recorder's.
+	Answer *Answer `json:"answer,omitempty"`
+}
+
+// Answer is an HTTP answer.
+type Answer struct {
+	Status int         `json:"status"`
+	Header http.Header `json:"header,omitempty"`
+	Body   []byte      `json:"body,omitempty"`
 }
 
 // The sign-in servers of a world.
@@ -96,14 +128,13 @@ type World struct {
 	Hooks            bool   `json:"hooks"`
 	IssueCreateScope bool   `json:"issue_create_scope"`
 	Public           bool   `json:"public"`
-	// Database is the name of the recorder's database, the world's seed, on the recorder's server.
+	// Database is the name of the recorder's database on the recorder's server: the world's seed
+	// until the run writes ClonedFile.
 	Database string `json:"database"`
 	// Fakes is the URL of each fake the world's server calls, by the name the serve mode reads.
 	Fakes map[string]string `json:"fakes"`
 	// AppKey is the PEM of the GitHub App key the world's server signs with.
 	AppKey string `json:"app_key"`
-	// DPoPKey is the PKCS #8 PEM of the key the world's broker tokens are bound to.
-	DPoPKey string `json:"dpop_key"`
 	// Origin is the server's own origin, which a DPoP proof names.
 	Origin string `json:"origin"`
 }
@@ -112,15 +143,29 @@ type World struct {
 type Record struct {
 	Form   int     `json:"form"`
 	Worlds []World `json:"worlds"`
+	// Keys is the PKCS #8 PEM of each key a broker token of the recording is bound to.
+	Keys map[string]string `json:"keys"`
 	// Unbuilt is each mount of a world whose drive failed to build its request.
 	Unbuilt []Unbuilt `json:"unbuilt,omitempty"`
+	// Outside is each drive whose Setup wrote rows outside an HTTP request: the served worlds do
+	// not hold them.
+	Outside []Outside `json:"outside,omitempty"`
 }
 
 // Unbuilt is a mount the recorder built no request for, on one world, and why.
 type Unbuilt struct {
 	World  string `json:"world"`
 	Mount  string `json:"mount"`
+	Step   string `json:"step,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// Outside is a drive whose Setup wrote to Tables outside an HTTP request.
+type Outside struct {
+	World  string   `json:"world"`
+	Mount  string   `json:"mount"`
+	Step   string   `json:"step,omitempty"`
+	Tables []string `json:"tables"`
 }
 
 // Serve is the serve mode's file.
@@ -152,4 +197,102 @@ type Ready struct {
 type Published struct {
 	Outbox []json.RawMessage `json:"outbox"`
 	Agents []json.RawMessage `json:"agents"`
+}
+
+// Querier is a connection or a pool.
+type Querier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// changeLog is a table that each row trigger of every table of public writes the table, the
+// operation and the row before and after to, in the writing transaction. A partitioned table's
+// trigger reaches each partition, those made later included. The trigger is enabled always, so a
+// session in replica mode writes the log too. An update that leaves a row as it was writes nothing.
+const changeLog = `
+create schema if not exists side_by_side;
+create table if not exists side_by_side.changes (
+	seq bigserial primary key,
+	tbl text not null,
+	op text not null,
+	old jsonb,
+	new jsonb
+);
+create or replace function side_by_side.log() returns trigger language plpgsql as $$
+begin
+	if tg_level = 'STATEMENT' then
+		insert into side_by_side.changes (tbl, op) values (tg_table_name, tg_op);
+	elsif tg_op = 'INSERT' then
+		insert into side_by_side.changes (tbl, op, new) values (tg_table_name, tg_op, to_jsonb(new));
+	elsif tg_op = 'UPDATE' then
+		if to_jsonb(old) is distinct from to_jsonb(new) then
+			insert into side_by_side.changes (tbl, op, old, new) values (tg_table_name, tg_op, to_jsonb(old), to_jsonb(new));
+		end if;
+	else
+		insert into side_by_side.changes (tbl, op, old) values (tg_table_name, tg_op, to_jsonb(old));
+	end if;
+	return null;
+end $$;
+`
+
+// PublicTables answers the tables of public, a partitioned table once and none of its partitions.
+func PublicTables(ctx context.Context, q Querier) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and (c.relkind = 'p' or (c.relkind = 'r' and not c.relispartition))
+		order by c.relname`)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	return tables, nil
+}
+
+// InstallChangeLog adds the change log and its triggers to every table of public, and answers the
+// tables it watches.
+func InstallChangeLog(ctx context.Context, q Querier) ([]string, error) {
+	if _, err := q.Exec(ctx, changeLog); err != nil {
+		return nil, fmt.Errorf("add the change log: %w", err)
+	}
+	tables, err := PublicTables(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range tables {
+		name := "public." + pgx.Identifier{table}.Sanitize()
+		if _, err := q.Exec(ctx, `
+			create or replace trigger zz_side_by_side_rows after insert or update or delete on `+name+` for each row execute function side_by_side.log();
+			alter table `+name+` enable always trigger zz_side_by_side_rows;
+			create or replace trigger zz_side_by_side_truncate after truncate on `+name+` for each statement execute function side_by_side.log();
+			alter table `+name+` enable always trigger zz_side_by_side_truncate;`); err != nil {
+			return nil, fmt.Errorf("watch the table %s: %w", table, err)
+		}
+	}
+	return tables, nil
+}
+
+// ChangedTables answers the tables the change log holds a change of after seq, and the last seq.
+func ChangedTables(ctx context.Context, q Querier, after int64) ([]string, int64, error) {
+	rows, err := q.Query(ctx, `select seq, tbl from side_by_side.changes where seq > $1 order by seq`, after)
+	if err != nil {
+		return nil, after, fmt.Errorf("read the change log: %w", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	var tables []string
+	last := after
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&last, &table); err != nil {
+			return nil, after, fmt.Errorf("read the change log: %w", err)
+		}
+		if !seen[table] {
+			seen[table] = true
+			tables = append(tables, table)
+		}
+	}
+	return tables, last, rows.Err()
 }

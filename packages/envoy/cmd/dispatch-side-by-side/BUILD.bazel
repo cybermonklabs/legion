@@ -5,7 +5,7 @@ go_library(
     srcs = [
         "compare.go",
         "db.go",
-        "main.go",
+        "ids.go",
         "procs.go",
         "report.go",
         "routes.go",
