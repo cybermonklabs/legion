@@ -1,0 +1,18 @@
+# nats-verify-booking-admits-notifications-delete: booking-import drops its clause on the notification stream's stored-message delete.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/booking-delete-into-fanout
+# must fail: TestTheVerifierRefuses/booking-delete-into-role
+# must fail: TestTheVerifierRefuses/booking-delete-wide
+# must fail: TestTheVerifierRefuses/booking-delete-remapped
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -451,9 +451,6 @@
+ 			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+ 			}
+-			if subjectUnder(notificationMsgDelete, i.Subject) {
+-				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches %s", notificationMsgDelete)
+-			}
+ 		}
+ 	}
+ }

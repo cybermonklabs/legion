@@ -1,0 +1,26 @@
+# nats-render-check-not-called: the render returns the text of a layout the verifier passed without calling its own check (deliveryRefusal).
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/pair-unlisted
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/server-import-reset
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/pair-unlisted
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/server-import-reset
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-listing-dropped
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/listing-from-another-account
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/grant-allows-both
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/same-name
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/alias-no-prefix
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-into-family
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-onto-context-keys
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/context-source/info/into-clients
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -62,9 +62,6 @@
+ 	}
+ 	a.Layout = l.Step
+ 	text := a.layoutText(l)
+-	if err := deliveryRefusal(text, deliveryInputs(in)); err != nil {
+-		return "", InputErrorf(layoutInput, "accountLayout %q: the render's check refuses its text: %w", l.Step, err)
+-	}
+ 	return text, nil
+ }
+ 

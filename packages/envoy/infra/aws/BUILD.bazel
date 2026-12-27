@@ -103,6 +103,7 @@ go_test(
         "natsservice_callout_test.go",
         "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
+        "natsservice_protected_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
         "providerversion_test.go",
