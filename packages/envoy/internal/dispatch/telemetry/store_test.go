@@ -114,7 +114,7 @@ var oneRecordParts = [4]oneRecordPart{
 		tables: []string{"ci_jobs", "ci_markers", "github_deliveries", "github_rate"},
 	},
 	{
-		cases:  []string{"ci-run", "dispatch-event"},
+		cases:  []string{"ci-job", "ci-run", "dispatch-event"},
 		tables: []string{"ci_runs", "dispatch_events"},
 	},
 	{
