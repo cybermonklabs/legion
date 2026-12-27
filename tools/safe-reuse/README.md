@@ -20,9 +20,11 @@ Nothing here records, looks anything up, stores or runs.
 
 The proof relies on two things that no proof covers, so a tool must test them:
 
-- **Its notes are complete.** Each thing that a run looked at is in the notes, with what that run found, or the tool says why the entry may not be used.
+- **Its notes are complete.**
+  Each thing that a run looked at is in the notes, with what that run found, or the tool says why the entry may not be used.
 
-- **What it says it finds today is true.** Where it cannot tell, it says that it does not know.
+- **What it says it finds today is true.**
+  Where it cannot tell, it says that it does not know.
   "Nothing is there" is an answer, and it is not the same as "not known".
 
 A list of what is found today can hold two answers to one question.

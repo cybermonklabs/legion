@@ -11,16 +11,10 @@
     {
       "name": "everything is found the same",
       "fault": "runs work that need not run",
-      "found": [
-        ["a", "1"],
-        ["b", "2"]
-      ],
+      "found": [["a", "1"], ["b", "2"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["b", "2"]
-          ]
+          "notes": [["a", "1"], ["b", "2"]]
         }
       ],
       "verdict": { "reuse": 0 }
@@ -28,16 +22,10 @@
     {
       "name": "the first note changed",
       "fault": "does not compare the first note",
-      "found": [
-        ["a", "9"],
-        ["b", "2"]
-      ],
+      "found": [["a", "9"], ["b", "2"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["b", "2"]
-          ]
+          "notes": [["a", "1"], ["b", "2"]]
         }
       ],
       "verdict": { "run": { "changed": ["a", "1"] } }
@@ -45,16 +33,10 @@
     {
       "name": "the last note changed",
       "fault": "does not compare the last note",
-      "found": [
-        ["a", "1"],
-        ["b", "9"]
-      ],
+      "found": [["a", "1"], ["b", "9"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["b", "2"]
-          ]
+          "notes": [["a", "1"], ["b", "2"]]
         }
       ],
       "verdict": { "run": { "changed": ["b", "2"] } }
@@ -76,10 +58,7 @@
     {
       "name": "a question that no note has",
       "fault": "runs work for a question that it never asked",
-      "found": [
-        ["a", "1"],
-        ["new", "1"]
-      ],
+      "found": [["a", "1"], ["new", "1"]],
       "entries": [{ "notes": [["a", "1"]] }],
       "verdict": { "reuse": 0 }
     },
@@ -184,16 +163,10 @@
     {
       "name": "two questions have each other's answer",
       "fault": "compares the answers without their questions",
-      "found": [
-        ["a", "2"],
-        ["b", "1"]
-      ],
+      "found": [["a", "2"], ["b", "1"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["b", "2"]
-          ]
+          "notes": [["a", "1"], ["b", "2"]]
         }
       ],
       "verdict": { "run": { "changed": ["a", "1"] } }
@@ -204,10 +177,7 @@
       "found": [["a", "1"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["a", "2"]
-          ]
+          "notes": [["a", "1"], ["a", "2"]]
         }
       ],
       "verdict": { "run": { "changed": ["a", "2"] } }
@@ -218,10 +188,7 @@
       "found": [["a", "1"]],
       "entries": [
         {
-          "notes": [
-            ["a", "2"],
-            ["a", "1"]
-          ]
+          "notes": [["a", "2"], ["a", "1"]]
         }
       ],
       "verdict": { "run": { "changed": ["a", "2"] } }
@@ -250,22 +217,13 @@
     {
       "name": "each entry holds in part",
       "fault": "puts the notes of two entries together",
-      "found": [
-        ["a", "1"],
-        ["b", "1"]
-      ],
+      "found": [["a", "1"], ["b", "1"]],
       "entries": [
         {
-          "notes": [
-            ["a", "1"],
-            ["b", "2"]
-          ]
+          "notes": [["a", "1"], ["b", "2"]]
         },
         {
-          "notes": [
-            ["a", "2"],
-            ["b", "1"]
-          ]
+          "notes": [["a", "2"], ["b", "1"]]
         }
       ],
       "verdict": { "run": { "changed": ["b", "2"] } }
@@ -280,16 +238,10 @@
     {
       "name": "two notes changed",
       "fault": "gives the reason in the order of today's list",
-      "found": [
-        ["a", "9"],
-        ["b", "9"]
-      ],
+      "found": [["a", "9"], ["b", "9"]],
       "entries": [
         {
-          "notes": [
-            ["b", "2"],
-            ["a", "1"]
-          ]
+          "notes": [["b", "2"], ["a", "1"]]
         }
       ],
       "verdict": { "run": { "changed": ["b", "2"] } }
@@ -311,61 +263,42 @@
     {
       "name": "two answers today, and the note has the first",
       "fault": "takes the first answer in the list",
-      "found": [
-        ["a", "1"],
-        ["a", "2"]
-      ],
+      "found": [["a", "1"], ["a", "2"]],
       "entries": [{ "notes": [["a", "1"]] }],
       "verdict": "refused"
     },
     {
       "name": "two answers today, and the note has the second",
       "fault": "takes the last answer in the list",
-      "found": [
-        ["a", "1"],
-        ["a", "2"]
-      ],
+      "found": [["a", "1"], ["a", "2"]],
       "entries": [{ "notes": [["a", "2"]] }],
       "verdict": "refused"
     },
     {
       "name": "two answers today, far apart in the list",
       "fault": "compares only neighbours of a list that is in no order",
-      "found": [
-        ["a", "1"],
-        ["b", "1"],
-        ["a", "2"]
-      ],
+      "found": [["a", "1"], ["b", "1"], ["a", "2"]],
       "entries": [{ "notes": [["b", "1"]] }],
       "verdict": "refused"
     },
     {
       "name": "an answer today and also not known",
       "fault": "drops the unknown answer from the list",
-      "found": [
-        ["a", "1"],
-        ["a", null]
-      ],
+      "found": [["a", "1"], ["a", null]],
       "entries": [{ "notes": [["a", "1"]] }],
       "verdict": "refused"
     },
     {
       "name": "two answers today and no entry",
       "fault": "looks at the list only when it has an entry to compare",
-      "found": [
-        ["a", "1"],
-        ["a", false]
-      ],
+      "found": [["a", "1"], ["a", false]],
       "entries": [],
       "verdict": "refused"
     },
     {
       "name": "one answer listed twice",
       "fault": "refuses a list that does not contradict itself",
-      "found": [
-        ["a", "1"],
-        ["a", "1"]
-      ],
+      "found": [["a", "1"], ["a", "1"]],
       "entries": [{ "notes": [["a", "1"]] }],
       "verdict": { "reuse": 0 }
     }
@@ -375,25 +308,16 @@
       "name": "the recorder misses a question",
       "fault": "The run looked at b, and its entry has no note of it.",
       "right": {
-        "found": [
-          ["a", "1"],
-          ["b", "9"]
-        ],
+        "found": [["a", "1"], ["b", "9"]],
         "entries": [
           {
-            "notes": [
-              ["a", "1"],
-              ["b", "2"]
-            ]
+            "notes": [["a", "1"], ["b", "2"]]
           }
         ],
         "verdict": { "run": { "changed": ["b", "2"] } }
       },
       "wrong": {
-        "found": [
-          ["a", "1"],
-          ["b", "9"]
-        ],
+        "found": [["a", "1"], ["b", "9"]],
         "entries": [{ "notes": [["a", "1"]] }],
         "verdict": { "reuse": 0 }
       }
@@ -486,10 +410,7 @@
       "name": "one name for two questions",
       "fault": "The work looked at a file in one directory. The tool names it without the directory, and today answers for a file of the same name in another.",
       "right": {
-        "found": [
-          ["x/a", "2"],
-          ["y/a", "1"]
-        ],
+        "found": [["x/a", "2"], ["y/a", "1"]],
         "entries": [{ "notes": [["x/a", "1"]] }],
         "verdict": { "run": { "changed": ["x/a", "1"] } }
       },
