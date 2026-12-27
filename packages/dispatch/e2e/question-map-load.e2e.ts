@@ -45,7 +45,7 @@ import { type Browser, expect, type Page, type Response, test, type WebSocket } 
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
-function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string } {
+function selectedShape(): { shape: Shape; shapeName: string } {
   const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
   const shape = SHAPES[shapeName];
   if (shape === undefined) {
@@ -53,8 +53,7 @@ function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string
       `DISPATCH_E2E_QUESTION_MAP_SHAPE is ${shapeName}, which is none of ${Object.keys(SHAPES).join(", ")}`
     );
   }
-  const timeoutMs = shape.timeoutMs ?? rowTimeoutMs;
-  if (timeoutMs !== undefined) test.setTimeout(timeoutMs);
+  if (shape.timeoutMs !== undefined) test.setTimeout(shape.timeoutMs);
   return { shape, shapeName };
 }
 
@@ -105,7 +104,7 @@ function eventDocumentOf(type: string, payload: unknown): unknown {
 function recordFeedEvents(page: Page): FeedEvent[] {
   const events: FeedEvent[] = [];
   page.on("websocket", (socket) => {
-    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    if (!isLiveSocket(socket)) return;
     socket.on("framereceived", ({ payload }) => {
       const frame: unknown = JSON.parse(String(payload));
       if (field(frame, "type") !== "event") return;
@@ -402,8 +401,8 @@ test("question-map requests for each event, by event class, and the entry chunk 
     };
     for (let round = 0; round < shape.repeats; round += 1) {
       for (const name of CLASSES) {
-        await openWindow();
         const from = requests.length;
+        await openWindow();
         const fromEvent = events.length;
         for (const awaited of await writes[name](round)) {
           await eventArrived(events, fromEvent, awaited);
@@ -443,9 +442,9 @@ test("question-map requests for each event, by event class, and the entry chunk 
     await page.clock.runFor(SETTLE_MS);
     await page.clock.resume();
     await everyMapAnswered(requests, "the hidden step");
-    const hidden = requests.length - hiddenFrom;
     await openWindow();
     const shownFrom = requests.length;
+    const hidden = shownFrom - hiddenFrom;
     await setHidden(page, false);
     await closeWindow("the shown step");
     const shown = requests.slice(shownFrom).map(({ id, kind }) => ({ id, kind }));
@@ -1249,15 +1248,11 @@ function expectResumedMaps(window: ResumedMaps) {
   expect.soft(window.socket_count, `${window.name}: exactly one resumed socket`).toBe(1);
   expect.soft(window.documents.A_spec, `${window.name}: requests counted against A's spec`).toBe(1);
   for (const [document, count] of Object.entries(window.documents)) {
-    const bound = document === "A_spec" || (!window.complete && document === "A_second") ? 1 : 0;
-    expect
-      .soft(count, `${window.name}: ${document} question-map requests`)
-      .toBeLessThanOrEqual(bound);
+    const reads = document === "A_spec" || (!window.complete && document === "A_second") ? 1 : 0;
+    expect.soft(count, `${window.name}: ${document} question-map requests`).toBe(reads);
   }
-  if (window.complete) {
-    for (const kind of SOURCE_KINDS) {
-      expect.soft(window.kinds[kind], `${window.name}: ${kind} source reads`).toBe(0);
-    }
+  for (const kind of SOURCE_KINDS) {
+    expect.soft(window.kinds[kind], `${window.name}: ${kind} source reads`).toBe(0);
   }
   expect
     .soft(window.drawn_href, `${window.name}: #${window.block} draws its changed ask link`)

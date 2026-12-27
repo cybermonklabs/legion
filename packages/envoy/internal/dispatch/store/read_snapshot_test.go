@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,14 +20,22 @@ import (
 
 type snapshotRead struct {
 	scope, mapped, copied string
-	between               func()
+	argument              any
+	scanned, between      func()
 }
 
 func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]string, error) {
 	t.Helper()
 	read := make([]string, 0, 3)
 	first := &pgx.Batch{}
-	first.Queue(r.scope).QueryRow(func(row pgx.Row) error {
+	var arguments []any
+	if r.argument != nil {
+		arguments = append(arguments, r.argument)
+	}
+	first.Queue(r.scope, arguments...).QueryRow(func(row pgx.Row) error {
+		if r.scanned != nil {
+			r.scanned()
+		}
 		var scope string
 		if err := row.Scan(&scope); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -66,10 +76,34 @@ func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]stri
 	return read, err
 }
 
+func (r snapshotRead) runTo(t *testing.T, ctx context.Context, pool *Pool) (read []string, panicked any, err error) {
+	t.Helper()
+	defer func() { panicked = recover() }()
+	read, err = r.run(t, ctx, pool)
+	return read, nil, err
+}
+
+type panickingArgument struct{ value any }
+
+func (p panickingArgument) Value() (driver.Value, error) { panic(p.value) }
+
 type sentTrips struct {
 	mu    sync.Mutex
 	trips []string
+	held  atomic.Int32
 }
+
+func (*sentTrips) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return ctx
+}
+
+func (s *sentTrips) TraceAcquireEnd(_ context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if data.Conn != nil {
+		s.held.Add(1)
+	}
+}
+
+func (s *sentTrips) TraceRelease(*pgxpool.Pool, pgxpool.TraceReleaseData) { s.held.Add(-1) }
 
 func (s *sentTrips) record(trip string) {
 	s.mu.Lock()
@@ -127,6 +161,10 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 		return errors.As(err, &refused) && refused.Code == "22012"
 	}
 	var stepped, requestStepped int
+	fault := errors.New("the callback's own panic")
+	panicOnScan := func() { panic(fault) }
+	ownPanic := func(value any) bool { return value == any(fault) }
+	anyPanic := func(value any) bool { return value != nil }
 	cancelled, cancel := context.WithCancel(context.Background())
 	for _, row := range []struct {
 		name   string
@@ -134,6 +172,8 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 		read   snapshotRead
 		want   []string
 		failed func(error) bool
+		panics func(any) bool
+		steps  *int
 		trips  []string
 	}{
 		{
@@ -242,8 +282,9 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 				_, err := tx.Exec(ctx, "select 'step'")
 				return err
 			}),
-			read: snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
-			want: []string{"scope", "map", "copy"},
+			steps: &stepped,
+			read:  snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
+			want:  []string{"scope", "map", "copy"},
 			trips: []string{
 				"query: " + snapshotBegin,
 				"batch: " + snapshotScope,
@@ -260,8 +301,9 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 				_, err := tx.Exec(ctx, "select 'request step'")
 				return err
 			}),
-			read: snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
-			want: []string{"scope", "map", "copy"},
+			steps: &requestStepped,
+			read:  snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
+			want:  []string{"scope", "map", "copy"},
 			trips: []string{
 				"query: " + snapshotBegin,
 				"batch: " + snapshotScope,
@@ -269,6 +311,31 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 				"batch: " + snapshotCopy,
 				"query: select 'request step'",
 				"query: commit",
+			},
+		},
+		{
+			name:   "a panic in the first group's callback gives the connection back",
+			read:   snapshotRead{scope: snapshotScope, mapped: snapshotMap, scanned: panicOnScan},
+			panics: ownPanic,
+			trips:  []string{"batch: " + snapshotBegin + "; " + snapshotScope},
+		},
+		{
+			name:   "a panic before the first group is sent gives the connection back, whatever panic pgx makes of it",
+			read:   snapshotRead{scope: "select $1::text", mapped: snapshotMap, argument: panickingArgument{fault}},
+			panics: anyPanic,
+			trips:  []string{"batch: " + snapshotBegin + "; select $1::text"},
+		},
+		{
+			name: "a panic in the first group's callback ends the existing transaction",
+			ctx: WithBeforeCommit(context.Background(), func(context.Context, pgx.Tx) error {
+				return errors.New("a read that panicked reached its commit step")
+			}),
+			read:   snapshotRead{scope: snapshotScope, mapped: snapshotMap, scanned: panicOnScan},
+			panics: ownPanic,
+			trips: []string{
+				"query: " + snapshotBegin,
+				"batch: " + snapshotScope,
+				"query: rollback",
 			},
 		},
 	} {
@@ -280,8 +347,14 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			ctx = poolguard.WithTransactionTracking(ctx)
 			before := snapshotBackendPID(t, pool)
 			trips.take()
-			read, err := row.read.run(t, ctx, pool)
+			read, panicked, err := row.read.runTo(t, ctx, pool)
 			sent := trips.take()
+			if row.panics == nil && panicked != nil {
+				t.Fatalf("the read panicked with %v", panicked)
+			}
+			if row.panics != nil && !row.panics(panicked) {
+				t.Errorf("the read panicked with %v, want its own panic", panicked)
+			}
 			if row.failed == nil && err != nil {
 				t.Fatalf("the read failed: %v", err)
 			}
@@ -294,11 +367,14 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			if !sameTrips(sent, row.trips) {
 				t.Errorf("the read sent %q, want %q", sent, row.trips)
 			}
+			if row.steps != nil && *row.steps != 1 {
+				t.Errorf("the read's commit step ran %d times, want once", *row.steps)
+			}
 			if poolguard.HoldsPooledConnection(ctx) {
 				t.Errorf("the caller's mark still holds a connection once the read ended")
 			}
-			if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
-				t.Errorf("the pool has %d connections out once the read ended, want none", acquired)
+			if held := trips.held.Load(); held != 0 {
+				t.Fatalf("the read ended and kept %d connections, want none", held)
 			}
 			var isolation, readOnly string
 			var backend uint32
@@ -310,16 +386,16 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			if isolation != "read committed" || readOnly != "off" {
 				t.Errorf("the read after it ran at %s with read only %s, want a connection outside the snapshot: read committed, read only off", isolation, readOnly)
 			}
-			if backend != before {
+			if row.panics == nil && backend != before {
 				t.Errorf("the read after it ran on backend %d, want %d, the connection the read gave back", backend, before)
 			}
+			if row.panics != nil && backend == before {
+				t.Errorf("the read after it ran on backend %d, whose batch was not read to its end", backend)
+			}
 		})
-	}
-	if stepped != 1 {
-		t.Errorf("the commit step ran %d times, want once, in the one read whose context carries it", stepped)
-	}
-	if requestStepped != 1 {
-		t.Errorf("the request-write commit step ran %d times, want once", requestStepped)
+		if held := trips.held.Load(); held != 0 {
+			t.Fatalf("%q kept the pool's one connection, so no later row can run", row.name)
+		}
 	}
 
 	held, release := poolguard.HoldsConnection(context.Background())

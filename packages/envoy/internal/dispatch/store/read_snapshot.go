@@ -22,36 +22,44 @@ type ReadSnapshot struct {
 	release func()
 }
 
+// ReadSnapshot runs the callbacks of first before it returns, so its cleanup is set before the
+// first of them can panic: a panic reaches the caller, and the connection goes back to the pool.
 func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
+	snapshot, opened := &ReadSnapshot{}, false
+	defer func() {
+		if !opened {
+			snapshot.Rollback(ctx)
+		}
+	}()
 	if readsInPoolTransaction(ctx) {
 		tx, err := p.begin(ctx, readSnapshotOptions)
 		if err != nil {
 			return nil, err
 		}
-		snapshot := &ReadSnapshot{tx: tx}
+		snapshot.tx = tx
 		if err := tx.SendBatch(ctx, first).Close(); err != nil {
-			snapshot.Rollback(ctx)
 			return nil, err
 		}
+		opened = true
 		return snapshot, nil
 	}
 	conn, err := p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	release := poolguard.Hold(ctx)
+	snapshot.conn, snapshot.release = conn, poolguard.Hold(ctx)
 	opening := &pgx.Batch{}
 	opening.BeginTx(readSnapshotOptions)
 	opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
-	opened := conn.SendBatch(ctx, opening)
-	snapshot := &ReadSnapshot{tx: opened.Tx(), conn: conn, release: release}
-	if err := opened.Close(); err != nil {
-		snapshot.Rollback(ctx)
+	results := conn.SendBatch(ctx, opening)
+	snapshot.tx = results.Tx()
+	if err := results.Close(); err != nil {
 		return nil, err
 	}
+	opened = true
 	return snapshot, nil
 }
 
@@ -99,22 +107,17 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 // when bounded rollback fails, so releasing it cannot make that transaction reusable.
 func (s *ReadSnapshot) Rollback(ctx context.Context) {
 	tx, conn := s.tx, s.conn
-	if tx == nil {
-		return
-	}
 	s.tx, s.conn = nil, nil
 	if conn == nil {
-		_ = tx.Rollback(ctx)
+		if tx != nil {
+			_ = tx.Rollback(ctx)
+		}
 		return
 	}
-	if s.release != nil {
-		defer s.release()
-	}
+	defer s.release()
 	defer conn.Release()
-	if pg := conn.Conn().PgConn(); pg.IsClosed() || pg.TxStatus() == 'I' {
+	if pg := conn.Conn().PgConn(); tx == nil || pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
-	defer cancel()
-	_ = tx.Rollback(rollback)
+	endRead(ctx, tx)
 }

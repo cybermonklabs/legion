@@ -56,12 +56,7 @@ const FILLER =
  *  writes no `#` and no word shaped like an issue key, so the spec cites nothing. */
 export function specOf(title: string, bytes: number, blocks: readonly string[]): string {
   const head = `# ${title}\n\n`;
-  const tail = blocks
-    .map(
-      (id) =>
-        `:::ask{#${id} urgency="med" multiple="false"}\nWhich way does ${id} settle?\n\n- Yes\n- No\n:::\n`
-    )
-    .join("\n");
+  const tail = blocks.map((id) => `${questionBlock(id)}\n`).join("\n");
   const room = bytes - head.length - tail.length - 2;
   const paragraphs: string[] = [];
   for (let size = 0, n = 1; size < room; n += 1) {

@@ -234,7 +234,7 @@ func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, or
 	}
 	read.mu.Lock()
 	defer read.mu.Unlock()
-	cost.acquires, cost.held = read.acquires, read.held
+	cost.acquires = read.acquires
 	return response, cost
 }
 
@@ -279,7 +279,7 @@ func resultBytes(statements []storetest.SentStatement) int {
 	return total
 }
 
-func replyChain(t testing.TB, database *store.Store, issueKey, anchor string, depth int) []string {
+func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, depth int) []string {
 	t.Helper()
 	ctx := context.Background()
 	chain := make([]string, depth+1)
@@ -413,7 +413,6 @@ type questionMapRead struct {
 	mu         sync.Mutex
 	statements []string
 	acquires   int
-	held       time.Duration
 }
 
 type questionMapReadKey struct{}
@@ -435,15 +434,7 @@ func (r *questionMapRead) ran(sql string) {
 	r.statements = append(r.statements, sql)
 }
 
-type questionMapTracer struct {
-	mu    sync.Mutex
-	holds map[*pgx.Conn]questionMapHold
-}
-
-type questionMapHold struct {
-	read *questionMapRead
-	at   time.Time
-}
+type questionMapTracer struct{}
 
 func (q *questionMapTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if read := questionMapReadOf(ctx); read != nil {
@@ -478,35 +469,14 @@ func (q *questionMapTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool
 		return
 	}
 	read.mu.Lock()
+	defer read.mu.Unlock()
 	read.acquires++
-	read.mu.Unlock()
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.holds == nil {
-		q.holds = map[*pgx.Conn]questionMapHold{}
-	}
-	q.holds[data.Conn] = questionMapHold{read: read, at: time.Now()}
-}
-
-func (q *questionMapTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
-	released := time.Now()
-	q.mu.Lock()
-	hold, held := q.holds[data.Conn]
-	delete(q.holds, data.Conn)
-	q.mu.Unlock()
-	if !held {
-		return
-	}
-	hold.read.mu.Lock()
-	defer hold.read.mu.Unlock()
-	hold.read.held += released.Sub(hold.at)
 }
 
 type questionMapReadCost struct {
 	data                      []storetest.SentStatement
 	control                   int
 	trips, prepares, acquires int
-	held                      time.Duration
 }
 
 func (c questionMapReadCost) shape() questionMapReadShape {
@@ -591,10 +561,7 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 	qmSeedBlockAndCopyTuple(t, db, copying.PrimaryArtifactID, "c1", "ask", qmArtifactRefKey(t, db, copying.PrimaryArtifactID)+"#c1", q1, true)
 	for _, document := range documents {
 		chain := replyChain(t, db, document.issue, "", 50)
-		message := uuid.NewString()
-		seedExec(t, db, "a message of "+document.issue, `
-			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'A message.')
-		`, message, document.issue)
+		message := seedMapMessage(t, db, document.issue)
 		document.sources = map[string][]questionMapInventorySource{
 			"artifact": {{id: document.spec}},
 			"ask":      {{id: document.ask}},
@@ -609,7 +576,6 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 		qmSetNodeVisibility(t, db, graphstore.KindArtifact, qmArtifactRefKey(t, db, document.spec), graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 	}
 
-	var held [2][]time.Duration
 	for _, document := range documents {
 		for _, kind := range questionSourceKinds {
 			sources := document.sources[kind]
@@ -639,15 +605,12 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 								response, cost := server.readCost(t, reader.login, kind, source.id, way == 0)
 								reads[way][warmth].response, reads[way][warmth].cost = response, cost
 								what := fmt.Sprintf("%s read %s", []string{"the ordinary", "the batched"}[way], []string{"cold", "warm"}[warmth])
-								t.Logf("%s: %d data statements, %d begins and ends, %d round trips running them and %d preparing, %d connections held %s, %d bytes of rows",
-									what, len(cost.data), cost.control, cost.trips, cost.prepares, cost.acquires, cost.held, resultBytes(cost.data))
+								t.Logf("%s: %d data statements, %d begins and ends, %d round trips running them and %d preparing, %d connections, %d bytes of rows",
+									what, len(cost.data), cost.control, cost.trips, cost.prepares, cost.acquires, resultBytes(cost.data))
 								if got := cost.shape(); got != shape {
 									t.Errorf("%s cost %+v, want %+v: %q", what, got, shape, cost.dataSQL())
 								}
 								requireInventoryAnswer(t, what, response, kind, document, reader.visible)
-								if warmth == 1 && reader.visible {
-									held[way] = append(held[way], cost.held)
-								}
 							}
 						}
 						for warmth := range 2 {
@@ -680,11 +643,6 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 			}
 		}
 	}
-	for way := range held {
-		slices.Sort(held[way])
-	}
-	t.Logf("warm reads by the reader who may see each document held their connections a median of %s the ordinary way and %s batched, over %d reads each",
-		held[0][len(held[0])/2], held[1][len(held[1])/2], len(held[1]))
 }
 
 func requireInventoryAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, kind string, document *questionMapInventoryDocument, visible bool) {
