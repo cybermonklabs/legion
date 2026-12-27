@@ -361,8 +361,9 @@ const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
 const CodexWorkingCopyDirectory = ".legion-working-copy"
 
 // CodexShellPolicy stores the worker and side-question profiles before native startup.
+// Every profile reads the Codex home and writes nothing in it, whatever roots the role writes.
 // An empty gatewayPath denies the shell every other private path and no gateway file.
-func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
+func CodexShellPolicy(home, workDir, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("Codex shell protection requires an absolute Codex home")
 	}
@@ -387,7 +388,12 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 	}
 	paths := make(map[string]bool)
 	var masks []string
-	private := []string{privateDir, bootTokenFile, receipts}
+	readOnly := []string{home}
+	if rel, err := filepath.Rel(workDir, home); err == nil && filepath.IsLocal(rel) {
+		top, _, _ := strings.Cut(rel, string(filepath.Separator))
+		readOnly = append(readOnly, filepath.Join(workDir, top))
+	}
+	private := append(slices.Clone(readOnly), privateDir, bootTokenFile, receipts)
 	if gatewayPath != "" {
 		private = append(private, gatewayPath)
 	}
@@ -411,7 +417,11 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 			}
 			if !paths[mask] {
 				paths[mask] = true
-				masks = append(masks, codexTOMLString(mask)+` = "deny"`)
+				access := "deny"
+				if slices.Contains(readOnly, path) {
+					access = "read"
+				}
+				masks = append(masks, codexTOMLString(mask)+` = "`+access+`"`)
 			}
 		}
 	}

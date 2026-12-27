@@ -14,7 +14,7 @@ It is read once at boot, and is never an environment variable or a flag.
 **The operator-side file.**
 `legion controller start` reads a small file of its own, never the daemon's `legion.yaml`, whose loader would run both GitHub Apps' `private_key_command` on your machine and demand keys the controller never uses.
 `deploy/kubernetes/daemon/controller.yaml.example` is the complete shape:
-the same key names as `legion.yaml`, only the fourteen the controller needs (`project`, `daemon_url`, `operator_token_file`, `envoy_url`, `envoy_token_file`, `nats_urls`, `nats_nkey_seed_file`, `dispatch_url`, `dispatch_token_file`, `dispatch_token_broker`, `instructions`, `omp_invocation`, `omp_launch_prefix`, `state_dir`;
+the same key names as `legion.yaml`, and only those the controller needs (`project`, `daemon_url`, `operator_token_file`, `envoy_url`, `envoy_token_file`, `nats_urls`, `nats_nkey_seed_file`, `dispatch_url`, `dispatch_token_file`, `dispatch_token_broker`, `instructions`, `backend`, `omp_invocation`, `omp_launch_prefix`, `state_dir`;
 `nats_nkey_seed_file` is the Go CLI's alone, which the TypeScript CLI refuses as unknown).
 Any other key is refused naming it and the example (`unknown key "runtime" in the
 controller configuration; legion controller start reads only … — see
@@ -22,6 +22,10 @@ deploy/kubernetes/daemon/controller.yaml.example`);
 `nats_urls` is required;
 `dispatch_url` goes with exactly one Dispatch credential — `dispatch_token_file`, the bearer a file holds, or `dispatch_token_broker: true`, this machine's own identity traded at the secrets broker — and the load refuses the two together and either with no `dispatch_url`, while a `dispatch_url` naming neither is the start's refusal, since the loader reads no environment and only a trade proves the broker route (`dispatch_url is configured with no Dispatch credential: …`);
 and relative paths resolve against the file's own directory, with no `~`.
+`backend` names the program the command runs, `omp` where the file does not set it, and is the one key `legion.yaml` does not have:
+`worker_backends.controller` in the daemon's file names the program of a controller the daemon launches, and does not reach one started by hand.
+The command refuses `claude` and `codex` by name (`Codex has no terminal launch: …`), since Legion starts both through its bridge, which speaks a machine protocol over stdin and stdout, so a person at a terminal cannot talk to either;
+the daemon runs the controller on them under `controller: daemon`.
 The operator token and the NATS nkey seed each sit in a file only you can read (mode 0600):
 a group- or world-readable one is refused naming the path and mode (`… is readable by its group or
 others (mode 0640); chmod 0600 it`).
@@ -31,7 +35,7 @@ The daemon's read of either of its seeds holds a file it owns to the same rule, 
 Run `legion controller start --config controller.yaml`, where `daemon_url` (or `--daemon-url <url>`, which replaces it) is the daemon's API as your machine reaches it.
 In order, and keeping nothing until the daemon has answered, the command:
 
-1. reads the file and refuses as above, the operator token file others can read included;
+1. reads the file and refuses as above, a `backend` no terminal can run first, then the operator token file others can read;
    then refuses a stdin that is not a terminal (``stdin is not a terminal: Oh My Pi would run headless
    print mode, …; run `legion controller start` at a terminal``), since given step 6's positional word with no terminal Oh My Pi runs headless print mode, which would run the start command only after step 3's mint had revoked the running controller;
    then a `dispatch_url` whose file names neither Dispatch credential, a blank or unreadable Envoy or Dispatch token file, a secrets broker that refuses this machine under `dispatch_token_broker` (which also refuses a machine proving no identity and a deployment naming no broker), a `nats_nkey_seed_file` that is blank, unreadable, readable by its group or others, or holds no nkey user seed, a missing or blank instructions file, and an Oh My Pi invocation that does not resolve;

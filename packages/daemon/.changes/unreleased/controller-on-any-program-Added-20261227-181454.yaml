@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The controller the daemon launches can run on Codex under `runtime: kubernetes`. Its pod must run
+  in a microVM (`runtime.kubernetes.sandbox.type: microvm`), and the volume its own Sandbox claims
+  holds its Codex home and its work directory, so a relaunch resumes its session in the same pod or
+  in a new one. A controller whose pod is no microVM is refused, and the refusal says so.
+  `controller.yaml` takes `backend`, the program `legion controller start` runs: `omp`, the default,
+  or `claude` or `codex`, which the command refuses by name before it reads a credential, since a
+  terminal can run neither. `worker_backends.controller` in `legion.yaml` does not reach a controller
+  started by hand.
+  The daemon records when a session starts instead of reading it from the session's id, so
+  `controller_session_max_age_hours` also replaces a controller's session whose id carries no time,
+  such as a Claude Code session's. A session recorded before this release whose id carries no
+  time counts from the first time it registers again.
+time: 2026-12-27T18:14:54Z
+custom:
+  Issue: INFRA-8609
