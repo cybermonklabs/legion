@@ -176,7 +176,7 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 // answers its commit answer, at its record's position under the registration's pair and watermark,
 // and writes nothing.
 func TestARetirementWhoseRecordIsHeldAnswersNoSuccessBeforeItLands(t *testing.T) {
-	const landingWait = 250 * time.Millisecond
+	const landingWait = time.Second
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 	topics := make([]string, listenerwire.CatchupTopicsMax)

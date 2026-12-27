@@ -78,8 +78,16 @@ func requireHubUnanswered(t *testing.T, a *replica, logs *logLines, subject stri
 	}
 }
 
-func TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswers(t *testing.T) {
-	for _, path := range []string{"direct", "context", "context_error", "daemon", "stored_refusal"} {
+func TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswersPart1Of2(t *testing.T) {
+	admittedAnswers(t, "direct", "context", "context_error")
+}
+
+func TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswersPart2Of2(t *testing.T) {
+	admittedAnswers(t, "daemon", "stored_refusal")
+}
+
+func admittedAnswers(t *testing.T, paths ...string) {
+	for _, path := range paths {
 		for _, refuses := range []bool{true, false} {
 			name := "healthy_stop"
 			if refuses {

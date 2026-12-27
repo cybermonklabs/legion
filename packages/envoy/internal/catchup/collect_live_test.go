@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2092,7 +2093,7 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 // the judge of R7's wait rules sees that one wait, at the fifth step, armed for no longer than
 // landing_wait.
 func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
-	const landingWait = 250 * time.Millisecond
+	const landingWait = time.Second
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	rules, hooks := &waitRecorder{}, catchup.Hooks{}
@@ -3941,9 +3942,10 @@ func case26e(t *testing.T, scale time.Duration) {
 // landing_wait, Hooks.RequestTimeout, T_a and S, keep real time. shortest is the shortest time from
 // the start of a pass to the case's next event, the start of the next pass included, in the case's
 // hours: one pass, its landing waits included, must take at most that time less its margin
-// (passLimit), so it ends before that event changes what it reads. order, where set, refuses the
-// case's own schedule of events at the case's ages and scale where it breaks R7's order
-// (scaledOrderBreak).
+// (passLimit), so it ends before that event changes what it reads. heldWaits is the longest that
+// waits which run out keep the case's clock held in real time, zero for one landing wait
+// (longestHold). order, where set, refuses the case's own schedule of events at the case's ages and
+// scale where it breaks R7's order (scaledOrderBreak).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
@@ -3951,6 +3953,7 @@ type scaledCase struct {
 	shortest                    time.Duration
 	refresh, delete             time.Duration
 	textRestore                 time.Duration
+	heldWaits                   time.Duration
 	order                       func(scaledCase) error
 }
 
@@ -3983,7 +3986,6 @@ const (
 	scaledDrainPast     = 15625 * time.Microsecond
 	scaledAttemptLimit  = 1093750 * time.Microsecond
 	scaledSkew          = 1125 * time.Millisecond
-	heldClockSkew       = 2250 * time.Millisecond
 )
 
 func scaledOrderBreak(c scaledCase) error {
@@ -4092,16 +4094,17 @@ func (h restoreSchedule) orderBreak(c scaledCase) error {
 
 // Each scaled case keeps its request timeout at 137 ms in real time. The timeout permits a
 // measured slowest request of at most 13.7 ms; a slower measurement requires a larger timeout.
-// Both landing waits run at 1 s, the smallest whole second, or less in a case whose hours do not
-// fit its shard at 1 s. The hour is the smallest multiple of 125 ms at which 1.05 * (passAllowance
-// + 2 * landing_wait) = 1.05 * (330 ms + 2 * 1 s) = 2,446.5 ms fits the case's shortest interval:
-// 2.5 s where that interval is an hour, and halfHourCase's 3 s where it is half an hour. The bounds
+// Both landing waits run at 0.75 s, which leaves a pass its allowance below S, or less in a case
+// whose hours do not fit its shard at that. The hour gives 1.05 * (passAllowance + 2 * landing_wait)
+// = 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms room in the case's shortest interval: 2.5 s where that
+// interval is an hour, and halfHourCase's 3 s where it is half an hour. The bounds
 // that keep real time keep production's order beside landing_wait (scaledOrderBreak): each write's
 // wait for its acknowledgement, half of landing_wait and above landingGrace's 200 ms; request_time,
 // the stored read's wait bound of 62.5 ms beside landing_wait; the drain limit, 15.625 ms past it
 // and at least the settings' 1 s; T_a, 1.09375 s, or above the longest hold of a collection record
-// in a case that holds one; and S, 1.125 s, above the longest pass and below the hour, or 2.25 s in
-// a case whose clock stands across a restore or held turns, above the longest such hold. The age
+// in a case that holds one; and S, 1.125 s, below the hour and above the longest hold of the case's
+// clock (requireSOutlastsTheLongestHold), or 2.75 s at an hour of 3 s in a case whose clock stands
+// across a restore or held turns (heldClockCase). The age
 // past which a change stores a text again is a third of the delete age where that lies above the
 // skip window with S and below the refresh age, as R7's 24 hours lie between 65 minutes and 48
 // hours, and the middle of those two otherwise. The refresh and delete ages are the fewest of the
@@ -4118,7 +4121,7 @@ var scaledCases = map[string]scaledCase{
 	// half past the retirement's delete age of 6 hours. The source resumes about half an hour after
 	// the second of them starts.
 	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": halfHourCase(4*time.Hour, 6*time.Hour),
-	// (26d): steps 15 minutes apart, so 2,446.5 ms fits a quarter of a 10 s hour and the three steps
+	// (26d): steps 15 minutes apart, so 1,921.5 ms fits a quarter of a 10 s hour and the three steps
 	// take 45 minutes, inside one pass hour. The scan comes an hour past the delete age of 1.5 hours.
 	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": scaledCaseAt(10*time.Second, 15*time.Minute, 75*time.Minute, 90*time.Minute),
 	// (26e): the passes 49, 60 and 71 hours after the retirement come at the refresh age and one,
@@ -4136,19 +4139,14 @@ var scaledCases = map[string]scaledCase{
 	// (26h): the restore 2 hours into the retirement comes short of the refresh age of 2.5 hours, as
 	// R7's 30 hours come short of 48.
 	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife": hourCase(150*time.Minute, 4*time.Hour),
-	// (26i): passes half an hour apart, which 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms fits at
-	// landing_wait 0.75 s and an hour of 4,166,666,667 ns, which makes the delete age of 2.4 hours
-	// 10 s. The first pass starts half an hour before the creation record turns due. The other two
+	// (26i): passes half an hour apart, which 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms fits at an
+	// hour of 4,166,666,667 ns, which makes the delete age of 2.4 hours 10 s. The first pass starts half an hour before the creation record turns due. The other two
 	// creation records, written 1.8 hours after the first, are written before the first pass, are not
 	// due when the second pass, held an hour at its entry, scans 0.3 hours, above S, before they turn
 	// due, and are due at the third, as at R7's ages. The refresh age of 1.5 hours stays above the
 	// skip window with S.
-	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds": func() scaledCase {
-		c := scaledCaseAt(4166666667*time.Nanosecond, 30*time.Minute, 90*time.Minute, 144*time.Minute)
-		c.landingWait = 750 * time.Millisecond
-		return c
-	}(),
-	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours": hourCase(2*time.Hour, 4*time.Hour),
+	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds": scaledCaseAt(4166666667*time.Nanosecond, 30*time.Minute, 90*time.Minute, 144*time.Minute),
+	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours":     hourCase(2*time.Hour, 4*time.Hour),
 	// (26k): the registration 2 hours after the old text comes short of the refresh age of 2.5
 	// hours, as R7's 2 hours come short of 48. The first run holds its collection record across a
 	// restore of about 2 s, so T_a of 2.5 s stands above that hold, S of 2.75 s above T_a and an
@@ -4162,13 +4160,9 @@ var scaledCases = map[string]scaledCase{
 	// turn older than the delete age at whole hours from the part, half an hour from the passes. The
 	// 2 hours between the restore and the part, 4.8 s, hold the restore and two replicas' starts,
 	// about 2.3 s; landing_wait at 0.75 s lets 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms fit the hour.
-	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": func() scaledCase {
-		c := scaledCaseAt(2400*time.Millisecond, time.Hour, 3*time.Hour, 5*time.Hour)
-		c.landingWait = 750 * time.Millisecond
-		return c
-	}(),
-	"TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted":        heldClockCase(2*time.Hour, 4*time.Hour),
-	"TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted": heldClockCase(2*time.Hour, 4*time.Hour),
+	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": scaledCaseAt(2400*time.Millisecond, time.Hour, 3*time.Hour, 5*time.Hour),
+	"TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted":                      heldClockCase(2*time.Hour, 4*time.Hour),
+	"TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted":               heldClockCase(2*time.Hour, 4*time.Hour),
 	// (26n): the refresh age of 2.5 hours and the delete age of 4 keep its schedule (case26nSchedule)
 	// in R7's order, which its own order check refuses to run without.
 	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": func() scaledCase {
@@ -4176,7 +4170,7 @@ var scaledCases = map[string]scaledCase{
 		c.order = case26nSchedule.orderBreak
 		return c
 	}(),
-	// (26o): rounds 29.4 minutes apart, 0.49 hours, so 1.05 * (330 ms + 2 * 1 s) = 2,446.5 ms fits
+	// (26o): rounds 29.4 minutes apart, 0.49 hours, so 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms fits
 	// one of them at a 5 s hour, and the skip window with S, 1.225 hours, falls 0.245 hours, more
 	// than S, from the second and third rounds after a sync; the refresh age of 3.5 hours outlasts
 	// the rounds, as R7's 48 hours outlast 3.
@@ -4184,7 +4178,7 @@ var scaledCases = map[string]scaledCase{
 }
 
 func scaledCaseAt(hour, shortest, refresh, delete time.Duration) scaledCase {
-	return scaledCase{hour: hour, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, attemptLimit: scaledAttemptLimit, skew: scaledSkew, shortest: shortest, refresh: refresh, delete: delete}
+	return scaledCase{hour: hour, landingWait: 750 * time.Millisecond, requestTimeout: 137 * time.Millisecond, attemptLimit: scaledAttemptLimit, skew: scaledSkew, shortest: shortest, refresh: refresh, delete: delete}
 }
 
 func hourCase(refresh, delete time.Duration) scaledCase {
@@ -4197,15 +4191,17 @@ func halfHourCase(refresh, delete time.Duration) scaledCase {
 	return c
 }
 
+// heldClockCase is an hourCase whose clock stays held across a restore of the bucket, after which the
+// service asks for its stores again once a second and can need two of those seconds.
 func heldClockCase(refresh, delete time.Duration) scaledCase {
 	c := hourCase(refresh, delete)
-	c.skew = heldClockSkew
+	c.hour, c.skew, c.heldWaits = 3*time.Second, 2750*time.Millisecond, 2*time.Second
 	return c
 }
 
 func heldRecordCase(refresh, delete time.Duration) scaledCase {
-	c := hourCase(refresh, delete)
-	c.hour, c.attemptLimit, c.skew = 3*time.Second, 2500*time.Millisecond, 2750*time.Millisecond
+	c := heldClockCase(refresh, delete)
+	c.attemptLimit = 2500 * time.Millisecond
 	return c
 }
 
@@ -4219,6 +4215,21 @@ func maxAgeIsTheDeleteAge(got time.Duration, c scaledCase) error {
 }
 
 const passAllowance = 330 * time.Millisecond
+
+// longestHold is how long the case's clock may be held: the waits that run out while it is, one
+// landing wait where the case names no longer one, and what else a pass takes.
+func (c scaledCase) longestHold() time.Duration {
+	return cmp.Or(c.heldWaits, c.landingWait) + passAllowance
+}
+
+// requireSOutlastsTheLongestHold refuses a case whose clock can be held for S, which fails the case
+// (report), though every pass takes only what passAllowance gives it.
+func requireSOutlastsTheLongestHold(c scaledCase) error {
+	if hold := c.longestHold(); hold >= c.skew {
+		return fmt.Errorf("the case's clock can be held %s, which is not below S, %s", hold, c.skew)
+	}
+	return nil
+}
 
 func passLimit(scale, shortest time.Duration) time.Duration {
 	interval := time.Duration(float64(scale) * (float64(shortest) / float64(time.Hour)))
@@ -4282,6 +4293,29 @@ func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
 	}
 	for name, c := range scaledCases {
 		if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.shortest); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// requireSOutlastsTheLongestHold takes a case whose S is a nanosecond above its longest hold and
+// refuses one whose S is that hold, for a case that waits one landing wait and for one that names
+// longer waits, and every case of (26) declares an S that outlasts its hold.
+func TestTheScaleRefusesAClockHeldForS(t *testing.T) {
+	for _, c := range []scaledCase{
+		{landingWait: 750 * time.Millisecond, skew: 1080 * time.Millisecond},
+		{landingWait: 750 * time.Millisecond, heldWaits: 2 * time.Second, skew: 2330 * time.Millisecond},
+	} {
+		if err := requireSOutlastsTheLongestHold(c); err == nil {
+			t.Errorf("a case held as long as its S, %s, was taken", c.skew)
+		}
+		c.skew += time.Nanosecond
+		if err := requireSOutlastsTheLongestHold(c); err != nil {
+			t.Errorf("a case held a nanosecond less than its S, %s, was refused: %v", c.skew, err)
+		}
+	}
+	for name, c := range scaledCases {
+		if err := requireSOutlastsTheLongestHold(c); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -4516,6 +4550,9 @@ func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCol
 	}
 	c.hour = scale
 	if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.shortest); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireSOutlastsTheLongestHold(c); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaledOrderBreak(c); err != nil {

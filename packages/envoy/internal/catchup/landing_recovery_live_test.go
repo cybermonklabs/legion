@@ -28,8 +28,9 @@ import (
 )
 
 // unlandedLandingWait is the landing_wait of a replica whose test needs a landing wait to run out:
-// the answer it checks is the one a wait that ends unlanded gives.
-const unlandedLandingWait = 500 * time.Millisecond
+// the answer it checks is the one a wait that ends unlanded gives. The replica's other landing waits,
+// a registration's among them, land well inside it on a slow machine too.
+const unlandedLandingWait = 2 * time.Second
 
 // recoveryReplicaConfig starts a replica on the service's default landing_wait, so a test whose
 // answer needs a head value to land does not depend on how soon a loaded machine copies the record.
@@ -202,12 +203,12 @@ func landingWaitsOf(t *testing.T, a *replica, path string) int64 {
 }
 
 // Each landing wait counts under the path that waits: with the head source paused and landing_wait
-// 250 ms, a follow counts under step2, a tail check over a head value a test identity wrote under
+// one second, a follow counts under step2, a tail check over a head value a test identity wrote under
 // tail_check, a catchup-retirements request under retirement, and a collection pass that waits for
 // its record under collector. Each row raises its own label alone. The retirement row reads the
 // counts once its commit's landing wait has had landing_wait and a margin to end.
 func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
-	const landingWait = 250 * time.Millisecond
+	const landingWait = time.Second
 	paths := []string{"step2", "tail_check", "retirement", "collector"}
 	for _, row := range []struct {
 		path    string

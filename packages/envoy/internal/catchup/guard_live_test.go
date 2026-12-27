@@ -1872,6 +1872,11 @@ func senderRate(c *catchup.Config) {
 }
 
 func runRefusalRows(t *testing.T, names ...string) {
+	runRefusalRowsPart(t, 1, 1, names...)
+}
+
+// runRefusalRowsPart runs the rows' runs that fall to part of parts, dealt by their index.
+func runRefusalRowsPart(t *testing.T, part, parts int, names ...string) {
 	for _, row := range refusalRows {
 		name := cmp.Or(row.name, row.kind)
 		if !slices.Contains(names, name) {
@@ -1885,7 +1890,10 @@ func runRefusalRows(t *testing.T, names ...string) {
 			runs = refusalRuns[:3]
 		}
 		t.Run(name, func(t *testing.T) {
-			for _, run := range runs {
+			for n, run := range runs {
+				if n%parts != part-1 {
+					continue
+				}
 				t.Run(run.name, func(t *testing.T) {
 					seam := &refusalSeam{}
 					r := newRig(t, row.rig)

@@ -364,7 +364,7 @@ func bucketWritesBeforeHead(t *testing.T, d *dispatchCase, c *contextClient, seq
 // the current epoch places it.
 func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t *testing.T) {
 	t.Run("the source held behind a fresh head write", func(t *testing.T) {
-		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=500ms"}})
+		d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
 		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 		c1.registered(alphaTopic)
 		c2.registered(betaTopic)

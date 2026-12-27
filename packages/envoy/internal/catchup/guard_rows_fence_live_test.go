@@ -1228,7 +1228,11 @@ func TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsRenewal(t *testin
 // written slot, covered only after a take conditional on the revision found, sent 20 seconds after
 // that read; an unreadable slot is never covered until the seam answers normally; a slot still empty
 // is created again through the guard and covered only after its renewal. On 10071 at 0 the slot is
-// covered only after a later create and its renewal.
-func TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate(t *testing.T) {
-	runRefusalRows(t, "rate-slot")
+// covered only after a later create and its renewal. The runs are dealt into two tests.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreatePart1Of2(t *testing.T) {
+	runRefusalRowsPart(t, 1, 2, "rate-slot")
+}
+
+func TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreatePart2Of2(t *testing.T) {
+	runRefusalRowsPart(t, 2, 2, "rate-slot")
 }

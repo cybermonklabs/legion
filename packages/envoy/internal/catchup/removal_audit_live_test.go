@@ -63,7 +63,7 @@ func TestDispatchsRemovalLogsBeforeItsPostCommitRead(t *testing.T) {
 }
 
 func TestDispatchsRemovalRetryLogsACommitWhoseFirstTryDidNotSeeItLand(t *testing.T) {
-	d := newDispatchCase(t, rigConfig{}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=500ms"}})
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String()}})
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	pauseHeadSource(t, d.r, 1)

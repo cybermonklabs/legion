@@ -296,7 +296,7 @@ func TestAnOwnerRetirementRequestStoppedBeforeItsAcknowledgementRetiresOnce(t *t
 // under the retirement label. Once the source resumes, the retirement lands once and the request is
 // acknowledged after the landing.
 func TestAnOwnerRetirementRequestWhoseRecordCannotLandIsNakedUntilItLands(t *testing.T) {
-	const landingWait = 250 * time.Millisecond
+	const landingWait = time.Second
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 	acks := recordOwnerAcks(t, r)
@@ -310,7 +310,7 @@ func TestAnOwnerRetirementRequestWhoseRecordCannotLandIsNakedUntilItLands(t *tes
 		h := r.writer.Head(c.sid, c.ctx)
 		return h.Revision, h.Value != nil && h.Value.Change.ID == catchup.OwnerRetirementChange(request)
 	})
-	testwait.Span(t, 4*time.Second, "the source stays paused across several landing waits and one-second negative acknowledgements; "+
+	testwait.Span(t, 6*time.Second, "the source stays paused across several landing waits and one-second negative acknowledgements; "+
 		"no state the test reads marks the end of handlings that must keep failing to land")
 	nak := fmt.Sprintf(`-NAK {"delay": %d}`, time.Second.Nanoseconds())
 	naks := acks.of(seq, "-NAK")

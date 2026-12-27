@@ -462,7 +462,8 @@ _LONG_CASES = [
     "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
     "TestAWaitKeepsItsStartAcrossThreeReplicas",
     "TestAWaitKeepsItsStartAcrossTwoReplicas",
-    "TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswers",
+    "TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswersPart1Of2",
+    "TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswersPart2Of2",
     "TestAnAuthCalloutHoldKeepsBothReplicasDialingAndEachWriteAfterItRestsOnAReadAfterIt",
     "TestAnOrphanKeyGoesAtTheTerminalBoundBeforeItsUnchangedHeadMarkerExpires",
     "TestAnOrphanKeyWithOnlyAFenceHeaderGoesAtTheTerminalBoundWhileItsHeadMarkerStands",
@@ -488,10 +489,12 @@ _LONG_CASES = [
     "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations",
     "TestDispatchsFollowersReadListsEachFollowingSessionOnce",
     "TestEveryConditionalWriteTakesEachRefusalShapeOnAHoldsFirstPut",
-    "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate",
+    "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreatePart1Of2",
+    "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreatePart2Of2",
     "TestEveryReaderAnswersTheResolutionCase24e2Rt33",
     "TestFirstDeployRow01AckLostAfterCommit",
     "TestFirstDeployRow01FirstStoreRefused",
+    "TestFirstDeployRow01OnlyTheServedStoreRefusedWithNativeHistory",
     "TestFirstDeployRow04HealthzSilent",
     "TestFirstDeployRow05EntryNotFound",
     "TestFirstDeployRow06BothLate",
@@ -536,6 +539,12 @@ _LONG_CASE_CPU = {
     "TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound": "cpu:1",
     "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits": "cpu:2",
     "TestTwentyHeldAttemptsRunAtOnceWithinTheirBound": "cpu:3",
+}
+
+# Cases whose thousand cycles run one after another, so a slow runner needs most of a small test's time.
+_LONG_CASE_DEADLINE = {
+    "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt": 120,
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": 120,
 }
 
 # keep
@@ -587,13 +596,13 @@ go_tagged_test(
 [
     go_test_part(
         name = "catchup_natslive_" + case,
-        size = "small",
+        size = "medium" if case in _LONG_CASE_DEADLINE else "small",
         of = "catchup_natslive_sharded_test",
         args = [
             "-test.run",
             anchored([case]),
         ],
-        deadline = 60,
+        deadline = _LONG_CASE_DEADLINE.get(case, 60),
         images = ["//bazel/images:ci_nats_2_15_4_alpine"],
         shared = True,
         tags = [

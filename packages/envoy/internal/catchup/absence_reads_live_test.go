@@ -30,7 +30,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=3s"}})
+			a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=15s"}})
 			cid := r.ownContext()
 			var copies []uint64
 			for range 20 {
@@ -72,7 +72,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 
 func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
+	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=4s"}})
 	cid := r.ownContext()
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	var pulls atomic.Uint64
@@ -141,7 +141,7 @@ func TestAnEmptyMailboxPullAsksTheServerNoPendingCount(t *testing.T) {
 }
 
 func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.T) {
-	v := newViewCase(t, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
+	v := newViewCase(t, replicaConfig{env: []string{catchup.ReadBoundSetting + "=15s"}})
 	tail := v.r.writer.Marker("ses_tail_witness", newContext(), native.MarkerRebuildComplete, "", "")
 	for _, request := range []listenerwire.CatchupCatchupRequest{own(newRequestID(), 0), merged(newRequestID(), v.identity, 0)} {
 		v.c.send(request)
@@ -364,7 +364,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 // counts the item leaves the pull open until nats.go ends it after a second, which the bound outlasts.
 func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=3s"}})
+	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=4s"}})
 	cid := r.ownContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})

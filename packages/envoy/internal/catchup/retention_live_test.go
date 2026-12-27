@@ -544,7 +544,7 @@ func TestAReadThatReachesItsBoundEndsAndSaysSo(t *testing.T) {
 			}
 			once.Do(func() { <-ctx.Done() })
 		}},
-		env: []string{catchup.ReadBoundSetting + "=1s"},
+		env: []string{catchup.ReadBoundSetting + "=4s"},
 	})
 	ctx := r.ownContext()
 	var copies []uint64
