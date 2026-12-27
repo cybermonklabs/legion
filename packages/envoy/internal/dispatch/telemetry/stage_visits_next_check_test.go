@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const checkStepsFormer = "20261224181500_check_attempt_request_fields.up.sql"
+const checkStepsFormer = "20261227063000_check_attempt_request_fields.up.sql"
 
 const checkStepsColumns = "* EXCEPT (age_minutes)"
 

@@ -4,7 +4,8 @@ _BUILD = """
 set -euo pipefail
 go=$(readlink -f "$1")
 jq=$(readlink -f "$2")
-export CC="$PWD/$3" LEGION_ZIG="$PWD/$4"
+cc=$PWD/$3
+export LEGION_ZIG="$PWD/$4"
 tree=$PWD/$5
 out=$PWD/$6
 proxy=$PWD/$7
@@ -15,12 +16,18 @@ shift 10
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work/home" "$work/tmp"
+mkdir -p "$work/home" "$work/tmp" "$work/bin"
 cp -RL -- "$tree" "$work/src"
-export PATH="${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
+# This action's directory is new on each run, and the C compiler lies in it. For the same bytes each
+# time, CC is a name, since Go hashes it as given, and no C debug information, which holds the paths
+# of Zig's headers and cache, is compiled (-g0) or linked (-w).
+ln -s "$cc" "$work/bin/zig-cc.sh"
+export CC=zig-cc.sh CGO_CFLAGS="-O2 -g0"
+export PATH="$work/bin:${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
 export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
-export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=1
+export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local CGO_ENABLED=1
+export GOFLAGS="-modcacherw -ldflags=-w"
 cd "$work/src"
 bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
 """
