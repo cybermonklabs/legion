@@ -849,6 +849,19 @@ func TestAPassInAProcessThatEndedWithAnErrorIsNotKept(t *testing.T) {
 	}
 }
 
+// In a shared process the end with an error is the end of all its tests, so it cannot say which name failed.
+func TestAFailureStaysUnderANameThatPassesLaterInASharedProcess(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":          "package project\n",
+		"p_test.go":     "package project\n\nimport \"testing\"\n\nfunc TestSame(t *testing.T) { t.Fatal(\"no\") }\n\nfunc TestOther(t *testing.T) { t.Fatal(\"no\") }\n",
+		"p_out_test.go": "package project_test\n\nimport \"testing\"\n\nfunc TestSame(t *testing.T) {}\n",
+	})
+	h.args = append(h.args, "-together")
+	if ran := h.settle(); ran["TestSame"] != "failed" || ran["TestOther"] != "failed" {
+		t.Errorf("the run says %v", ran)
+	}
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // What held. Each edit changes what one test sees, by a way that its own source does not show.
 
