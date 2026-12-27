@@ -81,7 +81,7 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		where not coalesce(`+readable+`, false)`)
 	}
 	if len(keys) > 0 {
-		readable := unhiddenKind(graphstore.KindIssue, `k.key`, `$1`)
+		readable := `false`
 		if viewer != nil {
 			readable += ` and not ` + access.IssueKeyHiddenClause(`k.key`, viewer())
 		}
