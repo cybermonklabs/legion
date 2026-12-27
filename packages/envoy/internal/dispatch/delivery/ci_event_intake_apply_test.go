@@ -386,13 +386,15 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // A message whose apply a deadlock (40P01) ends on every delivery is handed back unacknowledged,
 // alone from its fifth delivery, and parks no row while the intake's clock reads it less than an
 // hour after the stream stored it: at the stream's own time, and at 59 minutes. Once the clock reads
-// it an hour old, an apply alone that the deadlock ends parks it lock_conflict and the broker no
-// longer holds it; when the deadlock stops, the replayer applies it once, and every other message
-// is applied once. The hour is the test's own, not read from the intake. Mutants: the intake never
-// sets ParkLockConflict (message 7 is not parked at the hour; fails); the intake sets it from a
-// message's fifth delivery whatever its age (message 7 is parked at the stream's own time; fails);
-// the intake sets it from 30 deliveries (message 7 is not parked at the hour; fails); the replayer
-// reads no_handler rows alone (the lock_conflict row is never applied; fails).
+// it an hour old, its next apply alone that the deadlock ends parks it lock_conflict, or the one
+// after where that apply read the clock before the hour, and the broker no longer holds it; when
+// the deadlock stops, the replayer applies it once, and every other message is applied once. The
+// hour is the test's own, not read from the intake. Mutants: the intake never sets
+// ParkLockConflict (message 7 is handed back three times at the hour; fails); the intake sets it
+// from a message's fifth delivery whatever its age (message 7 is parked at the stream's own time;
+// fails); the intake sets it from 30 deliveries (message 7, delivered about ten times before the
+// hour, is handed back three times at the hour; fails); the replayer reads no_handler rows alone
+// (the lock_conflict row is never applied; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	const parkAge = time.Hour
@@ -454,10 +456,18 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		}
 	}
 	r.tuning.offset.Store(int64(parkAge))
-	parked := testwait.Until(t, "message 7 to be parked an hour after the stream stored it", func() (ciParked, bool) {
-		row, ok := r.parked(epoch, 7)
-		return row, ok
+	testwait.Until(t, "message 7 to be parked, or handed back three times, an hour after the stream stored it", func() (int, bool) {
+		if _, ok := r.parked(epoch, 7); ok {
+			return 0, true
+		}
+		n := appliesAt(parkAge)
+		return n, n >= 3
 	})
+	parked, ok := r.parked(epoch, 7)
+	if !ok {
+		t.Fatalf("message 7 is not parked after %d applies alone that the deadlock ended an hour after the stream stored it, want it parked by the second: only the first can have read the clock before the hour",
+			appliesAt(parkAge))
+	}
 	if parked.reason != cievents.ParkedLockConflict || !strings.Contains(parked.errText, "the injected 40P01") {
 		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
 	}
