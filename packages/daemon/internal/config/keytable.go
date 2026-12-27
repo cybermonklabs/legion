@@ -1029,8 +1029,18 @@ var nestedKeys = []memberGroup{
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
 			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
+		{Name: "block_work", Default: "omitted", RequiredBy: "no",
+			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected non-virtual microVM issue pod without a retained workspace starts."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
+	}},
+	{Path: kubernetesKey + ".sandbox.microvm.block_work", Members: []member{
+		{Name: "image", Default: "none", RequiredBy: "yes",
+			Description: "The approved workdisk helper image, pinned by SHA-256 digest."},
+		{Name: "worker_image", Default: "`runtime.kubernetes.image`", RequiredBy: "no",
+			Description: "The worker image for selected new pods, pinned by SHA-256 digest. It must provide `/usr/local/libexec/legion-seed-lean` and `/usr/local/libexec/legion-workdisk-launcher`. Other pods use the project's worker image."},
+		{Name: "issues", Default: "all non-virtual microVM issues without retained workspaces", RequiredBy: "no",
+			Description: "When present, restrict block work to these exact issue keys."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm.metadata", Members: []member{
 		{Name: "workload_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",
