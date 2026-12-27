@@ -55,9 +55,11 @@ while IFS=$'\t' read -r id name label mode; do
   filter=() status=0
   if [[ $mode == filtered ]]; then filter=("--test_arg=-test.run=^$name\$" --test_arg=-test.count=1); fi
   run_test "$id" "$label" "${filter[@]}" || status=$?
-  if ((status == 0)); then continue; fi
-  failed=1
-  if ((status != 3)) || ! proof started "$id"; then break; fi
+  if ((status != 0)); then failed=1; fi
+  if ((status != 0 && status != 3)) || ! proof settled "$id"; then
+    failed=1
+    break
+  fi
 done < "$PROOF_OUT/selections.tsv"
 proof source
 exit "$failed"

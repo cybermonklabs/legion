@@ -75,11 +75,17 @@ def add_run(p, identifier, label, name, log, xml, outputs):
         stream.write(json.dumps(dict(command, id=identifier), sort_keys=True) + '\n')
 
 
+def shard_line(state, label):
+    number = next(int(number) for number, public in state['public'].items() if public == label)
+    return f"wrapper.sh: shard {number - 1} of {state['shards']}: {len(state['deal'][label])} of the {len(state['source_names'])} tests inner declares\n"
+
+
 def add_case(p, identifier, label, name, lists=None):
     outputs = {'test.outputs/casecap/go-1.jsonl': json.dumps(dict(case=name, status='pass', seconds=0.1)) + '\n{"complete":true}\n'}
     for filename, names in (lists or {}).items():
         outputs['test.outputs/' + filename] = ''.join(line + '\n' for line in names)
-    add_run(p, identifier, label, name, f'\x16=== RUN   {name}\n\x16--- PASS: {name}\n',
+    log = (shard_line(p.state(), label) if lists else '') + f'\x16=== RUN   {name}\n' + f'\x16--- PASS: {name}\n'
+    add_run(p, identifier, label, name, log,
             f'<testsuites><testsuite tests="2" failures="0" errors="0" skipped="0"><testcase name="{name}"/><testcase name="{name}/remote"/></testsuite></testsuites>\n',
             outputs)
 
@@ -149,24 +155,30 @@ def reports(out, identifier):
     return directory / f.load(directory / 'attempts.json')[0]['directory']
 
 
-def fail_run(out, identifier, name):
-    """Rewrite one passing run as a completed test that failed an assertion."""
+def fail_run(out, identifier, name, status='FAILED'):
+    """Rewrite one passing run as a completed test that failed an assertion, or as one that Bazel killed at its limit."""
     directory = out / 'runs' / identifier
     label = f.load(directory / 'attempts.json')[0]['identity']['label']
     change_json(directory / 'command.json', lambda row: row.update(exit_code=3))
     recorder = f.load(directory / 'ci-failed-targets.json')
-    recorder.update(exit_code=3, failed_targets=[dict(label=label, kind='test_failure', status='FAILED')])
-    recorder['test_attempts'][0]['status'] = recorder['test_summaries'][0]['status'] = 'FAILED'
+    recorder.update(exit_code=3, failed_targets=[dict(label=label, kind='test_failure', status=status)])
+    recorder['test_attempts'][0]['status'] = recorder['test_summaries'][0]['status'] = status
     f.save(directory / 'ci-failed-targets.json', recorder)
     events = f.read_rows(directory / 'bep.json')
-    events[4]['testResult']['status'] = events[5]['testSummary']['overallStatus'] = 'FAILED'
+    events[4]['testResult']['status'] = events[5]['testSummary']['overallStatus'] = status
     events[6]['finished'].update(overallSuccess=False, exitCode=dict(code=3, name='TESTS_FAILED'))
     write_rows(directory / 'bep.json', events)
-    change_json(directory / 'attempts.json', lambda attempts: attempts[0]['result'].update(status='FAILED'))
+    change_json(directory / 'attempts.json', lambda attempts: attempts[0]['result'].update(status=status))
     rows = f.read_rows(out / 'commands.jsonl')
     next(row for row in rows if row['id'] == identifier)['exit_code'] = 3
     write_rows(out / 'commands.jsonl', rows)
     held = reports(out, identifier)
+    if status == 'TIMEOUT':
+        next(held.rglob('casecap/go-*.jsonl')).unlink()
+        change_text(held / 'test.log', f'\x16--- PASS: {name}\n', '')
+        (held / 'test.xml').write_text('<testsuites/>\n')
+        return
+    change_text(held / 'test.log', f'\x16--- PASS: {name}', f'\x0f    observed_test.go:9: wrong observed count\x0e\n\x16--- FAIL: {name}')
     next(held.rglob('casecap/go-*.jsonl')).write_text(json.dumps(dict(case=name, status='fail', seconds=0.1)) + '\n')
     (held / 'test.xml').write_text(f'<testsuites><testsuite tests="2" failures="1"><testcase name="{name}"><failure>wrong observed count</failure></testcase><testcase name="{name}/remote"/></testsuite></testsuites>\n')
 
@@ -271,7 +283,7 @@ def complete_target_controls(root):
         argv = f.load(original / 'runs' / identifier / 'command.json')['argv']
         if argv[-1] != label or any(arg.startswith(('--test_arg', '--test_filter')) for arg in argv) or '--nocache_test_results' not in argv:
             raise AssertionError('a complete target has a selector or a cached result: ' + json.dumps(argv))
-        f.started(p, identifier)
+        f.settled(p, e, identifier)
     print('PASS the complete part and the complete page shard, each uncached and with no selector')
 
     def negative(title, identifier, change, fragment):
@@ -301,6 +313,13 @@ def complete_target_controls(root):
     negative('page-shard-with-no-shard-list', 'case-001', lambda run, held: (held / 'test.outputs/shard-tests.txt').unlink(), 'compiled raw deal')
     negative('part-ran-as-a-shard', 'case-000',
              lambda run, held: (held / 'test.outputs/shard-tests.txt').write_text(COLLECTION + '\n'), 'has shard lists')
+    page_line = shard_line(p.state(), FIRST)
+    negative('part-logged-shard-mode-and-left-no-list', 'case-000',
+             lambda run, held: change_text(held / 'test.log', '\x16=== RUN', page_line + '\x16=== RUN'), 'logged shard mode')
+    for title, line in (('no-shard-mode', ''), ('another-shards-mode', page_line.replace('shard 0 of', 'shard 1 of')),
+                        ('another-deals-mode', page_line.replace(': 2 of', ': 1 of')),
+                        ('two-shard-modes', page_line + page_line.replace('shard 0 of', 'shard 1 of'))):
+        negative('page-shard-logged-' + title, 'case-001', lambda run, held: change_text(held / 'test.log', page_line, line), 'log does not name exactly the page shard')
     negative('part-ran-longer-than-its-public-limit', 'case-000',
              lambda run, held: change_result(run, testAttemptDurationMillis='60001'), 'public limit')
     negative('page-shard-result-was-cached', 'case-001', lambda run, held: change_result(run, cachedLocally=True), 'cached test result')
@@ -313,10 +332,44 @@ def complete_target_controls(root):
     outcomes = [f.judge(proof, evidence, identifier, name)['classification'] for identifier, name in (('case-000', COLLECTION), ('case-001', PAGE))]
     if outcomes != ['completed_test_failure', 'behavioral_pass']:
         raise AssertionError('a failed part changed the page verdict: ' + json.dumps(outcomes))
-    f.started(proof, 'case-000')
-    print('PASS a failed part keeps its own verdict and the page shard keeps its own')
-    change_text(reports(failed, 'case-000') / 'test.log', '\x16=== RUN   ' + COLLECTION, 'with-tools.sh: no runfile image under runfiles')
-    expect_refusal('failed-before-its-case-started', 'before its case started', lambda: f.started(proof, 'case-000'))
+    f.settled(proof, evidence, 'case-000')
+    print('PASS a failed part keeps its own verdict, the page shard may start and keeps its own')
+    timed_out = root / 'complete-part-timed-out'
+    shutil.copytree(original, timed_out)
+    fail_run(timed_out, 'case-000', COLLECTION, 'TIMEOUT')
+    proof, evidence = f.modules(timed_out)
+    f.settled(proof, evidence, 'case-000')
+    if f.load(timed_out / 'runs/case-000/focused-result.json')['classification'] != 'timeout':
+        raise AssertionError('a timeout lost its classification')
+    print('PASS the page shard may start after a part that Bazel killed at its limit after its case started')
+
+    def stops(title, base, classification, change, fragment):
+        destination = root / ('stops-' + title)
+        shutil.copytree(base, destination)
+        run = destination / 'runs/case-000'
+        change(run, reports(destination, 'case-000'))
+        proof, evidence = f.modules(destination)
+        expect_refusal(title, fragment, lambda: f.settled(proof, evidence, 'case-000'))
+        got, kept = f.load(run / 'focused-result.json')['classification'], f.load(run / 'next-target.json')
+        if got != classification or kept['starts'] or fragment not in kept['reason']:
+            raise AssertionError(f'{title}: kept {got}, {kept}')
+
+    def log(old, new):
+        return lambda run, held: change_text(held / 'test.log', old, new)
+
+    def recorded(**values):
+        return lambda run, held: change_json(run / 'ci-failed-targets.json', lambda row: row.update(values))
+
+    unstarted = log('\x16=== RUN   ' + COLLECTION, 'with-tools.sh: no runfile image under runfiles')
+    stops('passed-with-no-event-file', original, 'incomplete', lambda run, held: [(run / name).unlink() for name in ('bep.json', 'attempts.json')], 'No such file')
+    stops('passed-with-no-attempt', original, 'incomplete', lambda run, held: f.save(run / 'attempts.json', []), 'attempts.json differs')
+    stops('passed-with-a-missing-event-record', original, 'incomplete', recorded(event_file='missing'), 'CI recorder')
+    stops('passed-as-a-shard', original, 'incomplete', log('\x16=== RUN', page_line + '\x16=== RUN'), 'logged shard mode')
+    stops('failed-before-its-case-started', failed, 'completed_test_failure', unstarted, 'before its case started')
+    stops('timed-out-before-its-case-started', timed_out, 'timeout', unstarted, 'before its case started')
+    stops('timed-out-as-a-shard', timed_out, 'timeout', log('\x16=== RUN', page_line + '\x16=== RUN'), 'logged shard mode')
+    stops('timed-out-with-an-incomplete-event-record', timed_out, 'timeout', recorded(event_file='incomplete'), 'timeout record is incomplete')
+    stops('timed-out-with-no-attempt', timed_out, 'timeout', lambda run, held: f.save(run / 'attempts.json', []), 'timeout record is incomplete')
 
 
 def main():

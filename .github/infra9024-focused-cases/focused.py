@@ -162,6 +162,21 @@ def bep_binding(proof, evidence, identifier, label, failed=False):
     return provenance
 
 
+def ran_as_owned(proof, label, reports):
+    """The wrapper names each run it narrows to a shard, in the log and in two lists. A page shard has all three, any other target none."""
+    held, log = proof.state(), (reports / 'test.log').read_text()
+    lists = [[path.read_text().splitlines() for path in reports.rglob(filename)] for filename in ('declared-tests.txt', 'shard-tests.txt')]
+    if complete_targets(proof.binding()) and label not in held['parts']:
+        require(lists == [[held['source_names']], [held['deal'][label]]], 'shard lists are missing, repeated or differ from the compiled raw deal')
+        number = next(int(number) for number, public in held['public'].items() if public == label)
+        mode = f"wrapper.sh: shard {number - 1} of {held['shards']}: {len(held['deal'][label])} of the {len(held['source_names'])} tests "
+        require(log.count('wrapper.sh: shard ') == log.count(mode) == 1, 'the log does not name exactly the page shard')
+    else:
+        require(lists == [[], []], 'a target that runs one selected case has shard lists')
+        require('wrapper.sh: shard ' not in log, 'a target that runs one selected case logged shard mode')
+    return log
+
+
 def judge(proof, evidence, identifier, name):
     verdict = dict(name=name, classification='incomplete', qualified=False)
     directory = proof.OUT / 'runs' / identifier
@@ -194,11 +209,7 @@ def judge(proof, evidence, identifier, name):
             if row['status'] == 'skip':
                 verdict['classification'] = 'skipped'
             require(row['status'] == ('pass' if code == 0 else 'fail'), 'Go ledger status differs')
-        lists = [[path.read_text().splitlines() for path in reports.rglob(filename)] for filename in ('declared-tests.txt', 'shard-tests.txt')]
-        if complete_targets(proof.binding()) and label not in held['parts']:
-            require(lists == [[held['source_names']], [held['deal'][label]]], 'shard lists are missing, repeated or differ from the compiled raw deal')
-        else:
-            require(lists == [[], []], 'a target that runs one selected case has shard lists')
+        log = ran_as_owned(proof, label, reports)
         xml_path = reports / 'test.xml'
         xml = ET.parse(xml_path).getroot()
         require(xml.tag == 'testsuites', 'XML is not a Go runner report')
@@ -217,7 +228,6 @@ def judge(proof, evidence, identifier, name):
             require(not failed and all(float(suite.get('failures', '0')) == 0 for suite in xml.iter('testsuite')), 'passing XML has failed subcases')
         else:
             require(failed, 'completed failed test has no assertion report')
-        log = (reports / 'test.log').read_text()
         require(not re.search(r'panic:|fatal error:|test timed out|ran past its deadline|testwait: the test binary still runs|no tests to run', log, re.I),
                 'test has a panic, deadline or empty-selection diagnostic')
         verdict.update(classification='behavioral_pass' if code == 0 else 'completed_test_failure', qualified=code == 0,
@@ -245,6 +255,37 @@ def started(proof, identifier):
     directory = proof.OUT / 'runs' / identifier
     log = (directory / load(directory / 'attempts.json')[0]['directory'] / 'test.log').read_text()
     require(f'\x16=== RUN   {case_name(proof, identifier)}\n' in log, 'target failed before its case started')
+
+
+def timed_out(proof, identifier, name):
+    """Bazel killed the target at its own limit, and every record of that is whole and agrees."""
+    directory = proof.OUT / 'runs' / identifier
+    command, label = command_binding(proof, identifier, name), proof.state()['labels'][name]
+    recorder, attempts = load(directory / 'ci-failed-targets.json'), load(directory / 'attempts.json')
+    require(command['exit_code'] == 3 and recorder['event_file'] == 'complete' and recorder['termination'] == 'exited'
+            and recorder['exit_code'] == 3 and recorder['head_sha'] == command['source_sha'] and not recorder['unjudged_targets']
+            and [(row['label'], row['status'], row['cached']) for row in recorder['test_attempts']] == [(label, 'TIMEOUT', False)]
+            and [(row['label'], row['status']) for row in recorder['test_summaries']] == [(label, 'TIMEOUT')]
+            and [(row['identity']['label'], row['result']['status']) for row in attempts] == [(label, 'TIMEOUT')], 'timeout record is incomplete')
+    ran_as_owned(proof, label, directory / attempts[0]['directory'])
+
+
+def settled(proof, evidence, identifier):
+    """The next target may start once this one's retained outcome is a pass, a completed failure or a timeout, each after its case started."""
+    name = case_name(proof, identifier)
+    verdict = judge(proof, evidence, identifier, name)
+    kept = dict(classification=verdict['classification'], starts=False)
+    try:
+        if verdict['classification'] == 'timeout':
+            timed_out(proof, identifier, name)
+        else:
+            require(verdict['classification'] in ('behavioral_pass', 'completed_test_failure'), verdict.get('reason', 'no whole outcome'))
+        started(proof, identifier)
+        kept['starts'] = True
+    except ERRORS as error:
+        kept['reason'] = str(error)
+    save(proof.OUT / 'runs' / identifier / 'next-target.json', kept)
+    require(kept['starts'], f"no later target starts after {identifier}, {kept['classification']}: {kept.get('reason')}")
 
 
 def source(proof):
@@ -409,8 +450,8 @@ def main():
         proof.command_end(*args)
     elif action == 'collect':
         collect(proof, args[0])
-    elif action == 'started':
-        started(proof, args[0])
+    elif action == 'settled':
+        settled(proof, evidence, args[0])
     elif action == 'cleanup':
         return proof.cleanup()
     elif action == 'finish':
