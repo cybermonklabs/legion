@@ -158,6 +158,8 @@ if [ -n "$released_pause" ]; then
   kind_sandbox_load_image "$new_image"
   for arm in released candidate; do
     if [ "$arm" = released ]; then pinned=$image; expected=$writer; else pinned=$new_image; expected=$candidate; fi
+    docker pull --quiet --platform linux/amd64 "$pinned" >/dev/null ||
+      fail "Docker on the hosted runner could not pull the digest for the $arm executable"
     revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$pinned")
     test "$revision" = "$expected" || fail "$pinned carries revision $revision, want $expected"
     fixture=$(docker create --network none --entrypoint /opt/legion/bin/legiond "$pinned" version)

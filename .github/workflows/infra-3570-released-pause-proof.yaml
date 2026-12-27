@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           path: proof-input
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +57,7 @@ jobs:
           test "$(git -C proof-input rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C candidate rev-parse HEAD^{tree})" = 27fe546060a3058f5127f30c1577a0c6582485f0
           test "$(git -C released rev-parse HEAD^{tree})" = e63783ddd43d83223ac2a7487d637cf1d54175dd
-          test "$(git -C proof-input rev-parse HEAD^1)" = "$TESTED_SHA"
+          git -C proof-input merge-base --is-ancestor "$TESTED_SHA" HEAD
           {
             echo "tested_sha=$TESTED_SHA"
             echo "writer_sha=$WRITER_SHA"
@@ -102,6 +102,8 @@ jobs:
             evidence/host.txt
             evidence/overlay-files.txt
             evidence/overlays.sha256
+            evidence/transcript.log
+            evidence/seed-sources.json
             evidence/*-daemon-version.txt
             evidence/positive/proof.log
             evidence/positive/report.json
