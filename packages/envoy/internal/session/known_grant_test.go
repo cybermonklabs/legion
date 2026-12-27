@@ -186,6 +186,11 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if err := testwait.Receive(t, "WaitForCacheReady over a bucket that is not open to answer", ready); err != nil {
 		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
 	}
+	over, end := context.WithCancel(t.Context())
+	end()
+	if err := known.WaitForCacheReady(over); err != nil {
+		t.Fatalf("WaitForCacheReady over a bucket that is not open, under a context already over: %v, want nil: the gate waited rather than answering at once", err)
+	}
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open once WaitForCacheReady answered, before any grant carried the bucket")
 	}

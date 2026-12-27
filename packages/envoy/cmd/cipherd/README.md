@@ -635,9 +635,10 @@ cd packages/envoy
 go test $(scripts/nats-server-stamp.sh) ./internal/cipher/... ./cmd/cipherd/...
 ```
 
-Postgres-backed tests skip unless `BROKER_TEST_DATABASE_URL` is set;
-`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them. `FuzzAirlock` skips
-unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
+Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
+They skip outside CI and fail in GitHub Actions when it is unset.
+`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
+`FuzzAirlock` skips unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
