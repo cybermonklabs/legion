@@ -126,6 +126,7 @@ type StatusRef struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// statusFailed says whether a commit status of that state is a failure.
 func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
