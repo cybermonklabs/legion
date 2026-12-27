@@ -41,6 +41,10 @@ fn int80(path: &str) {
         let mut r: i64 = 5;
         std::arch::asm!("push rbx", "mov ebx, {p:e}", "int 0x80", "pop rbx", p = in(reg) low as usize, inout("rax") r, in("rcx") 0, in("rdx") 0, out("r8") _, out("r9") _, out("r10") _, out("r11") _);
         println!("int80 open: {}", r as i32);
+        // gVisor takes the number as one of the 64-bit calls: `fstat` of a descriptor that is none.
+        if r as i32 == -EBADF {
+            std::process::exit(3);
+        }
         if r as i32 >= 0 {
             show_fd(r as i32);
         }
@@ -361,7 +365,7 @@ fn main() {
             println!("{}", getifaddrs(&raw mut first));
         },
         // Asks for the routes, which are no interfaces.
-        "netlink" | "netlink-list" => unsafe {
+        "netlink" | "netlink-list" | "netlink-send" => unsafe {
             let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
             let mut head: nlmsghdr = std::mem::zeroed();
             head.nlmsg_len = 28;
@@ -371,7 +375,11 @@ fn main() {
             std::ptr::copy_nonoverlapping((&raw const head).cast(), request.as_mut_ptr(), 16);
             let mut to: sockaddr_nl = std::mem::zeroed();
             to.nl_family = AF_NETLINK as _;
-            if s(0) == "netlink" {
+            if s(0) == "netlink-send" {
+                // As musl asks for the interfaces: with no address, which goes to the kernel.
+                *request.as_mut_ptr().add(4).cast::<u16>() = RTM_GETLINK;
+                println!("{}", send(s1, request.as_ptr().cast(), 28, 0));
+            } else if s(0) == "netlink" {
                 println!("{}", sendto(s1, request.as_ptr().cast(), 28, 0, (&raw const to).cast(), 12));
             } else {
                 let mut part = iovec { iov_base: request.as_mut_ptr().cast(), iov_len: 28 };

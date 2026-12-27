@@ -375,6 +375,10 @@ fn cases() -> Vec<Case> {
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
         has(odd("the network interfaces, by ioctl", &["interfaces"], Want::Same), r#"{"host":"interfaces"}"#),
         has(odd("the network interfaces, by netlink", &["getifaddrs"], Want::Same), r#"{"host":"interfaces"}"#),
+        has(
+            odd("the network interfaces, by a call that never stops", &["netlink-send"], Want::Same),
+            r#"{"host":"interfaces"}"#,
+        ),
         odd("the routes of the network", &["netlink"], gap("host: a question about the network")),
         odd("the same in a list of messages", &["netlink-list"], gap("host: a question about the network")),
         odd("news of the kernel about the network", &["netlink-news"], gap("host: what the kernel tells")),
@@ -627,30 +631,35 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
     ))
 }
 
-/// Runs the cases side by side. Gives what went wrong and what the kernel refused; with `first` it stops at the first
-/// that went wrong.
-fn run_all(all: &[Case], way: &str, blind: Option<i64>, first: bool) -> (Vec<String>, Vec<String>) {
+/// What went wrong in some cases, each by its place in the list and in words, and what the kernel refused.
+type Ends = (Vec<(usize, String)>, Vec<(usize, String)>);
+
+/// Runs these of the cases side by side, by their places. With `first` it stops at the first that goes wrong.
+fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, first: bool) -> Ends {
     let (next, bad, refused) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                while let Some(case) = all.get(next.fetch_add(1, SeqCst)) {
+                while let Some(place) = places.get(next.fetch_add(1, SeqCst)) {
                     if first && !bad.lock().unwrap().is_empty() {
                         return;
                     }
-                    if case.traces && way == "trace" {
-                        continue;
-                    }
+                    let case = &all[*place];
                     match run(case, way, blind) {
                         End::Good => {}
-                        End::Refused(why) => refused.lock().unwrap().push(format!("{}: {why}", case.name)),
-                        End::Bad(why) => bad.lock().unwrap().push(format!("{}: {why}", case.name)),
+                        End::Refused(why) => refused.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
+                        End::Bad(why) => bad.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
                     }
                 }
             });
         }
     });
     (bad.into_inner().unwrap(), refused.into_inner().unwrap())
+}
+
+/// The places of the cases that can run where the recorder watches like this.
+fn places(all: &[Case], way: &str) -> Vec<usize> {
+    (0..all.len()).filter(|place| !(all[*place].traces && way == "trace")).collect()
 }
 
 fn ways() -> Vec<&'static str> {
@@ -662,11 +671,13 @@ fn ways() -> Vec<&'static str> {
 fn a_record_knows_each_input() {
     for way in ways() {
         let all = cases();
-        let (bad, refused) = run_all(&all, way, None, false);
-        let left_out = all.iter().filter(|case| case.traces && way == "trace").count();
-        let ran = all.len() - left_out - refused.len();
+        let places = places(&all, way);
+        let (bad, refused) = run_all(&all, &places, way, None, false);
+        let ran = places.len() - refused.len();
+        let left_out = all.len() - places.len();
         println!("{way}: {ran} cases ran, {left_out} can not under a tracer, the kernel refused {refused:?}");
-        assert!(bad.is_empty(), "{way}: {} of {} cases:\n{}", bad.len(), all.len(), bad.join("\n"));
+        let bad: Vec<String> = bad.into_iter().map(|(_, what)| what).collect();
+        assert!(bad.is_empty(), "{way}: {} of {ran} cases:\n{}", bad.len(), bad.join("\n"));
     }
 }
 
@@ -714,24 +725,30 @@ const NUMBERS: &[(&str, i64)] = numbers! {
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     let mut unseen = Vec::new();
     for way in ways() {
-        // What the kernel refuses here with nothing hidden is no evidence when a call is hidden.
-        let (_, refused) = run_all(&cases(), way, None, false);
+        // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
+        let all = cases();
+        let (bad, refused) = run_all(&all, &places(&all, way), way, None, false);
+        let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
+        let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
         for (name, call) in watched() {
             if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
             // The cases that name this call come first, since one of them is the likely one to notice.
-            let mut all = cases();
+            let all = cases();
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
-            all.sort_by_key(|case| !case.command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, way, Some(call), true);
+            let mut good = good.clone();
+            good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
+            let (bad, _) = run_all(&all, &good, way, Some(call), true);
             match bad.first() {
-                Some(first) => println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first)),
+                Some((_, first)) => {
+                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+                }
                 None => unseen.push(format!("{way}: {name}")),
             }
         }
-        println!("{way}: refused by the kernel: {refused:?}");
+        println!("{way}: left out, since they fail with nothing hidden: {bad:?}; refused by the kernel: {refused:?}");
     }
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }

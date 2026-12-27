@@ -8,14 +8,9 @@ use common::{Lists, Scratch, Worker, files, settings};
 use observer::Settings;
 use std::path::PathBuf;
 
-/// The toy worker, which `cargo` builds beside the tests.
+/// The toy worker.
 fn worker() -> PathBuf {
-    let mut at = std::env::current_exe().expect("this test");
-    at.pop();
-    if at.ends_with("deps") {
-        at.pop();
-    }
-    at.join("toy-worker")
+    PathBuf::from(env!("CARGO_BIN_EXE_toy-worker"))
 }
 
 /// A scratch directory with files to read, and marks in it.

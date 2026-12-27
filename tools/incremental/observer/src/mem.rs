@@ -183,11 +183,6 @@ pub fn has_our_network(tid: i32) -> bool {
     ours.is_ok() && ours == link(&format!("/proc/{tid}/ns/net"))
 }
 
-/// Whether a descriptor is a netlink socket.
-pub fn is_netlink(tid: i32, fd: i32) -> bool {
-    socket_name(tid, fd).is_ok_and(|name| name == b"NETLINK")
-}
-
 /// The kernel's number for a socket, the same for every process that holds it.
 pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
     let l = fd_path(tid, fd).ok()?;
@@ -195,7 +190,7 @@ pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
 }
 
 /// The name that the kernel gives the protocol of a socket (lsof asks the same way).
-fn socket_name(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
+pub fn socket_name(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     let path = std::ffi::CString::new(format!("/proc/{tid}/fd/{fd}")).map_err(|_| EINVAL)?;
     let mut name = [0u8; 32];
     let size =

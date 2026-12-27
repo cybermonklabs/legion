@@ -97,6 +97,8 @@ struct State {
     own_sockets: HashMap<u64, usize>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
+    /// Whether the work ever made a netlink socket.
+    has_netlink: bool,
 }
 
 /// What one watched process used.
@@ -135,6 +137,7 @@ impl World {
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
             canary: false,
+            has_netlink: false,
         };
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
@@ -685,8 +688,16 @@ impl World {
                 Err("what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) => {
-                let protocol = mem::socket_protocol(call.tid, call.args[0] as i32);
-                let there = protocol.and_then(|kind| net::listeners(&call.tid.to_string(), kind, *address));
+                let who = call.tid.to_string();
+                let there = match mem::socket_protocol(call.tid, call.args[0] as i32) {
+                    Ok(protocol) => net::listeners(&who, protocol, *address),
+                    // gVisor does not say it. Then whoever has the port under either protocol can be the one.
+                    Err(EOPNOTSUPP) => net::listeners(&who, IPPROTO_TCP, *address).and_then(|mut all| {
+                        all.extend(net::listeners(&who, IPPROTO_UDP, *address)?);
+                        Ok(all)
+                    }),
+                    Err(error) => Err(error),
+                };
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
@@ -996,8 +1007,12 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_listen => self.bound(call, None), // a socket that no bind named: the kernel picks its address
-            // What is asked over it is seen when it is sent.
-            SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {}
+            // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
+            // What else it asks is seen when it is sent.
+            SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {
+                self.state().has_netlink = true;
+                self.interfaces(tid);
+            }
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
             SYS_uname => self.host(tid, "uname"),
             SYS_sched_getaffinity => self.host(tid, "cpus"),
@@ -1073,7 +1088,12 @@ impl World {
     }
 
     fn messages(&self, call: &Call, at: u64, many: u64, step: u64) {
-        if mem::is_netlink(call.tid, call.args[0] as i32) {
+        // gVisor does not say which socket is one. Then a message without an address can be for it, and is read as one.
+        let is_netlink = match mem::socket_name(call.tid, call.args[0] as i32) {
+            Ok(name) => name == b"NETLINK",
+            Err(_) => self.state().has_netlink && matches!(mem::words::<1>(call.tid, at), Ok([0])),
+        };
+        if is_netlink {
             for which in 0..many {
                 // The third word of a message says where its parts are, and the first word of a part where that is.
                 let part =
