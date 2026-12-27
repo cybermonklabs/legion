@@ -16,9 +16,9 @@ body: |-
   retention durable takes that generation's name, `keep-to-max-age-g10`, so a start deletes the
   one before. An event that may have been sent before goes by a single publish, in no batch, since on
   a stream with more than one copy a fast batch counts as stored a message whose earlier copy the
-  stream has not committed yet: each event committed before a process took the publisher hold, so
-  the events that wait at a take go one publish at a time, and each one it sent and has not marked
-  published. A process reads events to send only while the hold's row records its current take and is
+  stream has not committed yet: each event whose id is no higher than the highest there is once a
+  process has taken the publisher hold, so the events that wait at a take go one publish at a time,
+  and each one it sent and has not marked published. A process reads events to send only while the hold's row records its current take and is
   live, and a read that finds another take ends the process's turn. An event of which a fast batch's
   answer covered any subject is marked published only while the row still records that take. A
   denial during a batch stops it, so only the denied

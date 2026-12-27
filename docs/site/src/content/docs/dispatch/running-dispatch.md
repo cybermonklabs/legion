@@ -771,10 +771,10 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
 A stopped run's rest goes again at once, one publish at a time.
-So does every event that may have been sent before, which is each one committed before the server took the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
-After a take of the publisher hold, the events that waited at the take go one publish at a time, and events committed after it go in runs again.
+After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 

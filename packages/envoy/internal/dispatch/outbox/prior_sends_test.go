@@ -182,6 +182,38 @@ func TestEveryEventCommittedBeforeATakeGoesAlone(t *testing.T) {
 	}
 }
 
+func TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	lapseHold(t, scene.database, scene.outbox.instance)
+	var written []model.Event
+	for take := range 2 {
+		other := New(scene.outbox.deps)
+		otherHold := takeHold(t, other)
+		lane := scene.append(t, 5, len(written), 0, 0)
+		scene.publishAsAnEarlierHolder(t, lane[:1])
+		if err := otherHold.Release(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		scene.requireUnmarked(t, lane)
+		before, _ := scene.publisher.snapshot()
+		hold := takeHold(t, scene.outbox)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		ended := make(chan holdEnd, 1)
+		go func() { ended <- scene.outbox.publish(ctx, hold) }()
+		scene.waitForMarks(t, lane)
+		stop()
+		if end := testwait.Receive(t, "the process giving the hold up", ended); end != stopping {
+			t.Fatalf("take %d ended %q, want %q", take+1, end, stopping)
+		}
+		scene.requireSentAlone(t, len(before), lane)
+		written = append(written, lane...)
+		scene.assertStored(t, written, "")
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
 func TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
@@ -213,6 +245,7 @@ func TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile(t *testing.T) {
 	})
 	written := scene.append(t, 20, 0, 0, 0)
 	scene.publishAsAnEarlierHolder(t, written)
+	scene.requireUnmarked(t, written)
 	if err := ending.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +281,7 @@ func TestAPausedHolderReadsNothingOnceItsHoldIsAnothers(t *testing.T) {
 	if paused.pastDeadline(pausedHold) {
 		t.Fatal("setup: the paused holder's own clock says that its hold has passed")
 	}
+	scene.requireUnmarked(t, written)
 	if end := paused.scan(t.Context(), pausedHold); !end.fenced {
 		t.Fatalf("the paused holder's scan ended %+v, want it fenced by its read", end)
 	}
@@ -286,7 +320,13 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
 	held := scene.proxy.WithholdPublishAck(bus.Stream, 1)
 	defer held.Drop()
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the read of the events before the take ended %q", end)
+	}
 	first := scene.append(t, 1, 0, 0, 0)
+	if scene.outbox.deps.prior.mayInclude(first[0].ID) {
+		t.Fatalf("setup: event %d is not above the highest id read at the take", first[0].ID)
+	}
 	run := scene.scan(t)
 	testwait.Receive(t, "the single publish stored with its answer withheld", held.Held())
 	run.await(t)
@@ -347,8 +387,14 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()
+	scene.outbox.holdClock = clocktest.New(time.Now().Add(time.Hour))
+	stopped := takeHold(t, scene.outbox)
 	written := scene.append(t, 5, 0, 0, 0)
-	late := scene.scan(t)
+	late := &laneScan{done: make(chan struct{})}
+	go func() {
+		late.end = scene.outbox.scan(t.Context(), stopped)
+		close(late.done)
+	}()
 	testwait.Receive(t, "the commit of the first holder's batch held at the proxy", held.Held())
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
@@ -357,7 +403,18 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	}
 	next.requireSentAlone(t, 0, written)
 	scene.assertStored(t, written, "")
+	next.requireUnmarked(t, written)
 	allow()
+	select {
+	case <-stopped.Lost():
+		t.Fatal("setup: the first holder knows that it lost the hold")
+	case <-late.done:
+		t.Fatalf("setup: the first holder's scan ended %+v before its batch was answered", late.end)
+	default:
+	}
+	if scene.outbox.pastDeadline(stopped) {
+		t.Fatal("setup: the first holder's own clock says that its hold has passed")
+	}
 	held.Release()
 	testwait.Receive(t, "the first holder's scan to return", late.done)
 	scene.requireCovered(t, 10)
