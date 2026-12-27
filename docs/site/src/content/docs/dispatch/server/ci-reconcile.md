@@ -246,7 +246,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
   Before it, the App client looks the repository's installation up where its cache lacks it, and mints a token where it holds no live one for that installation, first reading the installation's grant where that has left its cache (`githubapp.Client.RepositoryTokenWithStatuses`); it keeps an installation and a grant `installationsCacheTTL` (10 minutes) and a token until shortly before it expires.
-  Each read is still made, but the client makes each page's request conditional on the `ETag` of that page's last answer (`githubapp.ConditionalReads`), so a head GitHub has not changed since is answered `304`, which GitHub charges nothing for, and the read answers the page as GitHub last gave it.
+  Each read is still made, but where the client kept the page's last answer, it makes the request conditional on that answer's `ETag` (`githubapp.ConditionalReads`), so an unchanged page is answered `304`, which GitHub charges nothing for, and the read answers the page as GitHub last gave it.
+  The client keeps no answer over 1 MiB, even when the reader accepts a larger body, so such a page costs a full, charged request each time.
   A `304` whose own `ETag` selects that cached answer under RFC 9111 §4.3.4 updates the stored headers and validator for later reads, within the same byte bound; an unmatched or late validation leaves the cache unchanged and cannot overwrite an answer replaced or evicted while it was in flight.
   The comment, close-event, commit, file, commit-pull, suite-check-run, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
   A head's own readers need no extra probe: growth changes the page's `total_count` or its newest-first body, so GitHub answers with the new page rather than a `304`.
@@ -298,7 +299,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A second handling of it writes no second stop or answer and deletes no newer request, since those writes are guarded, but it can read the head from GitHub again or, for a former head, mark the pull request's issues again.
 
 - Under the lease, the pass answers the verify requests first, and reads each head from GitHub whole:
-  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, sending the ETag of the last answer for a repeated GET.
+  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, sending the ETag of the last kept answer for a repeated GET.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
   the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
   The listings under the lease each wait at most `cistore.RecordWait` (4 s), before the pass's 30 seconds start.
