@@ -144,7 +144,7 @@ func Stop(t interface{ FailNow() }) {
 	const conforms = "example.com/third.Conformance, a function of another module, registers it"
 	refused := map[string]string{
 		"TestSuite/own":            "code that runs beside it uses example.com/third.Suite, which uses the method Run of a test",
-		"TestGives/own":            "code that runs beside it gives third.Each the method Run of a test, which it can call",
+		"TestGives/own":            "code that runs beside it uses example.com/third.Each, which uses the method Run of a test",
 		"TestConforms/reads":       conforms,
 		"TestConforms/reads/again": "the subtest around it has no key: " + conforms,
 	}
@@ -191,7 +191,7 @@ func TestAModuleWhoseInitializationGivesItsCodeAwayLeavesNoNameOfTheBinaryAKey(t
 
 import "testing"
 
-func take(v any) {
+func Take(v any) {
 	if t, ok := v.(*testing.T); ok {
 		t.Run("taken", func(t *testing.T) {})
 	}
@@ -199,7 +199,7 @@ func take(v any) {
 `}
 	module(t, proxy, "v1.0.0", quiet)
 	gives := maps.Clone(quiet)
-	gives["driver/driver.go"] = strings.Replace(quiet["driver/driver.go"], "import \"testing\"\n", "import (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc init() { third.Take = take }\n", 1)
+	gives["driver/driver.go"] = strings.Replace(quiet["driver/driver.go"], "import \"testing\"\n", "import (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc init() { third.Take = Take }\n", 1)
 	module(t, proxy, "v1.1.0", gives)
 	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/use_test.go": `package use
 
@@ -222,12 +222,21 @@ func TestTakes(t *testing.T) {
 		t.Errorf("without the initialization the names with a key are %v, want %v", got, want)
 	}
 	c.edit("go.mod", "v1.0.0", "v1.1.0")
-	const why = "the binary runs the initialization of example.com/third/driver, which uses example.com/third/driver.take, which uses the method Run of a test"
+	const why = "the binary runs the initialization of example.com/third/driver, which uses example.com/third/driver.Take, which uses the method Run of a test"
 	if got, want := withoutKey(c.run(engine())), map[string]string{"TestTakes/own": why}; !maps.Equal(got, want) {
 		t.Errorf("with the initialization the names without a key are %v, want %v", got, want)
 	}
 	if got := ranNames(t, c); !slices.Contains(got, "TestTakes/taken") {
 		t.Errorf("the run reports %v, so the module registers nothing and the case shows nothing", got)
+	}
+
+	// Our own initialization can give such code away as well.
+	c.edit("go.mod", "v1.1.0", "v1.0.0")
+	c.edit("use/use_test.go", `_ "example.com/third/driver"`, `"example.com/third/driver"`)
+	c.edit("use/use_test.go", "func TestTakes(", "func init() { third.Take = driver.Take }\n\nfunc TestTakes(")
+	const ours = "code that runs beside it uses example.com/third/driver.Take, which uses the method Run of a test"
+	if got, want := withoutKey(c.run(engine())), map[string]string{"TestTakes/own": ours}; !maps.Equal(got, want) {
+		t.Errorf("with our own initialization the names without a key are %v, want %v", got, want)
 	}
 }
 

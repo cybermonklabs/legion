@@ -445,24 +445,17 @@ func (g *Graph) scope(id string, node int32, registers summary.Scope) subtestSco
 }
 
 // registrarBeside is why another module can register a subtest beside those of a scope: code that
-// runs for the scope leads to such code. The closure of a subtest is none of it where nothing else
-// of the scope can see that closure, as it has a test of its own then.
-func (g *Graph) registrarBeside(sc subtestScope, stack []int32) string {
-	if g.registrar != "" || len(g.registrars) == 0 {
-		return g.registrar
-	}
-	why := ""
-	if node := sc.runs(); node >= 0 {
+// runs for the scope leads to such code. The scope's own code mentions the functions that get its
+// test. The closure of a subtest is no such code where nothing else of the scope can see that
+// closure, since it has a test of its own, unless the test of the scope escapes to where it can.
+func (g *Graph) registrarBeside(sc subtestScope) string {
+	why := g.registrar
+	if node := sc.runs(); node >= 0 && why == "" {
 		why = g.registrars[node]
 	}
 	for _, item := range sc.Items {
-		node, ok := g.byID[cmp.Or(item.Call, item.Sub)]
-		switch {
-		case !ok || why != "":
-		case sc.Escaping:
+		if node, ok := g.byID[item.Sub]; ok && sc.Escaping && why == "" {
 			why = g.registrars[node]
-		case item.Call != "" && !slices.Contains(stack, node):
-			why = g.registrarBeside(g.scope(item.Call, node, g.decls[node].Scope), append(slices.Clone(stack), node))
 		}
 	}
 	return why
@@ -610,7 +603,7 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 		g.walked[sc.node] = true
 	}
 	var regs []registration
-	chain, why := []int32{sc.runs()}, g.registrarBeside(sc, stack)
+	chain, why := []int32{sc.runs()}, g.registrarBeside(sc)
 	for _, item := range sc.Items {
 		id := cmp.Or(item.Sub, item.Call)
 		node, ok := g.byID[id]

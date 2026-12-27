@@ -40,14 +40,18 @@ Code of our own modules can keep a test in a value, take it as another interface
 All of that code is in the function that registers the subtests or in what it mentions, so each of those subtests holds all of it, with every closure beside its own.
 
 **Code of another module.**
-Code of another module is in the keys by its version alone, so `testkeys` reads at that version which of its declarations can register a subtest: those whose code uses a value of the type of `Run`, or uses another such declaration.
-A type is one where a method of it is, and a package's initialization is one where it uses one.
-A package that neither imports `testing` nor any package that does has none: it has no name for the type of the function that `Run` takes.
+Code of another module is in the keys by its version alone, so `testkeys` reads at that version which of its declarations can register a subtest.
+A declaration can where its code names the type of `Run`, as each call of `t.Run` does, or a method `Run` of an interface that a test has, as generic code does that never imports `testing`.
+So can each declaration that uses such a one, a type with a method that does, and the initialization of a package that does.
 
 The names of a scope have no key where code that runs for the scope uses such a declaration, with the reason, as for a conformance suite.
-What gives that code a test does not matter: it registers a subtest only where code of ours that runs for the test leads to it, and a key holds all of that code.
-Two more uses count, because there generic code can call `Run` without a name for its type: our code gives generic code of another module, or code that the source does not name, a function of the type of `Run`, as `maps.DeleteFunc(m, t.Run)` does; or it uses generic code whose type parameter has a method `Run`.
-A module whose initialization uses such a declaration can give it to any code before a test runs, so no name of the binary has a key then.
+What gives that code a test does not matter: it runs only where code of ours that runs for the test leads to it, and a key holds all of that code.
+
+Two more things cost names their key:
+
+- Code of ours takes `t.Run` as a value, as in `maps.DeleteFunc(m, t.Run)`. Any code that gets the value can call it, so nothing says where that is. A local variable that the code only calls, as in `run := t.Run; run("x", f)`, is no such value.
+- The initialization of a linked module uses such a declaration. It can give it to any code before a test runs, so no name of the binary has a key then.
+
 `require.NoError(t, err)` leaves the names their keys, and so does `testing/synctest.Test`: `Run` panics on the test that it gives its function.
 
 ## Which subtests share a key
@@ -207,7 +211,7 @@ The command:
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
 A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
 For every other package it reads the shape and the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
-The record of a package outside our own modules that imports `testing` also holds which of its declarations lead to a use of `Run` (above), so its function bodies are read once for each version.
+The record of a package outside our own modules also holds which declarations of that package and of its imports lead to a use of `Run` (above), so the function bodies of a package that can have such a declaration are read once for each version.
 An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
 A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
 `keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.

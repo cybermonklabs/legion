@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -133,7 +134,7 @@ func TestRegistrarsAreTheDeclarationsThatLeadToRun(t *testing.T) {
 	got := registrarsOf(t, [2]string{"testing", testingWithRun}, [2]string{"deeper", deeperSource}, [2]string{"third", thirdSource})
 	const calls = "uses third.Calls, which " + usesRun
 	want := map[string]string{
-		"third.runner": usesRun, "third.Calls": usesRun, "third.Asserts": usesRun, "third.ByValue": usesRun, "third.ByGeneric": usesRun,
+		"third.runner": usesRun, "third.Calls": usesRun, "third.Asserts": usesRun, "third.ByValue": usesRun,
 		"third.Suite": usesRun, "third.part": usesRun, "third.named": usesRun,
 		"third.hook": calls, "third.table": calls, "third.Returns": calls, "third.round": calls, "third.(Checker).Check": calls,
 		"third.Hooked":         "uses third.hook, which " + calls,
@@ -187,35 +188,50 @@ func TestTheInitializationThatUsesARegistrarIsOne(t *testing.T) {
 	}
 }
 
-// The body of a type of Run has a parameter of that type nowhere but in a generic type of its own.
-func TestATypeThatHoldsItselfHoldsRunOnlyByAnotherPart(t *testing.T) {
-	_, testingPkg := check(t, nil, "testing", map[string]string{"testing.go": testingWithRun})
-	_, pkg := check(t, pkgs{"testing": testingPkg}, "p", map[string]string{"p.go": `package p
+const genericSource = `package generic
 
-import "testing"
+func Constrained[R interface{ Run(N, B) bool }, N, B any](r R, n N, b B) { r.Run(n, b) }
 
-type run = func(name string, f func(*testing.T)) bool
+func Asserted[T any](v T) { any(v).(interface{ Run(string, func(T)) bool }).Run("x", nil) }
 
-type Tree[E any] struct { Kids []Tree[E]; Up *Tree[E]; E E }
+func OfElem[E any](v *E) { any(v).(interface{ Run(string, func(*E)) bool }).Run("x", nil) }
 
-type Pair[K, V any] struct { F func(K, V) bool }
+type Runner[B any] interface{ Run(name string, b B) (ok bool) }
 
-type Named struct { F run }
+func Named[B any](v any, b B) { v.(Runner[B]).Run("x", b) }
 
-var (
-	Yes1 Tree[run]
-	Yes2 map[string][]Pair[string, func(*testing.T)]
-	Yes3 func(fs ...run)
-	Yes4 chan *run
-	No1  Tree[int]
-	No2  Pair[string, int]
-	No3  Tree[Named]
-	No4  func(name string, f func(*testing.T)) int
-)
-`})
-	for _, name := range pkg.Scope().Names() {
-		if v, ok := pkg.Scope().Lookup(name).(*types.Var); ok && holdsRun(v.Type()) != strings.HasPrefix(name, "Yes") {
-			t.Errorf("%s of the type %s holds the method Run: %t", name, v.Type(), holdsRun(v.Type()))
+func Calls[K, V any](f func(K, V) bool, k K, v V) bool { return f(k, v) }
+
+func Starts[R interface{ Run(n int) error }](r R) error { return r.Run(1) }
+
+func Counts[R interface{ Run(name string, n int) bool }](r R) bool { return r.Run("x", 1) }
+
+type pool[K, V any] struct{}
+
+func (pool[K, V]) Run(k K, v V) bool { return false }
+
+func Pools() bool { return pool[string, int]{}.Run("x", 1) }
+`
+
+// Generic code can call Run in a package that does not import testing. It names the method in an
+// interface then; a function that it is given is one that other code took as a value.
+func TestGenericCodeIsARegistrarWhereItNamesRunInAnInterface(t *testing.T) {
+	got := slices.Sorted(maps.Keys(registrarsOf(t, [2]string{"testing", testingWithRun}, [2]string{"generic", genericSource})))
+	if want := []string{"generic.Asserted", "generic.Constrained", "generic.Named", "generic.OfElem", "generic.Runner"}; !slices.Equal(got, want) {
+		t.Errorf("the Registrars are %v, want %v", got, want)
+	}
+	for source, may := range map[string]bool{
+		genericSource: true,
+		"package p\n\ntype I interface{ Run() }\n":                                                        false,
+		"package p\n\ntype I interface{ Do(a, b int) bool }\n\nfunc Run(a, b int) bool { return true }\n": false,
+		"package p\n\nfunc f(v any) { _ = v.(interface{ error; comparable; Run(a, b int) (c bool) }) }\n": true,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "p.go", source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := MayHoldRegistrars([]*ast.File{f}); got != may {
+			t.Errorf("MayHoldRegistrars says %t of %q, want %t", got, source, may)
 		}
 	}
 }

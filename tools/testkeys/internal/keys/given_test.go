@@ -164,6 +164,11 @@ func Dig(v any) { take(*(**testing.T)(reflect.ValueOf(v).UnsafePointer())) }
 // parameter alone.
 const plainPackage = `package plain
 
+import (
+	"context"
+	"reflect"
+)
+
 type Pair[K, V any] struct {
 	k K
 	v V
@@ -178,11 +183,43 @@ func (p Pair[K, V]) Each(f func(K, V) bool) { f(p.k, p.v) }
 
 func Call[R interface{ Run(string, F) bool }, F any](r R, f F) { r.Run("taken", f) }
 
-func All[K, V any](fs []func(K, V) bool, k K, v V) {
+func All[S ~[]func(K, V) bool, K, V any](fs S, k K, v V) {
 	for _, f := range fs {
 		f(k, v)
 	}
 }
+
+type Doer[K, V any] struct{ F func(K, V) bool }
+
+func (d Doer[K, V]) Do(k K, v V) { d.F(k, v) }
+
+func Asks[T any](v T) {
+	if r, ok := any(v).(interface{ Run(string, func(T)) bool }); ok {
+		r.Run("taken", func(T) {})
+	}
+}
+
+func AsksElem[E any](v *E) {
+	if r, ok := any(v).(interface{ Run(string, func(*E)) bool }); ok {
+		r.Run("taken", func(*E) {})
+	}
+}
+
+func UseGet[N, B, R any, T interface{ Get() func(N, B) R }](x T, n N, b B) R { return x.Get()(n, b) }
+
+func Chan[N, B, R any](n N, b B) (chan<- func(N, B) R, func()) {
+	c := make(chan func(N, B) R, 1)
+	return c, func() { (<-c)(n, b) }
+}
+
+func Slot[N, B, R any](n N, b B) (*func(N, B) R, func()) {
+	f := new(func(N, B) R)
+	return f, func() { (*f)(n, b) }
+}
+
+func Reflect(f, n, b any) { reflect.ValueOf(f).Call([]reflect.Value{reflect.ValueOf(n), reflect.ValueOf(b)}) }
+
+func Start[R interface{ Run(ctx context.Context) error }](r R) error { return r.Run(context.Background()) }
 `
 
 // takers holds the ways in which a test can reach the code of another module. The body of each is
@@ -285,6 +322,15 @@ var takers = map[string]string{
 	"GenericEach":   `plain.Of("taken", none).Each(t.Run)`,
 	"GenericCaller": `plain.Call(t, none)`,
 	"GenericList":   `plain.All([]func(string, func(*testing.T)) bool{t.Run}, "taken", none)`,
+	"GenericLit":    `plain.Doer[string, func(*testing.T)]{t.Run}.Do("taken", none)`,
+	"GenericAsks":   `plain.Asks(t)`,
+	"GenericOfElem": `plain.AsksElem(t)`,
+	"NamedSlice":    `plain.All(runList{t.Run}, "taken", none)`,
+	"MethodGives":   `plain.UseGet(runHolder{t}, "taken", none)`,
+	"SentRun":       `ch, wait := plain.Chan[string, func(*testing.T), bool]("taken", none); ch <- t.Run; wait()`,
+	"PutRun":        `slot, call := plain.Slot[string, func(*testing.T), bool]("taken", none); *slot = t.Run; call()`,
+	"ReflectedRun":  `plain.Reflect(t.Run, "taken", none)`,
+	"InAClosure":    `shared = t; t.Run("x", func(t *testing.T) { giveShared() })`,
 }
 
 // keepers are uses beside another module's code that cannot register a subtest, whatever it gets.
@@ -305,6 +351,9 @@ var keepers = map[string]string{
 	"AskedAs":     `as[checker](ownChecker{}).Check(t)`,
 	"ItsFuncs":    `for f := range slices.Values([]func(*testing.T){none}) { f(t) }`,
 	"ItsValue":    `ctx := context.WithValue(context.Background(), third.Key{}, t); quiet(ctx.Value(third.Key{}).(*testing.T))`,
+	"CalledRun":   `run := (t.Run); run("inner", none)`,
+	"OtherRun":    `plain.Start(service{})`,
+	"Contains":    `slices.Contains([]*testing.T{t}, t)`,
 	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,
 	"Forgotten":   `forget(t)`,
 	"Reflected":   `if reflect.ValueOf(t).IsValid() { t.Log("valid") }`,
@@ -318,6 +367,7 @@ var keepers = map[string]string{
 const takenHelpers = `package use
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -450,6 +500,16 @@ var inField = hidden{ch: make(chan func() *testing.T, 1)}
 func init() { third.Register("field", inField.ch) }
 
 func none(t *testing.T) {}
+
+type runList []func(string, func(*testing.T)) bool
+
+type runHolder struct{ t *testing.T }
+
+func (h runHolder) Get() func(string, func(*testing.T)) bool { return h.t.Run }
+
+type service struct{}
+
+func (service) Run(ctx context.Context) error { return ctx.Err() }
 `
 
 // apartPackage is a second package of the repository's own.

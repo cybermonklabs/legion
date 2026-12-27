@@ -328,7 +328,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 		st.exports.Data = data
 	}
 	st.exports.Registrars = st.registrars()
-	if !p.Own && p.Path != "testing" && r.tests[p.Path] {
+	if !p.Own && p.Path != "testing" && (r.tests[p.Path] || len(st.exports.Registrars) > 0 || summary.MayHoldRegistrars(asts)) {
 		maps.Copy(st.exports.Registrars, st.ownRegistrars(conf, fset, files, asts))
 	}
 	if b, err := encode(st.exports); err == nil {

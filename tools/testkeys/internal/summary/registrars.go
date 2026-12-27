@@ -16,6 +16,10 @@ import (
 // What gives a test to that code, and how, does not matter: the code runs only where code of our own
 // uses a declaration that leads to it, and a key holds every declaration that its test can reach. So
 // a test that reaches no Registrar gets no subtest from another module, whatever holds the test.
+//
+// Code calls Run by naming it, or by a value of its type that other code made. The first is what
+// Registrars reads. The second starts where some code takes Run as a value: in another module that
+// code is a Registrar, and in our own it counts as a use of one (runValues).
 type Registrar struct {
 	Why   string `json:"why"`
 	Items []Item `json:"items,omitempty"`
@@ -26,14 +30,35 @@ const initializes = " initialization"
 
 const usesRun = "uses the method Run of a test"
 
-// Registrars are the Registrars that p declares, by ID. p is a package outside the repository's own
-// modules that imports testing, itself or through another package: no other one has a name for the
-// type of the function that Run takes, and so none can call Run but as generic code (runGivenTo).
+// MayHoldRegistrars reports whether the source of a package that does not import testing can still
+// declare a Registrar: generic code names Run as a method of an interface, with its own type
+// parameters for the types that testing declares.
+func MayHoldRegistrars(files []*ast.File) bool {
+	found := false
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			i, ok := n.(*ast.InterfaceType)
+			if !ok {
+				return !found
+			}
+			for _, m := range i.Methods.List {
+				sig, ok := m.Type.(*ast.FuncType)
+				found = found || ok && m.Names[0].Name == "Run" && sig.Params.NumFields() == 2 && sig.Results.NumFields() == 1
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// Registrars are the Registrars that p, a package outside the repository's own modules, declares, by
+// ID.
 //
-// A declaration is one where its code has any use for a value of the type of Run, or uses another
-// Registrar, of p or of a package that p imports (p.Registrars). A type is one where a method of it
-// is, since whoever holds the value can call that by an interface. The initialization of p is one
-// where it uses one: it can give that to any other code before a test runs.
+// A declaration is one where its code names the type of Run, which any use of the method does, or a
+// method Run of an interface that a test can have, or uses another Registrar, of p or of a package
+// that p imports (p.Registrars). A type is one where a method of it is, since whoever holds the
+// value can call that by an interface. The initialization of p is one where it uses one: it can give
+// that to any other code before a test runs.
 func Registrars(p *Package) map[string]Registrar {
 	alone := *p
 	alone.Own = func(path string) bool { return path == p.Path }
@@ -48,10 +73,11 @@ func Registrars(p *Package) map[string]Registrar {
 			if !ok {
 				return true
 			}
-			if why[id] == "" && canBeRun(p.Info.TypeOf(e)) {
+			name, isName := e.(*ast.Ident)
+			if why[id] == "" && (isRun(p.Info.TypeOf(e)) || isName && (runOfInterface(p.Info.Defs[name]) || runOfInterface(p.Info.Uses[name]))) {
 				why[id] = usesRun
 			}
-			if name, ok := e.(*ast.Ident); ok {
+			if isName {
 				used := declID(p.Info.Uses[name])
 				uses[id][used] = true
 				if r, ok := p.Registrars[used]; ok && why[id] == "" {
@@ -168,149 +194,116 @@ func (a *analysis) outside(obj types.Object) bool {
 
 // registrarAt is the use of a Registrar that the node n of our own code is, with why it is one.
 func (a *analysis) registrarAt(n ast.Node) string {
-	id, ok := n.(*ast.Ident)
-	if !ok {
-		return a.runGivenTo(n)
+	if a.taken[n] {
+		return "takes the method Run of a test as a value, which any code that gets it can call"
 	}
-	obj := a.p.Info.Uses[id]
-	if obj == nil || !a.outside(obj) {
+	id, ok := n.(*ast.Ident)
+	if !ok || a.p.Info.Uses[id] == nil || !a.outside(a.p.Info.Uses[id]) {
 		return ""
 	}
-	if r, ok := a.p.Registrars[declID(obj)]; ok {
-		return "uses " + declID(obj) + ", which " + r.Why
-	}
-	var params *types.TypeParamList
-	switch obj := obj.(type) {
-	case *types.Func:
-		params = obj.Origin().Signature().TypeParams()
-	case *types.TypeName:
-		if named, ok := obj.Type().(*types.Named); ok {
-			params = named.TypeParams()
-		}
-	case *types.Var:
-		if isRun(obj.Type()) {
-			return "keeps the method Run of a test in " + obj.Name() + " of " + obj.Pkg().Path()
-		}
-	}
-	for param := range params.TypeParams() {
-		for m := range param.Underlying().(*types.Interface).Methods() {
-			if m.Name() == "Run" {
-				return "uses " + declID(obj) + ", which can call the method Run of a value that it is given"
-			}
-		}
+	used := declID(a.p.Info.Uses[id])
+	if r, ok := a.p.Registrars[used]; ok {
+		return "uses " + used + ", which " + r.Why
 	}
 	return ""
 }
 
-// runGivenTo is the use that n makes of generic code of another module, or of code that the source
-// does not name, by giving it a function of the type of Run. Such code can call it without a name for
-// that type, as maps.DeleteFunc(m, t.Run) does. Code of our own that gets it is in the key.
-func (a *analysis) runGivenTo(n ast.Node) string {
-	info := a.p.Info
-	switch n := n.(type) {
-	case *ast.CallExpr:
-		if _, isLit := ast.Unparen(n.Fun).(*ast.FuncLit); isLit || info.Types[n.Fun].IsType() {
-			return ""
-		}
-		switch fn := info.Uses[calleeIdent(n.Fun)].(type) {
-		case *types.Builtin:
-			return ""
-		case *types.Func:
-			if !a.outside(fn) && !ofInterface(fn) {
-				return ""
-			}
-		}
-		sig, ok := info.TypeOf(n.Fun).Underlying().(*types.Signature)
-		if ok && holdsRun(sig.Params()) {
-			return "gives " + types.ExprString(n.Fun) + " the method Run of a test, which it can call"
-		}
-	case *ast.CompositeLit:
-		if named, ok := types.Unalias(info.TypeOf(n)).(*types.Named); ok && a.outside(named.Obj()) && holdsRun(named) {
-			return "gives a " + types.ExprString(n.Type) + " the method Run of a test, which it can call"
+// runValues are the expressions by which the code of p has the method Run of a test, or another
+// function of its type, as a value. A call of such a function is none, nor is what gives one to a
+// local variable that the code does nothing with but call it.
+func runValues(p *Package) map[ast.Node]bool {
+	each := func(visit func(n ast.Node)) {
+		for _, f := range p.Files {
+			ast.Inspect(f.AST, func(n ast.Node) bool {
+				visit(n)
+				return true
+			})
 		}
 	}
-	return ""
+	called := map[ast.Expr]bool{}
+	each(func(n ast.Node) {
+		if call, ok := n.(*ast.CallExpr); ok {
+			unwrap(call.Fun, func(e ast.Expr) { called[e] = true })
+		}
+	})
+	values, kept := map[ast.Node]bool{}, map[types.Object]bool{}
+	each(func(n ast.Node) {
+		e, ok := n.(ast.Expr)
+		if !ok || called[e] {
+			return
+		}
+		if tv := p.Info.Types[e]; tv.IsValue() && isRun(tv.Type) {
+			values[e] = true
+		}
+		if id, ok := e.(*ast.Ident); ok && p.Info.Uses[id] != nil {
+			kept[p.Info.Uses[id]] = true
+		}
+	})
+	local := func(to, from ast.Expr) {
+		id, _ := to.(*ast.Ident)
+		v := p.Info.Defs[id]
+		if v != nil && !kept[v] && v.Parent() != v.Pkg().Scope() {
+			unwrap(from, func(e ast.Expr) { delete(values, e) })
+		}
+	}
+	each(func(n ast.Node) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i := range min(len(n.Lhs), len(n.Rhs)) {
+				local(n.Lhs[i], n.Rhs[i])
+			}
+		case *ast.ValueSpec:
+			for i := range min(len(n.Names), len(n.Values)) {
+				local(n.Names[i], n.Values[i])
+			}
+		}
+	})
+	return values
 }
 
-// holdsRun reports whether the type of a value says that it holds a function of the type of Run. It
-// reads a named type only where that has type arguments: another module's code cannot look into a
-// type of ours that it gets as a type argument, and a type of its own that names the type of Run is
-// a Registrar.
-func holdsRun(t types.Type) bool { return holdsRunIn(t, map[types.Object]bool{}) }
-
-// holdsRunIn is holdsRun inside the generic types of seen, none of which holds more by itself.
-func holdsRunIn(t types.Type, seen map[types.Object]bool) bool {
-	if isRun(t) {
-		return true
+// unwrap visits an expression and what stands in its parentheses.
+func unwrap(e ast.Expr, visit func(e ast.Expr)) {
+	visit(e)
+	if p, ok := e.(*ast.ParenExpr); ok {
+		unwrap(p.X, visit)
 	}
-	if named, ok := types.Unalias(t).(*types.Named); ok {
-		if named.TypeArgs().Len() == 0 || seen[named.Obj()] {
-			return false
-		}
-		seen[named.Obj()] = true
-	}
-	switch u := t.Underlying().(type) {
-	case *types.Pointer:
-		return holdsRunIn(u.Elem(), seen)
-	case *types.Slice:
-		return holdsRunIn(u.Elem(), seen)
-	case *types.Array:
-		return holdsRunIn(u.Elem(), seen)
-	case *types.Chan:
-		return holdsRunIn(u.Elem(), seen)
-	case *types.Map:
-		return holdsRunIn(u.Key(), seen) || holdsRunIn(u.Elem(), seen)
-	case *types.Signature:
-		return holdsRunIn(u.Params(), seen) || holdsRunIn(u.Results(), seen)
-	case *types.Tuple:
-		for v := range u.Variables() {
-			if holdsRunIn(v.Type(), seen) {
-				return true
-			}
-		}
-	case *types.Struct:
-		for f := range u.Fields() {
-			if holdsRunIn(f.Type(), seen) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // isRun reports whether a type is that of the method Run of a *testing.T.
 func isRun(t types.Type) bool {
-	name, body, result := runShape(t)
-	return name != nil && types.Identical(name, types.Typ[types.String]) && types.Identical(result, types.Typ[types.Bool]) && isTestFunc(body)
+	return runShape(t, func(t, want types.Type) bool { return want != nil && types.Identical(t, want) }, func(t types.Type) bool { return isTesting(t, "T") })
 }
 
-// canBeRun is isRun for generic code as well: a type parameter can be any part of that type.
-func canBeRun(t types.Type) bool {
-	name, body, result := runShape(t)
-	if name == nil {
+// runOfInterface reports whether an object is a method Run of an interface that a *testing.T can
+// have. In generic code, a type parameter can stand for any part of its type.
+func runOfInterface(obj types.Object) bool {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Name() != "Run" || !ofInterface(fn) {
 		return false
 	}
 	param := func(t types.Type) bool {
 		_, ok := types.Unalias(t).(*types.TypeParam)
 		return ok
 	}
-	return (param(name) || types.Identical(name, types.Typ[types.String])) && (param(result) || types.Identical(result, types.Typ[types.Bool])) &&
-		(param(body) && !types.Identical(name, body) && !types.Identical(result, body) || isTestFunc(body))
+	return runShape(fn.Type(), func(t, want types.Type) bool { return param(t) || want != nil && types.Identical(t, want) }, func(t types.Type) bool {
+		p, ok := types.Unalias(t).(*types.Pointer)
+		return param(t) || isTesting(t, "T") || ok && param(p.Elem())
+	})
 }
 
-func runShape(t types.Type) (name, body, result types.Type) {
+// runShape reports whether t is a function of a string and a function of a test that returns a
+// bool. is compares a part with its type, and with nil where the part is the whole function of a
+// test, and isTest says whether a type is that of a test.
+func runShape(t types.Type, is func(t, want types.Type) bool, isTest func(t types.Type) bool) bool {
 	if t == nil {
-		return nil, nil, nil
+		return false
 	}
 	sig, ok := t.Underlying().(*types.Signature)
-	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 1 || sig.Variadic() {
-		return nil, nil, nil
+	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 1 || sig.Variadic() ||
+		!is(sig.Params().At(0).Type(), types.Typ[types.String]) || !is(sig.Results().At(0).Type(), types.Typ[types.Bool]) {
+		return false
 	}
-	return sig.Params().At(0).Type(), sig.Params().At(1).Type(), sig.Results().At(0).Type()
-}
-
-// isTestFunc reports whether a type is that of the functions that a test runs as a subtest.
-func isTestFunc(t types.Type) bool {
-	sig, ok := t.Underlying().(*types.Signature)
-	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 0 && isTesting(sig.Params().At(0).Type(), "T")
+	body := sig.Params().At(1).Type()
+	of, ok := body.Underlying().(*types.Signature)
+	return ok && of.Params().Len() == 1 && of.Results().Len() == 0 && isTest(of.Params().At(0).Type()) || !ok && is(body, nil)
 }

@@ -44,6 +44,7 @@ func newAnalysis(p *Package) *analysis {
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
 	a := newAnalysis(p)
+	a.taken = runValues(p)
 	var inits []string
 	for _, f := range p.Files {
 		inits = append(inits, a.file(f)...)
@@ -60,12 +61,14 @@ func Analyze(p *Package) *Summary {
 	return a.s
 }
 
-// analysis reads one package. named holds each call of Run that some scope has as an Item.
+// analysis reads one package. named holds each call of Run that some scope has as an Item, and taken
+// what runValues gives.
 type analysis struct {
 	p     *Package
 	s     *Summary
 	vars  map[types.Object]string
 	named map[*ast.CallExpr]bool
+	taken map[ast.Node]bool
 }
 
 type fileScan struct {
