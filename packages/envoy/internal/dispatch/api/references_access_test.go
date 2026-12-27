@@ -101,6 +101,27 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 	}
 }
 
+// TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds is Part 1 of c-access with a
+// private project, over each node the second reader may not read: the full seed holds it and the
+// other database holds no node at its address.
+//
+//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
+	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return !read.Readable })
+}
+
+// TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved is Part 1 of c-access with no
+// private project, where the second reader reads every project and only the first reader's
+// reservation decides: one database holds her reserved constraint, lens and finding and the other
+// does not, and each answer of the second reader must be the same on both.
+//
+//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+func TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved(t *testing.T) {
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAuthorHalf, apitest.SeedReferencesAuthorHalfWithout)
+	compareReferencesAccess(t, full, without, func(apitest.ReferencesAccessRead) bool { return true })
+}
+
 func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccessWorld, client apitest.Client) {
 	t.Helper()
 	var path string
