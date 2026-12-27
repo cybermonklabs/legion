@@ -115,6 +115,8 @@ export interface MessageWriter {
   readonly rememberPrompt: (eventId: string) => void
   /** Forgets the write of a row that never entered, so the event's next delivery writes it. */
   readonly rowRefused: (claim: RowClaim) => void
+  /** Forgets every write: a conversation that is opened again holds only what Claude Code stored of it. */
+  readonly conversationEnded: () => void
   readonly pointerPending: () => Promise<void> | undefined
 }
 
@@ -130,7 +132,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<ModCallResults["session.message"]>>()
-  const written = new Map<string, ModCallResults["session.message"]>()
+  let written = new Map<string, ModCallResults["session.message"]>()
   // A prompt's row can be refused before its submit answers, when nothing is remembered yet.
   const refused = new Set<string>()
   let appending: Promise<void> = Promise.resolve()
@@ -384,13 +386,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): Promise<ModCallResults["session.message"]> => {
     const key = recordKey(eventId)
     const behind = writing.get(key)
+    const ofConversation = written
     const run = (async () => {
       await behind?.catch(() => undefined)
       const earlier = written.get(key)
       if (earlier !== undefined) return earlier
       refused.delete(key)
       const result = await writeMessage(engine, args)
-      if (result.deny === undefined && !refused.delete(key)) rememberWritten(key, result)
+      if (result.deny === undefined && !refused.delete(key) && written === ofConversation) {
+        rememberWritten(key, result)
+      }
       return result
     })()
     writing.set(key, run)
@@ -519,6 +524,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (eventId === undefined) return
       const key = recordKey(eventId)
       if (!written.delete(key)) refused.add(key)
+    },
+    conversationEnded() {
+      written = new Map()
+      refused.clear()
     },
   }
 }

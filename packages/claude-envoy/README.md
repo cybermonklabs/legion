@@ -132,6 +132,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   database. While the record store does not answer, the frame stays open with `progress` and is
   never failed or given up. After a restart, only completed conversation rows and the host-record
   file decide whether a message was handled; the mod's `$.store` answers no repeat.
+  Within one conversation the mod also remembers what it wrote, and forgets it when the person leaves
+  that conversation, since only the stored rows come back with it.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. Follows,
