@@ -5,6 +5,7 @@ title: Keyed writes
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay shows no text of a deleted post: a stored success holds the post when any object in it, at any depth, has the post's id, because even a related-item hit carries a snippet, while a text that only cites the post holds none of it and is still replayed.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI run rather than the person its result entry names, because that person did not send the write.
 
@@ -35,7 +36,7 @@ A client that sends `Expect: 100-continue` waits for permission before sending i
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
 Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
-To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's [retention window](/legion/dispatch/reference/limits/), use a new key: replaying the verdict must not write the handoff after its check states settle.
+To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
 A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
 

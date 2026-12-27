@@ -4,7 +4,7 @@ title: Running more than one process
 ## Running more than one process
 
 Two builds can serve one Postgres and one NATS during a rolling update, so a browser or command can reach either build.
-A roll needs shared signing keys, the same embedder settings on every server ([Running more than one server](/legion/dispatch/running-dispatch/)) and compatible builds.
+A roll needs shared signing keys and compatible builds, and the same embedder settings on every server unless it is the roll that changes them ([Running more than one copy](/legion/dispatch/running-dispatch/#running-more-than-one-copy)).
 
 **Every process's `DISPATCH_SIGNING_KEY` holds the key that the others sign with.**
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches.
@@ -44,8 +44,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
-  Read a time that one process writes and another compares from the database's clock, never a host's.
-  Use the shared route roster's database-clock expiry so processes judge the same stored answer fresh despite different host clocks.
+  Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
+  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
 
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
@@ -116,6 +116,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 ### Two builds at once
 
 - **Request bodies.**
+  By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
   Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
@@ -126,7 +127,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
-  The status change's `include_parent` is the exception: it stays declared, and the route ignores it.
+  The status change's `include_parent` is the exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
 
 - **Routes.**
@@ -168,6 +169,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Stored documents: the test of a revoked slow page.**
   Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing.
+  Do the test's database work before waiting for a stalled write, revoke as soon as one is seen, and find the write in flight from the socket's record afterwards: a stalled write can return while the page's kernel still takes bytes.
+  Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
 
 - **Stored documents: ygo's encoding.**
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
@@ -183,7 +186,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A takeover must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so an unbounded write to a frozen link can hang shutdown.
-  Reset a connection carrying an unconfirmed hand-back when its hold is lost: an ordinary close can still send kernel-buffered bytes to the next holder's durable.
+  Reset a connection that carries an unconfirmed hand-back whenever it closes, at a shutdown and at a reconnect as well as when its hold is lost: an ordinary close can still send kernel-buffered bytes to the next holder's durable, which would hand the message out twice.
 
 - **Messages.**
   An unknown member may be ignored, so data whose loss changes a message's meaning must ship as a new type or kind.
@@ -224,7 +227,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.
   A deployment step also needs an image that implements the subcommand; an older image exits 2 rather than serving.
   Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/); its no-flag form exits 2 and is not a migration check.
-  Run a file move or restore only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
+  Run a file move only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
+  A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
   Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
 
 Use the commit pin rather than a movable release tag for the first-rollout compatibility build.

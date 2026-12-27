@@ -84,6 +84,9 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
+// LoadBuilt does not parse a marked migration's statement, so in the Postgres stores one that Load
+// refuses fails only at its turn, after earlier pending migrations have applied. Each store's tests
+// run Load on its embedded set to catch that first.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }

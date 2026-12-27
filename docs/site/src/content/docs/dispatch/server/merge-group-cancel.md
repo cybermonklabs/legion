@@ -5,17 +5,17 @@ title: Merge-group cancel
 
 The App whose webhooks the listener receives needs Merge queues read and the `merge_group` event.
 It also needs the `workflow_run` event: GitHub names no pull request for a run on a queue branch, so no pull-request event tells Dispatch of it.
-The worker lists runs from GitHub only where it finds no recorded run of the new group or, for a removed group, none of the removed head, so another run whose deliveries were lost can be left running.
+The worker lists runs from GitHub only where no recorded run of the new group reads back from GitHub or, for a removed group, no run of the removed head is recorded, so another run whose deliveries were lost can be left running.
 
 In the log lines, "CI's own act" means that no cancel follows.
 Dispatch stops acting on that event unless GitHub's delivery is repeated, and no workflow of the Legion repository cancels a merge-group run.
-A run that was not cancelled yet goes on to its end unless the repository's own workflow cancels it.
+A run that was not cancelled yet goes on to its end unless another event's pass or the repository's own workflow cancels it.
 
 GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
 A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
 The worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
 
-When a force-cancel's attempt or answer cannot be recorded, the write may still have committed, so the pass lets its claim lapse instead of releasing the event.
+When the statement that records a force-cancel's attempt or answer fails, the write may still have committed, so the pass lets its claim lapse instead of releasing the event.
 After a release the next claim is no takeover, and only a takeover marks `unknown` a row that an earlier pass left `attempting`.
 `RecordAttempt` locks the event's row and a claim skips a locked row, so the takeover's mark finds every attempt that committed.
 

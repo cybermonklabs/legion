@@ -5,6 +5,10 @@ import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
+/**
+ * Go's `model.Scopes` and the check `agent_tokens_scopes_check` copy this list by hand, so change
+ * all three together.
+ */
 export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
 
 export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
@@ -48,6 +52,7 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
 /**
  * Bounds the duplicate-title comparison and the refusal that quotes a candidate's whole title.
+ * Production's longest title was 326 characters when this was set.
  */
 export const ISSUE_TITLE_MAX = 1000;
 
@@ -91,7 +96,10 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 export const PRIORITY_ID_MAX = 200;
 
-/** Bounds a project name to about two lines of the sidebar's rail. */
+/**
+ * Bounds a project name to about two lines of the sidebar's rail. Production's longest name was 25
+ * characters when this was set.
+ */
 export const PROJECT_NAME_MAX = 80;
 
 export const JSON_REQUEST_MAX_BYTES = 1 << 20;
@@ -140,7 +148,7 @@ export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 export const SHELL_INPUT_CAPABILITY = "shell-input";
 
 /**
- * Do not retry a queued delivery: the listener already stores it, so another send can duplicate it.
+ * Do not retry a queued delivery: the message is already stored for the session, so another send can duplicate it.
  */
 export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] as const;
 
@@ -157,10 +165,16 @@ export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 /** Guards against a runaway broadcast because select-all makes a large send one click. */
 export const MAX_BROADCAST_RECIPIENTS = 100;
 
-/** Batch a page's missing session references at this bound to avoid one lookup per reference. */
+/**
+ * Batch a page's missing session references at this bound to avoid one lookup per reference. It
+ * holds one page's references with room to spare, so a page normally asks once.
+ */
 export const KNOWN_SESSIONS_MAX = 100;
 
-/** Keeps a heavy issue page's reference targets in one request, subject to its URL budget. */
+/**
+ * Keeps a heavy issue page's reference targets in one request, subject to its URL budget. The
+ * heaviest page measured, on 2026-11-05, named 247 distinct references.
+ */
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
@@ -219,6 +233,7 @@ export function retriesUnderKey(status: number, code: string | undefined): boole
 /**
  * Read again what a replayed write changed when its original answer is unavailable.
  * A request that wrote nothing may be sent again under a new key.
+ * Only a replay can lack its answer: any other 2xx is the resource itself, whatever `code` it holds.
  */
 export function answerNotKept(status: number, replayed: boolean, body: unknown): boolean {
   return (
@@ -237,9 +252,11 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * Bounds the promise that retrying a delivery in the same mode will not deliver it twice.
  * A host without a durable delivery ledger forgets its received keys on restart, so a retry
  * can reach the agent again; even a ledger cannot cover a crash between handover and its write.
+ * The dashboard cannot tell which hosts keep a ledger, so its retry advice names a restart for every
+ * session. A restart is ordinary: `claude --resume` starts a new process on the same conversation.
  * A host also forgets keys after DELIVERY_DEDUPE_KEY_LIMIT later deliveries.
  * Do not offer a same-mode retry after the session reports an error: the stream still suppresses
- * its copy, so a pushed session would receive nothing.
+ * its copy, so the session would receive nothing.
  * Changing mode creates a new key for a targeted message, but not for a comment mention.
  * A retry after this window can deliver again.
  * This bounds delivery retries, not keyed HTTP writes, whose retention is IDEMPOTENCY_KEY_TTL_MS.
@@ -251,8 +268,8 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
 
 /**
- * A send with no receipt may already have reached the recipient, so another mode can deliver it
- * twice.
+ * A send with no receipt may already have reached the recipient, so, for a targeted message, another
+ * mode can deliver it twice.
  * Compose retry advice at render time because its validity ends at DELIVERY_DUPLICATE_WINDOW_MS.
  */
 export const RECEIPT_TIMEOUT_CAUSE =
@@ -286,8 +303,9 @@ export const SEARCH_RESULT_KINDS = ["issue", "document", "comment", "ask", "mess
 /**
  * Keep the keyword-only warning readable by released clients, which ignore unknown degradation
  * values and would otherwise show no warning when the meaning-search slots are busy.
- * When busy meaning search leaves no keyword hits, refuse with SEARCH_BUSY instead of an
- * empty page: the search has not established that nothing matches.
+ * When busy meaning search leaves no keyword hits, refuse with SEARCH_BUSY instead of an empty page,
+ * unless the search names only comments or documents: the search has not established that nothing
+ * matches.
  */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
@@ -320,8 +338,9 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
 ] as const;
 
 /**
- * Send new search filters to the newer route so an older server refuses them instead of
- * silently returning rows that do not match the filters.
+ * Send new search filters to the newer route, so that a server without that route refuses them
+ * instead of silently returning rows that do not match. A server that has the route but predates
+ * `kind` still drops `kind`.
  */
 export function everyBuildReadsSearch(request: object): boolean {
   const read: readonly string[] = SEARCH_MEMBERS_EVERY_BUILD_READS;
@@ -348,6 +367,8 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 /**
  * Refuse the schema-invalid tree before sync so an editor cannot normalize it and write it back.
  * Reconnect with a fresh document copy after repair or rebuild.
+ * Dispatch's own close codes are in WebSocket's private range, 4000 to 4999, where Hocuspocus uses
+ * 4401 and 4403.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 
@@ -410,7 +431,10 @@ export const NO_ROUTE_ROLLING_RELEASE_MESSAGE =
   "The Dispatch process that answered does not offer this action yet, because a new release of " +
   "Dispatch is in progress. Try again in one minute.";
 
-/** Inject the wait so tests need not sleep. */
+/**
+ * Inject the wait so tests need not sleep. Reject with the signal's reason on an abort, because a
+ * retry loop makes another attempt when the wait resolves.
+ */
 export type Sleep = (ms: number, signal?: AbortSignal | null) => Promise<void>;
 
 export const sleep: Sleep = (ms, signal) => {

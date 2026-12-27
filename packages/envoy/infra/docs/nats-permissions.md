@@ -962,7 +962,8 @@ A plugin release builds the sets from Envoy's names at its own commit, so a list
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
 a later release.
 
-A listener starting against a notification stream that still carries the old role lanes can rewrite consumer filters and then fail at the purge: its grant permits the consumer list, reads and updates, but not the notification stream's purge.
+A listener under `ListenerPermissions`, or a grant built on it, that starts against a notification stream that still carries the old role lanes can rewrite consumer filters and then fail at the purge: its grant permits the consumer list, reads and updates, but not the notification stream's purge.
+A listener that connects as Dispatch's user fails earlier, at the first consumer that it may not read.
 A startup refusal therefore does not prove that it left the consumers unchanged.
 Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.

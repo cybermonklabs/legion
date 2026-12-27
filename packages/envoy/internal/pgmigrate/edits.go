@@ -11,6 +11,9 @@ type EditRule int
 
 const (
 	ReplacesRule EditRule = iota
+	// StatementRule compares directive lines byte for byte, carriage returns included, because the
+	// runner drops only one carriage return from the marker's line: any further byte there makes it
+	// read the file as unmarked.
 	StatementRule
 )
 

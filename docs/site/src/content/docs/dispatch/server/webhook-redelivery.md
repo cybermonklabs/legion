@@ -21,7 +21,7 @@ Rate-limited answers start and then double a wait of the sweep's own, under a sc
 Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
 Use the operator command to ask for the failed deliveries of a window that you choose.
-It also asks for each delivery whose record is still open, even one from before the window:
+It also considers each delivery whose record is still open, even one from before the window, and asks for those that are due within its request limit:
 
 ```bash
 envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
@@ -30,7 +30,7 @@ envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the 
 
 A dry run asks for no redelivery, but it is not read-only.
 It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
-Without `DISPATCH_APP_ID`, that limit also holds the server's own App calls.
+Where the command's credentials name no App ID, neither in `DISPATCH_APP_ID` nor in `app.json`, that limit also holds the server's own App calls.
 
 Run the command with the server's App credentials, NATS settings and `DATABASE_URL`.
 It migrates nothing, so the server of its release must have migrated that database first.

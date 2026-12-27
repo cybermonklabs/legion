@@ -24,4 +24,6 @@ If this Dispatch does not offer the carry, it records no result: use a server th
 
 - Where the earlier pass names no negative control, run the check and record a new pass that names one.
 
-- Run the check again where it names a continuous integration (CI) job, or reads production or another live system.
+- Run the check again where it reads production or another live system.
+
+- Where the check names a continuous integration (CI) job, let that job run on the new commit: Dispatch takes the check's result from it and no carry.

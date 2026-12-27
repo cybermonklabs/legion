@@ -11,7 +11,7 @@ document, says how it differs in running, updating and watching it.
 ## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES` while the writer hold's row reads `held`; this build of `envoy-infra` has no `hold` command to start one.
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox

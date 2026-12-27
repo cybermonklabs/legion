@@ -24,6 +24,15 @@ import (
 // lock or argument of a value of one that reaches no helper, each entry of either list that names
 // no lock, and, in a pass that holds a package's test files, each package that holds a helper site
 // and no test whose name ends in PastTheRolesDefault.
+//
+// It reads only the files that a vetted build compiles, and only lock text that it can fold from the
+// source. So it misses a lock whose clause a parameter, a call, a range variable, `+=`, fmt.Sprintf
+// on a local, strings.Builder or strings.Join gives, as in api's goingTokenCaller, unless the
+// clause's words are string literals in that expression; an advisory or row lock in a text with no
+// select or perform; an owner_lock call whose mode is no literal; a lock that a SQL comment splits;
+// and a table lock with no mode, where `lock issues` reads as English such as `lock owners` does or
+// the name is filled at run time. No pass reports an entry whose whole package is gone, or a helper
+// site's package with no test file of its own. Review holds these.
 var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
 
 func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {
@@ -77,7 +86,10 @@ const (
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
 // module-relative file and then by location: a function, a package-level value, or value.field
-// (site). Each claim is checked from the source.
+// (site). Each claim is checked from the source, but for a value that is not text, such as
+// ownerLockExclusive, whose statement a field holds: review and its package's lock-wait test hold
+// that claim. A lock builder in a field is followed in its own package alone, so keep such a field
+// unexported.
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
@@ -160,7 +172,9 @@ type exemption struct {
 }
 
 // Exemptions are the statements that wait under the role's default statement_timeout on purpose,
-// keyed by module-relative file and then by location, each with its reason.
+// keyed by module-relative file and then by location, each with its reason. One such lock is not
+// here: api's goingTokenCaller takes its row lock's clause as a parameter, so the rule cannot see it
+// and an entry would be stale. It waits under the default because its caller reads its answer.
 var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/members.go": {
 		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
@@ -391,6 +405,11 @@ var Exemptions = map[string]map[string][]exemption{
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
 // (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
+//
+// The rule sees a call only as one `select f(…)` or `perform f(…)`, with at most an alias, of an
+// unquoted name in schema public or with no schema. priority_members_lock_shared also only takes a
+// lock that waits, but its `if` keeps it off this list. Only trigger functions reach it, some through
+// priority_members_trigger_lock, so send it from Go only through a lock-wait helper.
 var LockFunctions = []string{"priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}

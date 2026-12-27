@@ -241,10 +241,18 @@ export interface DeliveryDedupe {
   pending(frame: DedupeIdentity): boolean;
 }
 
+/**
+ * Two and a half times what the whole notification stream stored in one duplicate window when this
+ * was set, so a host reaches it only when traffic grows past that or a producer floods a topic.
+ */
 export const DELIVERY_DEDUPE_KEY_LIMIT = 250_000;
 
 const DELIVERY_EVENT_ID_LIMIT = 10_000;
 
+/**
+ * Counts its window from the claim, so it catches a repeat that the stream's own window, counted
+ * from the store, no longer holds.
+ */
 export function createDeliveryDedupe(now: () => number = Date.now): DeliveryDedupe {
   const keys = new Map<string, number>();
   let events = new Map<string, number>();

@@ -1,13 +1,12 @@
 kind: Fixed
 body: |-
-  The `CHECK_STATES_UNSETTLED` and `IDEMPOTENCY_KEY_HEADER` comments, and the generated Go comment
-  on `contracts.CheckStatesUnsettled`, now bound replay of a stored `503 CHECK_STATES_UNSETTLED`
-  refusal to the request key's retention window (`IDEMPOTENCY_KEY_TTL_MS`) and state that reusing an
-  expired key starts a new attempt. The `IDEMPOTENCY_KEY_HEADER` comment also says that
-  `POST /api/v1/definitions` answers `201` without waiting for its model work, and that a repeat may
-  resume an interrupted model run.
+  The `CHECK_STATES_UNSETTLED` comment and the generated Go comment on
+  `contracts.CheckStatesUnsettled` bound replay of the stored refusal to the time that the request's
+  key is retained. The `IDEMPOTENCY_KEY_HEADER` comment says that a Define's model work starts after
+  its record commits. The generated Go comment on `contracts.DispatchAsOfTokenNotServed` names
+  `GET /api/v2/me/inbox` as the one `/api/v2` route that answers `as_of`.
   The help of the document tools says that a `plan_task` takes `pull_request` from block schema 24,
-  as it takes `attests` and `workspace`, and not from 23.
+  as it takes `attests` and `workspace`, and not from 23, and that Legion does not read `workspace`.
   The help of `dispatch api` says that it sends a session move once.
 time: 2026-12-26T02:30:00Z
 custom:

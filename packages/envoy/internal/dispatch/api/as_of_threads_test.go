@@ -620,7 +620,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
 // reply event dates, as attempts written before the receipts read (here stored as sent with an
 // envelope and no event), holds no state the records at the cut give. The comment and message
-// routes leave out every member of it the send writes, and name each absent (reasonDeliveryState): state,
+// routes leave out these members of it, and name each absent (reasonDeliveryState): state,
 // reply_id, envelope_id, created_at and the comment's resolve_error or the message's
 // requested_by, with the delivery mode and the session the send resolves. Its place (the comment
 // or message, the target and the attempt) and what an unsettled attempt holds (no error, no
@@ -778,8 +778,9 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 // TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
 // index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
 // part of an ask either (reasonParts, leaveOutAskParts), whether or not the ask changed after the
-// cut (one ask answered after it, one not). So every route that shows a reply to such a block
-// leaves out the block's text and whether it is removed, and names both absent (reasonReplyBlock), for a
+// cut (one ask answered after it, one not). So every route that shows a reply to such a block, but
+// for a block of a deleted post, leaves out the block's text and whether it is removed, and names
+// both absent (reasonReplyBlock), for a
 // comment or a message edited after the cut and for a comment that was not. A read with display
 // trees leaves out the tree of that text too, and names it absent, so no word written after the
 // cut reaches the answer through the tree; a read with none gives no tree and names none. The

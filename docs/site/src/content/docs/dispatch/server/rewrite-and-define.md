@@ -25,5 +25,5 @@ For a provider error status, Define omits the provider's response text because i
 A quota-floor refusal beside invalid `DISPATCH_REVIEWER_RULES` must hold under every allowed rule set, because the operator can fix either setting.
 Rewrite and Define need quota above their shortest prompt and whole reply reservation, because each call also includes the request's text.
 A call held back by its own caller's ceiling does not hold the deployment's other callers back in the deployment's queue, though the charge it already took still counts until it settles.
-Test-model requests refuse rather than fall back, so a deployment's own model never answers a request that asked for another.
+A request that names a test model this server does not serve is refused rather than answered by the deployment's own model, but a Define that stopped resumes on the deployment's own model.
 

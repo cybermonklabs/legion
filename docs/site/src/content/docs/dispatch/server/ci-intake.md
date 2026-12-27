@@ -20,7 +20,7 @@ title: CI intake
 
 Purge `ENVOY_CI_COPIES` only with `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>`: no other purge records the copies that Dispatch may not have read.
 The file holds the operator's platform identity token.
-Run the command under a writer hold (`envoy-infra hold`), since outside a hold the operator's grant allows no purge.
+The operator's grant allows that purge only under a writer hold, and this build of `envoy-infra` has no `hold` command to start one.
 
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.

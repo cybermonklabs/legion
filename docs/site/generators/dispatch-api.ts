@@ -180,7 +180,7 @@ function pastTimeV2(unbound: string): string {
     unbound === ""
       ? ""
       : `, and the routes at ${unbound} refuse it \`400 AS_OF_NOT_SERVED\`, as they do under \`/api/v1\``;
-  return `No route below answers \`as_of\`: \`/api/v2\` stands where it was frozen, before Dispatch answered reads at a past time. A route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me\` names the cut and the caller-introspection routes (currently \`GET /api/v2/openapi\`) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
+  return `Of the routes below, only \`GET /api/v2/me/inbox\` answers \`as_of\`, which reads the Inbox as it stood at that time. Any other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me/inbox\` answers as of the cut, \`GET /api/v2/me\` names the cut, \`GET /api/v2/reference-reads\` passes the token to each read that it names, which answers it as its own route does, and the caller-introspection routes (currently \`GET /api/v2/openapi\`) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
 function callerSections(pastTime: string): string[] {

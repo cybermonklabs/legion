@@ -5,7 +5,7 @@ title: Moving uploaded files to the bucket
 
 A `backfill-files` run exits 1 when any row fails, and can be rerun after fixing the failure because completed rows stay done and untouched rows still serve from the database.
 The bucket checks each write before it stores the object, S3 against the row's SHA-256 ([AWS's upload integrity rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity-upload.html)) and Cloud Storage against a CRC32C and an MD5, so a write that the bucket took holds the row's bytes.
-`--verify-only` takes no lock and writes nothing, so it can run beside a move or a restore, but it checks only the rows that were already moved when it started.
+`--verify-only` takes no lock and changes no file's row, so it can run beside a move or a restore, but it checks only the rows that were already moved when it started; like every `backfill-files` run, it first applies every pending migration but the deferred index builds.
 
 Run `backfill-files` only after every server process has the bucket, because a bucketless process serves bytes from database rows.
 While a live bucketless process is registered, a bucket-enabled process also keeps new uploads in their rows.

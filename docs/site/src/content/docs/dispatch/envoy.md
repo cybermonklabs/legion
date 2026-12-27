@@ -488,7 +488,7 @@ names the new form; nothing is refused for it yet.
 A stream acknowledgement proves storage, not that a holder took a role message or acted on it.
 Do not start a replacement merely because a role publish was kept for an `unresponsive` holder: that holder can still be running and retain its role.
 Name `source_session` when a kept role publish needs a dead letter, because a copy with no sender can expire without notifying anyone.
-Enable `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` only for senders that accept that risk.
+Set `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` only where every sender accepts that risk: the listener then keeps a role publish that names no `source_session` where it asks for a keep and no live session holds the role.
 For a role publish whose sender owns the retry queue, use `keep: false`: when no live session holds the role and no Legion daemon takes the message, Envoy then refuses the publish and keeps no copy.
 Use `handoff: false` when a stopped agent's daemon must not take the request.
 The handoff opt-out belongs to the request, not the stored envelope, so do not rely on it to prohibit a later handoff.
@@ -578,7 +578,7 @@ only what that process received. To check one message:
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
 - For a missing dead letter, inspect `listener could not send a kept role message's dead letter`; an invalid letter or permanent refusal can leave none.
-- For a daemon publish that requested receipts, inspect `notifications.legion.<project>.reports`, not the daemon session's inbox.
+- For a role publish that a daemon makes with its broker token under its own session, inspect `notifications.legion.<project>.reports`, not the daemon session's inbox.
 
 ## Messages a session missed
 
@@ -852,10 +852,8 @@ included, and in any millisecond, is no claim the release read: it is left stand
 hand-back's mark leaves it.
 
 Dispatch judges a role route's holder by the same two windows, and both processes carry the same
-values: give every listener of a deployment and Dispatch's server the same
-`ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`. With a horizon only the listener
-carries, Dispatch counts the event of a holder that listener still calls `unresponsive` as sent
-with nothing to send, and the event reaches that holder never.
+values: give every listener of a deployment and Dispatch's server the same `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`.
+With a longer horizon only on the listener, Dispatch can judge gone a holder that the listener still calls `unresponsive`, and then keeps the event's copy for the role's next holder instead of retrying the delivery to that one.
 
 So read `state`, never the length of the list: a session missing from the default list has not
 ended, and a session that reads `unresponsive` is working.
@@ -1035,7 +1033,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again. |
 | `ENVOY_LISTENER_ROLE` | `host` for a host's listener, which connects as the NATS user that host's sessions share; unset otherwise. Such a listener runs fixed names for good and reads no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. That user may not create or change a stream, so such a listener reads `ENVOY_NOTIFICATIONS` at its start and ends naming it when the server holds none; a listener of a user of its own makes it. It also refuses `ENVOY_SESSION_MAX_AGE` and adopts the age the session bucket carries. Any other value refuses startup. |
 | `ENVOY_SESSION_LIVE_WINDOW` | Give every listener and Dispatch the same value, because both judge role holders by it. |
-| `ENVOY_SESSION_GONE_HORIZON` | Give every listener and Dispatch the same value, or they can disagree about whether a stalled holder is gone. Keep the session bucket's maximum age above it, or both read the holder as gone too early. |
+| `ENVOY_SESSION_GONE_HORIZON` | Give every listener and Dispatch the same value, or they can disagree about whether a stalled holder is gone. Keep the session bucket's maximum age above it, or the listener reads the holder as gone too early while Dispatch holds the event pending. |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | Account for abandoned consumers when sizing the deployment, because a session can end without deregistering and leave its consumer occupying a slot until cleanup. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | Keep the interval below the gone horizon once the session bucket's age covers it; avoid shortening it below a smaller bucket age, because that can take a merely stalled holder's role sooner. |

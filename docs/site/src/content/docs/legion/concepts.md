@@ -862,7 +862,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A failed step with no implementation step before it can run again at its own place.
   The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
   A stored plan can hold a task whose only step is a reviewer, and its failure sends an input back to its implementation step.
-  An input whose last step is that implementation counts `reviewing-implementing` where the review requests changes on GitHub, and `implementing-implementing` where the reviewer's own report fails.
+  An input whose last step is that implementation counts `reviewing-implementing` where the GitHub review's event ends the round, and `implementing-implementing` where the reviewer's own report ends it.
   When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
   The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an

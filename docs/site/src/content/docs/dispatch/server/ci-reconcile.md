@@ -2,7 +2,7 @@
 title: Legacy CI reconcile
 ---
 
-Past the webhook redelivery window, a check run whose completion webhook was missed holds its head forever, and a head that received no webhook never settles; the reconcile pass reads GitHub to recover those open heads.
+Past the webhook redelivery window, GitHub never sends a missed webhook again: without the reconcile pass and the verify reads, a missed completion would hold its head forever, and a head that received no webhook would never settle.
 
 - **A stopped head that is current again.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.
@@ -12,6 +12,10 @@ Past the webhook redelivery window, a check run whose completion webhook was mis
   JetStream's conditional write checks the key's last revision and not which stream holds the key, and a bucket that is deleted and created again numbers its revisions from 1 again.
   Dispatch reads the stream's identity before it writes a verify answer or changes a verify stop, but a write that spans the deletion and re-creation of the bucket can still land on a new record that has the same revision.
   A stream field in the record would close that window only if every listener wrote it.
+
+- **A push that Dispatch saw only in part.**
+  An accepted `synchronize` delivery that names the commit before it clears the head's read stamp even when the stored commit does not change, because Dispatch can miss the push away from a commit and see only the push back to it.
+  The pass stamps the head version that it read and not the event's time, because several head changes can carry one GitHub timestamp.
 
 - **A former head.**
   The reconciler does not recover missed results on a former head or substitute a later head's results.
@@ -41,7 +45,8 @@ Past the webhook redelivery window, a check run whose completion webhook was mis
   With the finished runs alone, the listener can announce `checks settled` while GitHub still runs CI.
 
 - The merge window's and the merge bot's own checks depend on the head's other checks or staging runs.
-  The listener marks them to keep them out of the head's settled CI snapshot, since each of them would otherwise make the result that it judges stale.
+  The listener marks each such run that it records first, to keep it out of the head's settled CI snapshot, since it would otherwise make the result that it judges stale.
+  A run that a read of Dispatch's recorded first keeps no mark.
 
 - Dispatch stops a verify episode with the hash that the listener's claim holds and does not hash the record again, because another listener build can hash the same record differently.
 
@@ -70,7 +75,7 @@ Past the webhook redelivery window, a check run whose completion webhook was mis
 
 - Beside a listener that writes no webhook marks, the pass remembers when it read each open head and reads the others first.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round, which takes about 70 minutes for 2,700 open heads.
-  The pass's log line then reads `listener_marks=false`, and `heads_waiting` counts the heads whose records carry nothing; no `ci reconcile reads a head again later` line names them.
+  The pass's log line then reads `listener_marks=false`, and `heads_waiting` counts every head that the pass read whose record has not overflowed; no `ci reconcile reads a head again later` line names them.
   It reads the stamped heads again too, because such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
   Where a read leaves a record that carries nothing, the pass clears the head's stamp, so that a pass reads the head again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` also ends that memory, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
@@ -84,12 +89,12 @@ Past the webhook redelivery window, a check run whose completion webhook was mis
   A record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.
   The verify read brings a run that GitHub never delivered only where GitHub had created the run before that read.
-  A failed read of the commit statuses does not stop the answer unless GitHub rate-limits it or the pass's context ends, so a verified settlement can still lack a required status.
+  A failed read of the commit statuses does not stop the answer unless GitHub rate-limits it, the request's own time limit (`verifyRequestTimeout`) ends or the pass is cancelled, so a verified settlement can still lack a required status.
   A later check whose webhook is missing or unusable may not appear until the head's stamp expires.
 
 - Dispatch writes its answer before it deletes the verify request that it answered.
   So a listener that finds its request gone must read the record again before it gives the episode up.
-  An ERROR `checks verify still unanswered` means Dispatch's verify loop is down, behind, or unable to read the head, unless a WARN `checks verify stream not read` stands beside it: a listener that cannot read the bucket's stream counts no hold, so it logs the ERROR for a request that Dispatch holds.
+  An ERROR `checks verify still unanswered` means Dispatch's verify loop is down, behind, or unable to read the head or write its answer, unless a WARN `checks verify stream not read` stands beside it: a listener that cannot read the bucket's stream counts no hold, so it logs the ERROR for a request that Dispatch holds.
 
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.
   GitHub refuses a request for a permission that the installation has lost.

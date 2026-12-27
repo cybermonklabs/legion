@@ -75,4 +75,6 @@ The project check uses the same scope refusal for a missing target and an out-of
 Check the body's project before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
+For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the route runs with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
+`GET /api/v2/me/marks` does not hold a full member to the projects that they can read now: it still names their own marks on an item of a project that they no longer see.
 

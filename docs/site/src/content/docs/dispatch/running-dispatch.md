@@ -193,7 +193,6 @@ A request to the same host at another port, or to a host that no setting names, 
 `DISPATCH_FORMER_ORIGINS` lists, in the same way, the addresses Dispatch served before.
 A link to a Dispatch page written at a served or a former address is a reference to that page, in the server and in the web app, and the web app opens it at the address the reader is on.
 A former address takes no sign-in and no write made as a person.
-Do not send browser sign-in or edits through a former origin, because a flow started there can end at another host.
 At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
@@ -281,7 +280,7 @@ domain and it names a Google account, named by the assertion's `email`, lowercas
 `DISPATCH_SIGNIN_GROUP` are refused, and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` is taken and not read:
 Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`. Grant IAP
 access to the people who should reach Dispatch as well; Dispatch's own check stands behind IAP's,
-so a request that bypasses IAP, or carries an assertion for another backend service, is refused.
+so a person's request that carries no valid assertion, or one for another backend service, is refused.
 
 IAP controls when its admission changes take effect.
 Dispatch's logout does not sign a person out of IAP.
@@ -496,6 +495,7 @@ The database and file-store probe bounds leave room for the Compose and auto-dep
 
 Use the `at` timestamps to judge the age of recorded GitHub attempts, rather than treating a stored success as a current check.
 An architecture source kept current by pushes can leave the periodic attempt old on a healthy server.
+A failed GitHub read never changes the status or `ok` of `/healthz`, because a GitHub outage does not stop Dispatch from serving its other work.
 
 A cause can identify a private repository through the GitHub request URL.
 Keep the HTTP port private when those names are private, because `/healthz` requires no credential.
@@ -504,19 +504,20 @@ A cause never carries the body of a `2xx` answer, because that body is the data 
 In the delivery reconcile, a database error can also count as a failed GitHub read, because it can end a step that reads GitHub.
 The GitHub client does not count another 403, or a 404, 409 or 422, because the same answer is data at one call and a failure at another.
 
-Use `delivery_reconcile` to investigate an independent read of the pull requests and runs that the delivery intakes read.
+Use `delivery_reconcile` to investigate an independent read of the pull requests and PR-checks runs that the delivery intakes read.
 A failed write of the attempt record leaves `/healthz` reporting the preceding record, so check the server log as well.
 
 ## Metrics
 
 Keep the HTTP port private if its metrics or health diagnostics reveal information you do not intend to publish; neither endpoint requires a credential.
+No deployment configuration in this repository scrapes Dispatch's `/metrics`, so a deployment that wants these series adds its own scrape.
 Do not put owner keys in the held-copy gauges' labels: they are private and unbounded.
 A held mention copy has no wait deadline, so investigate its warning and the earlier event's publish error.
 Do not treat a holder missing from a session bucket as gone: the bucket can forget it before the gone horizon.
 Keeping a copy for an unresponsive or undated holder would spend a retry on a session that may still be alive.
-Match an unguarded replacement's path and time to the access log to find its caller.
-`envoy_dispatch_document_replacements_unguarded_total` and `envoy_dispatch_document_repairs_total` are served at 0 from the process's start, so that an `increase` or `rate` over a restart counts each process's first event.
-The request histogram has a bucket at each response-time limit that Dispatch is judged by, so that the count of requests at or under a limit is exact.
+An unguarded replacement's log line names the document and no caller, so match its time and document to the access log's request line to find the caller.
+`envoy_dispatch_document_replacements_unguarded_total` and `envoy_dispatch_document_repairs_total` are served at 0 before the process takes its first upload, so that an `increase` or `rate` over a restart counts each process's first event.
+The request histogram has a bucket at each response-time limit that Dispatch is judged by (0.3, 0.5, 1, 2 and 2.5 s), so that the count of requests at or under a limit is exact.
 Read `envoy_dispatch_csp_reports_total` beside `envoy_dispatch_csp_reports_refused_total`: a refused request writes no report line, so the reports alone can be incomplete.
 The `window_slot` label of a `github_api_rate_limit_*` gauge is local to the process that serves it: pair a slot with its `reset_timestamp_seconds` value and its scrape target, never with a slot of another process.
 
@@ -702,12 +703,13 @@ that fails keeps the installations listed before it); each other installation, s
 cancel App's installations and the merge bot writer's, that a client of the server minted a
 one-repository token of, or registered a secrets broker's token of, within the last
 `githubRateSeenWindow` (`cmd/dispatch/githubrate_events.go`), except one that only the reader of
-`DISPATCH_GITHUB_READ_BROKER_PROFILE` uses; the App (its numeric id, `DISPATCH_APP_ID`; a server
-without it publishes no App message); the merge-group cancel's App where
-`DISPATCH_MERGE_GROUP_CANCELS` names an entry; and the server's none scope, which holds the calls
-under no installation and no App. An installation leaves the set once the last answered list does
-not name it and no client has minted or registered a token of it within `githubRateSeenWindow`;
-its last message has `leaving` true. The
+`DISPATCH_GITHUB_READ_BROKER_PROFILE` uses; the App (its numeric id, `DISPATCH_APP_ID` or the
+`id` in `app.json`; a server without one publishes no message for that App); the merge-group
+cancel's App where `DISPATCH_MERGE_GROUP_CANCELS` names an entry; and the server's none scope,
+which holds the calls under no installation and no App.
+An installation leaves the set once the last answered list does not name it as live and no client
+has minted a one-repository token of it, or registered a broker's token of it, within
+`githubRateSeenWindow`; its last message has `leaving` true. The
 messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
 answers.
 
@@ -794,7 +796,7 @@ With timely browser timers and network delivery, these messages keep otherwise i
 Timer delays or network stalls can still cause an idle timeout.
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
-Do not trust a range that includes every peer: it lets an untrusted caller choose the address Dispatch logs and rate-limits.
+Dispatch refuses a `/0` range. Do not trust a narrower one that covers every peer that can connect: it lets an untrusted caller choose the address Dispatch logs and rate-limits.
 Write an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, as an IPv4 range: no normalized IPv4 peer is inside the mapped range.
 The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
 From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
@@ -859,7 +861,7 @@ Use a direct or session-pinned PostgreSQL connection for leases, because their a
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections: each server opens its own, and Postgres counts the connections of every server and every other client against its one limit.
-Each server opens a pool of connections for requests and a pool of its own for each other kind of work, such as the work it runs once across the servers, saving and loading documents, and its entry in the list of running servers, which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+Each server opens a pool of connections for requests and pools of its own for some other kinds of work, such as the work it runs once across the servers, saving and loading documents, and its entry in the list of running servers, which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 The [pool limits](/legion/dispatch/reference/limits/) list each pool and its size, and `ConnectionsPerProcess` the most connections one server opens in all.
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
@@ -877,7 +879,7 @@ The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
-`DISPATCH_CONNECTION_BUDGET`, the most connections all of a deployment's server processes may hold together, and `DISPATCH_CONNECTION_PROCESSES`, the most of those processes that hold connections at one time while a release rolls, are set together or not at all, and a server refuses to start when the processes times `ConnectionsPerProcess` is above the budget, since that worst case is what reaches `max_connections` during a roll.
+`DISPATCH_CONNECTION_BUDGET`, the most connections all of a deployment's server processes may hold together, and `DISPATCH_CONNECTION_PROCESSES`, the most of those processes that hold connections at one time while a release rolls, counting the `envoy-dispatch migrate` process with the step on, are set together or not at all, and a server refuses to start when the processes times `ConnectionsPerProcess` is above the budget, since that worst case is what reaches `max_connections` during a roll.
 
 What a reader sees while two servers are serving:
 
@@ -908,7 +910,8 @@ What a reader sees while two servers are serving:
     Each server checks this every [registry live window](/legion/dispatch/reference/limits/) and
     closes such a socket with code 4412; the reconnect is read-only unless a server that admits
     the page serves it.
-  - Its document is removed or retired. The reconnect is then refused.
+  - Its document is retired or deleted. The reconnect of a retired document is refused, and a
+    current page of a deleted one does not reconnect.
 - A server keeps an edit that it took before an issue's close was saved, or up to 2 seconds after
   that, even when the edit reaches the database after the close. An edit typed while the close is
   still being saved is kept too, however long the close takes. The server refuses an edit that it
@@ -931,7 +934,7 @@ What a reader sees while two servers are serving:
   ([HTTP API](/legion/dispatch/reference/api/)).
   After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
   A failed deletion fails `migrate`; a start with the step off logs it and goes on.
-  A server registers only once its version's files are all stored.
+  A starting server registers only once its version's files are all stored.
   When an older server's deletion removes them first, the server waits for them to be stored again: meanwhile a server with the step on names `assets` on `/readyz`, and a server with the step off answers no request.
   Registration checks the build row and its asset links under the registry lock.
   If an older build's prune removes the row before registration updates its serving-start time,
@@ -1156,7 +1159,7 @@ files and configuration that its servers will use:
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
 
-With the step off or unset, a server runs required migrations and release passes before it listens; it runs deferred index migrations after it starts serving.
+With the step off or unset, a server runs required migrations and release passes before it listens; it runs deferred index migrations beside serving.
 Concurrent migration runners take turns so a migration applies once.
 Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
 A shorter bound applies to the lock Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold, and a longer one to each wait of a concurrent index build or drop, but for the build of an optional index (below).
@@ -1171,7 +1174,7 @@ A concurrent drop waits for transactions that could still use the index.
 The lock timeout applies to each such wait, not to the whole build or drop.
 Neither blocks a plain read or write of the table, but vacuum, `ANALYZE`, another index build and DDL on that table wait for it.
 A concurrent index build runs with `statement_timeout` and, on a server that has it, `transaction_timeout` at 0; PostgreSQL 16 has no `transaction_timeout`.
-A migration whose lock wait times out is tried again after pauses, within a retry budget (`pgmigrate.LockTimeoutRetryBudget`).
+A transactional migration whose lock wait times out is tried again after pauses, within a retry budget (`pgmigrate.LockTimeoutRetryBudget`); a concurrent index build or drop whose wait times out waits for the next run.
 When something holds the table past that budget, the run fails and names the migration and, where it saw them, the lock and its holders; end the holder, or let it finish, and try again.
 A release pass that returns an error fails `migrate` or that start. A dashboard prune failure fails `migrate`, but a start with the step off only logs it. During a roll the earlier version keeps serving.
 The holders a migration's lock timeout names come from `pg_stat_activity`, which lists no prepared transaction, so a prepared transaction that holds the lock goes unnamed.
@@ -1179,7 +1182,7 @@ A lock watch reads what a migration's statement waits for and then cancels that 
 The watch compares PostgreSQL's `statement_timestamp()`, `backend_start` and `waitstart`, which are wall-clock times, so it assumes the server's clock never steps back: a backward step can make a later wait look older and expose it to cancellation.
 After the retry-budget cut, a slow connection dial can delay the cancellation until it connects, fails or the watch stops.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
+With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them while it serves.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 An optional index build has no lock timeout because a build that gave up would start again and wait for a new set of older snapshots.
 A step-off server's `/readyz` names each one's migration until it is built.
@@ -1240,6 +1243,8 @@ finds such a row only then, because another server recorded it meanwhile, stops 
 migration and keeps the ones it applied.
 If a test, preview or development database is refused because a recorded identity or applied text is not accepted by the release's migration file, reset it: drop it, create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate` or a start with the step off.
 A database with matching or explicitly accepted migration identities and applied texts needs no reset.
+A row that already has a name and that a start accepts stays as it is, so that the release that recorded it still accepts it during a roll and after a rollback.
+The start that gives a row its name leaves `applied_checksum` null, because Dispatch cannot know which text ran.
 The reset instruction includes a fresh preview or development database that a newer
 build created, where that build recorded as applied a text the older build's file neither is nor
 names: the older build refuses it, and you reset it. A newer build records the earlier text for an
@@ -1270,13 +1275,14 @@ gives the commands.
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout, with retries. The exception is the statement that builds each optional
+under a lock timeout, and a transactional one with retries. The exception is the statement that builds each optional
 index, which waits for its locks with no lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change with `SET LOCAL statement_timeout`.
-A concurrent index build runs with no statement timeout, and a migration that declares one for a build is refused; a concurrent index drop runs under its declared bound (`-- pgmigrate:statement-timeout`) or ten minutes.
+A concurrent index build runs with no statement timeout, and a migration that declares one for a build is refused; a concurrent index drop runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
 A migration that exceeds its timeout fails that run.
 By default, a session of the server's database role in its database starts with a 30-second `statement_timeout` unless a connection startup parameter overrides it, a role setting that migration `20261224031500_role_statement_timeout` makes, so a rollback of the image leaves it, and its `.down.sql`, run by hand as that role in that database, takes it away.
-Dispatch repairs rows it already holds in release passes or leased background jobs, and fills or rewrites others in a migration, such as `20261210180602_asks_fill_approved_carries_version` and `20261212234345_merge_bot_pending_halves`.
+That default reaches only sessions that start after the migration, so a server that applies it at boot serves on the connections it already holds with no bound until pgx closes them at the end of their lifetime.
+Dispatch repairs rows it already holds in release passes or background jobs, and fills or rewrites others in a migration, such as `20261210180602_asks_fill_approved_carries_version` and `20261212234345_merge_bot_pending_halves`.
 
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs

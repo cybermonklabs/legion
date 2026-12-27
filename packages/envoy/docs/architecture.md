@@ -1414,7 +1414,7 @@ consumer, which the listener relays ("Session consumers" under "Runtime shape", 
 
 A stream acknowledgement proves storage, not that a holder took a role message or acted on it.
 A role publish that needs a dead letter must name `source_session`, because an expired copy with no sender has nobody to notify.
-`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` permits that risk for senders that accept it.
+With `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`, the listener can keep such a publish whoever sent it, so set it only where every sender accepts that risk.
 For a role publish whose sender owns the retry queue, use `keep: false`: when no live session holds the role and no Legion daemon takes the message, Envoy then refuses the publish and keeps no copy.
 Use `handoff: false` when a stopped agent's daemon must not take the request.
 Keep the same key for an uncertain retry, but make handling safe to repeat: a late forward and its retry can deliver twice under different event ids.

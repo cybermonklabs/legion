@@ -77,7 +77,7 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   GitHub needs no workflows permission to delete a ref, so a ref delete takes `GITHUB_MERGE_BOT_STAGE`.
   GitHub names App 5341240 as the actor of each push and check run made with a profile, so the bot reads that App's push runs and `merge-bot` runs as its own.
   When Dispatch refuses to start after a mode change, its `merge bot profile refused` lines name each repository and profile that failed.
-  Such a line alone does not mean that the start failed: a refused profile that the repository's mode does not need is only logged.
+  Such a line alone does not mean that the start failed: a refused profile that the repository's mode does not need is only logged, except that a refused `GITHUB_MERGE_WINDOW_LABEL` stops the start where the repository is in `DISPATCH_MERGE_WINDOW_CI_GATE`.
 - A pass writes the `merge-window:held` labels while it holds the merge-window lease, so `defaultLabelBudget` bounds them.
   When you remove a repository from `DISPATCH_MERGE_WINDOW_CI_GATE`, keep the broker settings until Dispatch has removed its own labels there: without a label writer they stay.
 
@@ -86,8 +86,8 @@ it on to `off` or `print`. Off and print run no landing step, so a landing left 
 keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
 stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
 success of the bot's stands and did not merge, and then writes the journal's `drained` row, only once it
-has read each such head with no success standing. It reads only the heads of the rows
-after the latest `drained` row, because the drain that wrote that row found the earlier heads clear.
+has read each such head with no success standing.
+After a start sweep of every open pull request's head, it reads only the heads of the rows after the latest `drained` row, because the drain that wrote that row found the earlier heads clear.
 A repository is drained when the
 latest entry of its journal is `drained`. The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
@@ -571,8 +571,7 @@ counter is advanced for the work `start`. A selected run that disappears from a 
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at
-[`StagingInterval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/intervals.go);
-the same-SHA recovery is designed to occur within the 15-minute bound.
+[`StagingInterval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/intervals.go).
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -677,10 +676,9 @@ each unit not merged yet it:
    [`landUnitBudget`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing.go)
    of the merge-window lease left; the lease ends the step at the bound
    [`Evaluator.LeasedPass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go)
-   sets, and a unit the bot does not start waits for the next step. A unit it starts runs from
-   here to its merge, or to the reset of its `merge-bot` success, on a context of its own bounded
-   at `landUnitBudget`, so the end of the lease cannot leave a success standing on a head that did
-   not merge.
+   sets, and a unit the bot does not start waits for the next step.
+   A plain merge, and each reset of a `merge-bot` success, runs on a context of its own bounded at `landUnitBudget`, so the end of the lease stops neither.
+   A stack's success stands until a step reads that GitHub merged or failed its request.
 5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each
@@ -745,8 +743,8 @@ first staging is therefore built at land's N.
 Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
 counts as the bot's own merge when every layer merged at its tested head and each squash commit
 has one parent: for the first layer, the commit that the unit's latest journal row records as read
-before its post (or, where no journal row records the unit, the commit where the group's last
-merge left the branch), and for each later layer,
+before its post (or, where no journal row records the unit, the staging's base for the group's first
+unit and the commit of the group's last merge for a later one), and for each later layer,
 the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
@@ -759,7 +757,8 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
 of a merge (a 4xx answer that is not a rate limit, a 429 or the airlock proxy's 407) and a stack
-merge GitHub failed each stop the landing.
+merge GitHub failed each stop the landing, except where the bot finds the refused or failed unit
+merged as its own ([a merge found done](#a-merge-found-done)).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
@@ -779,17 +778,14 @@ group and posts failure on each tested head where it posted success and did not 
 that never reached GitHub also clears those checks if the unit did not merge. The bot does not
 track the request after discard.
 
-Each landing step sets `merge-bot` back to failure on every head whose success no running stack merge
-holds and whose pull request did not merge. Each staging step in drain mode, and in land mode once
-landing is allowed ([Before the cutover](#before-the-cutover-and-stagings-another-mode-started)),
-also sets `merge-bot` back to failure on each head that did not merge of every journal row of another
-staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
-its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
+In land or drain mode, each landing step sets `merge-bot` back to failure on every head whose success no running stack merge holds and whose pull request did not merge.
+Each staging step in drain mode, and in land mode once landing is allowed ([Before the cutover](#before-the-cutover-and-stagings-another-mode-started)), also sets `merge-bot` back to failure on each head that did not merge of every journal row of another staging that is neither confirmed nor `failure_posted` and whose stack merge GitHub is not still running: a process that stopped between a post and its merge, or a landing that ended, leaves such a success behind.
+Where every layer of such a row
 merged, the row is confirmed only where the squash commits chain from the commit the bot read
 before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
-At process start, the bot merges nothing until a sweep has reached every open pull-request head: a process that stopped between a post and its merge can leave a passing `merge-bot` check on a head it did not merge.
+At process start, the bot merges nothing until a sweep has reached every open pull-request head but those that the landing in flight has journalled and settles itself: a process that stopped between a post and its merge can leave a passing `merge-bot` check on a head it did not merge.
 GitHub's dry run (`rateLimit(dryRun: true)`) priced the sweep's list page of 100 open pull requests of cybermonklabs/legion at 4 points on 2026-12-18.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
@@ -916,7 +912,7 @@ It leaves the candidate out in these cases:
 ## Operator checks
 
 `merge-bot-check --help` lists its subcommands.
-Each subcommand's `--help` gives its inputs, evidence and exit statuses.
+Each subcommand's `--help` gives its inputs and exit statuses.
 The verdict-producing checks take `--from-file` to read recorded JSON and `--record` to retain collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub

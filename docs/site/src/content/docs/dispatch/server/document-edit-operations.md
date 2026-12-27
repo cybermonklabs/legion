@@ -11,3 +11,4 @@ A replacement or deletion cannot cut an address shown as its own link text, beca
 Edit member validation must inspect the raw JSON because decoding into string fields cannot distinguish an omitted `with` from `with: ""`, or retain unknown members.
 Use `replace` for inline continuation; `insert` places blocks rather than continuing the anchor's text.
 An emptied list, list item or quote needs no separate guard once its contents are covered, because only its wrapper attributes remain.
+The server checks the type of a pointer's target on a structured write, not on a browser edit, so a stored document can hold a pointer to a block of another type, and a reader must test the type.

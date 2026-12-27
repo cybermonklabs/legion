@@ -87,7 +87,6 @@ To copy commit statuses too, set `ENVOY_MERGE_WINDOW_APP_ID` on the listener and
 Before a listener rollback or any other action that turns copies off:
 
 1. Run `envoy-dispatch ci-lane legacy` to restore legacy readers and polling.
-   Do this first, because the record of a suspended lane reads no head whole.
    Copying and intake go on.
 
 2. Run `ci-lane suspend --generation <N> --id <id>` and require exit 0.

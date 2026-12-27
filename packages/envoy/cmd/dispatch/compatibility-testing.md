@@ -10,7 +10,7 @@ To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<fu
 Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
-This tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.
+Except for the next-release and planted-migration builds, this tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for what two builds serving together must accept.
 
 A passing two-build run covers the attempts and messages it observes, not every future poll of a process left running.

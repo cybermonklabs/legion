@@ -168,7 +168,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 }
 
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
-// making the same attempt again may get past, as against a failure to attribute one.
+// making the same attempt again may get past, as against a commit read of GitHub that failed.
 //
 // A read of GitHub the App refused, a rate limit included, is no such failure, and neither is a
 // commit read that ran past its part of the message's deadline (headWriteReserve):

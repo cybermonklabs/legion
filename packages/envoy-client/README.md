@@ -449,8 +449,8 @@ They do not inherit a path from the CI job or build binaries during the test.
 
 Set `DISPATCH_TEST_DATABASE_URL` and either put Go on `PATH` or provide prebuilt binaries in `LEGION_ENVOY_STACK_BIN` for the live Dispatch tests.
 Set `LEGION_E2E_DISPATCH_STACK=1` to run this package's live Dispatch tests; missing prerequisites then fail rather than skip.
-For claude-envoy's `tests/codex-shared-real.test.ts`, select the case with `LEGION_TEST_CODEX_SHARED_CASE` and supply `LEGION_TEST_CODEX_SHARED_BINARY` instead.
-For a negative control using `test/dispatch-cli-live.ts`, set `DISPATCH_CLI_ENTRY` to an absolute built CLI path.
+For claude-envoy's `tests/codex-shared-real.test.ts`, select the case with `LEGION_TEST_CODEX_SHARED_CASE` and supply `LEGION_TEST_CODEX_SHARED_BINARY` beside `DISPATCH_TEST_DATABASE_URL`; the case `own-process` also needs `LEGION_TEST_CODEX_SHARED_OLD_BINARY`.
+For a negative control using `test/dispatch-cli-live.ts`, set `DISPATCH_CLI_ENTRY` to the absolute path of an executable wrapper that runs the built CLI: the test starts that path directly, and `build-dispatch-cli.sh` writes `dispatch.js` without a `#!` line or an executable bit.
 `src/__tests__/comment-mention.live.test.ts` runs this checkout's `bin/dispatch.ts` regardless of that setting.
 Run the tests here with:
 
@@ -2166,7 +2166,7 @@ These are the existing object-operand flags, not the string-body flags of `dispa
 After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
 
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
-request of a route under `/api/v1` that no other command sends, or of `POST /api/v2/session-moves`
+request of a route under `/api/v1`, or of `POST /api/v2/session-moves`
 (`apiCommand`, `src/dispatch-commands/api.ts`), with the session's own credential as every Dispatch call presents
 it (a set bearer, the token files' broker token, else a token traded at the secrets broker, with a
 new DPoP proof for the request), and prints the answer's body: Dispatch's JSON, indented as every
@@ -2289,7 +2289,7 @@ credential is resolved goes to the ledger of the session the environment names. 
 after it goes to none, the same in a call and in its dry run: the call's own check of its
 arguments, its dry run's question to Dispatch, and Dispatch's refusals.
 
-Use `--json` when a program consumes the answer, and keep stderr separate from stdout.
+Where a command has `--json`, use it when a program consumes the answer, and keep stderr separate from stdout.
 The CLI keeps whole-JSON mode and raw-byte answers untruncated, because truncation would change the document or bytes the caller receives.
 For a truncated text answer, read the named file if it was written successfully.
 `dispatch proxy` leaves stdout to its child, so read its own diagnostics from stderr.
@@ -2879,7 +2879,7 @@ than that walk), parent and labels, as one JSON object and nothing else.
 With no `--project`, `dispatch issues` reads every project's issues in that one board order
 (`order=rank`), a page at a time with `--limit` and `--offset`, and each line names its project.
 Have the person answer or waive the document's open ask blocks before you request approval: approving the document means agreeing to every point in it, and an open block is a question the person has not decided.
-Do not delete or retype an open ask block to pass this check, because the edit would retract the ask and remove the unanswered question from the person's Inbox.
+Do not delete or retype an open ask block to pass this check: Dispatch refuses that edit from a command, and in the document editor it retracts the ask and removes the unanswered question from the person's Inbox.
 
 `dispatch request-approval` prints a refusal for the form of The Spec as Dispatch writes it, after its code (`SPEC_FORM: <error>`), and exits 1.
 A request that Dispatch records ends with one line on the form when a root of The Spec covers the document (the answer's `spec_form`): the count of each kind of text it read, or that it found no text of The Spec.

@@ -21,8 +21,8 @@ GitHub sends no event when a push to a pull request's base makes its head confli
   A subscribed session reads its notice within the stream's retention.
   The listener renews a live subscription's interest within its lease.
 
-- Dispatch creates no bucket, so deploy the NATS permissions of `envoy_merge_state` first, in the listener's grant and in Dispatch's, then the listener that receives GitHub's webhook, and then Dispatch.
-  A listener's grant that lacks only `$JS.API.STREAM.PURGE.KV_envoy_merge_state` delays the retirement of closed records and loses no sent identity.
+- Dispatch does not create `envoy_merge_state`, so deploy that bucket's NATS permissions first, in the listener's grant and in Dispatch's, then the listener that receives GitHub's webhook, and then Dispatch.
+  A listener's grant that lacks only `$JS.API.STREAM.PURGE.KV_envoy_merge_state` delays the removal of merged records and expired topic records, and loses no sent identity.
 
 - You can roll Dispatch back alone: the owed reads and the notices they decide wait in the bucket until a reader runs again.
   You can roll a listener back too, but keep the bucket and its permissions while any upgraded listener remains.

@@ -4,11 +4,11 @@ title: A large test database
 ## A large test database
 
 Use an empty, disposable database for the seed.
-The seed uses fixed keys, so reseeding existing rows would fail partway through.
 Do not start a server to migrate the measurement database: its background loops would write to the corpus.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed.
 Keep the profile and scale the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
 Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass, because the seeded `issue_facts` are stand-ins rather than the consumer's computed facts.
+The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
 cd packages/envoy
@@ -21,7 +21,10 @@ It attaches the meaning-vector partitions after it creates the projects and befo
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
 Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
-Do not assume an ask list can read an ask merely because its row exists: an ask also needs its opening event, or the read fails.
+The seed finishes the indexing that its writes leave owed, so that a server started on the seeded database does not rewrite those rows and make the two sides of a comparison read different data.
+A serving process still runs the embeddings' `project_key` fill, the text tree fill, the references forms index and the coverage counts fill over the seeded rows, so let them finish before timing too.
+Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and `/healthz` answers `decisions_step_owed` 0.
+Do not assume an ask list can read an ask merely because its row exists: an ask also needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event, or the read fails.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
 Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
@@ -40,7 +43,7 @@ For read or write measurements of a document, create one through the API and ove
 
 ### Expert press corpus
 
-The issue and thread distributions are synthetic, not measured production percentiles.
+The profile's block and version counts come from a production census; its issue and thread distributions are synthetic, not measured production percentiles.
 
 With `--no-migrate`, use a schema that already includes project access.
 From the repository root, run the reduced profile test against a private test Postgres:

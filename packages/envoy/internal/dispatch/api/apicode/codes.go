@@ -116,7 +116,9 @@ var (
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent can come from a newer build serving the same database during a release.
-	// Retry in one minute; replacing or rebuilding the document would lose the unknown element.
+	// Retry in one minute; replacing or rebuilding the document would lose the unknown element. A
+	// document that also holds a known element in a broken shape answers this and not [DocSchema],
+	// whose repair would delete the unknown element.
 	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	// DocServiceUnavailable calls for a retry, not the destructive rebuild used for
 	// [DocumentUnloadable].
@@ -504,7 +506,8 @@ var (
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
-	// CheckStatesUnsettled is a stored verdict, not an outage: use a new key to retry while the
+	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
+	// stores; no route of this build answers it. It is no outage: use a new key to retry while the
 	// old key is retained, since replay cannot write a handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 

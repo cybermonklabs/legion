@@ -2073,7 +2073,8 @@ where no model can be called, and production's embedder does not answer a develo
   The slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a statement or document version a line.
   A database with `artifact_version_text` needs a binary with `envoy-dispatch load-card-corpus`, which writes each version through `versions.Insert` with its schema-version form row.
   Without that accessor, `card_questions.py plan-sql` writes whole rows for the older schema.
-  The loader removes documents from the re-index queues: a block or references pass would otherwise rebuild from a tree the slice does not hold, replace unnamed block ids and mark production's blocks deleted.
+  The loader deletes its documents from nine work queues (`refs_grammar_owed`, `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_result_forms_owed`, `refs_store_forms_owed`, `block_grammar_owed`, `reference_excerpt_owed` and `doc_compaction_owed`), because a block or references pass would rebuild from a tree the slice does not hold, replace unnamed block ids and mark production's blocks deleted.
+  On a schema with the trigger `refs_forms_owed_one_source_relay`, the delete from `refs_forms_owed` queues each document in `refs_one_source_owed` instead, so the server's one-source pass still re-indexes it.
   Check stored block text against database rows, not the text route, which renders that missing tree.
   A status, assignee, claim holder, child's status, document text, block text or body that differs from production's read is UNKNOWN.
 - `ask` refuses unusable frozen answers before starting a server.

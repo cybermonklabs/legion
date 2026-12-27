@@ -20,19 +20,21 @@ Every process with the App's private key takes its own rate readings without a l
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` records one pass for each period, so a lone process could otherwise skip a pass because its own last pass served the same period.
+A leased pass counts for the period in which its timer fired, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
 
 ## Work that two processes share
 
 The suggestion outcome sweep takes no lease: each page locks the cursor row, so a second process waits and then starts from the position that the first one stored.
-It leaves an event or a suggestion that is younger than its `settle` time to a later pass, so that it judges the writes that an agent makes close together at once.
+After its first pass, it leaves an event or a suggestion that is younger than its `settle` time to a later pass, so that it judges the writes that an agent makes close together at once.
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once and never the same issue twice.
 A `test` handoff does not wait for that settler, because Dispatch stores a `503 CHECK_STATES_UNSETTLED` under the request's `Idempotency-Key`: every retry with the key would get the refusal, and the handoff would never be recorded.
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
 The deploy fan-out also scans on a timer, because nothing else retries a pass that failed, and a deploy whose notification reached no process would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
+It also settles a document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 The fill, the fold and the recount of the search coverage counts each take one advisory lock inside their own transaction, so that two processes take turns without a lease.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
@@ -69,7 +71,9 @@ A command that parses or writes documents must install the store's block schema,
 
 The write of a page locks the cursors of the Legion facts and reads them again, because the event log can be reset between the page's reads and its write.
 The positions of the old log would otherwise stand above the ids that the new log gives out, and the consumer would pass over those events.
+The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
 The moment at which a page last found two builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
+The Legion facts recompute an issue after any of its events, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
 
 The Legion facts and filings write their changes to `delivery_changes_pending` and not to the change log, because an insert into the log holds the log's lock to its commit, and a long write of facts would make the delivery intake wait.
 
@@ -88,6 +92,7 @@ The daemon that a project's setting names can be redeployed into the store of th
 The intake cannot tell them from messages of the old daemon, so a message that it drops for that id still starts a whole read that is owed, due and held by no message.
 
 The intake does not retry in place a message that PostgreSQL refuses with an error of SQLSTATE class 22 or 23, because the refused data stays the same; it reads the project whole instead.
+When PostgreSQL refuses the record of a whole read, the intake records that read as failed and without its observations, so that a value that the database never takes does not hold the project's runner: the last good observations stand, and the read stays owed.
 The events of a transaction that the daemon splits across messages are applied together when the last part arrives, so that no row shows half of a transaction.
 A project without a cursor row gets one before a writer works out what to store, so that the row's lock orders a whole read and a message that are handled at the same time.
 A daemon of a build from before `view=observed` ignores it and answers its whole state, so the intake must accept both answers.
@@ -106,13 +111,16 @@ The start of a whole read is stored before the daemon is called, so that a proce
 Messages about one pull request or one workflow run are handled one after the other, in the order of their delivery.
 The handlers of a workflow run and of a merged pull request store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
+The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 From the event of a CI-results run, Dispatch takes only which run to read, and it reads every fact that it records from GitHub, so a forged event cannot make it record a run that GitHub does not hold.
 The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres.
 
 The intake hands an event back to NATS when its write failed and no other loop is sure to make that write, because acknowledging the event could lose it.
+It hands a pull request's event back for a database failure anywhere before the write of the head row, the attribution's own reads included, because an outage reaches those reads first and the row would be lost all the same.
 Three writes are exceptions, whose failure the intake only logs: a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, and `last_event_at`.
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 After `headWriteMaxDeliveries` it acknowledges the event, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
+An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries.
 It hands back a GitHub authority event without a limit on the deliveries, because acknowledging one that was not applied would leave an outdated visibility decision in force.
 Each take-over first marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
 The watch of the CI records makes the same marks each time it attaches, because it gets no record that was written while it was not attached.
@@ -129,6 +137,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 ## The delivery reconcile and the architecture import
 
 The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action: another fork's pull request, a transfer, and a rename to a repository without the App leave such a row, and the reconcile leaves it where it is.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
 So the architecture import still reads each enabled source again once `syncCover` has passed since its last successful sync.

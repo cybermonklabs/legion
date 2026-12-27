@@ -5,7 +5,7 @@ title: Node and tuple store census
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
 Exit 1 means the report refuses; it is not a failure to take the census, which exits 2.
 
-A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, so equal timestamps cannot make the census accept the previous row's node.
+A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, because the census tells the two rows apart by that id and not by their times.
 Keep `graphcensus.removableDocument` aligned with physical removal, because that predicate decides when an address can belong to a replacement row.
 The role census must include historical routes: rerouting an issue does not erase the first role's node or page.
 The relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state `moved_to` or `removed_by` without creating its source node.

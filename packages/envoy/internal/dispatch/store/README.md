@@ -25,6 +25,8 @@ A failure that names no pair clears no pair: a third migration, or a later write
 The replay of a pair can show a clock difference in a table that a later migration drops, because the test learns which columns vary from run to run from the finished databases.
 Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
 
+The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
+
 `envoy-dispatch` must refuse an argument that it does not know rather than serve: an image that predates a subcommand would otherwise boot and migrate when a deployment asks it for that subcommand.
 
 Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
@@ -59,6 +61,8 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
 
+The migration-lock test's held list (`heldRelations`) names the tables that long reads hold: add a table that a long read comes to hold.
+
 The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view because a production sample found no holder in 66.5% of samples, with unheld gaps up to 9.2 seconds.
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
 It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
@@ -68,6 +72,7 @@ PostgreSQL checks a deferred constraint at commit, after the seed has released i
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
 Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
+A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next start runs the build again and must pass over the valid index.
 For a comment edit or rename, keep existing replaces lines in order and append the previous file's identity, below the non-transactional marker where present, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
@@ -77,6 +82,11 @@ The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTi
 After a lock timeout it ends the attempt and releases its advisory key before it diagnoses the holders and pauses, so the queued requests can run.
 The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
 Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
+It leaves out an ACCESS EXCLUSIVE lock on a relation that the attempt itself created, because no reader can see that relation before the commit.
+It cancels only a wait that began before its last answered reading, or before its own connection, because a reading that it gave up on can still run in PostgreSQL and would otherwise cancel a later statement's wait.
+Its dial for that cancel has no bound of its own, so that a machine that connects slowly still cancels the wait.
+When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
+That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
 A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the index's table.
 The first lock does not cover a table that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
@@ -107,7 +117,7 @@ PostgreSQL sets no page all-visible while it holds a dead item, so until that va
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
 Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
-During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass; meanwhile the Inbox and the list of open asks across issues still leave out the open asks of a closed issue, and the issue's own ask list shows them.
+During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
 A migration's failed lock wait names the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log.
 For an operator's unredacted read of a holder `<pid>` on the live database:
@@ -241,6 +251,23 @@ The search-items fill and queue drain must each take the same exclusive transact
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 
+## Statement bounds
+
+The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own.
+Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band.
+Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms.
+They run under the default, so a `57014` from one of them is no new fault.
+
+The index of a whole document version has `wholeVersionStatementTimeout`, because its statements grow with the version's blocks: at 150,000 blocks the `graph_nodes` insert took 17.8 s and the `document_blocks` insert 23.1 s alone on a build runner, and past 30 s under load.
+Begin a transaction with that bound only where none of its lock waits must stay unbounded, as in a document's settlement and the block-index reconciliation.
+Their lock waits end at the same bound, but for a settlement at shutdown, which waits only 100 ms for the document's cursor lock.
+That bound is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
+Every other transaction bounds the index alone, so that its lock waits keep the bound they had.
+Queue `refs.ClearExcerpts` after the index gives its bound back, because it waits for row locks.
+
+The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
+The Inbox's mark-all, dismissal and marks writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they hold owners' locks that other writes wait for.
+
 ## Retired indexes
 
 Once no statement of a release reads an index, a later release can retire it: the store drops it in the background, not a migration.
@@ -302,7 +329,7 @@ pg_textsearch 1.5.1 can omit a term from a multi-word score after building over 
 Its build records a HOT row under the chain root, whose position can put documents out of the CTID order the merge assumes.
 An update of unindexed columns can create such a chain when the page has room; `REINDEX` reads the same heap and is not the repair.
 Such an update harms only the next build, not an index that exists, and a spill or a merge alone never brings the defect back.
-Version 1.7.0 fixes the defect.
+Version 1.7.0 fixes the defect; `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'` answers the version that a database holds.
 Single-word scores and the scores that a search computes from text stay right.
 Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
@@ -366,7 +393,8 @@ Continue past rejected stale or hidden candidates, with the live-row checks insi
 Obtain a person's ruling before shipping an arm that cannot meet that rule.
 
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
-After a move to another project an owner's vectors stay in the old partition until the owner repair, which runs on the next maintenance pass after older transactions end and later behind a backlog or a busy source, so until then an indexed search of the new project does not find them.
+After a move to another project an owner's vectors stay in the old partition until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
+The repair runs on the next maintenance pass after older transactions end, and later behind a backlog or a busy source.
 
 `select progress_at from meaning_vectors_fill;` answers when the fill last moved: a resume that measures the database's load over a past hour reads it to tell whether that hour holds the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.

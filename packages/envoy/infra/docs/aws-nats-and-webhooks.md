@@ -348,7 +348,7 @@ the cutover marker that keeps failing after the rebuild, which `/healthz` names 
 marker read` with its bucket and key),
 `<N>-durable-refused` (a start that refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription), and
-`<N>-bucket-missing` (a missing required copied bucket).
+`<N>-bucket-missing` (a missing required copied bucket, or a missing `envoy_known_sessions`).
 If `<N>-stream-subject-dropped` fires, reconcile the deployed subject lists.
 For `<N>-interest-row-held`, read the session's registration errors and the interest bucket's health.
 For holds across many sessions, check whether `envoy_interests` lost rows through a restore, expiry or damage, and inspect `cause` for a row this build cannot decode.

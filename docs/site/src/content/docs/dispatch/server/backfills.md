@@ -4,6 +4,7 @@ title: Backfills
 ### Backfilling the node and tuple store
 
 Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
+That analysis has the migration runner's bound, not the role's default: nothing has measured it at production's size, and a failed backfill costs more than a slow analysis.
 A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
 Without the event-read indexes, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
@@ -28,7 +29,7 @@ The tick takes document revision rows before nodes, matching the block writers' 
 Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
 The document backfill locks the owner and rechecks the row's UUID before writing, so replacing a document at the same address cannot revive its predecessor's node.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
-The comment backfill locks the owner and rereads the row so a cached batch cannot recreate a comment removed since it was listed.
+The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
 Ask and follower batches take owners before ask rows, so they cannot hold an ask row while waiting for a settlement that needs it.
 The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
 
