@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -144,7 +145,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, err := js.CreateKeyValue(&config)
 				return err
 			})
-			code, stdout, stderr := runCreateWith(t, testnats.SeedOnly(""), []bus.ConnectOption{waitingOutARacer(t)}, "create", "--nats", relay.url, "--bucket", bucket,
+			code, stdout, stderr := runCreateWith(t, testnats.SeedOnly(""), []bus.ConnectOption{bus.WithRequestWait(bustest.AnsweredWait(t))}, "create", "--nats", relay.url, "--bucket", bucket,
 				"--replicas", fmt.Sprint(row.copies))
 			<-r.done
 			if r.err != nil {

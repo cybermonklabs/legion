@@ -354,11 +354,6 @@ func answerTo(ctx context.Context, replies <-chan *natsgo.Msg, reply string) (st
 	}
 }
 
-func waitingOutARacer(t *testing.T) bus.ConnectOption {
-	t.Helper()
-	return bus.WithRequestWait(bustest.AnsweredWait(t) / 2)
-}
-
 const resentRequest = "envoy nats stream request unanswered; sending it again"
 
 var resentAs = map[string]string{"STREAM.INFO": "INFO", "handle open": "INFO", "create": "CREATE", "STREAM.CREATE": "CREATE"}
@@ -499,7 +494,7 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				requests.take(t)
 				relay := startHoldingRelay(t, uri, c.trigger)
 				r := race(t, uri, relay, stream, c.makeBucket)
-				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, []bus.ConnectOption{waitingOutARacer(t)}, append(args, "--nats", relay.url)...)
+				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, []bus.ConnectOption{bus.WithRequestWait(bustest.AnsweredWait(t))}, append(args, "--nats", relay.url)...)
 				<-r.done
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {
 					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)
