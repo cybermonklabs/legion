@@ -7,7 +7,16 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 # keep
 filegroup(
     name = "role_proof_files",
-    srcs = glob(["role-proof/**"]),
+    srcs = glob(["role-proof/**"]) + [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 

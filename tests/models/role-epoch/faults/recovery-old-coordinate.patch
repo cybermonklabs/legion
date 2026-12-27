@@ -1,12 +1,12 @@
 # recovery-old-coordinate: a lost record's loss marker stored with the lost copy's old sequence instead of its current one violates lossMarkersUseCurrentCoordinates.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -312,7 +312,7 @@
-       d.store == "" or mailbox.tail < MAX_SEQ,
+@@ -322,7 +322,7 @@
        commit({
          ...now,
+         lease: if (after.owed and after != r) rewritten(lease) else lease,
 -        mailbox: withEvidence(mailbox, r.project, pub, d),
 +        mailbox: if (d.store == "loss") { ...mailbox, tail: mailbox.tail + 1, entries: mailbox.entries.put(mailbox.tail + 1, markerEntry(r.project, pub, "loss", r.seq, mailbox.history)) } else withEvidence(mailbox, r.project, pub, d),
-         bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
+         bucket: { ...heard(bucket, pub), nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, after) },
          ledger: if (undecided(r)) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
          outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },

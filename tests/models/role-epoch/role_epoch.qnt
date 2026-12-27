@@ -397,25 +397,31 @@ module role_epoch {
   // fault's run must still write its traces, which TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt
   // reads. `models run` names each property to Quint itself.
 
+  // Each of the claims' three is a pure definition over the state that its caller passes, and the property
+  // of that name reads this model's state.
+
   // For each role and destination, no effect of a former holder commits after the new holder's
   // first effect committed there.
-  val noFormerHolderAfterTheNewHoldersFirstCommit =
-    DESTINATIONS.forall(d => ROLES.forall(r => committed.get(d).get(r).forall(c => c.holder.tenure >= c.prior)))
+  pure def claimsNoFormerHolderAfterTheNewHoldersFirstCommit(commits: str -> str -> Set[Commit]): bool =
+    DESTINATIONS.forall(d => ROLES.forall(r => commits.get(d).get(r).forall(c => c.holder.tenure >= c.prior)))
+  val noFormerHolderAfterTheNewHoldersFirstCommit = claimsNoFormerHolderAfterTheNewHoldersFirstCommit(committed)
 
   // At each Envoy route on the list, no effect of a former holder commits after Envoy answered the
   // new holder's claim.
-  val noFormerHolderAtAnEnvoyRouteAfterTheAnswer =
-    ROLES.forall(r => routeCommits.get(r).forall(c => c.holder.tenure >= c.prior))
+  pure def claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer(commits: str -> Set[Commit]): bool =
+    ROLES.forall(r => commits.get(r).forall(c => c.holder.tenure >= c.prior))
+  val noFormerHolderAtAnEnvoyRouteAfterTheAnswer = claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer(routeCommits)
 
   // No epoch of a role repeats or goes down, after a restore too: the epochs given to a role rise
   // strictly, and while Envoy serves, a role's standing claim carries the latest of them.
-  val epochNeverRepeatsOrFalls = ROLES.forall(r => {
-    val epochs = given.get(r)
+  pure def claimsEpochNeverRepeatsOrFalls(epochsOf: str -> List[int], service: str, claims: str -> RoleRecord): bool = ROLES.forall(r => {
+    val epochs = epochsOf.get(r)
     all {
       epochs.indices().forall(i => i == 0 or epochs[i - 1] < epochs[i]),
-      phase == SERVING and store.get(r).kind == "claim" implies store.get(r).epoch == lastGiven(epochs),
+      service == SERVING and claims.get(r).kind == "claim" implies claims.get(r).epoch == lastGiven(epochs),
     }
   })
+  val epochNeverRepeatsOrFalls = claimsEpochNeverRepeatsOrFalls(given, phase, store)
 
   // A role passed from one holder to another.
   observation holderChanged = ROLES.exists(r =>

@@ -86,8 +86,12 @@ func lrText(v reflect.Value) string {
 }
 
 func (w *lrWorld) compare() error {
+	if pub := lrReplaced(w.states, w.k); pub != 0 {
+		delete(w.facts.answered, pub)
+		delete(w.facts.created, pub)
+	}
 	w.facts.follow(w.state().Bucket.Records, w.now(), func(pub int64, r record) time.Time { return w.times.answeredAt(w.k, r.Original, pub) })
-	for _, compare := range []func() error{w.compareLease, w.compareMailbox, w.compareRecords, w.compareIndex, w.compareScan, w.compareForward} {
+	for _, compare := range []func() error{w.compareLease, w.compareMailbox, w.compareRecords, w.compareIndex, w.compareScan, w.compareForward, w.compareComplete} {
 		if err := compare(); err != nil {
 			return err
 		}
@@ -106,6 +110,41 @@ func (w *lrWorld) compare() error {
 	return nil
 }
 
+// compareComplete compares each complete key with the source of the move that wrote it and the stream
+// identities of that time. The model knows only whether a generation is complete.
+func (w *lrWorld) compareComplete() error {
+	listing, err := w.leases.List(w.ctx, "complete.>")
+	if err != nil {
+		return err
+	}
+	code := map[string]rolelease.Complete{}
+	for _, e := range listing.Entries {
+		if e.Deleted {
+			continue
+		}
+		if code[e.Key], err = rolelease.DecodeComplete(e.Key, e.Value); err != nil {
+			return err
+		}
+	}
+	var d lrDiff
+	d.wantAll("the key", reflect.ValueOf(code), reflect.ValueOf(w.facts.complete))
+	return d.err("the complete keys")
+}
+
+// compareGuard compares what the lease key holds for a role to which the model gives no lease while the
+// recovery runs: the recovery's own guard, decided unleased. Its activation id is random, so it is left out.
+func (w *lrWorld) compareGuard(code rolelease.Lease) error {
+	want := rolelease.Lease{Generation: w.gen, Role: lrRole, Activating: w.recovery.guard}
+	if code.Activating != nil && want.Activating != nil {
+		guard := *want.Activating
+		guard.ActivationID = code.Activating.ActivationID
+		want.Activating = &guard
+	}
+	var d lrDiff
+	d.wantAll("the", reflect.ValueOf(code), reflect.ValueOf(want))
+	return d.err("the guard " + w.leaseKey())
+}
+
 func (w *lrWorld) compareLease() error {
 	m := w.state().Lease
 	code, found, err := w.current()
@@ -114,6 +153,9 @@ func (w *lrWorld) compareLease() error {
 	}
 	var d lrDiff
 	where := "the lease " + w.leaseKey()
+	if m.State == "absent" && found && w.recovery != nil && !w.recovery.served {
+		return w.compareGuard(code)
+	}
 	if !found || m.State == "absent" {
 		d.want("a stored value", found, m.State != "absent")
 		return d.err(where)
@@ -149,7 +191,14 @@ type lrLeaseWrite struct {
 }
 
 func (w *lrWorld) leaseWrite() lrLeaseWrite {
-	entry, _ := w.leases.Peek(w.leaseKey())
+	entry, ok := w.leases.Peek(w.leaseKey())
+	if !ok || entry.Deleted {
+		return lrLeaseWrite{key: w.leaseKey()}
+	}
+	if l, err := rolelease.DecodeLease(entry.Key, entry.Value); err == nil && l.Activating != nil &&
+		(l.Activating.Phase == rolelease.PhaseGuard || l.Activating.Phase == rolelease.PhaseUnleased) {
+		return lrLeaseWrite{key: w.leaseKey()}
+	}
 	return lrLeaseWrite{key: w.leaseKey(), revision: entry.Revision}
 }
 
@@ -178,13 +227,15 @@ func (w *lrWorld) copyAt(p position) rolelease.StoredCopy {
 	return rolelease.StoredCopy{StreamID: at.stream, Sequence: at.seq, StoredAt: w.placed[at]}
 }
 
+// codeRecord is the record that the code must hold for the model's record m. The model sends no keep-again
+// message, so no record may be bound.
 func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (rolelease.SendRecord, error) {
 	caller, original, at := lrCaller(), w.copyAt(m.Original), w.copyAt(position{Seq: m.Seq, History: m.History})
 	want := rolelease.SendRecord{
 		State: rolelease.SendStored, PublicationID: lrPub(pub), OriginSubject: lrOrigin, StatedSender: lrSender,
 		SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: &caller, Role: lrRole, Project: lrProject(m.Project),
 		Path: rolelease.PathCanonical, Message: lrEnvelope, Copy: &at, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored},
-		AnsweredAt: w.facts.answered[pub], CreatedAt: original.StoredAt, ReadUnknown: m.Uncertain,
+		AnsweredAt: w.facts.answered[pub], CreatedAt: original.StoredAt, ReadUnknown: m.Uncertain, Rebuilt: m.Rebuilt,
 	}
 	if at, known := w.facts.created[pub]; known {
 		want.CreatedAt = at
@@ -277,8 +328,9 @@ func (w *lrWorld) compareRecords() error {
 		}
 		pub := w.modelPub(record.Send.PublicationID)
 		_, held := records[pub]
-		if _, forwarded := w.state().Forward.Sends[pub]; !held && !forwarded {
-			return fmt.Errorf("the code holds an admission of %s, %+v, which the model has not", record.Send.PublicationID, *record.Send)
+		_, forwarded := w.state().Forward.Sends[pub]
+		if !held && !forwarded || e.Key != lrAdmissionKey(w.gen, pub) {
+			return fmt.Errorf("the code holds an admission of %s at %s, %+v, which the model has not", record.Send.PublicationID, e.Key, *record.Send)
 		}
 	}
 	return nil
@@ -403,7 +455,7 @@ func (w *lrWorld) compareDeadLetters(d *lrDiff, m []deadLetter) {
 			Form: native.DeadLetterFormRole, Identity: native.DeadLetterCopyIdentity{MailboxSubject: lrSubject(project), MailboxSeq: uint64(x.Seq)},
 			Recipient:        native.DeadLetterRecipient{Project: project, Role: lrRoleName},
 			DeadLetterHolder: &native.DeadLetterHolder{Holder: lrSession(x.By.Holder), HolderGeneration: uint64(x.By.Pair.Generation), HolderEpoch: uint64(x.By.Pair.Count)},
-			MailboxStreamID:  lrStream(x.History), Reason: reason, SenderRouting: native.DeadLetterSenderRouting{SessionID: lrSender, Subject: lrOrigin},
+			MailboxStreamID:  lrStream(x.History), Reason: reason, SenderRouting: native.DeadLetterSenderRouting{SessionID: lrSender, Subject: lrNoticeTopic},
 		}))
 	}
 	slices.Sort(stored)
@@ -463,8 +515,9 @@ func (w *lrWorld) compareNotices(d *lrDiff, m []notice) {
 
 func TestTheComparisonReadsEveryPersistedField(t *testing.T) {
 	for name, value := range map[string]reflect.Value{
-		"lease":  lrFilled(reflect.TypeFor[rolelease.Lease]()),
-		"record": lrFilled(reflect.TypeFor[rolelease.SendRecord]()),
+		"lease":        lrFilled(reflect.TypeFor[rolelease.Lease]()),
+		"record":       lrFilled(reflect.TypeFor[rolelease.SendRecord]()),
+		"complete key": lrFilled(reflect.TypeFor[rolelease.Complete]()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			same := lrFilled(value.Type())

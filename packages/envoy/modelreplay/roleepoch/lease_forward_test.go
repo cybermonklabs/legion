@@ -178,7 +178,12 @@ func (w *lrWorld) runForwardStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) settleForward(key string, record rolelease.SendRecord, read rolelease.Entry) (*rolelease.Batch, error) {
-	evidence := rolelease.ExecutionEvidence{Copies: w.forwardCopies(record), Holder: record.Action.Holder}
+	info, err := w.notes.Info(w.ctx)
+	if err != nil {
+		return nil, err
+	}
+	turn := rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence + 1}
+	evidence := rolelease.ExecutionEvidence{Copies: w.forwardCopies(record), Holder: record.Action.Holder, Turn: turn, Read: turn}
 	for range 2 {
 		d, err := rolelease.DecideAct(record, evidence)
 		if err != nil {
@@ -348,7 +353,11 @@ func (w *lrWorld) applyForwardMoveStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	batch, err := w.impl.applyMove(key, read, rolelease.MoveApply{Lease: lease, Stage: stage, Forward: forward})
+	apply := rolelease.MoveApply{Lease: lease, Stage: stage, Forward: forward}
+	if active := lease.Lease.Active; active != nil {
+		apply.Holder = rolelease.SnapshotHolder(*active, rolelease.HolderLive)
+	}
+	batch, err := w.impl.applyMove(key, read, apply)
 	if err != nil {
 		return "", err
 	}
@@ -364,7 +373,7 @@ func (w *lrWorld) switchForwardStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	batch, err := rolelease.SwitchForward(*forward, w.now(), lrForwardEvidence)
+	batch, err := w.impl.switchForward(*forward, w.now(), lrForwardEvidence)
 	if errors.Is(err, rolelease.ErrSwitchRefused) {
 		return "refused", nil
 	} else if err != nil {

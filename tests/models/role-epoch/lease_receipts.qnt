@@ -11,7 +11,8 @@ module lease_receipts {
     { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: history }
 
   // A send of project p stores its copy, writes its index key, completes its admission record and
-  // answers the sender.
+  // answers the sender. Each new admission record writes the lease again, and the completion of a
+  // stored copy does not.
   action publish(p: str): bool = {
     val pub = bucket.pubs + 1
     val s = mailbox.tail + 1
@@ -21,6 +22,7 @@ module lease_receipts {
       s <= MAX_SEQ,
       commit({
         ...now,
+        lease: rewritten(lease),
         mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { ...storedCopy(p, pub, mailbox.history), indexed: true }) },
         bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
         ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
@@ -40,6 +42,7 @@ module lease_receipts {
       s <= MAX_SEQ,
       commit({
         ...now,
+        lease: rewritten(lease),
         mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, storedCopy(p, pub, mailbox.history)) },
         bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, state: "accepting" }) },
         outcome: { ...outcomeOf("storeCopy", "accepting", lease), project: p, seq: s, pub: pub },
@@ -53,15 +56,16 @@ module lease_receipts {
   // names no copy.
   action publishDuplicate(p: str): bool = {
     val pub = bucket.pubs + 1
-    val stored = seqOf(mailbox, pub) > 0
+    val copied = seqOf(mailbox, pub) > 0
     all {
       lease.state == "active",
       not(replicas.recovering),
       mailbox.tail < MAX_SEQ,
       commit({
         ...now,
+        lease: rewritten(lease),
         bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, 0, 0), generation: lease.pair.generation, state: "accepting" }) },
-        outcome: { ...outcomeOf("publishDuplicate", if (stored) "stored" else "unavailable", lease), project: p, seq: seqOf(mailbox, pub), pub: pub },
+        outcome: { ...outcomeOf("publishDuplicate", if (copied) "stored" else "unavailable", lease), project: p, seq: seqOf(mailbox, pub), pub: pub },
       }),
     }
   }
@@ -79,6 +83,7 @@ module lease_receipts {
   action endSend(pub: int): bool = {
     val r = bucket.records.get(pub)
     val nonce = bucket.nonce + 1
+    val b = windowPassed(bucket)
     all {
       lease.state == "active",
       not(replicas.recovering),
@@ -86,7 +91,7 @@ module lease_receipts {
       not(mailbox.entries.keys().exists(s => isData(mailbox, s) and mailbox.entries.get(s).present and mailbox.entries.get(s).pub == pub)),
       commit({
         ...now,
-        bucket: { ...bucket, nonce: nonce, records: bucket.records.set(pub, { ...r, state: "lost", seq: 0, history: 0, original: NOWHERE, owed: true, ended: true, origin: "old_record" }) },
+        bucket: { ...b, nonce: nonce, records: b.records.set(pub, { ...r, state: "lost", seq: 0, history: 0, original: NOWHERE, owed: true, ended: true, origin: "old_record" }) },
         ledger: decide(ledger, pub, r.project, "lost", "unknown", nonce),
         outcome: { ...outcomeOf("endSend", "lost", lease), project: r.project, pub: pub },
       }),

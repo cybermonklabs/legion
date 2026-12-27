@@ -19,7 +19,8 @@ type lrAttempt struct {
 
 type lrHelper struct {
 	copy  rolelease.GenerationCopy
-	rev   uint64
+	pin   rolelease.RecoveryPin
+	end   rolelease.Listing
 	nonce string
 }
 
@@ -73,7 +74,7 @@ func (w *lrWorld) startDecision() (rolelease.StartDecision, error) {
 	if err != nil {
 		return rolelease.StartDecision{}, err
 	}
-	return rolelease.DecideStart(rolelease.StartReads{First: &first, Leader: leader, Stamp: stamp, Second: &second}, first.Token)
+	return rolelease.DecideStart(rolelease.StartReads{First: &first, Leader: leader, Stamp: stamp, Streams: w.streams(), Second: &second}, first.Token)
 }
 
 func (w *lrWorld) leaderRead() (rolelease.LeaderRead, error) {
@@ -148,79 +149,101 @@ func (w *lrWorld) startRaiseStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raise, err := rolelease.DecideFencedStart(rolelease.FencedReads{First: d.Copy, Probe: probe, Stamp: w.stampRead(), Absence: absence, Again: &again})
+	raise, err := rolelease.DecideFencedStart(rolelease.FencedReads{First: d.Copy, Probe: probe, Stamp: w.stampRead(), Absence: absence, Streams: w.streams(), Again: &again})
 	if err != nil || raise.Answer != rolelease.StartRaise {
 		return string(raise.Answer), err
 	}
 	return "moving", rolelease.RaiseStart(w.ctx, w.object, raise)
 }
 
-func (w *lrWorld) moveBeginStep(outcome) (string, error) {
+// beginMove takes the first steps of a move: the moving stamp, the raise that chooses its source, and the
+// stamp of the generation that it goes to.
+func (w *lrWorld) beginMove() (rolelease.GenerationCopy, error) {
 	read, err := w.moving()
 	if err != nil {
-		return "", err
+		return read, err
 	}
-	put, err := rolelease.MoveStampPut(read, w.stampRead())
+	put, err := rolelease.MoveStampPut(read, w.streams(), w.stampRead())
 	if err != nil {
-		return "", err
+		return read, err
 	}
 	if err := w.apply(&put); err != nil {
-		return "", err
+		return read, err
 	}
 	listing, err := w.leases.List(w.ctx)
 	if err != nil {
-		return "", err
+		return read, err
 	}
 	copy, err := rolelease.MoveRaise(w.ctx, w.object, read, w.leases.LastSequence(), listing)
 	if err != nil {
-		return "", err
+		return copy, err
 	}
-	stamp, err := rolelease.MoveStampMoving(copy, w.stampRevision())
+	stamp, err := rolelease.MoveStampMoving(copy, w.streams(), put, w.stampRead())
 	if err != nil {
-		return "", err
+		return copy, err
 	}
-	return "moving", w.apply(&stamp)
+	return copy, w.apply(&stamp)
 }
 
-func (w *lrWorld) copyPlan() (rolelease.GenerationCopy, rolelease.CopyPlan, error) {
+// continueMove is the copy that a helper goes on from. The helper takes the first steps again, so that the
+// stamp names the object's token as the helper read it; where that token still stands, they change nothing.
+// An object with no source yet stays as it is, for the core to refuse.
+func (w *lrWorld) continueMove() (rolelease.GenerationCopy, error) {
 	copy, err := w.moving()
-	if err != nil {
-		return copy, rolelease.CopyPlan{}, err
+	if err != nil || copy.Body.From == nil {
+		return copy, err
+	}
+	return w.beginMove()
+}
+
+func (w *lrWorld) moveBeginStep(outcome) (string, error) {
+	_, err := w.beginMove()
+	return "moving", err
+}
+
+// copyPlan captures the recovery that the move of copy is and plans what it copies.
+func (w *lrWorld) copyPlan(copy rolelease.GenerationCopy) (rolelease.CopyPlan, error) {
+	if err := w.captureRecovery(copy); err != nil {
+		return rolelease.CopyPlan{}, err
 	}
 	listing, err := w.leases.List(w.ctx)
 	if err != nil {
-		return copy, rolelease.CopyPlan{}, err
+		return rolelease.CopyPlan{}, err
 	}
-	basis, err := w.captureRecovery(copy.Body.Generation, w.lossy)
+	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, w.recovery.basis)
 	if err != nil {
-		return copy, rolelease.CopyPlan{}, err
+		return plan, err
 	}
-	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, basis)
-	if err != nil || !w.lossy {
-		return copy, plan, err
-	}
-	w.recovery = &lrRecovery{basis: basis, copy: copy}
-	plan, err = rolelease.ReconcileCopy(plan, basis, w.roleCopies())
-	return copy, plan, err
+	return rolelease.ReconcileCopy(plan, w.recovery.basis, w.roleCopies())
 }
 
-func (w *lrWorld) completeMove(copy rolelease.GenerationCopy) (string, error) {
-	key, err := rolelease.CompleteKey(copy.Body.Generation)
+// copyGeneration copies the source of the move of copy, and the replay then reads the generation that the
+// move goes to.
+func (w *lrWorld) copyGeneration(copy rolelease.GenerationCopy) error {
+	plan, err := w.copyPlan(copy)
 	if err != nil {
-		return "", err
+		return err
 	}
-	complete, err := rolelease.MoveComplete(copy, w.keyRead(key))
-	if err != nil {
-		return "", err
-	}
-	if err := w.apply(complete); err != nil {
-		return "", err
+	for _, batch := range plan.Batches {
+		if err := w.apply(&batch); err != nil {
+			return err
+		}
 	}
 	w.facts.carry(*copy.Body.From, copy.Body.Generation)
 	w.switchTo(copy.Body.Generation)
+	return nil
+}
+
+func (w *lrWorld) completeMove() (string, error) {
+	r := w.recovery
+	w.facts.carry(*r.copy.Body.From, r.copy.Body.Generation)
+	w.switchTo(r.copy.Body.Generation)
+	if err := w.endRecovery(); err != nil {
+		return "", err
+	}
 	w.helpers = map[int64]lrHelper{}
 	for h, m := range w.state().Replicas.Helpers {
-		w.helpers[h] = lrHelper{copy: copy, rev: w.stampRevision(), nonce: w.fixtureNonce(m.Stamp.Nonce)}
+		w.helpers[h] = lrHelper{copy: r.copy, pin: r.pin, end: r.end, nonce: w.fixtureNonce(m.Stamp.Nonce)}
 	}
 	if _, found, err := w.current(); err != nil || !found {
 		return "empty", err
@@ -229,23 +252,16 @@ func (w *lrWorld) completeMove(copy rolelease.GenerationCopy) (string, error) {
 }
 
 func (w *lrWorld) moveCopyStep(outcome) (string, error) {
-	copy, plan, err := w.copyPlan()
+	copy, err := w.continueMove()
 	if err != nil {
 		return "", err
 	}
-	for _, batch := range plan.Batches {
-		if err := w.apply(&batch); err != nil {
-			return "", err
-		}
+	if err := w.copyGeneration(copy); err != nil {
+		return "", err
 	}
-	if w.recovery != nil {
-		w.switchTo(copy.Body.Generation)
-		if err := w.recoverToReady(); err != nil {
-			return "", err
-		}
-		w.recovery, w.lossy = nil, false
-	}
-	return w.completeMove(copy)
+	answer, err := w.completeMove()
+	w.recovery = nil
+	return answer, err
 }
 
 func lrCreatesLease(batch rolelease.Batch) bool {
@@ -256,7 +272,11 @@ func lrCreatesLease(batch rolelease.Batch) bool {
 }
 
 func (w *lrWorld) moveCopyPartialStep(outcome) (string, error) {
-	_, plan, err := w.copyPlan()
+	copy, err := w.continueMove()
+	if err != nil {
+		return "", err
+	}
+	plan, err := w.copyPlan(copy)
 	w.recovery = nil
 	if err != nil {
 		return "", err
@@ -273,15 +293,19 @@ func (w *lrWorld) moveCopyPartialStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) moveResumeStep(outcome) (string, error) {
-	copy, err := w.moving()
+	copy, err := w.continueMove()
 	if err != nil {
 		return "", err
 	}
-	if _, err := w.completeMove(copy); errors.Is(err, rolelease.ErrNotMoving) {
+	if err := w.captureRecovery(copy); errors.Is(err, rolelease.ErrNotMoving) {
 		return "not moving", nil
 	} else if err != nil {
 		return "", err
 	}
+	if _, err := w.completeMove(); err != nil {
+		return "", err
+	}
+	w.recovery = nil
 	return "resumed", nil
 }
 
@@ -294,8 +318,10 @@ func (w *lrWorld) takeHelper(h int64) (lrHelper, error) {
 	return a, nil
 }
 
+// servingStamp puts the serving stamp of helper a by the listing and the pin that it kept, so that a late
+// helper reaches the bucket's compare-and-set as it does in service.
 func (w *lrWorld) servingStamp(a lrHelper) (rolelease.Stamp, bool, error) {
-	batch, stamp, err := rolelease.MoveServingStamp(a.copy, a.rev, a.nonce)
+	batch, stamp, err := rolelease.MoveServingStamp(a.copy, a.pin, a.end, a.nonce)
 	if err != nil {
 		return stamp, false, err
 	}
@@ -349,7 +375,6 @@ func (w *lrWorld) rollbackObjectStep(o outcome) (string, error) {
 
 func (w *lrWorld) recreateBucketStep(outcome) (string, error) {
 	w.recreateLeases()
-	w.lossy = true
 	return "recreated", nil
 }
 
@@ -360,7 +385,6 @@ func (w *lrWorld) copyBucketStep(outcome) (string, error) {
 
 func (w *lrWorld) restoreBucketStep(outcome) (string, error) {
 	w.restoreLeases()
-	w.lossy = true
 	return "restored", w.advance(fmt.Sprintf("restore:%d", w.k))
 }
 

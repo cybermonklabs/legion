@@ -11,7 +11,7 @@ import (
 const lrFenceSubject = "notifications.envoy.kept.fence." + lrRole
 
 var lrOldPathActions = []rolelease.RecoveryAction{
-	rolelease.RecoverGuard, rolelease.RecoverFence, rolelease.RecoverUnguard, rolelease.RecoverCoverage, rolelease.RecoverSequence, rolelease.RecoverMark, rolelease.RecoverImportCompletion,
+	rolelease.RecoverGuard, rolelease.RecoverFence, rolelease.RecoverUnleased, rolelease.RecoverCoverage, rolelease.RecoverSequence, rolelease.RecoverMark, rolelease.RecoverImportCompletion,
 }
 
 func (w *lrWorld) withEmptyOldPath(in rolelease.RecoveryInput) (rolelease.RecoveryInput, error) {
@@ -33,7 +33,7 @@ func (w *lrWorld) withEmptyOldPath(in rolelease.RecoveryInput) (rolelease.Recove
 		in.Fence.Messages = append(in.Fence.Messages, rolelease.StoredTurn{RoleTurn: turn, Sequence: c.Sequence, StoredAt: c.StoredAt})
 	}
 	in.Lanes = rolelease.RecoveryLanes{
-		Scan: rolelease.MoveScan{Complete: true, CapturedAt: w.now()}, ScanID: fmt.Sprintf("%032x", 0x5ca0000+info.LastSequence), First: info.LastSequence + 1,
+		Scan: rolelease.MoveScan{Complete: true, CapturedAt: w.now()}, ScanID: fmt.Sprintf("%032x", 0x5ca0000+info.LastSequence), Pin: in.Pin, First: info.LastSequence + 1,
 		Boundary: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, LegacyBase: rolelease.LegacyBase{Revision: 1, Absent: true},
 	}
 	return in, nil

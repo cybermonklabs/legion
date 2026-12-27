@@ -37,8 +37,9 @@ module lease_recovery {
     rev: l.rev + 1,
   }
 
-  // Handled progress or the descriptor passed s, so no evidence at s is needed.
-  pure def passed(pr: Project, s: int): bool = s <= pr.handled or covers(pr.range, s)
+  // Handled progress or the descriptor passed s, so no evidence at s is needed. Sequence 0 is no
+  // place: a decision whose record names none has no evidence yet.
+  pure def passed(pr: Project, s: int): bool = s > 0 and (s <= pr.handled or covers(pr.range, s))
   // The lease shows the message at s decided.
   pure def decidedAt(pr: Project, s: int): bool = passed(pr, s) or s <= pr.floor or (pr.slot.kind != "" and pr.slot.seq == s)
   // The current history keeps a copy of p that neither the lease nor its record's owed decision
@@ -203,7 +204,9 @@ module lease_recovery {
       ...now,
       mailbox: m,
       lease: if (lease.state == "active") { ...l, pair: { ...l.pair, generation: g } } else l,
+      bucket: leftBehind(bucket, l),
       world: { ...advanced(world, g), host: clampedHost(world.host, t) },
+      ledger: { ...ledger, older: liveDecisions(ledger) },
       replicas: { ...replicas, recovering: true },
       outcome: { ...outcomeOf("restoreStream", "recovering", lease), seq: t },
     }
@@ -228,7 +231,7 @@ module lease_recovery {
       ...now,
       lease: if (retained) l else ABSENT_LEASE,
       mailbox: { ...mailbox, entries: mailbox.entries.keys().filter(s => mailbox.entries.get(s).present).mapBy(s => mailbox.entries.get(s)) },
-      bucket: { ...bucket, purged: Set(), records: Map() },
+      bucket: { ...bucket, purged: Set(), left: Set(), silent: Set(), records: Map() },
       world: advanced(world, g),
       ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions) },
       replicas: { ...replicas, recovering: true },
@@ -247,20 +250,22 @@ module lease_recovery {
     val back = world.snapshot
     val m = restored(mailbox, t)
     val g = world.object.generation + 1
+    val l = clamped(back.lease, m, t)
+    val kept = { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(back.decisions) }
     all {
       not(replicas.recovering),
       t >= 1,
       t < mailbox.tail,
       grant({
         ...now,
-        lease: { ...clamped(back.lease, m, t), pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
-        bucket: { ...bucket, purged: back.bucket.purged, records: back.bucket.records.keys().mapBy(pub => {
+        lease: { ...l, pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
+        bucket: leftBehind({ ...bucket, purged: back.bucket.purged, records: back.bucket.records.keys().mapBy(pub => {
           val r = back.bucket.records.get(pub)
           { ...r, uncertain: r.uncertain or not(r.ended) }
-        }) },
+        }) }, l),
         mailbox: m,
         world: { ...advanced(world, g), host: clampedHost(world.host, t) },
-        ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(back.decisions) },
+        ledger: { ...kept, older: liveDecisions(kept) },
         replicas: { ...replicas, recovering: true },
         outcome: { ...outcomeOf("restoreBoth", "recovering", lease), seq: t },
       }),
@@ -298,12 +303,15 @@ module lease_recovery {
   // A record keeps the decision that it holds or that another store names, with its evidence, or is
   // ended lost with one lost marker where its copy is gone and nothing names a decision. A decision
   // that the ledger lost with the bucket is live again under the nonce that survives, with unknown
-  // read state. Old coordinates give no floor, position or coverage.
+  // read state. Old coordinates give no floor, position or coverage. The write goes into the new
+  // generation, so the record is not left behind, and one that leaves the decision owed writes the lease
+  // again.
   action reconcileRecord(pub: int): bool = {
     val r = bucket.records.get(pub)
     val d = recordPlace(lease, mailbox, bucket, pub)
     val kind = decisionOf(lease, mailbox, bucket, pub)
     val nonce = nonceOf(mailbox, bucket, ledger, pub, kind)
+    val after = recovered(lease, mailbox, bucket, ledger, pub)
     all {
       replicas.recovering,
       not(orphanLeft(lease, mailbox, bucket)),
@@ -313,8 +321,9 @@ module lease_recovery {
       d.store == "" or mailbox.tail < MAX_SEQ,
       commit({
         ...now,
+        lease: if (after.owed and after != r) rewritten(lease) else lease,
         mailbox: withEvidence(mailbox, r.project, pub, d),
-        bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
+        bucket: { ...heard(bucket, pub), nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, after) },
         ledger: if (undecided(r)) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
         outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
       }),
@@ -322,7 +331,7 @@ module lease_recovery {
   }
 
   // A retained copy with no admission record gets its record rebuilt from its wrapper, completed and
-  // with its index key, and with unknown read state.
+  // with its index key, and with unknown read state. It counts as answered only from the recovery's end.
   action reconcileOrphan(s: int): bool = {
     val e = mailbox.entries.get(s)
     all {
@@ -332,20 +341,29 @@ module lease_recovery {
       commit({
         ...now,
         mailbox: { ...mailbox, entries: mailbox.entries.setBy(s, x => { ...x, indexed: true }) },
-        bucket: { ...bucket, records: bucket.records.put(e.pub, { ...openRecord(e.project, s, e.history), generation: lease.pair.generation, uncertain: true }) },
+        bucket: { ...bucket, records: bucket.records.put(e.pub, { ...openRecord(e.project, s, e.history), generation: lease.pair.generation, uncertain: true, rebuilt: true }) },
         outcome: { ...outcomeOf("reconcileOrphan", "rebuilt", lease), project: e.project, seq: s, pub: e.pub },
       }),
     }
   }
 
   // Reconciliation ends, and the role serves, once no class has work left: readiness waits for
-  // the evidence and the owed decisions in their records, and for no notice.
+  // the evidence and the owed decisions in their records, and for no notice. Each record that the
+  // recovery rebuilt then counts as answered.
   action recoveryDone: bool = all {
     replicas.recovering,
     not(slotLeft(lease, mailbox, bucket)),
     not(recordLeft(lease, mailbox, bucket, ledger)),
     not(orphanLeft(lease, mailbox, bucket)),
-    commit({ ...now, replicas: { ...replicas, recovering: false }, outcome: outcomeOf("recoveryDone", "serving", lease) }),
+    commit({
+      ...now,
+      bucket: { ...bucket, records: bucket.records.keys().mapBy(pub => {
+        val r = bucket.records.get(pub)
+        if (r.rebuilt) { ...r, answered: true, rebuilt: false } else r
+      }) },
+      replicas: { ...replicas, recovering: false },
+      outcome: outcomeOf("recoveryDone", "serving", lease),
+    }),
   }
 
   // A record's owed decision goes back into its project's free slot as it was committed, once no
@@ -390,9 +408,12 @@ module lease_recovery {
   // stored, whether its slot is clear or not, no answer before it is, and a fresh decision when
   // recovery lost both record and copy.
   action retrySend(pub: int): bool = {
-    val previous = if (bucket.records.keys().contains(pub)) bucket.records.get(pub) else { ...openRecord("", 0, 0), generation: 0 }
+    // A silent record is none to a retry, whose send is then a new one.
+    val previous = if (bucket.records.keys().contains(pub) and not(bucket.silent.contains(pub))) bucket.records.get(pub) else { ...openRecord("", 0, 0), generation: 0 }
     val p = if (previous.project != "") previous.project else ledger.answers.get(pub).project
     val s = mailbox.tail + 1
+    // The stream takes a second copy of an id only 72 hours after the first.
+    val b = heard(windowPassed(bucket), pub)
     all {
       not(replicas.recovering),
       ledger.answers.keys().contains(pub) or previous.state == "lost",
@@ -421,9 +442,10 @@ module lease_recovery {
         s <= MAX_SEQ,
         commit({
           ...now,
+          lease: rewritten(lease),
           mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { ...storedCopy(p, pub, mailbox.history), indexed: true }) },
-          bucket: { ...bucket, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
-          ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
+          bucket: { ...b, records: b.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
+          ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions.filter(d => d.pub == pub)), answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
           outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: s, pub: pub },
         }),
       },

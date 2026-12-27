@@ -67,9 +67,11 @@ module lease_log {
   // is. The state is "accepting" until the send is completed from its stored copy, then "open", then
   // the kind of its decision. bound marks a record that never named its own copy: a recovery found
   // the decision of an accepting record whose copy was gone, and its place is the marker alone.
-  // origin is what decided a loss, "old_record" or "recovery", and "" for every other state.
+  // origin is what decided a loss, "old_record" or "recovery", and "" for every other state. rebuilt
+  // marks a record that the running recovery made from its copy's wrapper: whether its sender was answered
+  // is unknown, so it counts as answered from the recovery's end.
   type Record = {
-    project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool, ended: bool, bound: bool, origin: str,
+    project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool, ended: bool, bound: bool, origin: str, rebuilt: bool,
   }
   // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
   // and the nonce of the attempt that put it).
@@ -79,8 +81,10 @@ module lease_log {
   type Keys = { lease: bool, complete: bool, writes: Set[int], rev: int }
   // The lease bucket's records and generation keys, its stamp and the sequence that the stamp's last
   // put took, the last sequence of its stream (which a restore rolls back), the counters of nonces
-  // and publication ids, and the publications whose records were purged, whose keys show it.
-  type Bucket = { purged: Set[int], records: int -> Record, generations: int -> Keys, stamp: Stamp, stampRev: int, seq: int, nonce: int, pubs: int }
+  // and publication ids, the publications whose records were purged, whose keys show it, those whose
+  // record a move left in an earlier generation, where it answers for 72 hours after its first answer, and
+  // those whose left record is silent since: it answers no retry, and only a recovery still reads it.
+  type Bucket = { purged: Set[int], left: Set[int], silent: Set[int], records: int -> Record, generations: int -> Keys, stamp: Stamp, stampRev: int, seq: int, nonce: int, pubs: int }
   // A stored message on the role's mailbox subject: kind "data" (a copy), "marker" (an expiry
   // gap marker), "bound" (a current-history lost marker under an expiry's own id) or "loss" (one
   // under the id of a loss or of a refusal whose copy is gone), with its project and publication, its
@@ -147,12 +151,14 @@ module lease_log {
   type Decision = { pub: int, project: str, kind: str, readState: str, nonce: int, by: Refuser }
   type Answer = { seq: int, history: int, generation: int, project: str }
   // The history the properties read: every decision (and those whose lease state a lossy
-  // recovery erased), every epoch pair the lease granted, the answers senders hold, the
-  // writes answered to their callers, and the pages a prefix continuation scanned against the
-  // pages its prefix spans.
+  // recovery erased or a new send under the same id ended, and those made before the current stream
+  // history), every epoch pair the
+  // lease granted, the answers senders hold, the writes answered to their callers, and the pages
+  // a prefix continuation scanned against the pages its prefix spans.
   type Ledger = {
     decisions: Set[Decision],
     erased: Set[Decision],
+    older: Set[Decision],
     pairs: List[Pair],
     answers: int -> Answer,
     answered: Set[int],
@@ -256,10 +262,8 @@ module lease_log {
   // What an earlier lease leaves in the streams once the bucket is lost: a data copy, an expiry's
   // marker or a dead letter that names the lease's holder. A loss's marker proves none, since a send
   // of a role with no lease leaves one too.
-  pure def leaseEvidence(m: Mailbox): bool = any {
-    m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "loss"),
-    m.deadLetters.exists(x => x.by != NOBODY),
-  }
+  pure def leaseEvidence(m: Mailbox): bool =
+    m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "loss") or m.deadLetters.exists(x => x.by != NOBODY)
   // The sequence of a publication's copy in the current history, or 0.
   pure def seqOf(m: Mailbox, pub: int): int = maxOf(m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).pub == pub))
   // The entry kinds that lie under the marker id of a decision of kind.
@@ -288,11 +292,16 @@ module lease_log {
   // The last stored record of project p's role mailbox subject: the anchor that compaction keeps.
   pure def anchor(m: Mailbox, p: str): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).project == p and m.entries.get(s).present))
   pure def handledOf(l: Lease, p: str): int = if (PROJECTS.contains(p)) l.projects.get(p).handled else 0
+  // The lease's own value written again, so a write that was decided on an older read of it loses.
+  pure def rewritten(l: Lease): Lease = { ...l, rev: l.rev + 1 }
   pure def setProject(l: Lease, p: str, pr: Project): Lease = { ...l, projects: l.projects.set(p, pr), rev: l.rev + 1 }
   // The lease once the mailbox stores what p's pending slot waits for, which writes no lease key.
   pure def slotSeen(l: Lease, p: str, sl: Slot): Lease = { ...l, projects: l.projects.setBy(p, pr => { ...pr, slot: sl }) }
   // What the lease key itself holds of a project's state.
   pure def written(pr: Project): Project = { ...pr, slot: { ...pr.slot, marker: false, notice: false } }
+  pure def keyGenerations(b: Bucket): Set[int] = b.generations.keys()
+  pure def keysOf(b: Bucket, g: int): Keys =
+    if (b.generations.keys().contains(g)) b.generations.get(g) else { lease: false, complete: false, writes: Set(), rev: 0 }
   pure def recordUncertain(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).uncertain
   // The send of pub is not completed yet: its copy may be stored, and no answer reached its sender.
   pure def accepting(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).state == "accepting"
@@ -307,6 +316,20 @@ module lease_log {
   // The record of pub once its decision owes nothing.
   pure def recordSettled(b: Bucket, pub: int, kind: str): Bucket =
     if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => if (r.state == kind) { ...r, owed: false, ended: true } else r) } else b
+  // A move to lease l's generation takes along each record that is not finished, that owes a write, that
+  // was not answered yet or that a pending decision names. It leaves every other one behind, and one that
+  // was silent stays so.
+  pure def leftBehind(b: Bucket, l: Lease): Bucket = {
+    val ones = b.records.keys().filter(pub => {
+      val r = b.records.get(pub)
+      r.ended and r.answered and not(r.owed) and PROJECTS.forall(p => l.projects.get(p).slot.pub != pub)
+    })
+    { ...b, left: ones.exclude(b.silent), silent: b.silent.intersect(ones) }
+  }
+  // The bucket once 72 hours passed.
+  pure def windowPassed(b: Bucket): Bucket = { ...b, left: Set(), silent: b.silent.union(b.left) }
+  // The bucket once the record of pub is one of the generation that serves.
+  pure def heard(b: Bucket, pub: int): Bucket = { ...b, left: b.left.exclude(Set(pub)), silent: b.silent.exclude(Set(pub)) }
   // The kind of the owed decision that a record holds of the copy at s, or "".
   pure def owedKind(b: Bucket, m: Mailbox, s: int): str = {
     val pub = if (isData(m, s)) m.entries.get(s).pub else 0
@@ -330,5 +353,5 @@ module lease_log {
   pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int, history: int): Entry =
     { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq, history: history }
   pure def openRecord(p: str, s: int, history: int): Record =
-    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false, ended: false, bound: false, origin: "" }
+    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false, ended: false, bound: false, origin: "", rebuilt: false }
 }
