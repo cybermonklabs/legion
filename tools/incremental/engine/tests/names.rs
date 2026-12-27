@@ -1,4 +1,5 @@
-//! What the tester tried and what held. Each has a control: the same check on a way that is wrong, which it catches.
+//! Names and contents of every kind, and a store that lost its objects. Each test has a control: the same check on a way
+//! that is wrong, which it catches.
 #![allow(missing_docs)]
 
 mod common;
@@ -115,13 +116,13 @@ fn each_name_and_each_kind_changes_the_answers_about_a_directory() {
 #[test]
 fn each_name_and_each_kind_comes_back_when_an_output_is_restored() {
     let none: [String; 0] = [];
-    fn list(dir: &Path, name: &str) -> String {
+    fn list(dir: &Path) -> String {
         let mut all = String::new();
         let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
         entries.sort();
         for path in entries {
             let there = fs::symlink_metadata(&path).unwrap();
-            let below = if there.is_dir() { list(&path, name) } else { String::new() };
+            let below = if there.is_dir() { list(&path) } else { String::new() };
             let text = if there.is_file() { fs::read(&path).unwrap() } else { Vec::new() };
             let runs = there.is_file() && there.permissions().mode() & 0o111 != 0;
             let to = fs::read_link(&path);
@@ -139,10 +140,10 @@ fn each_name_and_each_kind_comes_back_when_an_output_is_restored() {
         };
         let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
         scratch.drive(&mut plugin);
-        let before = list(&scratch.path("d"), name);
+        let before = list(&scratch.path("d"));
         fs::remove_dir_all(scratch.path("d")).unwrap();
         let ends = scratch.drive(&mut plugin);
-        if ends["u"] != RESTORED || list(&scratch.path("d"), name) != before {
+        if ends["u"] != RESTORED || list(&scratch.path("d")) != before {
             lost.push(format!("{name}: {:?}", ends["u"]));
         }
     }

@@ -63,7 +63,7 @@ fn answer(question: &Value, asker: Option<&str>, has_values: bool) -> Value {
     let (kind, of) = question.as_object().unwrap().iter().next().unwrap();
     let (first, second) = text(&of[1]).split_once(' ').unwrap_or((text(&of[1]), ""));
     match (kind.as_str(), text(&of[0])) {
-        ("may_keep", _) => json!(Some("yes").filter(|_| definition(text(of))["keep"] != false)),
+        ("may_keep", _) => json!((definition(text(of))["keep"] != false).then_some("yes")),
         ("asks", _) => {
             let known = Some(definition(text(of))).filter(|unit| unit["known"] == true);
             let known = known.map_or(json!([]), |unit| unit["reads"].clone());
