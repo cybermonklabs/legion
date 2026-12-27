@@ -53,8 +53,9 @@ const (
 // this test holds would queue it on before it ever reached the room. So the row needs a page
 // each build admits writable, and skips where the fleet admits none (a release that raises the
 // document schema manifest, admittedScope in twobuild_documents_test.go).
+//
+//nolint:paralleltest // it holds the first build's save open while it observes the second, within the server's roomCommitTimeout, a wall-clock bound parallel tests' load could push it past.
 func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
-	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
