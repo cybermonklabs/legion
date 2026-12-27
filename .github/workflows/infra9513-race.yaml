@@ -1,0 +1,32 @@
+name: catch-up race trace
+
+on:
+  push:
+    branches: ['scratch/INFRA-9513-race']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/infra9513-race
+          persist-credentials: false
+      - name: Repeat the three cases
+        run: bash .github/infra9513-race/run.sh "$RUNNER_TEMP/results" 600
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: race-${{ matrix.runner }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 14
+          if-no-files-found: error
