@@ -222,3 +222,53 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 		}
 	})
 }
+
+// TestADeliveredRetryLeavesTheLaterPostsFree: once a Retry of a mention is delivered, in the same
+// mode or in another, the attempt it overtook holds back no later mention of that session, though
+// it stays pending for the rest of its back-off, here an hour. The later mention is sent with no
+// timer moved.
+func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
+	t.Parallel()
+	const session, target = "s-retried", "session:s-retried"
+	for _, mode := range []string{"steer", "btw"} {
+		t.Run("retried in "+mode, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
+			rig := newRelayRig(t, listener)
+			_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+			comment := rig.mention(t, "s-retried, a mention whose Retry is delivered first.", nil, target)
+			first := requireCommittedIntents(t, rig.database, comment, 1)[0]
+			awaitFailedTry(t, rig.database, first.ID, 1)
+			atRest("the holder resting with attempt 1 backed off")
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				with held as (
+					update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 returning event_id
+				)
+				update events set next_attempt_at = now() + interval '1 hour'
+				where id = (select event_id from held) and published_at is null
+			`, first.ID); err != nil {
+				t.Fatalf("back attempt 1 and its event off for an hour: %v", err)
+			}
+			listener.answer(session, answersStored)
+			retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+				map[string]any{"delivery": mode, "target": target})
+			if attempt := createdAttempt(t, "the mention's Retry", retried); attempt != 2 {
+				t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1", attempt)
+			}
+			if settled := awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, comment)[1].ID); settled.State != model.IntentSent {
+				t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
+			}
+
+			later := intentsOfPost(t, rig.database, rig.mention(t, "s-retried, a later mention.", nil, target))
+			if len(later) != 1 {
+				t.Fatalf("the later mention committed the intents %+v, want 1", later)
+			}
+			if settled := awaitIntentSettled(t, rig.database, later[0].ID); settled.State != model.IntentSent {
+				t.Errorf("the later mention's intent settled as %+v, want sent", settled)
+			}
+			if waiting := intentByID(t, rig.database, first.ID); waiting.State != model.IntentPending {
+				t.Errorf("attempt 1's intent reads %+v, want it pending still, in its back-off", waiting)
+			}
+		})
+	}
+}

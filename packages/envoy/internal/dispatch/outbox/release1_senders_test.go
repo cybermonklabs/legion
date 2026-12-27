@@ -722,7 +722,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}{
 		{"the intent pass's read of the due intents", laterPassRead, false},
 		{"the adoption's read of the attempts an older build left", []string{"order by 11"}, true},
-		{"the batch's read of its events' intents", []string{"waiting_on_newer"}, false},
+		{"the batch's read of its events' intents", []string{"left_to_later"}, false},
 		{"the read of when the intent pass is next due", []string{laterNextPassRead}, false},
 	}
 	ran := map[string]storetest.RecordedStatement{}
