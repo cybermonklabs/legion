@@ -1,0 +1,166 @@
+name: INFRA-9239 browser test pull request at 18d0bd60-1
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-merger-set-18d0bd60-1
+permissions:
+  contents: read
+cache-mode: read
+env:
+  BASE_SHA: c6a9fcf1cd752d0fd82c687aa6af775fe7c0fa54
+jobs:
+  labels:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: head shards
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          head: 18d0bd60fe2bb1cf4f7d1a4de8e576aa7c3d5840
+          labels: //packages/dispatch:e2e_full_shard_1043 //packages/dispatch:e2e_full_shard_1049 //packages/dispatch:e2e_full_shard_1060
+        - name: 1049 with only main's Steps cause removed
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          head: 18d0bd60fe2bb1cf4f7d1a4de8e576aa7c3d5840
+          labels: //packages/dispatch:e2e_full_shard_1049
+          overlay: steps
+          sha: 8eb2546da51088d3180ceb59b280856b0f6d40e3fae6e6c4803752a562a08cc8
+          patch: H4sIAAAAAAAC/5WPwU7DMAyG730Kq6dJbdqlTB27DfECSEjcQ+Ks1koSxYbx+GQgUI7MF+v/7F+/7ch7UOpEAmZMxp7NCXl0xMmIXUaccLQxfGBmIxTDUMAgDK//320oOPwEP+vJz/th0HeTne4d6O123u0apdQtyU3XdTelH4+g9HTo99Bd2wwFCLJs2sdqG+IlMMiCkOO7YA8rcXkzBgRrsoOEGd6QuWRCwEvxg6fM0oMJroGfap8T2rb/ky+YyZP9Dqjw02quUv2aBBNX4/qsGi+0uow1eshC3thypy70C4GY2M3KAQAA
+        - name: forced conditions
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          head: 18d0bd60fe2bb1cf4f7d1a4de8e576aa7c3d5840
+          labels: //packages/dispatch:e2e_full_shard_1049 //packages/dispatch:e2e_full_shard_1060
+          overlay: conditions
+          sha: 03375de8f40461d276ad47547b9e247f7c74376f58764b40c2794477a8577c59
+          patch: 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
+        - name: message never settles
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          head: 18d0bd60fe2bb1cf4f7d1a4de8e576aa7c3d5840
+          labels: //packages/dispatch:e2e_full_shard_1049
+          overlay: never
+          sha: a23ce6f7a1737f42538c1529807cfd2e1664837c3945b7e51b038001e5b95f52
+          patch: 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
+        - name: page sends no login
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          head: 18d0bd60fe2bb1cf4f7d1a4de8e576aa7c3d5840
+          labels: //packages/dispatch:e2e_full_shard_1049
+          overlay: nologin
+          sha: a472e1cdaf57d6d664a81bd2c5959851d5f62402966a223ade3d6bbdd65bb114
+          patch: H4sIAAAAAAAC/5WPT0/DMAzF7/0UVk+ruiQtTNs0GIw/B45oFw6c0tRrLbq0ijM2iS9P1g6EBIdxst7zz892SZsNCFGRB606bd50haxK4k57U6s9FoqdUbojZRpC66VnKM4lI7IlHqAwxeZipqWcZ3MsLmeQZ9l0MomEEOdvjdI0/cfm1QpEnmfT8QzSUw0WHrrWeTCNZobHU8JdRw/9HHxEAJAs4Nm1W2K8XiN3rWW8GToAJigPxY6aEpbgdtaSre6PcpRc/UT4GLcMYwIG12EZLNINLyBmvUXROqrIxuMo/QMJh9WSvXaeX8jXo7h/7z1XW2Tu/48TuIU43Olj+BU5JIKUkiz5b12jLtGF+Ncvp2cs7uFpaI2OvDxxyTj6BJZBG50gAgAA
+    steps:
+    - name: Free disk space
+      run: "df -h /\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup \\\n  /opt/hostedtoolcache/CodeQL\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.HEAD_SHA }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the head and its comparison base
+      run: "set -euo pipefail\nhead=$(git rev-parse HEAD)\n[[ \"$head\" == \"$HEAD_SHA\" ]] || { echo \"::error::checked out $head, want $HEAD_SHA\"; exit 1; }\ngit merge-base --is-ancestor \"$BASE_SHA\" \"$head\" || { echo \"::error::$BASE_SHA is not an ancestor of $head\"; exit 1; }\nprintf 'Testing %s against %s\\n' \"$head\" \"$BASE_SHA\"\n{\n  printf 'LEGION_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'LEGION_BASE_KIND=pull-request\\n'\n  printf 'REGISTRY_MODE=head\\n'\n  printf 'REGISTRY_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'REGISTRY_HEAD_SHA=%s\\n' \"$head\"\n  printf 'BEP_DIR=%s/bazel-bep\\n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\nmkdir -p \"$RUNNER_TEMP/bazel-bep\"\ngit diff --exit-code\nprintf '%s\\n' \"$head\" > \"$RUNNER_TEMP/bazel-bep/tested-head.txt\"\nprintf '%s\\n' \"$BASE_SHA\" > \"$RUNNER_TEMP/bazel-bep/comparison-base.txt\"\n"
+    - name: Apply the overlay in a local commit
+      if: matrix.overlay != ''
+      env:
+        PATCH: ${{ matrix.patch }}
+        PATCH_SHA: ${{ matrix.sha }}
+        OVERLAY: ${{ matrix.overlay }}
+      run: 'set -euo pipefail
+
+        [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]]
+
+        patch="$RUNNER_TEMP/$OVERLAY.patch"
+
+        printf ''%s'' "$PATCH" | base64 -d | gunzip > "$patch"
+
+        echo "$PATCH_SHA  $patch" | sha256sum -c
+
+        git apply --index "$patch"
+
+        git -c user.name=merger -c user.email=merger@localhost commit -q -m "LOCAL ONLY: $OVERLAY"
+
+        [[ "$(git rev-parse HEAD^)" == "$HEAD_SHA" && -z "$(git status --porcelain)" ]]
+
+        mkdir -p "$RUNNER_TEMP/bazel-bep"
+
+        { echo "overlay $OVERLAY"; echo "parent $HEAD_SHA"; echo "tested local commit $(git rev-parse HEAD), pushed nowhere"; echo "tree $(git rev-parse ''HEAD^{tree}'')"; git diff "$HEAD_SHA" HEAD; } > "$RUNNER_TEMP/bazel-bep/local-commit.txt"
+
+        head -4 "$RUNNER_TEMP/bazel-bep/local-commit.txt"; git diff --stat "$HEAD_SHA" HEAD
+
+        '
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: 'set -euo pipefail
+
+        snapshots="$RUNNER_TEMP/change-base"
+
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+
+        printf ''LEGION_BASE_SNAPSHOTS=%s\n'' "$snapshots" >> "$GITHUB_ENV"
+
+        '
+    - name: Write this job's labels
+      env:
+        LABELS: ${{ matrix.labels }}
+        OPERATION: ${{ matrix.operation }}
+      run: "set -euo pipefail\nlist=\"$RUNNER_TEMP/labels.txt\"\nprintf '%s\\n' \"$LABELS\" | tr ' ' '\\n' | LC_ALL=C sort -u > \"$list\"\n[[ -s \"$list\" ]]\ncp \"$list\" \"$BEP_DIR/expected-labels.txt\"\nexpr=\"set($(paste -sd ' ' \"$list\"))\"\nif [[ \"$OPERATION\" == test ]]; then\n  expr=\"kind(\\\"(_test|test_suite) rule\\\", $expr)\"\nfi\nquery_status=0\nbazel query --keep_going --lockfile_mode=error --output=label \"$expr\" \\\n  > \"$RUNNER_TEMP/exist-unsorted.txt\" 2> \"$BEP_DIR/label-query.stderr\" || query_status=$?\nLC_ALL=C sort -u \"$RUNNER_TEMP/exist-unsorted.txt\" > \"$RUNNER_TEMP/exist.txt\"\ncat \"$BEP_DIR/label-query.stderr\"\ncomm -3 \"$list\" \"$RUNNER_TEMP/exist.txt\" > \"$BEP_DIR/label-difference.txt\"\nif (( query_status != 0 )) || [[ -s \"$BEP_DIR/label-difference.txt\" ]]; then\n  cat \"$BEP_DIR/label-difference.txt\"\n  echo '::error::A planned label is absent, is not a test for a test row, or the graph could not load.'\n  exit 1\nfi\ngit diff --exit-code\ncat \"$list\"\n"
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Start isolated test Docker
+      id: test-docker
+      if: runner.arch == 'X64'
+      run: "set -euo pipefail\nsettings=$(bash bazel/tools/test-docker.sh start)\nif [[ -z \"$settings\" ]]; then\n  echo '::error::The GitHub runner did not start the isolated test Docker.' >&2\n  exit 1\nfi\nprintf '%s\\n' \"$settings\" >> \"$GITHUB_ENV\"\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\nnet=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< \"$settings\")\necho \"build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}\" >> \"$HOME/.bazelrc\"\n"
+    - name: Build and test
+      timeout-minutes: 280
+      env:
+        UNSET_CI: ${{ matrix.unset_ci }}
+        OPERATION: ${{ matrix.operation }}
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\n.github/scripts/ci-oom-kills.sh > \"$RUNNER_TEMP/oom-kills-before\"\nbazel_flags=(--config=ci --remote_download_minimal --jobs=64\n  --nobuild_runfile_links\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\nrun=()\nextra=()\nif [[ \"${UNSET_CI:-}\" == true ]]; then\n  run=(env -u CI)\n  extra=(--strategy=TestRunner=local)\n  sudo chmod 666 /var/run/docker.sock\nfi\ncase \"$OPERATION\" in\n  build)\n    \"${run[@]}\" bazel build \"${bazel_flags[@]}\" \"${extra[@]}\" \\\n      --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" \\\n      --build_event_json_file=\"$BEP_DIR/build.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/build-exec.binpb.zst\"\n    ;;\n  test)\n    \"${run[@]}\" bazel test \"${bazel_flags[@]}\" \"${extra[@]}\" \\\n      --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only --nocache_test_results \\\n      --test_timeout=60,300,900,4200 \\\n      --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n    ;;\n  *) echo \"::error::Unknown operation $OPERATION\"; exit 2 ;;\nesac\n"
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: "set -euo pipefail\ncapture_cache_access() {\n  [[ \"$GITHUB_JOB\" == ci ]] || return 0\n  bash \"$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh\" capture ||\n    printf '%s\\n' '::warning::Could not record the Bazel cache access trace.'\n}\ntrap capture_cache_access EXIT\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  \"$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh\" \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  cp \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 -I - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\ndef report_key(identity):\n    return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))\n\nfailed = set()\nattempts = []\nreport_keys = set()\nrepeated_keys = set()\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            identity = event['id']['testResult']\n            key = report_key(identity)\n            if key in report_keys:\n                repeated_keys.add(key)\n            report_keys.add(key)\n            attempts.append((identity, result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    if report_key(identity) in repeated_keys:\n        suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()\n    xml = None\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log' and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        copied = False\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                copied = True\n        if not copied and not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n            continue\n        if name == 'test.xml':\n            xml = (uri, report.relative_to(dest).as_posix())\n    return xml\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)\n(dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\\n')\nPY\n"
+    - name: Keep the images
+      if: always()
+      run: "set -uo pipefail\n[[ -f \"$RUNNER_TEMP/bazel-bep/bep.json\" ]] || exit 0\npython3 -I - \"$RUNNER_TEMP/bazel-bep\" <<'PY'\nimport hashlib, json, re, sys, urllib.request\nfrom pathlib import Path\nfrom urllib.parse import unquote\ndest = Path(sys.argv[1]); kept = 0\nfor line in open(dest / \"bep.json\"):\n    try: event = json.loads(line)\n    except json.JSONDecodeError: continue\n    result = event.get(\"testResult\")\n    if not result: continue\n    label = event[\"id\"][\"testResult\"][\"label\"].removeprefix(\"//\").replace(\":\", \"/\")\n    for item in result.get(\"testActionOutput\", []):\n        name = unquote(item[\"name\"])\n        if not name.startswith(\"test.outputs/\") or not name.endswith((\".png\", \".md\")) or \"..\" in name: continue\n        match = re.fullmatch(r\"bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)\", item.get(\"uri\", \"\"))\n        if not match: continue\n        try: data = urllib.request.urlopen(f\"http://127.0.0.1:9093/cas/{match[1]}\", timeout=30).read()\n        except Exception as error: print(\"::warning::image not kept\", name, error); continue\n        assert hashlib.sha256(data).hexdigest() == match[1]\n        path = dest / \"images\" / label / name.removeprefix(\"test.outputs/\")\n        path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(data); kept += 1\nprint(\"kept\", kept, \"files\")\nPY\n"
+    - name: Check for runner out-of-memory kills
+      if: always()
+      run: "set -euo pipefail\n[[ -s \"$RUNNER_TEMP/oom-kills-before\" ]] || exit 0\nif ! jq -e 'all(.vmstat, .cgroup; type == \"object\" and has(\"before\") and has(\"after\")\n  and all(.before, .after; . == null or (type == \"number\" and . >= 0))\n  and (.before == null or .after == null or .after <= .before))' \\\n  \"$RUNNER_TEMP/bazel-bep/oom-kills.json\" >/dev/null; then\n  echo '::error::The runner recorded more out-of-memory kills, or its recorded counts could not be read.'\n  exit 1\nfi\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
+    cache-mode: read
+    env:
+      HEAD_SHA: ${{ matrix.head }}
