@@ -397,6 +397,11 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 			d.Batch = rec.batch(d.Batch)
 			return d, err
 		}
+		c.end = func(in rolelease.ControlEndInput) (rolelease.ControlEndDecision, error) {
+			d, err := rolelease.DecideControlEnd(in)
+			d.Batch = rec.batch(d.Batch)
+			return d, err
+		}
 		c.moveApply = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
 			b, err := rolelease.ApplyMoveControl(key, read, a)
 			return rec.batch(b), err
@@ -423,6 +428,9 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	if err := w.apply(ctx, rec.value(superseding)); err != nil {
+		return err
+	}
+	if err := w.end(ctx, ctlOpKey(s3ID(3)), ctlWinner(3, "conn-3")); err != nil {
 		return err
 	}
 	head, revision, err := w.head()
@@ -1311,6 +1319,7 @@ func classRows() []classRow {
 		one(rolelease.WriteAdmissionTransition, s, send, control),
 		one(rolelease.WriteControlClose, s, control),
 		one(rolelease.WriteControlResult, s, control),
+		one(rolelease.WriteControlEnd, s, control),
 		one(rolelease.WriteMoveAbort, s, activation),
 		one(rolelease.WriteDrainDelete, s, control),
 		one(rolelease.WriteRefusalMove, s, refusal),
@@ -1452,8 +1461,8 @@ func TestEachBatchDescriptionCarriesItsWriteClass(t *testing.T) {
 		}
 	}
 	plant("mark-a-settling-write-ordinary", classAs(o, rolelease.WriteLossMarker, rolelease.WriteDeadLetter), rolelease.WriteLossMarker, rolelease.WriteDeadLetter)
-	plant("describe-the-abort-a-result-key-delete-or-the-drain-delete-as-ordinary", classAs(o, rolelease.WriteMoveAbort, rolelease.WriteControlResult, rolelease.WriteDrainDelete),
-		rolelease.WriteMoveAbort, rolelease.WriteControlResult, rolelease.WriteDrainDelete)
+	plant("describe-the-abort-a-result-key-delete-an-end-report-or-the-drain-delete-as-ordinary", classAs(o, rolelease.WriteMoveAbort, rolelease.WriteControlResult, rolelease.WriteControlEnd, rolelease.WriteDrainDelete),
+		rolelease.WriteMoveAbort, rolelease.WriteControlResult, rolelease.WriteControlEnd, rolelease.WriteDrainDelete)
 	plant("describe-a-control-close-a-control-transition-or-a-refusal-step-as-ordinary", classAs(o, rolelease.WriteControlClose, rolelease.WriteAdmissionTransition, rolelease.WriteRefusalMove, rolelease.WriteRefusalClear),
 		rolelease.WriteControlClose, rolelease.WriteAdmissionTransition, rolelease.WriteRefusalMove, rolelease.WriteRefusalClear)
 	plant("describe-an-answered-write-as-settling", classAs(s, rolelease.WriteInputClaim, rolelease.WriteOwnerClear, rolelease.WriteHandBackMark, rolelease.WriteReap, rolelease.WriteAdapterCut, rolelease.WriteRefusalInstall),

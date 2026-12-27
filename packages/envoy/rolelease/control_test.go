@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -23,15 +24,30 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 	reset := strings.Repeat("ab", 16)
 	renewal := strings.Repeat("1", 32)
 	callerID := rolelease.ControlKeyHash("ctl-17")
+	listener := rolelease.ExecutorIdentity{Kind: rolelease.CallerListener, Identity: "listener-17", Process: "proc-17"}
+	session := rolelease.ExecutorIdentity{Kind: rolelease.CallerSession, Identity: "agent-1", Session: recSession, Process: "proc-17"}
 	operations := []rolelease.ControlOperation{
-		{ID: callerID, Kind: rolelease.ControlOperationCaller, Executor: "conn-17"},
-		{ID: renewal, Kind: rolelease.ControlOperationRenewal, Executor: "conn-17"},
-		{ID: strings.Repeat("2", 32), Kind: rolelease.ControlOperationReap, Executor: "conn-17"},
-		{ID: strings.Repeat("3", 32), Kind: rolelease.ControlOperationTakeover, Executor: "conn-17"},
-		{ID: reset, Kind: rolelease.ControlOperationClearingReset, Executor: "conn-17", Clears: callerID},
-		{ID: strings.Repeat("ef", 16), Kind: rolelease.ControlOperationClearingReset, Executor: "conn-17", Clears: renewal},
+		{ID: callerID, Kind: rolelease.ControlOperationCaller, Executor: "conn-17", StartedBy: listener},
+		{ID: renewal, Kind: rolelease.ControlOperationRenewal, Executor: "conn-17", StartedBy: session},
+		{ID: strings.Repeat("2", 32), Kind: rolelease.ControlOperationReap, Executor: "conn-17", StartedBy: listener},
+		{ID: strings.Repeat("3", 32), Kind: rolelease.ControlOperationTakeover, Executor: "conn-17", StartedBy: listener},
+		{ID: reset, Kind: rolelease.ControlOperationClearingReset, Executor: "conn-17", StartedBy: listener, Clears: callerID},
+		{ID: strings.Repeat("ef", 16), Kind: rolelease.ControlOperationClearingReset, Executor: "conn-17", StartedBy: listener, Clears: renewal},
 	}
-	operationNames := []string{"control", "renewal", "reap", "takeover", "clearing_reset", "clearing_reset-of-a-renewal"}
+	type storedOperation struct {
+		name      string
+		operation rolelease.ControlOperation
+	}
+	var stored []storedOperation
+	for n, name := range []string{"control", "renewal", "reap", "takeover", "clearing_reset", "clearing_reset-of-a-renewal"} {
+		unknown, ended := operations[n], operations[n]
+		unknown.StartedBy, ended.Ended = rolelease.ExecutorIdentity{}, true
+		stored = append(stored, storedOperation{name, operations[n]}, storedOperation{name + "-of-an-unknown-starter", unknown}, storedOperation{name + "-ended", ended})
+	}
+	stored = append(stored, storedOperation{"largest", rolelease.ControlOperation{
+		ID: strings.Repeat("cd", 16), Kind: rolelease.ControlOperationClearingReset, Executor: strings.Repeat(`"`, native.PresenceClientInstanceIDMaxBytes), Ended: true, Clears: callerID,
+		StartedBy: rolelease.ExecutorIdentity{Kind: rolelease.CallerDispatch, Identity: strings.Repeat("i", native.RoleChainIdentityMaxBytes), Session: strings.Repeat("s", native.NativeSessionIDMaxBytes), Process: strings.Repeat(`"`, native.PresenceClientInstanceIDMaxBytes)},
+	}})
 	heads := map[string]rolelease.ControlHead{
 		"open":                    {Open: 0},
 		"closed":                  {Closed: recActivation, Open: 2},
@@ -117,6 +133,24 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 		clears("clears-65", callerID+"0"),
 		clears("clears-uppercase", strings.ToUpper(callerID)),
 		clears("clears-non-hex", callerID[:63]+"g"),
+		{"starter-without-kind", callerKey, string(recSet(t, callerValue, "started_by.kind", recDelete))},
+		{"starter-without-identity", callerKey, string(recSet(t, callerValue, "started_by.identity", recDelete))},
+		{"starter-without-process", callerKey, string(recSet(t, callerValue, "started_by.process", recDelete))},
+		{"starter-with-no-member", callerKey, string(recSet(t, callerValue, "started_by", map[string]any{}))},
+		{"starter-null", callerKey, string(recSet(t, callerValue, "started_by", nil))},
+		{"starter-text", callerKey, string(recSet(t, callerValue, "started_by", "listener-17"))},
+		{"starter-of-no-caller-kind", callerKey, string(recSet(t, callerValue, "started_by.kind", "robot"))},
+		{"starter-with-an-empty-identity", callerKey, string(recSet(t, callerValue, "started_by.identity", ""))},
+		{"starter-with-an-empty-process", callerKey, string(recSet(t, callerValue, "started_by.process", ""))},
+		{"starter-with-a-process-over-its-bound", callerKey, string(recSet(t, callerValue, "started_by.process", strings.Repeat("p", native.PresenceClientInstanceIDMaxBytes+1)))},
+		{"listener-starter-with-a-session", callerKey, string(recSet(t, callerValue, "started_by.session", recSession))},
+		{"session-starter-without-its-session", renewalKey, string(recSet(t, renewalValue, "started_by.session", recDelete))},
+		{"session-starter-with-no-session-id", renewalKey, string(recSet(t, renewalValue, "started_by.session", "ses.17 with a dot"))},
+		{"starter-with-an-unknown-member", callerKey, string(recSet(t, callerValue, "started_by.connection", "conn-17"))},
+		{"ended-false", callerKey, string(recSet(t, callerValue, "ended", false))},
+		{"ended-text", callerKey, string(recSet(t, callerValue, "ended", "true"))},
+		{"ended-of-an-unknown-starter", callerKey, string(recSet(t, recSet(t, callerValue, "ended", true), "started_by", recDelete))},
+		{"unknown-member", callerKey, string(recSet(t, callerValue, "ended_at", "2026-12-24T17:33:01.762298000Z"))},
 		{"empty", resetKey, ""},
 	}
 	real := controlCodec{decodeHead: rolelease.DecodeControlHead, decodeOperation: rolelease.DecodeControlOperation, copyToNext: rolelease.CopyRecordToGeneration}
@@ -135,10 +169,10 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 			return nil
 		}},
 		{"operation-round-trip", func(codec controlCodec) error {
-			for n, want := range operations {
-				key := rolelease.ControlOperationKey(3, recRole, want.ID)
-				if got, err := codec.decodeOperation(key, operationValue(want)); err != nil || got != want {
-					return fmt.Errorf("the %s operation decodes as %+v, %v; want %+v", operationNames[n], got, err, want)
+			for _, want := range stored {
+				key := rolelease.ControlOperationKey(3, recRole, want.operation.ID)
+				if got, err := codec.decodeOperation(key, operationValue(want.operation)); err != nil || got != want.operation {
+					return fmt.Errorf("the %s operation decodes as %+v, %v; want %+v", want.name, got, err, want.operation)
 				}
 			}
 			return nil
@@ -225,6 +259,62 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 				}))
 			},
 		}},
+		{"drop-the-starter", "operation-round-trip", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				operation, err := rolelease.DecodeControlOperation(key, data)
+				operation.StartedBy = rolelease.ExecutorIdentity{}
+				return operation, err
+			},
+		}},
+		{"drop-the-end", "operation-round-trip", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				operation, err := rolelease.DecodeControlOperation(key, data)
+				operation.Ended = false
+				return operation, err
+			},
+		}},
+		{"refuse-a-value-of-an-unknown-starter", "operation-round-trip", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				operation, err := rolelease.DecodeControlOperation(key, data)
+				if err == nil && operation.StartedBy == (rolelease.ExecutorIdentity{}) {
+					return rolelease.ControlOperation{}, fmt.Errorf("%s names no starter", key)
+				}
+				return operation, err
+			},
+		}},
+		{"take-a-partial-starter-as-unknown", "malformed", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				return rolelease.DecodeControlOperation(key, controlRewrite(data, func(member map[string]any) {
+					if starter, ok := member["started_by"].(map[string]any); ok && (starter["kind"] == nil || starter["identity"] == nil || starter["process"] == nil) {
+						delete(member, "started_by")
+					}
+				}))
+			},
+		}},
+		{"take-a-false-end-as-absent", "malformed", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				return rolelease.DecodeControlOperation(key, controlRewrite(data, func(member map[string]any) {
+					if member["ended"] == false {
+						delete(member, "ended")
+					}
+				}))
+			},
+		}},
+		{"take-an-end-of-an-unknown-starter", "malformed", controlCodec{
+			decodeHead: real.decodeHead, copyToNext: real.copyToNext,
+			decodeOperation: func(key string, data []byte) (rolelease.ControlOperation, error) {
+				return rolelease.DecodeControlOperation(key, controlRewrite(data, func(member map[string]any) {
+					if member["started_by"] == nil {
+						delete(member, "ended")
+					}
+				}))
+			},
+		}},
 		{"accept-a-liberal-time", "malformed", controlCodec{
 			decodeOperation: real.decodeOperation, copyToNext: real.copyToNext,
 			decodeHead: func(key string, data []byte) (rolelease.ControlHead, error) {
@@ -267,8 +357,8 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 			return rolelease.EncodeControlHead(key, head)
 		})
 		operationVectors := recVectors{Kind: rolelease.KindControlOperation}
-		for n, operation := range operations {
-			operationVectors.valid(operationNames[n], rolelease.ControlOperationKey(3, recRole, operation.ID), operationValue(operation), nil)
+		for _, vector := range stored {
+			operationVectors.valid(vector.name, rolelease.ControlOperationKey(3, recRole, vector.operation.ID), operationValue(vector.operation), nil)
 		}
 		for _, operation := range badOperations {
 			operationVectors.malformed(operation.name, operation.key, operation.value)

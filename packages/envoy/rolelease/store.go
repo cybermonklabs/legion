@@ -234,6 +234,7 @@ const (
 	WriteAdmissionTransition  WriteKind = "admission_transition"
 	WriteControlClose         WriteKind = "move_control_close"
 	WriteControlResult        WriteKind = "control_result"
+	WriteControlEnd           WriteKind = "control_end"
 	WriteMoveAbort            WriteKind = "move_abort"
 	WriteDrainDelete          WriteKind = "drain_delete"
 	WriteRefusalMove          WriteKind = "recipient_refusal_position_move"
@@ -311,6 +312,7 @@ var writeClasses = [...]struct {
 	{WriteAdmissionTransition, Settling},
 	{WriteControlClose, Settling},
 	{WriteControlResult, Settling},
+	{WriteControlEnd, Settling},
 	{WriteMoveAbort, Settling},
 	{WriteDrainDelete, Settling},
 	{WriteRefusalMove, Settling},
