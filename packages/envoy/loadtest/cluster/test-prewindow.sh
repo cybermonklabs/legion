@@ -166,7 +166,6 @@ pass "replay-mix counts each loop's owed work at the window's start and end (loa
 }
 
 prewindow_setup() {
-export FAKE_DRIVE_UNTIL_TERM=1
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
 jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
@@ -184,7 +183,7 @@ hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
 
 part_prewindow() {
 
-local fake_image rates utc_rates bgbase hook got want at prev steps cancels image=$tmp/loadtest-image
+local fake_image rates utc_rates bgbase hook got want at prev steps cancels f image=$tmp/loadtest-image
 prewindow_setup
 loadtest_image_tree "$image" || fail "could not lay out the loadtest image's files in $image"
 FAKE_COPY_SOURCE=seed run_cluster_at "$image/usr/local/bin/cluster.sh" replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
@@ -202,15 +201,10 @@ steps=(
   "step 2's hold of the Legion stand-in's publishing|$(rline "/loadgen/publishing?mode=hold")"
   "step 2's stop of the worker|$(rline 'scale deployment dispatch-worker --replicas 0')"
   "step 2's count|$(rline2 "secrets='/work/secrets/background-held-pw." 'sh -c name=')"
-  "step 3's lists of the copy's documents|$(rline2 "secrets='/work/secrets/phase-rooms-pw." 'sh -c name=')"
-  "step 3's open-documents drive|$(rline2 ' exec -i drive-x7k2p -c drive -- sh -c ' '/work/loadgen open-docs ')"
   "step 3's Legion copies|$(rline "/loadgen/publishing?mode=phase&copies=10&for=5m")"
   "step 3's writes|$(rline2 "secrets='/work/secrets/phase-pw." 'sh -c name=')"
   "step 3's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-phase-pw." 'sh -c name=')"
-  "step 4's stop of the api and rooms pods|$(rline 'scale deployment dispatch --replicas 0')"
-  "step 4's start of them|$(awk -v b="$base" 'NR > b && index($0, "scale deployment dispatch --replicas 0") { s = 1 } s && index($0, "scale deployment dispatch --replicas 2") { print NR; exit }' "$fake/kubectl.log")"
-  "the drive's stop, its rooms settled by step 4|$(rline2 'exec drive-x7k2p -c drive -- sh -c ' 'cat /work/logs/drive.pid')"
-  "the drive's report into the runner|$(rline ':/work/steps/pw/phase-rooms.json')"
+  "step 3's end, a hold of the Legion stand-in's publishing again|$(awk '$1 == "hold" { n++; if (n == 2) { print $2; exit } }' "$fake/legion-publishing")"
   "phase.json into the runner|$(rline ':/work/steps/pw/phase.json')"
   "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
   "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
@@ -225,20 +219,17 @@ for at in "${steps[@]}"; do
   { [ -n "${at#*|}" ] && ((${at#*|} > prev)); } || fail "the pre-window phase's ${at%%|*} is not after what comes before it (kubectl.log lines: ${steps[*]})"
   prev=${at#*|}
 done
-got=$(awk -v b="$base" 'NR > b && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log")
-[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out -phase-probe /work/phase-rooms.sock"* ]] ||
-  fail "step 3's drive is not loadgen open-docs of the reading its binary carries (no -mix) at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
-! grep -qF 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log" || fail "step 3 copied a reading file into the drive's pod: $(grep -F 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log")"
-jq -e '.mix_file == "open-docs-2026-11-30.json (embedded)"' "$run_dir/steps/pw/phase-rooms/open-docs.json" >/dev/null ||
-  fail "the phase's drive did not hold the reading its binary carries: $(jq -c .mix_file "$run_dir/steps/pw/phase-rooms/open-docs.json" 2>/dev/null)"
-got=$(grep '^phase-rooms-pw ' "$fake/runner-starts") || fail "the phase listed no documents of the copy for its drive"
-[[ $got == "phase-rooms-pw /work/loadgen open-docs-lists -multiple 10 -pg-file /work/secrets/phase-rooms-pw."*"/pg-url -out /work/steps/pw/phase-rooms" ]] ||
-  fail "the drive's documents are not loadgen open-docs-lists at -multiple 10 on the copy's database: $got"
-for want in docs fallback; do
-  [ "$(cat "$run_dir/steps/pw/phase-rooms/$want.txt")" = $'00000000-0000-4000-a000-000000000001\n00000000-0000-4000-a000-000000000002' ] ||
-    fail "the copy's $want list is not the one loadgen open-docs-lists wrote in the runner: $(cat "$run_dir/steps/pw/phase-rooms/$want.txt" 2>/dev/null)"
-  grep -qF -- "cp $run_dir/steps/pw/phase-rooms/$want.txt drive-x7k2p:/work/phase-rooms-$want.txt -c drive" "$fake/kubectl.log" ||
-    fail "the drive's pod was not given the copy's $want list"
+got=$(awk -v a="$(rline2 "secrets='/work/secrets/background-before-pw." 'sh -c name=')" -v z="$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')" \
+  'NR > a && NR < z && index($0, "scale deployment dispatch --replicas ")' "$fake/kubectl.log")
+[ -z "$got" ] || fail "the pre-window phase ran step 4, scaling the api and rooms pods' Deployment dispatch: $got"
+got=$(awk -v b="$base" 'NR > b && (index($0, "drive-x7k2p") || index($0, "/work/loadgen open-docs"))' "$fake/kubectl.log")
+{ [ -z "$got" ] && [ ! -e "$fake/drive-job.log" ]; } ||
+  fail "the pre-window phase ran the open-documents drive or listed the copy's documents for it: $got $(cat "$fake/drive-job.log" 2>/dev/null)"
+got=$(awk -v b="$base" 'NR > b && (index($0, "/work/loadgen phase-probe") || index($0, "/work/phase-run.sock") || index($0, "/work/phase-webhooks.sock"))' "$fake/kubectl.log")
+[ -z "$got" ] || fail "the pre-window phase ran a receipt probe or read the Legion stand-in's receipt record: $got"
+for f in phase-rooms phase-rooms.json phase-probes phase-legion.json; do
+  { [ ! -e "$run_dir/steps/pw/$f" ] && [ ! -e "$fake/runner/work/steps/pw/$f" ]; } ||
+    fail "the pre-window phase wrote $f, a record of the drive, the receipt probes or the Legion stand-in's receipts"
 done
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
 [[ $got == *" -attribution-stage 120 -attribution-repos cybermonklabs/legion,theorem-labs/agent-infra "* ]] ||
@@ -264,17 +255,18 @@ done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
 grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
   fail "step 0 names not the copy's copy.json, no api pod count, no pending target or not the floor of four times --phase-pending 300: $(grep '^background-before-pw ' "$fake/runner-starts")"
-[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m window " ] ||
-  fail "the Legion stand-in was not told hold, the phase's copies and the window, once each in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
+[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m hold window " ] ||
+  fail "the Legion stand-in was not told hold, the phase's copies, a joining hold and the window, in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
 
 got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
 for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
-  " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " " -step-parts webhooks " " -phase-probe /work/phase-run.sock " \
+  " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " " -step-parts webhooks " \
   " -merges-per-day 100 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -github-fake http://github-fake.$ns.svc:9022 "; do
   [[ $got == *"$want"* ]] || fail "step 3's loadgen run lacks '$want': $got"
 done
+[[ $got != *-phase-probe* ]] || fail "step 3's loadgen run waits for a receipt probe the phase does not run: $got"
 got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started no webhook sender"
-[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -phase-probe /work/phase-webhooks.sock -out /work/steps/pw/phase/webhooks.json" ]] ||
+[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
 [[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
@@ -295,23 +287,10 @@ done
 { cmp -s "$rates" "$fake/runner/work/steps/pw/webhook-rates.json" && cmp -s "$bgbase" "$fake/runner/work/steps/pw/background-base.json"; } ||
   fail "replay-mix did not put --webhook-rates and --background-base into the runner's step directory"
 
-jq -e --slurpfile st "$run_dir/state.json" '.multiple == 10 and .duration == "5m" and .embed_pending == 1500
-  and .stub_embed != null and .stub_embed == $st[0].stub_embed
-  and [.pods[] | "\(.pod) \(.deployment)"] == ["dispatch-a1 dispatch", "dispatch-a2 dispatch"]
-  and (.cutoff | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
-  and all(.pods[]; (.uid | type == "string" and length > 0)
-    and ([.scaled_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))))
-  and (.cutoff as $cutoff | all(.pods[]; .scaled_at >= $cutoff and .gone_at >= .scaled_at))' \
+jq -e --slurpfile st "$run_dir/state.json" '$st[0].stub_embed != null
+  and . == {multiple: 10, duration: "5m", embed_pending: 1500, stub_embed: $st[0].stub_embed, pods: []}' \
   "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json does not keep M, T, the target, state.json's stub embedder record, the pre-scale cutoff and each old api/rooms pod's UID and nanosecond stop evidence: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
-jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 2000-01-01", quantum_ns: 10000000}
-  and (.rooms_stopped_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
-  and (.receipt_probes | keys == ["rooms", "run", "webhooks"]
-    and all(.[]; (.source | length > 0) and (.samples | length > 0)
-      and (.ended_after_ns | test("^[0-9]+$"))
-      and all(.samples[]; (.before_ns | test("^[0-9]+$")) and (.after_ns | test("^[0-9]+$")))))' \
-  "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
+  fail "phase.json does not keep M, T, the target and state.json's stub embedder record with an empty list of pods and no cutoff, clock or probe: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
 grep -qF 'background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" ||
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
@@ -319,12 +298,12 @@ grep -qF 'background-end.json phase.json background-before.json background-drain
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window run exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's drive holding the reading its binary carries on the copy's documents, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step"
+pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 3 and 5 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, the Legion stand-in's copies held again once they end, phase.json (M, T, the target, state.json's stub embedder record and an empty list of pods) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; it runs no step 4, no open-documents drive and no receipt probe"
 }
 
 part_prewindow_failures() {
 
-local fake_image rates utc_rates bgbase hook got mark deadline_err unbound_err ci_read pod first second at
+local fake_image rates utc_rates bgbase hook got mark deadline_err unbound_err ci_read pod first second
 prewindow_setup
 deadline_err="cistore: the watch of the keys of #41 at $(printf 'b%.0s' {1..40}) ended before it delivered them all: context deadline exceeded"
 unbound_err='NATS is not connected, so the CI record reader cannot be bound yet'
@@ -368,32 +347,19 @@ FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps -
   fail "a step 3 sender that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
   fail "the run went on past a failed step 3 sender"
-FAKE_DRIVE_PARTIAL=1 run_cluster_override 'DRIVE_BESIDE_WARMUP=1s DRIVE_HOLD_MARGIN_SECONDS=2' replay-mix --namespace "$ns" ph --mix "$replay_mix_file" \
-  --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
-  --webhook-no-record "the test's day holds no delivery"
-{ ((RC != 0)) && grep -qF "replay-mix ph: the pre-window phase stopped at step 3: the open-documents drive did not hold the copy's documents" "$tmp/out" &&
-  grep -qF "open-docs ph: not every socket of the drive synced within 3 s (at the warm-up's end it held 1 of 350 documents, 1 of 490 sockets)" "$tmp/out"; } ||
-  fail "a step 3 drive that synced 1 of its 490 sockets did not stop the run naming its count: exit $RC: $(tail -n 5 "$tmp/out")"
-{ [ ! -e "$run_dir/steps/ph/phase.json" ] && ! grep -qE '^(phase-ph|background-start-ph|replay-mix-ph) ' "$fake/runner-starts"; } ||
-  fail "the run sent step 3's writes, or went on, past a drive that never synced every socket"
 FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
   fail "subscribers that registered no session did not stop the run naming them: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(background-before-pd|replay-mix-pd) ' "$fake/runner-starts" || fail "the run went on past subscribers that registered no session"
-mark=$(wc -l <"$fake/kubectl.log")
 FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
 { ((RC != 0)) && grep -qF "replay-mix pl: the Legion daemons' stand-in did not take publishing mode phase&copies=10&for=5m" "$tmp/out"; } ||
   fail "a Legion stand-in that refused the phase's copies did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
-at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c ") && index($0, "cat /work/logs/drive.pid") { print NR; exit }' "$fake/kubectl.log")
-{ [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
-  [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
-  fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits)"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, subscribers that registered no session and a Legion stand-in that refused the phase's copies"
 }
 
 part_prewindow_copies() {
@@ -408,8 +374,6 @@ grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the 
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
 got=$(grep '^phase-pn ' "$fake/runner-starts") || fail "the phase with no webhook record ran no loadgen run"
 [[ $got != *-step-parts* ]] || fail "a phase with no webhook sender declared a sender report: $got"
-jq -e '.receipt_probes | keys == ["rooms", "run"]' "$run_dir/steps/pn/phase.json" >/dev/null ||
-  fail "a phase with no webhook sender recorded a webhook probe domain"
 got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's copy ran no loadgen run"
 { [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
   ! grep -qF 'replay-mix pn: the run stages' "$tmp/out"; } ||
@@ -433,43 +397,21 @@ pass "with --webhook-no-record no sender runs, in the pre-window phase or the wi
 
 part_prewindow_lost_drive() {
 
-local fake_image rates utc_rates bgbase hook lost fault
+local fake_image rates utc_rates bgbase hook got
 prewindow_setup
-for lost in gone exit "done" unknown; do
-  fault=""
-  if [ "$lost" = unknown ]; then
-    # shellcheck disable=SC2016 # expanded by the command under test
-    fault='kube_read() {
-      if [ "${1:-}" = exec ] && [ "${2:-}" = "$DRIVE_POD" ] && [ "${8:-}" = "$DRIVE_STATE_SCRIPT" ] &&
-        [ -f "$FAKE_DIR/drive-lost" ] && [ ! -f "$FAKE_DIR/drive-status-failed" ]; then
-        [ -f "$FAKE_DIR/pods.role.drive.json" ] && [ "$(cat "$FAKE_DIR/drive/work/logs/drive.rc")" = 0 ] || return 99
-        printf "%s\n" "pod alive, drive ended 0, status exec failed" >"$FAKE_DIR/drive-status-failed"
-        return 1
-      fi
-      kube "$@"
-    }'
-  fi
-  FAKE_RC_FAIL_JOB=background-start-l$lost FAKE_DRIVE_LOST=${lost/unknown/done} FAKE_DRIVE_LOST_ON='scale deployment dispatch --replicas 0' \
-    run_cluster_override "$fault" replay-mix --namespace "$ns" "l$lost" --mix "$replay_mix_file" \
-    --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
-    --webhook-no-record "the test's day holds no delivery"
-  grep -qF "open-docs l$lost: the drive holds its documents, every socket synced; the load starts" "$tmp/out" ||
-    fail "the drive lost ($lost) at step 4 never printed its full holding line: $(tail -n 5 "$tmp/out")"
-  { ((RC != 0)) && grep -qF "replay-mix l$lost: the pre-window phase stopped at step 4: the open-documents drive did not hold the copy's documents through it" "$tmp/out"; } ||
-    fail "a drive lost ($lost) after its full holding line, at step 4, did not stop the phase naming it: exit $RC: $(tail -n 5 "$tmp/out")"
-  { [ ! -e "$run_dir/steps/l$lost/phase.json" ] && [ ! -e "$fake/runner/work/steps/l$lost/phase-rooms.json" ] &&
-    ! grep -qE "^(background-start|replay-mix)-l$lost " "$fake/runner-starts"; } ||
-    fail "the run wrote the phase's records, or went on to the window, past a drive lost ($lost) at step 4"
-  [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ] ||
-    fail "the run stopped at a drive lost ($lost) left the drive's Job: $(cat "$fake/drive-job.log")"
-  if [ "$lost" = unknown ]; then
-    [ "$(cat "$fake/drive-status-failed" 2>/dev/null)" = "pod alive, drive ended 0, status exec failed" ] ||
-      fail "the unknown-state case did not fail its status exec with a live pod and an old zero exit status"
-  fi
-done
+FAKE_DRIVE_PARTIAL=1 FAKE_LEGION_RECEIPTS='{"attempts":0}' run_cluster_override 'DRIVE_BESIDE_WARMUP=1s DRIVE_HOLD_MARGIN_SECONDS=2' replay-mix --namespace "$ns" lu \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m \
+  --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+((RC == 0)) || fail "a pre-window phase beside a drive that syncs 1 of its sockets and a Legion stand-in that answers no receipt ledger stopped the run: exit $RC: $(tail -n 5 "$tmp/out")"
+{ [ -f "$run_dir/steps/lu/phase.json" ] && grep -q '^background-start-lu ' "$fake/runner-starts" && grep -q '^replay-mix-lu ' "$fake/runner-starts"; } ||
+  fail "the run did not write phase.json, count the window's start and run the window: $(grep -- '-lu ' "$fake/runner-starts")"
+got=$(awk -v a="$(rline2 "secrets='/work/secrets/background-before-lu." 'sh -c name=')" -v z="$(rline2 "secrets='/work/secrets/replay-mix-lu." 'sh -c name=')" \
+  'NR > a && NR < z && (index($0, "scale deployment dispatch --replicas ") || index($0, "drive-x7k2p") || index($0, "/work/loadgen open-docs") || index($0, "/work/loadgen phase-probe"))' "$fake/kubectl.log")
+{ [ -z "$got" ] && [ ! -e "$fake/drive-job.log" ]; } ||
+  fail "the pre-window phase ran step 4, the open-documents drive or a receipt read: $got $(cat "$fake/drive-job.log" 2>/dev/null)"
 run_cluster down --namespace "$ns"
-((RC == 0)) || fail "down after the lost drives' runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops at step 4 with no phase records, start count or window, and deletes the drive's Job, when the holding drive's pod is gone, it ended with exit status 1 or 0, or its final status exec fails while the pod remains alive with an old zero exit status"
+((RC == 0)) || fail "down after the pre-window phase beside a drive that never holds exited $RC: $(cat "$tmp/out")"
+pass "the pre-window phase goes on to its start count and the window where a drive would sync 1 of its sockets and the Legion stand-in would answer no receipt ledger: it runs no open-documents drive, no step 4 and no receipt read, so none of them stops it"
 }
 
 part_reuse_copy_ids() {
@@ -628,12 +570,13 @@ main() {
 }'
 run_cluster_override "$fault"
 ((RC == 0)) || fail "step 4 did not recognize old UIDs gone behind same-name replacements: $(cat "$tmp/out")"
-jq -e '.cutoff == "2026-12-25T10:00:00.000000001Z"
-  and [.pods[] | [.pod, .uid, .deployment, .gone_at]] == [
-    ["dispatch-old", "00000000-0000-4000-a000-000000000001", "dispatch", "2026-12-25T10:00:00.000000003Z"],
-    ["rooms-old", "00000000-0000-4000-a000-000000000002", "dispatch-rooms", "2026-12-25T10:00:00.000000004Z"]]' \
+jq -e '.cutoff == "2026-12-25T10:00:00.000000003Z"
+  and [.pods[] | [.pod, .uid, .deployment, .last_present_at, .gone_at]] == [
+    ["dispatch-old", "00000000-0000-4000-a000-000000000001", "dispatch", "2026-12-25T10:00:00.000000001Z", "2026-12-25T10:00:00.000000006Z"],
+    ["rooms-old", "00000000-0000-4000-a000-000000000002", "dispatch-rooms", "2026-12-25T10:00:00.000000005Z", "2026-12-25T10:00:00.000000008Z"]]
+  and (has("rooms_stopped_at") | not)' \
   "$fake/stop-result.json" >/dev/null ||
-  fail "step 4 lost the pre-scale cutoff or old UIDs, or waited on a replacement name: $(cat "$fake/stop-result.json")"
+  fail "step 4 lost the pre-scale cutoff, an old UID's last presence before its first absence, or waited on a replacement name: $(cat "$fake/stop-result.json")"
 while read -r d tick; do
   jq -e --arg d "$d" --arg t "$(printf '2026-12-25T10:00:00.%09dZ' "$tick")" \
     '.pods[] | select(.deployment == $d) | .scaled_at == $t' "$fake/stop-result.json" >/dev/null ||
@@ -648,7 +591,7 @@ run_cluster_override "$fault"
 { ((RC != 0)) && [ ! -e "$fake/stop-scales" ] && [ ! -e "$fake/stop-restored" ] &&
   grep -qF "deployment dispatch-rooms listed pod 'rooms-old' without a valid pod name and UID before step 4" "$tmp/out"; } ||
   fail "step 4 did not refuse a missing old-pod UID before scaling: exit $RC: $(cat "$tmp/out")"
-pass "step 4 records a common pre-scale cutoff and each scale invocation timestamp, follows old pod UIDs through same-name replacements, waits for a surviving old UID, restores both deployments and refuses a missing UID before scaling"
+pass "step 4 records a common pre-scale cutoff and each scale invocation timestamp, bounds each old pod UID's stop by the start of the read that last listed it and the end of the read that first did not, follows old pod UIDs through same-name replacements, waits for a surviving old UID, restores both deployments and refuses a missing UID before scaling"
 }
 
 part_prewindow_receipt_clocks() {
@@ -675,6 +618,11 @@ case ${*: -1} in
     done
     ;;
   /work/phase-webhooks.sock) exit 1 ;;
+  http://127.0.0.1:8782/loadgen/phase-events)
+    while IFS= read -r line; do
+      printf '7\n'
+    done
+    ;;
   *) exit 98 ;;
 esac
 PROBE
@@ -700,6 +648,14 @@ fault='main() {
   prewindow_probe_finish run
   prewindow_probe_start webhooks runner-probe runner /work/phase-webhooks.sock
   prewindow_probe_finish webhooks
+  prewindow_probe_start legion runner-probe runner http://127.0.0.1:8782/loadgen/phase-events
+  deadline=$((EPOCHSECONDS + 5))
+  until [ "$(wc -l <"$PREWINDOW_PROBES_DIR/legion.samples")" -ge 1 ]; do
+    ((EPOCHSECONDS < deadline)) || return 95
+    sleep 0.01
+  done
+  prewindow_probe_ended legion
+  prewindow_probe_finish legion
   prewindow_probe_records >"$FAKE_DIR/probe-result.json"
   ((${#PREWINDOW_PROBE_PIDS[@]} == 0))
 }'
@@ -707,13 +663,18 @@ CLUSTER_TEST_PROBE_BIN=$tool run_cluster_override "$fault"
 ((RC == 0)) || fail "causal receipt probe capture failed or left a sampler: $(cat "$tmp/out")"
 grep -qF -- 'rm -f -- /work/phase-run.sock /work/phase-run.sock.final' "$fake/probe-stale-removals" ||
   fail "the causal probe did not remove the previous socket and final count before its first sample"
+! grep -qF -- 'http://127.0.0.1:8782' "$fake/probe-stale-removals" || fail "the HTTP causal probe tried to remove a socket named by its URL"
+grep -qF -- 'phase-probe -url http://127.0.0.1:8782/loadgen/phase-events' "$fake/kubectl.log" ||
+  fail "the HTTP causal probe did not read the producer's counter by URL: $(cat "$fake/kubectl.log")"
 [ "$(cat "$fake/probe-clock-value")" = 946684923450000000 ] ||
   fail "BOOTTIME centiseconds were not mapped exactly to the fixed epoch"
 jq -e '.run.samples[0].events == 0 and .run.samples[0].error == "error socket not ready"
   and .run.samples[-1].error == null
   and (.run.ended_after_ns | test("^[0-9]+$"))
   and (.webhooks.samples | length == 1)
-  and .webhooks.samples[0].events == 0 and (.webhooks.samples[0].error | length > 0)' \
+  and .webhooks.samples[0].events == 0 and (.webhooks.samples[0].error | length > 0)
+  and (.legion.samples | length > 0) and all(.legion.samples[]; .events == 7 and .error == null)
+  and (.legion.ended_after_ns | test("^[0-9]+$"))' \
   "$fake/probe-result.json" >/dev/null ||
   fail "causal probes lost initial errors, final sample or broken-stream evidence: $(cat "$fake/probe-result.json")"
 grep -qF -- '"events":18446744073709551615' "$fake/probe-result.json" ||
@@ -725,5 +686,5 @@ while IFS=$'\t' read -r before after; do
     fail "the causal probe bracket is unordered or not a BOOTTIME centisecond floor: $before $after"
   previous=$after
 done < <(jq -r '.run.samples[] | [.before_ns, .after_ns] | @tsv' "$fake/probe-result.json")
-pass "causal phase probes keep socket-start and broken-stream errors, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
+pass "causal phase probes keep socket-start and broken-stream errors, read a producer's counter by socket or by URL without removing a URL as a socket, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
 }

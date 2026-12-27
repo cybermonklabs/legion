@@ -31,6 +31,7 @@ func writeClusterBuild(t *testing.T, dir, buildCommit string, start, end []map[s
 		t.Fatal(err)
 	}
 	meta.BuildCommit, meta.DispatchCommit, meta.DispatchBinarySHA256 = buildCommit, "", ""
+	meta.HarnessCommit = "harnesscommit"
 	writeJudgeStepJSON(t, dir, "meta.json", meta)
 	for name, items := range map[string][]map[string]any{podsWindowStartFile: start, podsWindowEndFile: end} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
@@ -95,6 +96,17 @@ func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
 			if r.ServerCommit != c.commit || r.ServerImageDigest != c.digest {
 				t.Errorf("server_commit %q, server_image_digest %q; want %q, %q (server_commit_unread %q)", r.ServerCommit, r.ServerImageDigest, c.commit, c.digest, r.ServerCommitUnread)
 			}
+			if r.HarnessCommit != "harnesscommit" {
+				t.Errorf("harness_commit %q, want the runner's harnesscommit, not the server build", r.HarnessCommit)
+			}
+			input, run, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := reportOf(input, run, nil)
+			if report.Run.HarnessCommit != "harnesscommit" || report.Run.ServerCommit != c.commit {
+				t.Errorf("report run %+v, want independent harness and measured server revisions", report.Run)
+			}
 			if len(c.unread) == 0 && r.ServerCommitUnread != "" {
 				t.Errorf("server_commit_unread %q for a run that names its commit", r.ServerCommitUnread)
 			}
@@ -104,5 +116,21 @@ func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJudgeInputDoesNotInferHarnessIdentityFromTheServer(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeClusterBuild(t, dir, "servercommit", []map[string]any{podOfImage("dispatch-a", "dispatch", digestRan, "")}, nil,
+		map[string]string{"servercommit": "ghcr.io/example/envoy@" + digestRan})
+	meta, err := readStepMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.HarnessCommit = ""
+	writeJudgeStepJSON(t, dir, "meta.json", meta)
+	if run := readAssembledInput(t, dir).Run; run.HarnessCommit != "" || run.ServerCommit != "servercommit" {
+		t.Fatalf("run identity %+v, want the measured server and no invented harness revision", run)
 	}
 }

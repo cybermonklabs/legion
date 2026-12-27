@@ -16,7 +16,7 @@ const (
 )
 
 func probeDashboard(ctx context.Context, dispatch string) (string, string, error) {
-	liveURL, err := liveSocketURL(dispatch)
+	liveURL, err := servedLiveSocketURL(ctx, dispatch, "viewer-probe")
 	if err != nil {
 		return "", "", err
 	}

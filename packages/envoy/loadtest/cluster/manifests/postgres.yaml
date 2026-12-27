@@ -52,10 +52,40 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
+      # The server is the official image of production's Postgres release. pgvector and
+      # pg_textsearch come from the pinned image that builds them for the same major, whose files
+      # the server loads unchanged (dynamic_library_path and extension_control_path below).
+      initContainers:
+        - name: extensions
+          image: __PG_EXTENSIONS_IMAGE__
+          command: [sh, -ec]
+          args:
+            - >-
+              mkdir -p /ext/lib /ext/share/extension &&
+              cp /usr/lib/postgresql/18/lib/vector.so /usr/lib/postgresql/18/lib/pg_textsearch.so /ext/lib/ &&
+              cp /usr/share/postgresql/18/extension/vector.control /usr/share/postgresql/18/extension/vector--*.sql
+              /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql
+              /ext/share/extension/
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: extensions
+              mountPath: /ext
       containers:
         - name: postgres
           image: __PG_IMAGE__
           args:
+            - -c
+            - dynamic_library_path=/ext/lib:$libdir
+            - -c
+            - extension_control_path=/ext/share:$system
             - -c
             - max_connections=__PG_MAX_CONNECTIONS__
             - -c
@@ -72,6 +102,23 @@ spec:
             - track_commit_timestamp=on
             - -c
             - log_lock_waits=on
+            - -c
+            - track_io_timing=on
+            - -c
+            - log_temp_files=8
+            - -c
+            - log_connections=on
+            # Production sets none of the next four. The statement log of 1 s or more counts the
+            # commits a disk stall holds, with parameters cut at 1kB so that writing the log does
+            # not stall the statements; WAL I/O timing gives pg_stat_io its WAL write and fsync times.
+            - -c
+            - log_min_duration_statement=1s
+            - -c
+            - log_parameter_max_length=1kB
+            - -c
+            - log_parameter_max_length_on_error=1kB
+            - -c
+            - track_wal_io_timing=on
             - -c
             - jit=off
             - -c
@@ -118,11 +165,17 @@ spec:
               mountPath: /var/lib/postgresql/copy
             - name: shm
               mountPath: /dev/shm
+            - name: extensions
+              mountPath: /ext
+              readOnly: true
       volumes:
         - name: shm
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+        - name: extensions
+          emptyDir:
+            sizeLimit: 256Mi
   volumeClaimTemplates:
     - metadata:
         name: data

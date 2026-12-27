@@ -585,6 +585,7 @@ func TestMixCreateProjectReportsProvenance(t *testing.T) {
 			d := newMixDrawer(mr.setup, []string{traceSession}, 7159, func() int64 { marker++; return marker })
 			rng := rand.New(rand.NewPCG(5, 11))
 			recs := newCollector[reqRec](128)
+			load := &requestLoad{recs: recs}
 			client := newAPI(c.server.URL, mixAgentToken, 1)
 			defer client.client.CloseIdleConnections()
 			actual := map[string]int64{}
@@ -595,7 +596,7 @@ func TestMixCreateProjectReportsProvenance(t *testing.T) {
 					t.Fatal("the prepared mix drew no target")
 				}
 				mr.counts[req.entry.Name].offered.Add(1)
-				mr.send(t.Context(), client, req, true, recs)
+				mr.send(t.Context(), client, req, true, load)
 				rows := recs.snapshot()
 				if status := rows[len(rows)-1].status; status/100 != 2 {
 					t.Fatalf("%s answered %d", req.entry.Name, status)
@@ -631,8 +632,8 @@ func TestMixCreateProjectReportsProvenance(t *testing.T) {
 			}
 			mr.counts[failed.entry.Name].offered.Add(20)
 			mr.counts[failed.entry.Name].dropped.Add(1)
-			mr.send(t.Context(), refusedTestDial(), failed, true, recs)
-			mr.send(t.Context(), client, failed, false, recs)
+			mr.send(t.Context(), refusedTestDial(), failed, true, load)
+			mr.send(t.Context(), client, failed, false, load)
 			evidence := mr.record(recs.snapshot(), nil, nil, mixSocketCounts{})
 			wantMode := "original"
 			if project != "" {

@@ -3,12 +3,15 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type mixTarget struct {
@@ -28,7 +31,8 @@ type mixTarget struct {
 	body       map[string]any
 	refused    bool
 	fed        *mixTarget
-	landed     func()
+	generated  *mixTarget
+	landed     func(context.Context) error
 }
 
 type mixTargetIdentity struct {
@@ -175,7 +179,8 @@ func (p *mixTargetPool) refill(rows []mixTarget) int {
 
 func writable(t mixTarget, spec mixTargetSpec) bool {
 	return (!spec.writerUnproven || !t.proven) && (!spec.writerBound || t.session == "") &&
-		(t.person == "" || spec.caller == mixPersonKind)
+		(t.person == "" || spec.caller == mixPersonKind ||
+			(spec.person != "" && model.CanonicalLogin(t.person) == model.CanonicalLogin(spec.person)))
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
@@ -345,9 +350,20 @@ func (d *mixDrawer) advance(t mixTarget, pool *mixTargetPool, spec mixTargetSpec
 	}
 	held := t.identity()
 	t = spec.next(t, pool.uses[held], d.nonce)
-	pool.uses[held]++
-	if fed, feeds := t.fed, d.s.pools.targets[spec.feeds]; fed != nil && feeds != nil {
-		t.landed = func() { feeds.add(*fed) }
+	if !t.refused {
+		pool.uses[held]++
+	}
+	if generated := t.generated; generated != nil {
+		fed := t.fed
+		t.landed = func(ctx context.Context) error {
+			if err := d.s.recordTargetFamily(ctx, *generated); err != nil {
+				return err
+			}
+			if feeds := d.s.pools.targets[spec.feeds]; fed != nil && feeds != nil {
+				feeds.add(*fed)
+			}
+			return nil
+		}
 	}
 	return t
 }
@@ -360,10 +376,11 @@ type mixReplicaForm struct {
 	replicated bool
 	spans      map[string]int
 	table      mixIDTable
+	copyID     string
 }
 
 func mixReplicaFormOf(s *mixSetup, e *mixEntry, spec mixTargetSpec) mixReplicaForm {
-	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans}
+	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans, copyID: s.copy.CopyID}
 	var table mixIDTable
 	switch spec.hole {
 	case "key":
@@ -447,9 +464,17 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 	case f.replicated && f.multiple > 1:
 		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
 		families = `with ids as materialized (` + ids + `),
-			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text)
-			select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
-			join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end`
+			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text),
+			mapped as (select record->>'id' as id, record->>'source' as source, replica
+				from public.loadtest_copy_progress where copy_id = $4 and step = 'mix-target-family'
+					and table_name = $5 || ':' || (record->>'source') and replica between 0 and $3::integer - 1),
+			known as (
+				select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
+				join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end
+				where not exists (select 1 from mapped m where m.id = h.id)
+				union all select h.*, m.source, m.replica from mapped m join h on h.id = m.id)
+			select * from known`
+		args = append(args, f.copyID, f.table.Table)
 	}
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
 			from (`+held+`) t(id, person, session, extra)),
@@ -475,4 +500,28 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 		return nil
 	})
 	return out, err
+}
+
+func (s *mixSetup) recordTargetFamily(ctx context.Context, target mixTarget) error {
+	if s.pools.dry {
+		return nil
+	}
+	if s.edits == nil {
+		return fmt.Errorf("record the generated target's family: no replay database")
+	}
+	if err := s.edits.connect(ctx); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]string{"id": target.id, "source": target.source})
+	if err != nil {
+		return err
+	}
+	_, err = s.edits.pool.Exec(ctx, `insert into public.loadtest_copy_progress
+		(copy_id, step, table_name, replica, record) values ($1, 'mix-target-family', $2, $3, $4::jsonb)
+		on conflict (copy_id, step, table_name, replica) do update set record = excluded.record, done_at = now()`,
+		s.copy.CopyID, "workflow_nodes:"+target.source, target.replica, raw)
+	if err != nil {
+		return fmt.Errorf("record the generated target %s's family: %w", target.id, err)
+	}
+	return nil
 }

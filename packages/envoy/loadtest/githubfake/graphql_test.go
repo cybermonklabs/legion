@@ -704,7 +704,10 @@ func branchSHA(t *testing.T, base, token, repository, branch string) string {
 
 type noRecords struct{}
 
-func (noRecords) RecordRuns(context.Context, []contracts.CIObservation) (bool, error) {
+func (noRecords) RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error) {
+	return true, nil
+}
+func (noRecords) RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error) {
 	return true, nil
 }
 func (noRecords) RecordSuite(context.Context, contracts.CIObservation) (bool, error) {

@@ -88,26 +88,26 @@ func shown[T any](p *T) any {
 	return *p
 }
 
-// TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance: two Deployments of 2 replicas each, at
-// the default pools' 87 and 123 connections a pod, roll with 5 pods each (2 new, 1 surge, 2 old in
-// their grace period): 5 × 87 + 5 × 123 = 1,050 connections, past the 628 the instance leaves
-// Dispatch (800 less 165, 3 and 4), so the sizing says the roll does not fit; at pool sizes that
-// bring the pods to 40 and 60 connections it is 500 and fits; and a role whose boot line was not
+// TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance: two Deployments of 3 replicas each, at
+// the default pools' 87 and 123 connections a pod, roll with 7 pods each (3 new, 1 surge, 3 old in
+// their grace period): 7 × 87 + 7 × 123 = 1,470 connections, past the 1,449 the instance leaves
+// Dispatch (2,000 less 544, 3 and 4), so the sizing says the roll does not fit; at pool sizes that
+// bring the pods to 40 and 60 connections it is 700 and fits; and a role whose boot line was not
 // read leaves the roll unproven.
 func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 	t.Parallel()
 	role := func(name string, max, perPod int) reportSizingRole {
 		return sizeRole(sizingRoleReading{Deployment: name, CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(float64(max - 1)), ConnectionsPerPod: &perPod})
 	}
-	defaults := worstRoll([]reportSizingRole{role("dispatch", 2, 87), role("dispatch-worker", 2, 123)})
-	if defaults.Connections != 1050 || defaults.Budget != 628 || defaults.Fits {
-		t.Errorf("the default pools' roll: %d connections against %d, fits %t; want 1050 against 628, not fitting", defaults.Connections, defaults.Budget, defaults.Fits)
+	defaults := worstRoll([]reportSizingRole{role("dispatch", 3, 87), role("dispatch-worker", 3, 123)})
+	if defaults.Connections != 1470 || defaults.Budget != 1449 || defaults.Fits {
+		t.Errorf("the default pools' roll: %d connections against %d, fits %t; want 1470 against 1449, not fitting", defaults.Connections, defaults.Budget, defaults.Fits)
 	}
-	if len(defaults.Terms) != 2 || defaults.Terms[0].Pods != 5 || defaults.Terms[1].Pods != 5 {
-		t.Errorf("the roll's terms %+v, want 5 pods of each", defaults.Terms)
+	if len(defaults.Terms) != 2 || defaults.Terms[0].Pods != 7 || defaults.Terms[1].Pods != 7 {
+		t.Errorf("the roll's terms %+v, want 7 pods of each", defaults.Terms)
 	}
-	if smaller := worstRoll([]reportSizingRole{role("dispatch", 2, 40), role("dispatch-worker", 2, 60)}); smaller.Connections != 500 || !smaller.Fits {
-		t.Errorf("the smaller pools' roll: %d connections, fits %t; want 500, fitting", smaller.Connections, smaller.Fits)
+	if smaller := worstRoll([]reportSizingRole{role("dispatch", 3, 40), role("dispatch-worker", 3, 60)}); smaller.Connections != 700 || !smaller.Fits {
+		t.Errorf("the smaller pools' roll: %d connections, fits %t; want 700, fitting", smaller.Connections, smaller.Fits)
 	}
 	unread := sizeRole(sizingRoleReading{Deployment: "dispatch-worker", CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(1.0)})
 	if partial := worstRoll([]reportSizingRole{role("dispatch", 2, 40), unread}); partial.Fits || len(partial.Missing) != 1 {
@@ -115,13 +115,6 @@ func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 	}
 }
 
-// TestJudgeInputReadsEachRolesSizingReadings: a step of layout split, with each Dispatch pod's
-// cgroup samples by its deployment, its scrapes' pool gauges and acquire histogram, and its boot
-// line in its log, gives each role its readings: the API's two pods' cores together (3 cores but
-// one minute of 6), its largest pod's memory, its pool's connections in use (4, once 9) and their
-// size, the acquire wait's p99 and highest bucket, its pods' open connections together, and the
-// connections a pod demands; the profiler container's samples, beside the server's in the same
-// pod, are not the server's. The judge's sizing then gives the API 3 replicas and a maximum of 4.
 func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -191,9 +184,10 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 			if p.name == "api-a" && n == 100 {
 				inUse = 9
 			}
-			series[metricKey(poolInUseGauge, map[string]string{"pool": "shared"})] = inUse
-			series[metricKey(poolMaxGauge, map[string]string{"pool": "shared"})] = 32
-			series[metricKey(poolOpenGauge, map[string]string{"pool": "shared"})] = p.open
+			series[metricKey(poolInUseGauge, map[string]string{"pool": "requests"})] = inUse
+			series[metricKey(poolMaxGauge, map[string]string{"pool": "requests"})] = 32
+			series[metricKey(poolOpenGauge, map[string]string{"pool": "requests"})] = p.open
+			series["dispatch_db_pool_backend_conns"] = p.open + 3
 			waits := map[string]float64{"0.005": 0, "0.025": 0, "0.1": 0, "+Inf": 0}
 			count := 0.0
 			if at.Equal(we) {
@@ -204,7 +198,7 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 				series[metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "shared", "le": le})] = v
 			}
 			series[metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "shared"})] = count
-			scrapes = append(scrapes, processScrape{At: at, Series: series})
+			scrapes = append(scrapes, processScrape{At: at, CompletedAt: at, Series: series})
 		}
 		b, err := json.Marshal(judgeProcessRecord{Address: fmt.Sprintf("10.0.0.%d:8080", i+1), Pod: p.name, FinalLog: finalLogPrefix + p.name + finalLogSuffix, Scrapes: scrapes})
 		if err != nil {
@@ -237,8 +231,9 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	check("the API's highest minute's cores", api.CPUCoresMax, 6)
 	check("the API's largest pod's memory at its highest minute", api.MemoryBytesMax, 3<<30)
 	check("the worker's p95 cores", worker.CPUCoresP95, 0.5)
-	check("the API's pods' open connections at their highest", api.ConnectionsMax, 42)
-	check("the database's connections at their highest", j.Sizing.DatabaseConnectionsMax, 250)
+	check("the API's actual pooled and direct backends at their highest", api.ConnectionsMax, 48)
+	check("the worker's actual pooled and direct backends at their highest", worker.ConnectionsMax, 33)
+	check("the database's connections at their highest", j.DBConnectionsMax, 250)
 	if api.Minutes != 30 || api.MinutesExpected != 30 {
 		t.Errorf("the API's minutes read: %d of %d, want 30 of 30 (gaps %v)", api.Minutes, api.MinutesExpected, api.Gaps)
 	}
@@ -262,12 +257,56 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	if r := rep.Sizing.Roles[0]; r.Replicas == nil || *r.Replicas != 3 || *r.AutoscalerMax != 4 {
 		t.Errorf("the API's counts: replicas %v, maximum %v; want 3 and 4", shown(r.Replicas), shown(r.AutoscalerMax))
 	}
-	if w := rep.Sizing.WorstRoll; w == nil || w.Connections != 9*87+5*123 || w.Fits {
-		t.Errorf("the worst roll %+v, want 9 × 87 + 5 × 123 = %d, not fitting", w, 9*87+5*123)
+	if w := rep.Sizing.WorstRoll; w == nil || w.Connections != 9*87+5*123 || w.Budget != 1449 || !w.Fits {
+		t.Errorf("the worst roll %+v, want 9 × 87 + 5 × 123 = %d against 1449, fitting", w, 9*87+5*123)
 	}
 	md := renderReportMarkdown(rep)
 	if !strings.Contains(md, "| dispatch | api,rooms | 2 | 2 / 4Gi | 3.00 / 6.00 | 75% |") {
 		t.Errorf("REPORT.md's sizing row of the API does not carry its readings:\n%s", md)
+	}
+}
+
+func TestSizingKeepsLegacyPoolsReadableWithoutInventingAnActualBackendPeak(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		actual bool
+		gap    bool
+	}{
+		{"legacy pool gauges alone", false, false},
+		{"actual backend count", true, false},
+		{"one scrape missing the actual backend count", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			role := sizingRoleReading{}
+			var scrapes []processScrape
+			for at, n := winStart, 0; n < 3; at, n = at.Add(judgeScrapeInterval), n+1 {
+				series := map[string]float64{
+					metricKey(poolInUseGauge, map[string]string{"pool": "rooms"}):                                     2,
+					metricKey(poolMaxGauge, map[string]string{"pool": "rooms"}):                                       4,
+					metricKey(poolOpenGauge, map[string]string{"pool": "rooms"}):                                      3,
+					metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "document rooms"}):                float64(n),
+					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "document rooms", "le": "0.1"}):  float64(n),
+					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "document rooms", "le": "+Inf"}): float64(n),
+				}
+				if row.actual && (!row.gap || n != 1) {
+					series["dispatch_db_pool_backend_conns"] = 5
+				}
+				scrapes = append(scrapes, processScrape{At: at, CompletedAt: at, Series: series})
+			}
+			readRolePools(&role, []dispatchProcess{{Scrapes: scrapes}}, winStart, winStart.Add(2*judgeScrapeInterval))
+			if len(role.Pools) != 1 || role.Pools[0].Pool != "document rooms" || role.Pools[0].Size == nil || *role.Pools[0].Size != 4 ||
+				role.Pools[0].AcquireP99 == nil || *role.Pools[0].AcquireP99 != 0.099 {
+				t.Fatalf("legacy gauges and deployed histogram identities did not join: %+v", role.Pools)
+			}
+			if row.actual && !row.gap {
+				if role.ConnectionsMax == nil || *role.ConnectionsMax != 5 {
+					t.Fatalf("actual peak = %v, want 5, without adding pooled connections again", shown(role.ConnectionsMax))
+				}
+			} else if role.ConnectionsMax != nil || len(role.Gaps) == 0 {
+				t.Fatalf("legacy pool totals invented a measured actual peak: %+v", role)
+			}
+		})
 	}
 }
 

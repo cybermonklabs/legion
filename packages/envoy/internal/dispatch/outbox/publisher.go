@@ -445,7 +445,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
-		acked := deps.Broker.Delivery().Now()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
@@ -490,7 +489,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
 		done.holds = holds
 		if err == nil && holds {
-			result.commitToAck.add(observeBusDeliveries(deps, settled, acked))
+			result.commitToAck.add(observeBusDeliveries(deps, settled))
 		}
 		return done, err
 	}

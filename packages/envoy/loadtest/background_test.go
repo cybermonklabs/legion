@@ -138,7 +138,7 @@ func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	path := filepath.Join(dir, prewindowFile)
 	for file, v := range map[string]any{
 		path: prewindowRecord{Multiple: multiple, Duration: "10m", EmbedPending: 1500,
-			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
+			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), LastPresentAt: to.Add(39 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
 		filepath.Join(dir, prewindowWritesDir, "meta.json"):     metaFile{Step: "phase", WindowStart: from, WindowEnd: to},
 		filepath.Join(dir, prewindowWritesDir, summaryFileName): summary{Requests: requestsSummary{LastSent: &to}},
 	} {
@@ -270,8 +270,10 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	if threeFile.Multiple != 3 {
 		t.Errorf("the file of -multiple 3 records multiple %g", threeFile.Multiple)
 	}
-	if p := threeFile.Prewindow; p == nil || p.Duration != "10m" || len(p.Pods) != 1 || p.Pods[0].Pod != "dispatch-a" || p.Pods[0].SecondsAfterLastWrite != 40 {
-		t.Errorf("the start file of a pre-window phase records %+v, want its T of 10m and its pod's stop 40 s after the last write", p)
+	if p := threeFile.Prewindow; p == nil || p.Duration != "10m" || len(p.Pods) != 1 || p.Pods[0].Pod != "dispatch-a" ||
+		!p.Pods[0].LastPresentAt.Equal(time.Date(2026, 12, 20, 10, 10, 39, 0, time.UTC)) || !p.Pods[0].GoneAt.Equal(time.Date(2026, 12, 20, 10, 10, 40, 0, time.UTC)) ||
+		p.Pods[0].StopAfterLastWrite != nil {
+		t.Errorf("the start file of a pre-window phase records %+v, want its T of 10m, its pod's last-presence and first-absence bounds, and no public delay without a qualified origin", p)
 	}
 	if oneFile.Prewindow != nil {
 		t.Errorf("the start file of a run with no pre-window phase records one: %+v", oneFile.Prewindow)

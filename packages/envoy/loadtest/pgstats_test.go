@@ -26,6 +26,9 @@ type fakePGStats struct {
 
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr error
 
+	walTimingOff bool
+	walReads     int
+
 	windowReads  int
 	deallocReads int
 	lockReads    int
@@ -114,6 +117,14 @@ func (f *fakePGStats) databaseSize(context.Context) (int64, error) {
 		i = len(f.sizes) - 1
 	}
 	return f.sizes[i], nil
+}
+
+func (f *fakePGStats) walFsyncs(context.Context) (walFsyncCounters, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := f.walReads
+	f.walReads++
+	return walFsyncCounters{timing: !f.walTimingOff, rows: 28, fsyncs: int64(10 * i), fsyncTimeMs: float64(250 * i)}, nil
 }
 
 func (f *fakePGStats) close() { f.closed = true }
@@ -268,6 +279,26 @@ func TestPGStatementsMarksTheListPartialOnADeallocRise(t *testing.T) {
 	}
 	if len(f.Statements) != 2 {
 		t.Errorf("a dealloc rise cost the step its statements: %d", len(f.Statements))
+	}
+}
+
+// TestPGStatementsKeepsEveryStatementAtBothEdges: the ranked list keeps -top statements, and a
+// reader of one statement outside it still finds that statement's calls at the window's start and
+// end, since the file keeps both reads whole.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsKeepsEveryStatementAtBothEdges(t *testing.T) {
+	db := newFakePGStats()
+	_, f, _, err := runPGStatementsAgainst(t, db, "-top", "1")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if len(f.Statements) != 1 {
+		t.Errorf("-top 1 ranked %d statements, want 1", len(f.Statements))
+	}
+	if !slices.Equal(f.StatementsStart, db.startStatements) || !slices.Equal(f.StatementsEnd, db.endStatements) {
+		t.Errorf("the file keeps the start read %+v and the end read %+v, want %+v and %+v",
+			f.StatementsStart, f.StatementsEnd, db.startStatements, db.endStatements)
 	}
 }
 

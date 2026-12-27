@@ -176,8 +176,8 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-copy <copy.json>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file> -phase-record <phase.json>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] [-merge-group-cancels <entries>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured","inactive","parts":[{"name","owed","unit"}]}],`)
-		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write",`)
-		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
+		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write","cutoff","stop_clocks",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","uid","deployment","last_present_at","gone_at","stop_after_last_write":{"low_seconds","high_seconds"}}]}}. A multi-input loop records each part separately.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations; with -phase start a re-mark loop counted by")
 		_, _ = fmt.Fprintln(fs.Output(), "parts is raised part by part, each by its own M × max(B, R) − R. A loop that runs in one CI lane mode alone")
 		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, with no class, and neither drained nor judged.")
@@ -325,6 +325,9 @@ func runBackground(args []string) error {
 			return err
 		}
 		if file, err = countBackground(ctx, conn, js, cancels, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
+			return err
+		}
+		if err := validateBackgroundEmbeddingBaseline(file, *embedPending, *embedFloor); err != nil {
 			return err
 		}
 		file.Setup, file.Prewindow = setup, prewindow

@@ -12,6 +12,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,4 +130,25 @@ func TestDashboardChoice(t *testing.T) {
 			t.Fatalf("probe error = %v, want refusal when neither stream exists", err)
 		}
 	})
+}
+
+// TestTheReplaysLiveSocketNamesTheServedBuild: on a server built at the head that serves a
+// dashboard build, the dashboard probe, whose live socket URL every dashboard tab and live open of
+// the replay dials, names that build's entry chunk in web_build, as the page the build serves does,
+// having read it from GET /api/v1/dashboard/builds before the window. The control is a URL that
+// keeps web_build=dev.
+func TestTheReplaysLiveSocketNamesTheServedBuild(t *testing.T) {
+	t.Parallel()
+	const entry = "/assets/index-replay7159.js"
+	database := storetest.Open(t)
+	wire := &treesWire{handler: newAgentTestServerWith(t, database, func(in *dispatchapi.DepsInput) { in.DashboardEntry = entry }), path: "/ws/live"}
+	server := httptest.NewServer(wire)
+	t.Cleanup(server.Close)
+	kind, liveURL, err := probeDashboard(t.Context(), server.URL)
+	if err != nil || kind != dashboardLive {
+		t.Fatalf("the probe chose %q on %s (%v), want the live socket", kind, liveURL, err)
+	}
+	if read := wire.first(t, "the probe's live socket to reach the server"); read.query != "web_build=%2Fassets%2Findex-replay7159.js" {
+		t.Errorf("the live socket named %q at the server, want web_build=%%2Fassets%%2Findex-replay7159.js, the served build's entry chunk", read.query)
+	}
 }

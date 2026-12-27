@@ -84,6 +84,7 @@ var serverStartLoops = map[string]string{
 	"startGitHubLoops: startup.runLegacyCIPolling":                       "CI serving mode watch",
 	"runLegacyCIPolling: duty.RunLeased(r.Pass)":                         "CI reconcile",
 	"runLegacyCIPolling: duty.RunWoken(r.Verify)":                        "CI verify",
+	"startCIRecordRevisions: revisions.Run":                              "CI record revisions",
 	"startGitHubLoops: duty.RunWoken(mergeReads)":                        "merge-state reader",
 	"startGitHubLoops: window.Run":                                       "merge window reconcile",
 	"startGitHubLoops: bot.Run":                                          "merge bot",

@@ -26,18 +26,25 @@ const replayDrainMax = 300 * time.Second
 const cgroupMaxGap = 30 * time.Second
 
 type cgroupSample struct {
-	At            time.Time `json:"at"`
-	Role          string    `json:"role"`
-	Pod           string    `json:"pod"`
-	Container     string    `json:"container"`
-	Deployment    string    `json:"deployment,omitempty"`
-	UsageUsec     *int64    `json:"usage_usec"`
-	ThrottledUsec *int64    `json:"throttled_usec"`
-	CPUMax        string    `json:"cpu_max"`
-	MemoryCurrent *int64    `json:"memory_current"`
-	InactiveFile  *int64    `json:"inactive_file"`
-	MemoryMax     string    `json:"memory_max,omitempty"`
-	Error         string    `json:"error"`
+	At            time.Time  `json:"at"`
+	Role          string     `json:"role"`
+	Pod           string     `json:"pod"`
+	Container     string     `json:"container"`
+	Deployment    string     `json:"deployment,omitempty"`
+	UsageUsec     *int64     `json:"usage_usec"`
+	ThrottledUsec *int64     `json:"throttled_usec"`
+	CPUMax        string     `json:"cpu_max"`
+	MemoryCurrent *int64     `json:"memory_current"`
+	InactiveFile  *int64     `json:"inactive_file"`
+	MemoryMax     string     `json:"memory_max,omitempty"`
+	DiskStats     []diskStat `json:"diskstats,omitempty"`
+	Error         string     `json:"error"`
+}
+
+type diskStat struct {
+	Device         string `json:"device"`
+	Writes         uint64 `json:"writes"`
+	SectorsWritten uint64 `json:"sectors_written"`
 }
 
 func (s *cgroupSample) good() bool {

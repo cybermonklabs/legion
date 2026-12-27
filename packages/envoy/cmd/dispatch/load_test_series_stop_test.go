@@ -63,7 +63,7 @@ func TestTheFinalLinesCarryEverySeriesOfTheLoadTestPrefix(t *testing.T) {
 	otherCalls := 0
 	registry.NewGaugeFunc(other, "a series of another family", func() int64 { otherCalls++; return 1 })
 	logged := &logtest.Buffer{}
-	writeFinalMetrics(slog.New(slog.NewJSONHandler(logged, nil)), nil, registry, true)
+	writeFinalMetrics(slog.New(slog.NewJSONHandler(logged, nil)), nil, registry, true, nil)
 	lines, _ := finalLines(t, logged)
 	for _, series := range []string{api.DeliveryViewDirtyAgeMetric + "_count", api.DeliveryViewRecomputeMetric + "_count", api.GitHubRequestsMetric, added} {
 		if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, series) }) {

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -20,11 +22,12 @@ const (
 )
 
 const (
-	instanceMaxConnections = 800
-	otherDatabasesReserve  = 165
+	instanceMaxConnections = 2000
+	otherDatabasesReserve  = 544
 	postgresReservedConns  = 3
 	otherDispatchProcConns = 4
-	instanceDispatchBudget = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns - otherDispatchProcConns
+	dispatchShareConns     = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns
+	instanceDispatchBudget = dispatchShareConns - otherDispatchProcConns
 )
 
 const cgroupDispatchContainer = "envoy-dispatch"
@@ -45,8 +48,8 @@ var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold 
 	"limit (the containers' memory.max) and none of its server containers was killed for memory or restarted in the window; where the "+
 	"share alone is over, the pod size is the least whole %d MiB that holds that minute at %.0f%%, and where a container was killed or "+
 	"restarted the report says why the readings give no size. Pool sizes: the run's, as each pod's `%s` boot line names them, at which "+
-	"the run met the API families' limits or did not, as the families say. Connections: a role's pods at its worst roll times the "+
-	"connections each opens, its boot line's count, which holds its pools and every connection outside them. Worst roll (INFRA-7287): "+
+	"the run met the API families' limits or did not, as the families say. Connections: the measured role peak counts pooled and direct "+
+	"backends once; sizing demand is each pod's boot ceiling times its pods at the worst roll, independent of that measurement. Worst roll (INFRA-7287): "+
 	"each role at its autoscaler maximum N rolls with 2N + %d pods holding connections (N new, %d surge, N old in their grace period), "+
 	"and the roles' connections together are at most max_connections %d less the other databases' %d, PostgreSQL's %d reserved and the "+
 	"other Dispatch processes' %d: %d. The counts are for production only from a run of R21's: the data and R2's load at ten times, one "+
@@ -56,8 +59,7 @@ var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold 
 	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, instanceDispatchBudget)
 
 type sizingReadings struct {
-	Roles                  []sizingRoleReading `json:"roles"`
-	DatabaseConnectionsMax *float64            `json:"database_connections_max"`
+	Roles []sizingRoleReading `json:"roles"`
 }
 
 type sizingRoleReading struct {
@@ -92,7 +94,7 @@ type sizingPoolReading struct {
 	AcquireAboveLast bool     `json:"acquire_above_last_bucket,omitempty"`
 }
 
-func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, sum summary, ws, we time.Time, restarts *podRestarts) (*sizingReadings, error) {
+func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, ws, we time.Time, restarts *podRestarts) (*sizingReadings, error) {
 	if layout == nil || layout.Layout != layoutSplit {
 		return nil, nil
 	}
@@ -116,9 +118,6 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 		return nil, err
 	}
 	out := &sizingReadings{}
-	if r := sum.Resources; r != nil && r.PGConnsTotal.N > 0 {
-		out.DatabaseConnectionsMax = new(r.PGConnsTotal.Max)
-	}
 	for _, d := range layout.Deployments {
 		role := sizingRoleReading{Deployment: d.Name, Roles: d.Roles, Replicas: d.Replicas, CPU: d.CPU, Memory: d.Memory,
 			MinutesExpected: int(we.Sub(ws) / time.Minute)}
@@ -232,6 +231,39 @@ func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []lay
 	role.Restarts, role.OOMKills = new(n), new(oom)
 }
 
+func sizingPoolName(name string) string {
+	switch name {
+	case "requests":
+		return "shared"
+	case "rooms":
+		return "document rooms"
+	case "room-appends":
+		return "document room appends"
+	case "health":
+		return "health probe"
+	case "listen":
+		return "listener"
+	case "leases":
+		return "loop leases"
+	case "outbox":
+		return "events outbox"
+	case "relay":
+		return "delivery relay"
+	case "compaction":
+		return "document compaction"
+	case "horizon":
+		return "event horizon"
+	case "text-trees":
+		return "display tree fill"
+	case "github-graphql-bulk":
+		return "GitHub bulk GraphQL"
+	case "github-graphql-targeted":
+		return "GitHub targeted GraphQL"
+	default:
+		return name
+	}
+}
+
 func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time.Time) {
 	inUse := map[string][]float64{}
 	size := map[string]float64{}
@@ -241,28 +273,34 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 	}
 	var opens [][]openAt
 	var moments []time.Time
+	backendGap := false
 	for _, p := range procs {
 		var mine []openAt
 		for _, s := range p.Scrapes {
 			if s.Series == nil || s.At.Before(ws) || s.At.After(we) {
 				continue
 			}
-			open, held := 0.0, false
+			open, held := s.Series[store.BackendConnectionsMetric]
+			if !held {
+				backendGap = true
+			}
 			for key, v := range s.Series {
 				name, labels := splitMetricKey(key)
+				pool := sizingPoolName(labels["pool"])
 				switch name {
 				case poolInUseGauge:
-					inUse[labels["pool"]] = append(inUse[labels["pool"]], v)
+					inUse[pool] = append(inUse[pool], v)
 				case poolMaxGauge:
-					size[labels["pool"]] = max(size[labels["pool"]], v)
-				case poolOpenGauge:
-					open, held = open+v, true
+					size[pool] = max(size[pool], v)
 				}
 			}
 			if held {
 				mine = append(mine, openAt{s.At, open})
 				moments = append(moments, s.At)
 			}
+		}
+		if len(mine) == 0 {
+			backendGap = true
 		}
 		opens = append(opens, mine)
 	}
@@ -272,6 +310,7 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 	var connectionsMax *float64
 	for _, at := range moments {
 		total := 0.0
+		complete := true
 		for _, mine := range opens {
 			i := slices.IndexFunc(mine, func(o openAt) bool { return o.at.After(at) }) - 1
 			if i == -2 {
@@ -280,14 +319,21 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 			if i >= 0 && at.Sub(mine[i].at) <= 2*judgeScrapeInterval {
 				total += mine[i].open
 			}
+			if i < 0 || at.Sub(mine[i].at) > 2*judgeScrapeInterval {
+				complete = false
+			}
 		}
-		if connectionsMax == nil || total > *connectionsMax {
+		if complete && (connectionsMax == nil || total > *connectionsMax) {
 			connectionsMax = new(total)
 		}
 	}
-	role.ConnectionsMax = connectionsMax
+	if backendGap || connectionsMax == nil {
+		role.Gaps = append(role.Gaps, "the actual backend peak is unmeasured: not every process scrape holds "+store.BackendConnectionsMetric+"; pool totals exclude hijacked and direct backends")
+	} else {
+		role.ConnectionsMax = connectionsMax
+	}
 
-	window := sampleWindow(ws, procs, judgeScrapeInterval)
+	window := sampleWindow(ws, we, procs, judgeScrapeInterval)
 	if window.Unmeasured {
 		role.Gaps = append(role.Gaps, "the acquire waits are unmeasured: "+window.Reason)
 	}
@@ -296,7 +342,7 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 		pools[p] = true
 	}
 	for _, p := range distinctLabel(window.Delta, poolAcquireMetric+"_count", "pool") {
-		pools[p] = true
+		pools[sizingPoolName(p)] = true
 	}
 	for _, name := range sortedKeys(pools) {
 		reading := sizingPoolReading{Pool: name}
@@ -307,7 +353,10 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 			reading.InUseP99, reading.InUseMax = new(nearestRank(xs, 0.99)), new(xs[len(xs)-1])
 		}
 		if !window.Unmeasured {
-			h := aggregateHistogram(window.Delta, poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == name })
+			h := window.histogram(poolAcquireMetric, func(labels map[string]string) bool { return sizingPoolName(labels["pool"]) == name })
+			if reason := h.edgeReason(); reason != "" {
+				role.Gaps = append(role.Gaps, name+" acquire waits: "+reason)
+			}
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
 				reading.AcquireP99 = new(p99)
 				reading.AcquireMax, reading.AcquireAboveLast = highestWaitBound(h)
@@ -483,7 +532,7 @@ func sizingOf(in judgeInput, measures []measure) *reportSizing {
 	case in.Sizing == nil:
 		return &reportSizing{Reason: "judge-input read no sizing readings for the run"}
 	}
-	s := &reportSizing{Rule: sizingRule, Run: sizingRunOf(in), NamedChanges: in.NamedChanges, DatabaseConnectionsMax: in.Sizing.DatabaseConnectionsMax, FamiliesPass: true}
+	s := &reportSizing{Rule: sizingRule, Run: sizingRunOf(in), NamedChanges: in.NamedChanges, DatabaseConnectionsMax: in.DBConnectionsMax, FamiliesPass: true}
 	for _, m := range measures {
 		if m.Gated && strings.HasPrefix(m.ID, "family.") {
 			s.Families = append(s.Families, sizingFamily{ID: m.ID, State: m.State, Reason: m.Reason})
@@ -621,6 +670,39 @@ func worstRoll(roles []reportSizingRole) *sizingWorstRoll {
 	return w
 }
 
+func databaseConnectionsMeasure(in judgeInput) measure {
+	share := fmt.Sprintf("Dispatch's share, %d (production's max_connections %d less the other databases' %d and PostgreSQL's %d reserved)",
+		dispatchShareConns, instanceMaxConnections, otherDatabasesReserve, postgresReservedConns)
+	copied := fmt.Sprintf("the copy's max_connections is not known: copy-meta.json's postgres.settings.max_connections, which meta.json holds as copy, is %q", in.CopyMaxConnections)
+	if n, err := strconv.Atoi(in.CopyMaxConnections); err == nil {
+		copied = fmt.Sprintf("the copy's max_connections is %d (copy-meta.json's postgres.settings.max_connections, which meta.json holds as copy)", n)
+		if n == instanceMaxConnections {
+			copied += ", production's own"
+		} else {
+			copied += fmt.Sprintf(", not production's %d", instanceMaxConnections)
+		}
+		if n > dispatchShareConns {
+			copied += fmt.Sprintf(", and the copy holds Dispatch alone, so it lets Dispatch open %d connections that production does not give it", n-dispatchShareConns)
+		} else {
+			copied += ", at most Dispatch's share, so the copy gives Dispatch no connection that production does not"
+		}
+	}
+	if in.DBConnectionsMax == nil {
+		return measure{ID: measureDBConnectionsMax, Unit: unitCount, State: measureUnmeasured,
+			Reason: fmt.Sprintf("summary.json holds no resources.pg_conns_total reading, so the run's peak is not known beside %s; %s", share, copied)}
+	}
+	peak := *in.DBConnectionsMax
+	m := atMostMeasure(measureDBConnectionsMax, peak, dispatchShareConns, unitCount)
+	m.Gated = false
+	read := fmt.Sprintf("the run's peak of Postgres connections to database dispatch, %.0f (summary.json resources.pg_conns_total.max)", peak)
+	if peak > dispatchShareConns {
+		m.Reason = fmt.Sprintf("the run used %.0f connections that production does not give Dispatch: %s, is above %s; %s", peak-dispatchShareConns, read, share, copied)
+	} else {
+		m.Reason = fmt.Sprintf("%s, is within %s; %s", read, share, copied)
+	}
+	return m
+}
+
 func parseCPUQuantity(q string) (float64, error) {
 	q = strings.TrimSpace(q)
 	if milli, ok := strings.CutSuffix(q, "m"); ok {
@@ -671,7 +753,7 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		}
 		return fmt.Sprintf("%.2f GiB", *p/(1<<30))
 	}
-	fmt.Fprintln(b, "| deployment | roles | run's replicas | pod CPU / memory | CPU cores p95 / highest minute | p95 of the run's requests | largest pod's memory p95 / highest minute | pool connections open, highest | connections a pod (boot) | replicas | autoscaler | memory share of its limit | memory fits | pod memory the rule gives | pods at the roll | connections at the roll |")
+	fmt.Fprintln(b, "| deployment | roles | run's replicas | pod CPU / memory | CPU cores p95 / highest minute | p95 of the run's requests | largest pod's memory p95 / highest minute | actual pooled and direct backends, highest | connections a pod (boot ceiling) | replicas | autoscaler | memory share of its limit | memory fits | pod memory the rule gives | pods at the roll | connections at the roll |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, r := range s.Roles {
 		autoscaler := "—"
@@ -731,7 +813,8 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 				num(p.AcquireP99, "%.3f s"), highest)
 		}
 	}
-	fmt.Fprintf(b, "\nThe database's connections at their highest: %s.\n", num(s.DatabaseConnectionsMax, "%.0f"))
+	fmt.Fprintf(b, "\nThe database's connections at their highest: %s, against production's max_connections %d, of which Dispatch's share is %d.\n",
+		num(s.DatabaseConnectionsMax, "%.0f"), instanceMaxConnections, dispatchShareConns)
 	fmt.Fprint(b, "\nThe API families: ")
 	if len(s.Families) == 0 {
 		fmt.Fprintln(b, "none judged, so the run shows no family meeting its limits.")

@@ -62,8 +62,10 @@ var copyPayloadEventIDKeys = []string{
 
 var copyRules = map[string]copyTableRule{
 	"schema_migrations": {
-		Table: copyRuleGlobal,
-		Why:   "migration version ledger, kept once",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"name"},
+		IDCols:       []string{"checksum", "applied_checksum"},
+		Why:          "migration version ledger, kept once",
 	},
 	"projects": {
 		Table:         copyRuleGlobal,
@@ -77,16 +79,22 @@ var copyRules = map[string]copyTableRule{
 		Why:           "decision 3 keeps each project once and multiplies issues inside it; next_number advances past multiplied issues; private project display fields scrubbed; slack_channels holds Slack channel ids alone, which its check keeps to C or G and 8 to 20 capitals and digits",
 	},
 	"people": {
-		Table: copyRuleGlobal,
-		Why:   "registered people accounts, shared once across replicas",
+		Table:        copyRuleGlobal,
+		IDCols:       []string{"email", "sub", "refresh_token"},
+		MetaTextCols: []string{"member_kind", "name"},
+		Why: "registered people accounts, shared once across replicas; the copy forgets each person's sealed sign-in refresh token and its " +
+			"confirmation (forgetProductionSignIns), so no production credential reaches the copy, and each person a run names signs in " +
+			"again through the run's own issuer, which writes the token that run's confirmations read",
 	},
 	"access_groups": {
-		Table: copyRuleGlobal,
-		Why:   "access control groups, shared once across replicas",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"name", "owner"},
+		Why:    "access control groups, shared once across replicas",
 	},
 	"access_group_members": {
-		Table: copyRuleGlobal,
-		Why:   "access control group memberships, shared once across replicas",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"group_name", "person"},
+		Why:    "access control group memberships, shared once across replicas",
 	},
 	"project_access": {
 		Table:         copyRuleGlobal,
@@ -132,12 +140,17 @@ var copyRules = map[string]copyTableRule{
 		Why:           "each obligation join and end the Legion-outage route applied to a project's outage item, keyed by that item; kept once with core_outage_items; a join's kind, subject and last start error are the text of the comment it posts on the project's outage issue, so a private project's are replaced as that comment is",
 	},
 	"delivery_settings": {
-		Table: copyRuleGlobal,
-		Why:   "singleton deployment delivery settings",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"deploy_repo", "excluded_repos"},
+		IDCols:       []string{"population_authors"},
+		MetaTextCols: []string{"deploy_workflow_path", "pr_checks_workflow_path", "last_error", "updated_by", "staging_e2e_job_name", "staging_apply_job_name", "pr_checks_rollup_job_name", "production_job_names", "production_apply_step_name"},
+		Why:          "singleton deployment delivery settings",
 	},
 	"new_issue_settings": {
-		Table: copyRuleGlobal,
-		Why:   "singleton deployment setting: the search bar's new-issue label and session",
+		Table:        copyRuleGlobal,
+		IDCols:       []string{"session"},
+		MetaTextCols: []string{"label", "updated_by"},
+		Why:          "singleton deployment setting: the search bar's new-issue label and session",
 	},
 	"repo_projects": {
 		Table:         copyRuleGlobal,
@@ -176,20 +189,27 @@ var copyRules = map[string]copyTableRule{
 		Why:           "per-project Legion state URL configuration",
 	},
 	"delivery_session_groups": {
-		Table: copyRuleGlobal,
-		Why:   "shared delivery session group definitions",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"name", "created_by", "updated_by"},
+		Why:          "shared delivery session group definitions",
 	},
 	"delivery_session_group_members": {
-		Table: copyRuleGlobal,
-		Why:   "shared delivery session group memberships",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"session_id"},
+		Why:    "shared delivery session group memberships",
 	},
 	"deploys": {
-		Table: copyRuleGlobal,
-		Why:   "global deployment log entries",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo", "url"},
+		IDCols:       []string{"commit_sha", "image_digest", "config_fingerprint"},
+		KeyCols:      []string{"fan_out_cursor"},
+		MetaTextCols: []string{"program", "source", "recorded_by"},
+		Why:          "global deployment log entries",
 	},
 	"broadcasts": {
-		Table: copyRuleGlobal,
-		Why:   "global broadcast records referenced by messages.broadcast_id",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"author", "body", "delivery"},
+		Why:          "global broadcast records referenced by messages.broadcast_id",
 	},
 	"priority_nodes": {
 		Table:        copyRuleGlobal,
@@ -258,7 +278,9 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
 	},
 	"search_items_fill": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id"},
 		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
 			"because truncating it removes the one row the fill records its place in and the server then " +
 			"reads store.ErrSearchItemsFillGone and never fills. The migration leaves it at the start of a " +
@@ -268,7 +290,9 @@ var copyRules = map[string]copyTableRule{
 			"the fill runs again (see search_items)",
 	},
 	"search_items_bm25_terms_fill": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id"},
 		Why: "the BM25 counts fill's single progress row (migration 20261218160046), in search_items_fill's " +
 			"shape; kept as the clone holds it, because truncating it removes the singleton row and leaves the " +
 			"server's fill with store.ErrBM25CountsFillGone. The copy empties search_items_bm25_terms with " +
@@ -277,7 +301,8 @@ var copyRules = map[string]copyTableRule{
 			"done on the copy, and one the clone left part way resumes at its cursor (store.FillBM25CountsWhen)",
 	},
 	"priority_members_fill": {
-		Table: copyRuleGlobal,
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
 		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
 			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
 			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
@@ -302,7 +327,8 @@ var copyRules = map[string]copyTableRule{
 			"guard, and deletes the row once done",
 	},
 	"issue_resolved_fill": {
-		Table: copyRuleGlobal,
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
 		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
 			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
 			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
@@ -313,7 +339,8 @@ var copyRules = map[string]copyTableRule{
 			"order, replicas included, until done is true; the listings read the walk until then",
 	},
 	"priority_members_fields_fill": {
-		Table: copyRuleGlobal,
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
 		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
 			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
 			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
@@ -333,7 +360,9 @@ var copyRules = map[string]copyTableRule{
 			"serves (store.FillDocumentSearch) and exits where it is gone",
 	},
 	"embeddings_project_key_backfill": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id"},
 		Why: "the embeddings project_key fill's one progress row (migration 20261109120100), which only " +
 			"that migration inserts; kept as the clone holds it, because the fill reads it " +
 			"(store.FillEmbeddingProjectKeys) and stops for good where it is gone, and a project-scoped " +
@@ -346,13 +375,15 @@ var copyRules = map[string]copyTableRule{
 			"reservation that finds no row logs an error and skips the shared budget",
 	},
 	"session_titles_backfill": {
-		Table: copyRuleGlobal,
+		Table:  copyRuleGlobal,
+		IDCols: []string{"session_id"},
 		Why: "the session_titles fill's progress row (migration 20261117100016), there while the fill is " +
 			"owed and deleted by its last batch; kept as the clone holds it, because an emptied row tells " +
 			"the boot's fill (store.FillSessionTitles) that nothing is owed",
 	},
 	"refs_one_source_seed_cursor": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
 		Why: "the one source seed's cursor (migration 20261224033130): four rows, one a kind, which only that migration inserts and the forms duty's " +
 			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, since an emptied cursor leaves the seed no kind to read, and a cursor " +
 			"moved back reads again the sources whose rows of refs_one_source_seed_owed a complete index has since cleared " +
@@ -372,7 +403,8 @@ var copyRules = map[string]copyTableRule{
 			"every replica's events as new",
 	},
 	"podview_metric_refreshes": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"metric"},
 		Why: "the pod view's two refresh leases of its BigQuery readings, spend and turns, which only migration " +
 			"20261223015205 inserts and the pod route's read joins (podview/shared_metrics.go); kept as the " +
 			"clone holds them, since truncating them leaves the pod view no metric it reads or refreshes again",
@@ -535,7 +567,9 @@ var copyRules = map[string]copyTableRule{
 		Why:   "per-stream state of the CI intake: the generation of each head's evidence, which the intake advances as a batch changes the omitted CI record of the head (cievents/owed.go)",
 	},
 	"ci_lane_controls": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"op", "control"},
+		IDCols:       []string{"id", "digest", "delivery"},
 		Why: "the CI lane's activations and suspensions, whose latest row is the lane's mode; kept once as production holds it, " +
 			"like the copy's other settings, so each run starts in production's mode at the dump and a run that serves the lane switches it itself",
 	},
@@ -668,48 +702,70 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	"branch_commits": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub branch membership by repo and sha, read by the issue results and comparison routes (api/results_comparison.go)",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"branch", "sha"},
+		Why:      "GitHub branch membership by repo and sha, read by the issue results and comparison routes (api/results_comparison.go)",
 	},
 	"commit_holds": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub commit holds by repo and sha, read by the results comparison route",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"commit_sha", "merge_sha"},
+		Why:      "GitHub commit holds by repo and sha, read by the results comparison route",
 	},
 	"commit_pull_reads": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub commit-to-pull answers by repo and sha, read by the results comparison route",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"sha"},
+		Why:      "GitHub commit-to-pull answers by repo and sha, read by the results comparison route",
 	},
 	"delivery_runs": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub workflow runs by repo, read by the delivery routes (api/delivery.go)",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo", "url"},
+		IDCols:       []string{"head_sha", "head_branch"},
+		MetaTextCols: []string{"kind", "conclusion", "jobs_unfetchable_reason", "event"},
+		Why:          "GitHub workflow runs by repo, read by the delivery routes (api/delivery.go)",
 	},
 	"delivery_run_jobs": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub workflow jobs by repo and run, read by the delivery routes",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"name", "conclusion", "apply_step", "apply_step_conclusion"},
+		Why:          "GitHub workflow jobs by repo and run, read by the delivery routes",
 	},
 	"delivery_run_warnings": {
-		Table: copyRuleGlobal,
-		Why:   "delivery warnings by repo and run, read by the /api/v2/delivery routes",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"job_names", "apply_step"},
+		Why:          "delivery warnings by repo and run, read by the /api/v2/delivery routes",
 	},
 	"delivery_changes": {
-		Table: copyRuleGlobal,
-		Why:   "the delivery change feed the delivery live hub reads (api/delivery_live_hub.go)",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"ref"},
+		MetaTextCols: []string{"kind", "run_kind"},
+		Why:          "the delivery change feed the delivery live hub reads (api/delivery_live_hub.go)",
 	},
 	"dashboard_builds": {
-		Table: copyRuleGlobal,
-		Why:   "dashboard build registry read by api/dashboard_builds.go",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"build", "entry", "commit"},
+		Why:    "dashboard build registry read by api/dashboard_builds.go",
 	},
 	"dashboard_assets": {
-		Table: copyRuleGlobal,
-		Why:   "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go)",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"path"},
+		Why:    "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go)",
 	},
 	"dashboard_build_assets": {
-		Table: copyRuleGlobal,
-		Why:   "dashboard build-to-asset map the web app's routes serve",
+		Table:  copyRuleGlobal,
+		IDCols: []string{"build", "path"},
+		Why:    "dashboard build-to-asset map the web app's routes serve",
 	},
 	"pull_request_reviews": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub reviews by repo and number, read by the merge window (delivery/window_facts.go)",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"reviewer", "commit_sha"},
+		MetaTextCols: []string{"state"},
+		Why:          "GitHub reviews by repo and number, read by the merge window (delivery/window_facts.go)",
 	},
 	"pull_request_texts": {
 		Table:        copyRuleGlobal,
@@ -723,63 +779,99 @@ var copyRules = map[string]copyTableRule{
 			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
 			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
 		)`,
-		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced",
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
 	},
 	"pull_request_window_checks": {
-		Table: copyRuleGlobal,
-		Why:   "merge-window check state by repo, number and head, read by the merge window",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head_sha"},
+		MetaTextCols: []string{"settlement", "failed_checks"},
+		Why:          "merge-window check state by repo, number and head, read by the merge window",
 	},
 	"pull_request_window_facts": {
-		Table: copyRuleGlobal,
-		Why:   "merge-window facts by repo and number, read by the merge window",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols: []string{"head_sha", "queue_head", "stack_head", "stack_base", "stack_base_ref", "closed_head", "conflicting_head", "conflicting_base_ref",
+			"approval_check_head", "mergeable_head", "mergeable_base_ref", "review_decision_head"},
+		MetaTextCols: []string{"unread", "approval_history", "approval_check_name", "approval_check_conclusion", "unread_causes", "review_decision",
+			"github_readiness", "github_readiness_fence", "labels"},
+		Why: "merge-window facts by repo and number, read by the merge window",
 	},
 	"merge_window_merge_groups": {
-		Table: copyRuleGlobal,
-		Why:   "merge-queue groups by repo and head, read by the merge window",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"head_sha", "head_ref", "base_sha"},
+		Why:      "merge-queue groups by repo and head, read by the merge window",
 	},
 	"merge_window_repositories": {
-		Table: copyRuleGlobal,
-		Why:   "merge-window repository state, read by the merge window",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"default_branch", "base_sha", "mergeable_unknown_base"},
+		MetaTextCols: []string{"required_checks", "required_check_apps"},
+		Why:          "merge-window repository state, read by the merge window",
 	},
 	"merge_window_readiness_policy_fences": {
-		Table: copyRuleGlobal,
-		Why:   "the newest ruleset policy a webhook delivered for each repo and ruleset (delivery/window_github_readiness_policy.go), which fences the merge window's readiness reads; a replica holds no repository of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"witness"},
+		Why:          "the newest ruleset policy a webhook delivered for each repo and ruleset (delivery/window_github_readiness_policy.go), which fences the merge window's readiness reads; a replica holds no repository of its own",
 	},
 	"merge_window_readiness_check_runs": {
-		Table: copyRuleGlobal,
-		Why:   "the check runs a webhook witnessed for each repo, head, name and app (delivery/window_github_readiness_events.go), which the merge window's readiness reads take and its sweep deletes once older than its gap; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"sha"},
+		MetaTextCols: []string{"name", "witness"},
+		Why:          "the check runs a webhook witnessed for each repo, head, name and app (delivery/window_github_readiness_events.go), which the merge window's readiness reads take and its sweep deletes once older than its gap; a replica holds no pull request of its own",
 	},
 	"merge_window_verdicts": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head_sha", "summary_sha256"},
+		MetaTextCols: []string{"conclusion", "title"},
+		Why:          "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
 	},
 	"merge_window_passes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"completed", "pending"},
+		Why:          "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
 	},
 	"merge_window_reconcile_attempts": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window reconcile's last attempt and first turn of each configured repo (delivery/window_reconcile.go), which orders the repos its lease turns to; kept once beside merge_window_passes, since a replica holds no repo of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		Why:      "the merge window reconcile's last attempt and first turn of each configured repo (delivery/window_reconcile.go), which orders the repos its lease turns to; kept once beside merge_window_passes, since a replica holds no repo of its own",
 	},
 	"merge_window_mergeable_attempts": {
-		Table: copyRuleGlobal,
-		Why:   "the last refused mergeability read of each pull request by repo and number at its head (delivery/window_mergeable.go), which ranks the stale heads it reads next; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"head_sha"},
+		Why:      "the last refused mergeability read of each pull request by repo and number at its head (delivery/window_mergeable.go), which ranks the stale heads it reads next; a replica holds no pull request of its own",
 	},
 	"merge_window_post_attempts": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"installation", "head_sha"},
+		Why:      "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
 	},
 	"merge_window_events": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's journal of each repo's pull request events and its verdicts of them (mergewindow/decisions.go); a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head", "source_id"},
+		MetaTextCols: []string{"kind", "source", "verdict", "holders", "mergeable"},
+		Why:          "the merge window's journal of each repo's pull request events and its verdicts of them (mergewindow/decisions.go); a replica holds no pull request of its own",
 	},
 	"merge_window_decisions": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's standing decision by repo and number (mergewindow/decisions.go); a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head"},
+		MetaTextCols: []string{"verdict", "holders", "mergeable"},
+		Why:          "the merge window's standing decision by repo and number (mergewindow/decisions.go); a replica holds no pull request of its own",
 	},
 	"merge_window_decision_inputs": {
-		Table: copyRuleGlobal,
-		Why:   "the input of the merge window's last decision of each repo, read by its evaluator (mergewindow/evaluator_state.go)",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"input"},
+		Why:          "the input of the merge window's last decision of each repo, read by its evaluator (mergewindow/evaluator_state.go)",
 	},
 	"merge_window_dispatch_changes": {
 		Table: copyRuleOmit,
@@ -789,40 +881,60 @@ var copyRules = map[string]copyTableRule{
 			"the evaluator owes the copy no Dispatch change until the run's writes record their own",
 	},
 	"merge_window_code_owners": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's read of each repo's code owners file at its base, a file of the repository and no project's text",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"base_sha", "path"},
+		MetaTextCols: []string{"content", "unread"},
+		Why:          "the merge window's read of each repo's code owners file at its base, a file of the repository and no project's text",
 	},
 	"pull_request_window_files": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head_sha", "base_ref", "files"},
+		MetaTextCols: []string{"unread"},
+		Why:          "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
 	},
 	"merge_window_file_failures": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's failed reads of each pull request's changed files by repo and number at a head and base, which order its next pass's reads (delivery/window_code_owners.go) and go with pull_request_window_files; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"head_sha", "base_ref"},
+		Why:      "the merge window's failed reads of each pull request's changed files by repo and number at a head and base, which order its next pass's reads (delivery/window_code_owners.go) and go with pull_request_window_files; a replica holds no pull request of its own",
 	},
 	"merge_window_base_force_pushes": {
-		Table: copyRuleGlobal,
-		Why:   "the last invalidation of each repo's base branch, which fences the merge window's reads of pull_request_window_files (view merge_window_current_file_lists) and goes with them; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"base_ref"},
+		Why:      "the last invalidation of each repo's base branch, which fences the merge window's reads of pull_request_window_files (view merge_window_current_file_lists) and goes with them; a replica holds no pull request of its own",
 	},
 	"merge_window_file_bootstrap_budget": {
 		Table: copyRuleOmit,
 		Why:   "rate-limit state: production's hourly allowance of the merge window's file-list catch-up requests to GitHub; emptied, the copy's reconcile starts with the whole allowance, as a new deployment's does",
 	},
 	"merge_window_stack_lending": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's stack lending by repo and pull request pair, kept once with the clone's issues; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		KeyCols:  []string{"lower_issue", "lender_issue"},
+		IDCols:   []string{"stack_trunk"},
+		Why:      "the merge window's stack lending by repo and pull request pair, kept once with the clone's issues; a replica holds no pull request of its own",
 	},
 	"merge_window_repairs": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's owed repair reads by repo and number, each with its reason (delivery/window_apply.go), which its repair pass reads from the copy's GitHub (delivery/window_repair.go); a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"reason"},
+		Why:          "the merge window's owed repair reads by repo and number, each with its reason (delivery/window_apply.go), which its repair pass reads from the copy's GitHub (delivery/window_repair.go); a replica holds no pull request of its own",
 	},
 	"merge_window_base_moves_owed": {
-		Table: copyRuleGlobal,
-		Why:   "the base branches by repo whose force push a parked event owes the merge window's file reads, which its repair marks in merge_window_base_force_pushes (delivery/window_repair.go) and goes with it; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"base_ref"},
+		Why:      "the base branches by repo whose force push a parked event owes the merge window's file reads, which its repair marks in merge_window_base_force_pushes (delivery/window_repair.go) and goes with it; a replica holds no pull request of its own",
 	},
 	"merge_window_label_writes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's journal of its writes of the held label by repo, number and head, from which its CI gate reads the labels it holds (mergewindow/ci_gate.go) and the label route a day's writes (api/merge_window_labels.go); a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head"},
+		MetaTextCols: []string{"action", "outcome"},
+		Why:          "the merge window's journal of its writes of the held label by repo, number and head, from which its CI gate reads the labels it holds (mergewindow/ci_gate.go) and the label route a day's writes (api/merge_window_labels.go); a replica holds no pull request of its own",
 	},
 	"merge_window_event_positions": {
 		Table: copyRuleOmit,
@@ -837,8 +949,9 @@ var copyRules = map[string]copyTableRule{
 		Why:   "per-stream state of the merge window: the events production's NATS stream may have lost before the window applied them, each owing its repo a cold read (delivery/window_repair.go); the copy's hub does not hold that stream",
 	},
 	"pull_request_link_reads": {
-		Table: copyRuleGlobal,
-		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		Why:      "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
 	},
 	"delivery_pull_requests": {
 		Table:             copyRuleGlobal,
@@ -854,7 +967,7 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
-		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
+		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_read_whole_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
 		RepoCols:          []string{"repo", "url", "read_via"},
 		KeyCols:           []string{"commit_keys", "commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
@@ -862,7 +975,7 @@ var copyRules = map[string]copyTableRule{
 		KeptCols:          map[string]copyKeptField{"read_inputs_digest": {Why: "a server-written proof of the attribution inputs, not prose; a copy writer that changes those inputs replaces a non-NULL proof with the empty no-input sentinel"}},
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove",
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove; head_ref, base_ref and commit_keys_base take the one branch map that check branches and pull_request_texts share (copyBranchColumns)",
 	},
 	"merge_bot_pull_request_claims": {
 		Table:             copyRuleGlobal,
@@ -947,20 +1060,26 @@ var copyRules = map[string]copyTableRule{
 		Why:           "Legion intake reads per project, read by the Legion board and issue routes; a private project's read errors are replaced",
 	},
 	"route_roster": {
-		Table: copyRuleGlobal,
-		Why:   "the listener's session roster the agents and route-status routes read (api/agents.go, api/issue_route_status.go)",
+		Table: copyRuleOmit,
+		Why: "the listener's last answer of its live sessions, each with its title, directory, host and tmux place, the actor metadata an " +
+			"actor's origin holds, which the origin scrub cannot read; its answer serves reads only until its expires_at, a TTL past production's " +
+			"answer, and the copy's server stores its own listener's answer at its first read of the roster (api/issue_route_status.go)",
 	},
 	"route_roster_session_projects": {
-		Table: copyRuleGlobal,
-		Why:   "the roster's sessions by project, kept beside route_roster by its trigger and read by access checks",
+		Table: copyRuleOmit,
+		Why: "the projects of each session of route_roster's answer, which its trigger writes from that answer and which references its row, " +
+			"so it is emptied with it (Postgres refuses a truncate of route_roster alone) and written again when the copy's server stores its own listener's answer",
 	},
 	"ci_reconcile_passes": {
-		Table: copyRuleGlobal,
-		Why:   "CI reconciler passes, read by api/ci_reconcile_passes.go",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"outcome"},
+		RepoCols:     []string{"cursor_repository"},
+		Why:          "CI reconciler passes, read by api/ci_reconcile_passes.go",
 	},
 	"delivery_reconcile_progress": {
-		Table: copyRuleGlobal,
-		Why:   "the delivery reconciler's progress per step, read by the delivery store",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"step", "scope"},
+		Why:          "the delivery reconciler's progress per step, read by the delivery store",
 	},
 	"issue_facts_computed": {
 		Table:         copyRuleGlobal,
@@ -969,8 +1088,9 @@ var copyRules = map[string]copyTableRule{
 		Why:           "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
 	},
 	"issue_facts_cursor": {
-		Table: copyRuleGlobal,
-		Why:   "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"name"},
+		Why:          "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
 	},
 	"project_controllers": {
 		Table:         copyRuleGlobal,
@@ -979,9 +1099,11 @@ var copyRules = map[string]copyTableRule{
 		Why:           "one controller record per project, read by the Legion status routes",
 	},
 	"search_records": {
-		Table:    copyRuleGlobal,
-		TextCols: []string{"words"},
-		PKCols:   []string{"id"},
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"source", "caller_kind", "client", "filters", "shape", "result_kinds", "fallback_reason", "embedder", "steps", "status", "pipeline_version"},
+		IDCols:       []string{"caller_id", "result_ids"},
+		TextCols:     []string{"words"},
+		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) p(key) where p.key = any($1::text[]))
 			or t.filters->>'number_project' = any($1::text[])
@@ -997,8 +1119,10 @@ var copyRules = map[string]copyTableRule{
 		Why: "the record of each search the server answered, with no issue of its own; kept as the clone holds it, and a search naming or hitting a private project has its words replaced",
 	},
 	"search_opened_hits": {
-		Table: copyRuleGlobal,
-		Why:   "the hits a person opened from a search record, kept with search_records",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"item_id"},
+		Why:          "the hits a person opened from a search record, kept with search_records",
 	},
 	"delivery_changes_pending": {
 		Table: copyRuleOmit,
@@ -1016,8 +1140,9 @@ var copyRules = map[string]copyTableRule{
 			"So the relay owes the copy's listener the sends of those adopted attempts, and beyond them only what the run's posts write",
 	},
 	"github_read_attempts": {
-		Table: copyRuleGlobal,
-		Why:   "GitHub read outcomes by read, read by githubreads",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"read", "cause"},
+		Why:          "GitHub read outcomes by read, read by githubreads",
 	},
 	"project_role_holder_marks": {
 		Table:         copyRuleGlobal,
@@ -1025,8 +1150,9 @@ var copyRules = map[string]copyTableRule{
 		Why:           "per-project role-holder marks, read by the role-holder and Legion status routes",
 	},
 	"search_coverage_counts": {
-		Table: copyRuleGlobal,
-		Why:   "search coverage base counts; the statement triggers on the tables the copy writes add each replica's rows to search_coverage_deltas",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind", "model"},
+		Why:          "search coverage base counts; the statement triggers on the tables the copy writes add each replica's rows to search_coverage_deltas",
 	},
 	"search_coverage_filled": {
 		Table: copyRuleGlobal,
@@ -1060,11 +1186,13 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:       "artifact_versions_document_search",
 	},
 	"search_coverage_deltas": {
-		Table: copyRuleGlobal,
-		Why:   "coverage count deltas by kind and model with no owner; kept as the clone holds them, and the statement triggers search_coverage_count_rows and search_coverage_count_embeddings add each replica's deltas as the copy writes its rows",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind", "model"},
+		Why:          "coverage count deltas by kind and model with no owner; kept as the clone holds them, and the statement triggers search_coverage_count_rows and search_coverage_count_embeddings add each replica's deltas as the copy writes its rows",
 	},
 	"embeddings_write_counts": {
-		Table: copyRuleGlobal,
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"class"},
 		Why: "production's counts of the committed writes to embeddings by class and hour (migration 20261224022140), with no owner and no text, " +
 			"which the statement triggers on embeddings append and the maintenance sweep folds and expires (store.SweepEmbeddingsWriteCounts); " +
 			"kept as the clone holds them, as search_coverage_deltas is, so the sweep folds and expires what production's does, " +
@@ -1351,8 +1479,8 @@ var copyRules = map[string]copyTableRule{
 			)
 		)`,
 		Why: "the stored form of each version, keyed by the id of its artifact_versions row, which the copy maps as it maps artifact_versions.id; " +
-			"a delta row's inserted strings are its version's text, replaced in a private document's versions as their markdown is, " +
-			"and the scrub then records the SHA-256 of the text each replaced delta builds (rehashPrivateVersionForms), which a read of the version checks; " +
+			"a private document's versions are read whole and rewritten together (copyVersionMaps.rewrite through versions.WriteChain), each delta re-encoded on its base's new text with its length and SHA-256, " +
+			"and an unreadable delta keeps its SHA-256 with its inserts replaced; " +
 			"task_run_starts maps saved plan-task block ids to their first continuous version number (versions.ReadTaskRunStarts), so ids are renamed consistently and version numbers stay numbers",
 	},
 	"artifact_reviews": {
@@ -1848,6 +1976,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:          []string{"attributes"},
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
 		PKCols:            []string{"kind", "id"},
+		ReplicaWhere:      `t.kind <> 'interaction'`,
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
 		KeptJSONFields: map[string]copyKeptField{
 			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
@@ -1860,6 +1989,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "graph_nodes",
+		ReplicaWhere:  `t.from_kind <> 'interaction'`,
 	},
 	"priority_tuples": {
 		Table:         copyRuleReplicate,
@@ -2111,36 +2241,53 @@ var copyRules = map[string]copyTableRule{
 		PKCols:      []string{"issue_key", "session"},
 	},
 	"merge_bot_groups": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's groups by repo, read by the merge bot; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"base_sha"},
+		MetaTextCols: []string{"members", "left_out", "mode", "waits", "verdicts"},
+		Why:          "the merge bot's groups by repo, read by the merge bot; a replica holds no pull request of its own",
 	},
 	"merge_bot_judgements": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's judgement counter by repo",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		Why:      "the merge bot's judgement counter by repo",
 	},
 	"merge_bot_outcome_claims": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's outcome claims by repo",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		Why:      "the merge bot's outcome claims by repo",
 	},
 	"merge_bot_outcomes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's outcomes by repo, number and head",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head", "group_sha"},
+		MetaTextCols: []string{"kind", "test"},
+		Why:          "the merge bot's outcomes by repo, number and head",
 	},
 	"merge_bot_queue_reads": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's reads of each repo's merge queue",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"groups"},
+		Why:          "the merge bot's reads of each repo's merge queue",
 	},
 	"merge_bot_run_causes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's record of why each workflow run of a repo ran",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"group_sha"},
+		MetaTextCols: []string{"verdict", "tests", "base_runs"},
+		Why:          "the merge bot's record of why each workflow run of a repo ran",
 	},
 	"merge_window_queues": {
-		Table: copyRuleGlobal,
-		Why:   "the merge window's read of each repo's merge queue, read by the merge window",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"entries"},
+		Why:          "the merge window's read of each repo's merge queue, read by the merge window",
 	},
 	"pull_request_deploys": {
-		Table: copyRuleGlobal,
-		Why:   "the deploys of each pull request by repo and number, which a replica cannot hold twice",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"merge_sha"},
+		Why:      "the deploys of each pull request by repo and number, which a replica cannot hold twice",
 	},
 	"project_rank_orders": {
 		Table:         copyRuleGlobal,
@@ -2149,8 +2296,9 @@ var copyRules = map[string]copyTableRule{
 		Why:           "each project's rank order setting, kept once per project as projects is",
 	},
 	"priority_members_order_fill": {
-		Table: copyRuleGlobal,
-		Why:   "the priority members' order fill's one cursor row, kept so the copy's server finds the fill as the clone left it",
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
+		Why:     "the priority members' order fill's one cursor row, kept so the copy's server finds the fill as the clone left it",
 	},
 	"word_records_cursor": {
 		Table: copyRuleGlobal,
@@ -2344,16 +2492,24 @@ var copyRules = map[string]copyTableRule{
 			"the run's writes mark an issue",
 	},
 	"ci_merged_head_runs": {
-		Table: copyRuleGlobal,
-		Why:   "the CI runs of each merged pull request's final head, by repo and head; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo", "url"},
+		IDCols:       []string{"head_sha", "check_key", "app_id"},
+		MetaTextCols: []string{"name", "status", "conclusion", "observed_at", "source"},
+		Why:          "the CI runs of each merged pull request's final head, by repo and head; a replica holds no pull request of its own",
 	},
 	"ci_check_maps": {
-		Table: copyRuleGlobal,
-		Why:   "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks); a file of the repository and no project's text, kept once, as merge_window_code_owners is",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"commit_sha", "blob_sha", "status_creator_login"},
+		MetaTextCols: []string{"apps", "entries", "workflows"},
+		Why:          "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks); a file of the repository and no project's text, kept once, as merge_window_code_owners is",
 	},
 	"ci_check_map_heads": {
-		Table: copyRuleGlobal,
-		Why:   "the version of each repository's CI checks map in force, by repo, naming its ci_check_maps row by foreign key; kept once with it",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"commit_sha"},
+		Why:      "the version of each repository's CI checks map in force, by repo, naming its ci_check_maps row by foreign key; kept once with it",
 	},
 	"delivery_rank_issue_revisions": {
 		Table:         copyRuleReplicate,
@@ -2394,12 +2550,15 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the proofs that production's GitHub connections may read a repository; the copy omits those connections (github_connections)",
 	},
 	"github_repository_generations": {
-		Table: copyRuleGlobal,
-		Why:   "each GitHub repository's generation, by repository; a replica holds no repository of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repository"},
+		Why:      "each GitHub repository's generation, by repository; a replica holds no repository of its own",
 	},
 	"github_repository_visibility": {
-		Table: copyRuleGlobal,
-		Why:   "each GitHub repository's visibility as last validated, by repository; a replica holds no repository of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repository"},
+		MetaTextCols: []string{"visibility"},
+		Why:          "each GitHub repository's visibility as last validated, by repository; a replica holds no repository of its own",
 	},
 	"github_snippet_files": {
 		Table: copyRuleOmit,
@@ -2437,8 +2596,10 @@ var copyRules = map[string]copyTableRule{
 		Why:           "the default partition of meaning_vectors, which the trigger's insert into meaning_vectors fills for a project with no partition of its own",
 	},
 	"meaning_vectors_fill": {
-		Table: copyRuleGlobal,
-		Why:   "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and every replica's vectors come from the embeddings triggers as the copy writes them",
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id", "backup_ref"},
+		Why:          "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and every replica's vectors come from the embeddings triggers as the copy writes them",
 	},
 	"meaning_vectors_owner_repairs": {
 		Table: copyRuleOmit,
@@ -2448,8 +2609,10 @@ var copyRules = map[string]copyTableRule{
 			"triggers as the copy writes them (meaning_vectors_fill), so the sweep owes the copy no repair until the run's writes queue one",
 	},
 	"merge_bot_staging_cancels": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's cancels of each staging's runs, by repo; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		MetaTextCols: []string{"work"},
+		Why:          "the merge bot's cancels of each staging's runs, by repo; a replica holds no pull request of its own",
 	},
 	"merge_bot_staging_claims": {
 		Table: copyRuleOmit,
@@ -2467,20 +2630,32 @@ var copyRules = map[string]copyTableRule{
 			"log is the first stderr line of the failed build a departure names, which can quote a private repository's code",
 	},
 	"merge_bot_staging_prefixes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's index of each staging's prefixes, by repo, which goes with merge_bot_stagings",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"prefix_key"},
+		Why:      "the merge bot's index of each staging's prefixes, by repo, which goes with merge_bot_stagings",
 	},
 	"merge_bot_staging_pushes": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's pushes of each staging's refs, by repo; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"ref"},
+		MetaTextCols: []string{"reason", "retry", "dispatch_refusal"},
+		Why:          "the merge bot's pushes of each staging's refs, by repo; a replica holds no pull request of its own",
 	},
 	"merge_bot_stagings": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's stagings of each repo's pull requests; a replica holds no pull request of its own",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"base_sha", "sha", "tree", "commits"},
+		MetaTextCols: []string{"members", "retried", "verdict", "halves", "unknown_reason", "ended_mode", "discard_reason", "landing_failure",
+			"started_mode", "consumed_half_reasons"},
+		Why: "the merge bot's stagings of each repo's pull requests; a replica holds no pull request of its own",
 	},
 	"merge_bot_merges": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's merges of each staging, by repo, which goes with merge_bot_stagings; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"main_before", "stack_request"},
+		MetaTextCols: []string{"action", "refused_reason", "layers", "refused_kind"},
+		Why:          "the merge bot's merges of each staging, by repo, which goes with merge_bot_stagings; a replica holds no pull request of its own",
 	},
 	"merge_bot_runner_event_failures": {
 		Table: copyRuleOmit,
@@ -2499,12 +2674,17 @@ var copyRules = map[string]copyTableRule{
 		Why:   "production's runner-event messages whose apply failed, each with its subject, its payload as production's bus carried it and its last error; the copy replays no message of production's, and a payload is production's data",
 	},
 	"merge_bot_tells": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's record of each pull request it told about a staging, by repo",
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"head", "comment_id"},
+		Why:      "the merge bot's record of each pull request it told about a staging, by repo",
 	},
 	"merge_bot_tree_checks": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's tree checks of each repo's heads; a replica holds no pull request of its own",
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head_sha", "head_ref", "base_sha"},
+		MetaTextCols: []string{"kind", "members", "verdict", "state", "conclusion", "check_runs", "revoked_reason"},
+		Why:          "the merge bot's tree checks of each repo's heads; a replica holds no pull request of its own",
 	},
 	"merge_bot_tree_claims": {
 		Table: copyRuleOmit,

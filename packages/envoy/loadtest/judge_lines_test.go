@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 // TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay: the comments family's
@@ -81,8 +84,9 @@ func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
 // whose step holds none of their files gives each part's lines unmeasured, naming the file: the
 // probe's, the merges driver's, the effects', the pod restarts', the GitHub fake's and the lock
 // waits', and the one line each of the layout, the rollout, the background counts, the pre-window
-// phase, the webhook sender and the stand-ins has for its file. A run that names none of them, with
-// no such file, has no line of theirs, and so no pods.restarts read as 0.
+// phase, the webhook sender and the stand-ins has for its file. The lock waits and the merges
+// driver's lines are reported; the others are gated. A run that names none of them, with no such
+// file, has no line of theirs, and so no pods.restarts read as 0.
 func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -100,25 +104,29 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 		t.Fatal(err)
 	}
 	ms := runJudgeMeasures(in)
+	reported := []string{measureDBLockWaits, measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99, measureHubMergesUnacked, measureFakeUnhandled}
 	for id, file := range map[string]string{
-		"probe.events.leaks":  probeFile,
-		measureHubDirtyAgeP99: mergesFile,
-		measureEffectsLost:    effectsInputFile,
-		measurePodsRestarts:   podsWindowStartFile,
-		measureFakeUnhandled:  githubFakeFile,
-		measureDBLockWaits:    pgStatementsFileName,
-		"part.layout":         layoutFileName,
-		"part.rollout":        rolloutFileName,
-		"part.background":     backgroundEndFile,
-		"part.phase":          prewindowFile,
-		"part.webhooks":       webhooksFile,
-		"part.stand_ins":      standInsFileName,
+		"probe.events.leaks":    probeFile,
+		measureHubDirtyAgeP99:   mergesFile,
+		measureHubRecomputeP95:  mergesFile,
+		measureHubRecomputeP99:  mergesFile,
+		measureHubMergesUnacked: mergesFile,
+		measureEffectsLost:      effectsInputFile,
+		measurePodsRestarts:     podsWindowStartFile,
+		measureFakeUnhandled:    githubFakeFile,
+		measureDBLockWaits:      pgStatementsFileName,
+		"part.layout":           layoutFileName,
+		"part.rollout":          rolloutFileName,
+		"part.background":       backgroundEndFile,
+		"part.phase":            prewindowFile,
+		"part.webhooks":         webhooksFile,
+		"part.stand_ins":        standInsFileName,
 	} {
 		m := measureByID(t, ms, id)
 		if m.State != measureUnmeasured || !strings.Contains(m.Reason, file) {
 			t.Errorf("%s is %s (%q), want unmeasured naming %s", id, m.State, m.Reason, file)
 		}
-		if m.Gated != (id != measureDBLockWaits) {
+		if m.Gated == slices.Contains(reported, id) {
 			t.Errorf("%s is gated %t", id, m.Gated)
 		}
 	}
@@ -353,8 +361,6 @@ func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
 	}
 }
 
-// TestTheResultsFamilyIsJudgedOverBothRoutes: one observation over the p95 or the p99 limit on
-// either results route alone fails the family's measure, so the family is not judged on one route.
 func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -366,8 +372,12 @@ func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	} {
 		delta := resultsWindow()
 		moveObs(delta, "GET", c.route, "2xx", c.from, "2xx", c.to)
-		if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true}), c.id); s != measureFail {
-			t.Errorf("one observation of %s over %s's limit: %s is %s, want a fail", c.route, c.id, c.id, s)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+		if m := measureByID(t, ms, c.id); m.State != measureFail || m.Gated {
+			t.Errorf("one observation of %s over %s's limit: %s is %s (gated %t), want a reported fail", c.route, c.id, c.id, m.State, m.Gated)
+		}
+		if code, named := reportExit(ms); slices.Contains(named, c.id) {
+			t.Errorf("one observation of %s over %s's limit exits %d naming %v, the reported %s among them", c.route, c.id, code, named, c.id)
 		}
 	}
 }
@@ -666,6 +676,144 @@ func TestAnUnreadStandInDoesNotHideOtherStandIns(t *testing.T) {
 		}
 		if m := measureByID(t, ms, "standin.other.served"); m.State != measurePass {
 			t.Errorf("the other stand-in is %+v, want pass", m)
+		}
+	}
+}
+
+// TestTheClientsLiveLinesSitBesideTheServersWithOnlyTheClientsP99Gated: the judge reports the
+// server's live delivery p50, p95 and p99 on each path, the p95 interpolated in the bucket of its
+// slowest tenth, then the client's p50, p95 and p99 in seconds from the mix record's client time,
+// with the offset of Postgres's clock in their reason, or that it was not read, in that order in
+// REPORT.md. Only live.client.p99 is gated: a record with no fresh frame leaves the client lines
+// unmeasured, and the exit names live.client.p99 alone of them. A run with no mix record has no
+// client line.
+func TestTheClientsLiveLinesSitBesideTheServersWithOnlyTheClientsP99Gated(t *testing.T) {
+	t.Parallel()
+	delta := map[string]float64{}
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredSocket)}, append(slices.Repeat([]float64{0.04}, 90), slices.Repeat([]float64{0.09}, 10)...)...)
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredBus)}, append(slices.Repeat([]float64{0.18}, 90), slices.Repeat([]float64{0.45}, 10)...)...)
+	clientIDs := []string{"live.client.p50", "live.client.p95", "live.client.p99"}
+	times := stat{N: 4, P50: 20, P90: 30, P95: 30, P99: 40, Max: 40}
+	ahead, bound := 0.0012, 0.0004
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &ahead, BoundS: &bound}}})
+	for id, want := range map[string]float64{"live.socket.p95": 0.0875, "live.socket.p99": 0.0975, "live.bus.p95": 0.45, "live.bus.p99": 0.49,
+		"live.client.p50": 0.02, "live.client.p95": 0.03, "live.client.p99": 0.04} {
+		if m := measureByID(t, ms, id); m.Gated != (id == "live.client.p99") || m.State != measurePass || m.Unit != unitSeconds || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+			t.Errorf("%s is %+v (value %v), want a pass at %g s, gated only if it is live.client.p99", id, m, shown(m.Value), want)
+		}
+	}
+	for _, id := range clientIDs {
+		reason := measureByID(t, ms, id).Reason
+		for _, says := range []string{"4 frames", "fresh or replayed after a reconnect", "starts at the commit", "Postgres's clock was 0.0012 s ± 0.0004 s ahead of the runner's"} {
+			if !strings.Contains(reason, says) {
+				t.Errorf("%s's reason %q does not say %q", id, reason, says)
+			}
+		}
+	}
+	var rows []string
+	for line := range strings.Lines(renderReportMarkdown(report{Measures: ms})) {
+		if id, _, ok := strings.Cut(strings.TrimPrefix(line, "| "), " |"); ok && strings.HasPrefix(id, "live.") {
+			rows = append(rows, id)
+		}
+	}
+	if want := []string{measureLiveUnstamped, "live.socket.p50", "live.socket.p95", "live.socket.p99", "live.bus.p50", "live.bus.p95", "live.bus.p99",
+		"live.client.p50", "live.client.p95", "live.client.p99"}; !slices.Equal(rows, want) {
+		t.Errorf("REPORT.md's live lines are %q, want %q", rows, want)
+	}
+
+	behind := -ahead
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &behind, BoundS: &bound}}})
+	if m := measureByID(t, ms, clientIDs[0]); !strings.Contains(m.Reason, "Postgres's clock was 0.0012 s ± 0.0004 s behind the runner's") {
+		t.Errorf("with Postgres's clock behind, %s's reason is %q", m.ID, m.Reason)
+	}
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{Error: "connect: connection refused"}}})
+	if m := measureByID(t, ms, clientIDs[0]); m.State != measurePass || !strings.Contains(m.Reason, "Postgres's clock was not read: connect: connection refused") {
+		t.Errorf("with the clock unread, %s is %s with the reason %q, want a pass saying the clock was not read and why", m.ID, m.State, m.Reason)
+	}
+
+	unmeasured := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, LiveClient: &liveClientFrames{}})
+	for _, id := range clientIDs {
+		if m := measureByID(t, unmeasured, id); m.Gated != (id == "live.client.p99") || m.State != measureUnmeasured || m.Value != nil || m.Reason == "" {
+			t.Errorf("with no fresh frame %s is %+v, want unmeasured with a reason, gated only if it is live.client.p99", id, m)
+		}
+	}
+	if _, named := reportExit(unmeasured); !slices.Contains(named, "live.client.p99") || slices.Contains(named, "live.client.p50") || slices.Contains(named, "live.client.p95") {
+		t.Errorf("with no fresh frame the exit names %q, want live.client.p99 and neither the client's p50 nor its p95", named)
+	}
+	if hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}}), clientIDs[0]) {
+		t.Errorf("a run with no mix record has a line %s", clientIDs[0])
+	}
+}
+
+// TestJudgeInputCarriesTheClientsLiveTimeFromTheMixRecord: judge-input copies summary.json's mix
+// frames' client time and clock offset into judge-input.json, from which the judge reports them.
+func TestJudgeInputCarriesTheClientsLiveTimeFromTheMixRecord(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	times := stat{N: 4, P50: 20, P90: 30, P95: 30, P99: 40, Max: 40}
+	ahead, bound := 0.0012, 0.0004
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned},
+		Frames: mixFrames{Client: liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &ahead, BoundS: &bound}}}}})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := in.LiveClient; c == nil || c.MsFromCreatedAt != times || c.PGClock.AheadS == nil || *c.PGClock.AheadS != ahead || c.PGClock.BoundS == nil || *c.PGClock.BoundS != bound {
+		t.Fatalf("the judge's input holds the client time %+v, want summary.json's %+v with the clock %g s ± %g s", c, times, ahead, bound)
+	}
+	if v := measureValueOf(t, runJudgeMeasures(in), "live.client.p99"); math.Abs(v-0.04) > 1e-9 {
+		t.Errorf("live.client.p99 is %g s, want the record's 40 ms", v)
+	}
+}
+
+// TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries: a run on main with no hub,
+// results, GitHub budget, deploy-lock or server live-delivery series, whose gated lines all pass,
+// exits 0, and REPORT.md has no failed line, whether its process wrote a final metrics line or ran
+// without DISPATCH_FINAL_METRICS_LOG and wrote none, its window then ending at its last scrape. The
+// lines of the series it lacks are reported and unmeasured; the copy's open checks, from
+// copy.json's own counts, stay gated and pass.
+func TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries(t *testing.T) {
+	t.Parallel()
+	final := map[string]float64{}
+	httpObs(final, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 1000)...)
+	procs, err := readEnvoyProcesses(finalSettingStep(t, judgeProcessRecord{Scrapes: []processScrape{
+		issueReadScrape(0, 0), issueReadScrape(1, 400), issueReadScrape(2, 1000), issueReadScrape(3, 1000)}}, finalSettingListing("dispatch-a", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastScrape := sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), procs, judgeScrapeInterval)
+	if lastScrape.Unmeasured || len(lastScrape.ScrapeEnds) != 1 {
+		t.Errorf("the window of a process run without the final metrics setting is unmeasured %t (%s) with scrape ends %+v, want measured to its last scrape",
+			lastScrape.Unmeasured, lastScrape.Reason, lastScrape.ScrapeEnds)
+	}
+	client := liveClientFrames{MsFromCreatedAt: stat{N: 10, P50: 50, P90: 90, P95: 95, P99: 99, Max: 100}}
+	for name, window := range map[string]windowSeries{"a final metrics line": {Delta: final}, "no final metrics line and no setting": lastScrape} {
+		ms := runJudgeMeasures(judgeInput{Window: window, Families: []routeClass{{familyIssueRead, kindRead}},
+			CPU: &cloudsqlCPUFile{UtilizationP95: 0.3, UtilizationMax: 0.4, Samples: 60}, CPUMinutesExpected: 60, Restarts: &podRestarts{},
+			ResultsMix: true, DeployMix: true, Copy: openChecks(10, 120, 1200), GitHubFake: &githubFakeWindow{Error: "connection refused"},
+			LiveClient: &client})
+		if code, named := reportExit(ms); code != exitAllPass {
+			t.Errorf("%s: the run exits %d naming %v, want 0", name, code, named)
+		}
+		for _, id := range []string{measureResultsP95, measureResultsPerRead, measureFakeUnhandled, measureDeployP95, measureDeployLockWait,
+			liveP99ID(events.DeliveredSocket), liveP99ID(events.DeliveredBus)} {
+			if m := measureByID(t, ms, id); m.Gated || m.State != measureUnmeasured {
+				t.Errorf("%s: %s is %s (gated %t), want reported unmeasured", name, id, m.State, m.Gated)
+			}
+		}
+		for _, id := range []string{measureDeployOpenChecks, "live.client.p99", "family.issue-read.read.p95"} {
+			if m := measureByID(t, ms, id); !m.Gated || m.State != measurePass {
+				t.Errorf("%s: %s is %s (gated %t), want a gated pass", name, id, m.State, m.Gated)
+			}
+		}
+		for line := range strings.Lines(renderReportMarkdown(report{Measures: ms})) {
+			if cells := strings.Split(line, " | "); len(cells) > 1 && strings.HasPrefix(cells[1], string(measureFail)) {
+				t.Errorf("%s: REPORT.md has a failed line: %s", name, line)
+			}
 		}
 	}
 }

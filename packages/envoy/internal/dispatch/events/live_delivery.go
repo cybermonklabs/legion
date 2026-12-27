@@ -55,6 +55,8 @@ const (
 	stampSendTimeout  = 5 * time.Second
 )
 
+const abandonedStampsMetric = "envoy_dispatch_live_delivery_commit_stamps_abandoned_total"
+
 // UnstampedMessage is the line that gives the running total of deliveries observed in the top
 // bucket for want of their commit time, as total.
 const UnstampedMessage = "dispatch: live delivery unstamped"
@@ -82,6 +84,7 @@ type LiveDelivery struct {
 	clock          clock.Clock
 	paths          map[DeliveryPath]*metrics.HistogramSeries
 	beforeStart    *metrics.Counter
+	abandoned      *metrics.Counter
 	mu             sync.Mutex
 	stamps         map[int64]time.Time
 	kept           []keptStamp
@@ -98,6 +101,8 @@ type LiveDelivery struct {
 	loggedAt       time.Time
 	logArmed       bool
 	outgoing       []commitStamp
+	outgoingEvents int
+	outgoingClosed bool
 	outgoingSignal chan struct{}
 	logger         func() *slog.Logger
 }
@@ -134,10 +139,15 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 	for _, path := range DeliveryPaths {
 		beforeStart.Declare([2]string{"path", string(path)})
 	}
+	abandoned := registry.NewCounter(abandonedStampsMetric,
+		"Event commit stamps this process stopped trying to send, by reason: backlog_full at the pending-queue bound, or shutdown after its sender's final attempt. A failed send may already have reached a listener; no delivery time is inferred from an abandoned stamp.")
+	abandoned.Declare([2]string{"reason", "backlog_full"})
+	abandoned.Declare([2]string{"reason", "shutdown"})
 	return &LiveDelivery{
 		clock:          c,
 		paths:          pathSeries(histogram),
 		beforeStart:    beforeStart,
+		abandoned:      abandoned,
 		stamps:         map[int64]time.Time{},
 		waiting:        map[int64][]*waitingDelivery{},
 		resolved:       make(chan struct{}),
@@ -232,12 +242,34 @@ func (d *LiveDelivery) committed(ids []int64) {
 	for _, id := range ids {
 		d.stampLocked(id, now, now)
 	}
-	d.outgoing = append(d.outgoing, commitStamp{at: now, ids: ids})
+	if d.outgoingClosed {
+		d.abandoned.Add(int64(len(ids)), [2]string{"reason", "shutdown"})
+		d.mu.Unlock()
+		return
+	}
+	d.queueStampLocked(commitStamp{at: now, ids: ids})
 	d.mu.Unlock()
 	select {
 	case d.outgoingSignal <- struct{}{}:
 	default:
 	}
+}
+
+func (d *LiveDelivery) queueStampLocked(stamp commitStamp) {
+	keep := min(len(stamp.ids), stampKeepEvents-d.outgoingEvents)
+	if dropped := len(stamp.ids) - keep; dropped > 0 {
+		d.abandoned.Add(int64(dropped), [2]string{"reason", "backlog_full"})
+	}
+	if keep == 0 {
+		return
+	}
+	if cap(stamp.ids) > keep {
+		ids := make([]int64, keep)
+		copy(ids, stamp.ids)
+		stamp.ids = ids
+	}
+	d.outgoing = append(d.outgoing, stamp)
+	d.outgoingEvents += keep
 }
 
 // Delivered observes the delivery of event id, whose created_at is created (zero when the caller
@@ -434,16 +466,14 @@ func (d *LiveDelivery) AwaitStamps(within time.Duration) bool {
 	}
 }
 
-// GiveUpWaiting gives up on every delivery still waiting for its stamp (giveUpLocked), and writes
-// the unstamped total at once when it moved: what the shutdown's final lines hold of a frame whose
-// stamp never came.
+// GiveUpWaiting gives up on every delivery still waiting for its stamp (giveUpLocked), and flushes
+// any unstamped total not yet logged, including one whose delayed log callback is still armed.
 func (d *LiveDelivery) GiveUpWaiting() {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	before := d.unstamped
 	for ; d.orderFrom < len(d.order); d.orderFrom++ {
 		d.giveUpLocked(d.order[d.orderFrom])
 	}
@@ -452,15 +482,14 @@ func (d *LiveDelivery) GiveUpWaiting() {
 		d.expiry.Stop()
 		d.expiry = nil
 	}
-	if d.unstamped != before {
+	if d.unstamped != d.logged {
 		d.writeUnstampedLocked()
 	}
 }
 
 // Heard keeps the stamps one notification on store.CommitsChannel carries (encodeStamps), from any
-// process, this one's own included: the OnNotify of the process's stamp listener, which
-// cmd/dispatch holds on store.CommitsChannel from its start until its final metrics lines, past the
-// shutdown's wait for the live sockets, so a frame written then still finds its stamp.
+// process, this one's own included. The stamp listener remains live through shutdown's socket
+// drain and final stamp wait, so a frame written during the drain still finds its stamp.
 func (d *LiveDelivery) Heard(_, payload string) {
 	if d == nil {
 		return
@@ -486,20 +515,32 @@ func (d *LiveDelivery) Heard(_, payload string) {
 	}
 }
 
-// SendCommits sends every stamp this process queues (committed) to every process, its own
-// included, with exec, which runs store.NotifyCommits with the payloads (encodeStamps): one statement
-// for every stamp queued since the last, so a burst of commits costs one statement, and an idle
-// process sends none. A send that fails is logged and made again a second later. Once ctx ends it
-// sends what is still queued, once, and returns.
+// SendCommits sends queued event commit stamps through exec, which runs store.NotifyCommits with
+// the payloads. One sender may run per LiveDelivery. Its pending queue holds at most
+// stampKeepEvents event stamps, apart from at most that many in flight; excess stamps are counted
+// in abandonedStampsMetric under backlog_full. A failed send is retried after one second. Once ctx
+// ends, one final send runs and any stamps left are counted under shutdown. Abandoning a send
+// leaves receivers to their ordinary missing-stamp handling, not an inferred commit time.
 func (d *LiveDelivery) SendCommits(ctx context.Context, exec func(ctx context.Context, payloads []string) error) {
 	if d == nil {
 		return
 	}
 	failing := false
+	finish := func() {
+		d.sendQueued(context.WithoutCancel(ctx), exec, true)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.outgoingClosed = true
+		d.abandoned.Add(int64(d.outgoingEvents), [2]string{"reason", "shutdown"})
+		if d.outgoingEvents > 0 {
+			d.logger().Warn("dispatch: live delivery abandoned commit stamps at shutdown", "events", d.outgoingEvents)
+		}
+		d.outgoing, d.outgoingEvents = nil, 0
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			d.sendQueued(context.WithoutCancel(ctx), exec, true)
+			finish()
 			return
 		case <-d.outgoingSignal:
 		}
@@ -508,11 +549,13 @@ func (d *LiveDelivery) SendCommits(ctx context.Context, exec func(ctx context.Co
 			continue
 		}
 		failing = true
+		retry := d.clock.NewTimer(stampSendRetry)
 		select {
 		case <-ctx.Done():
-			d.sendQueued(context.WithoutCancel(ctx), exec, true)
+			retry.Stop()
+			finish()
 			return
-		case <-time.After(stampSendRetry):
+		case <-retry.C():
 			select {
 			case d.outgoingSignal <- struct{}{}:
 			default:
@@ -523,8 +566,8 @@ func (d *LiveDelivery) SendCommits(ctx context.Context, exec func(ctx context.Co
 
 func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Context, payloads []string) error, log bool) bool {
 	d.mu.Lock()
-	queued := d.outgoing
-	d.outgoing = nil
+	queued, count := d.outgoing, d.outgoingEvents
+	d.outgoing, d.outgoingEvents = nil, 0
 	d.mu.Unlock()
 	if len(queued) == 0 {
 		return true
@@ -536,7 +579,11 @@ func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Con
 			slog.Warn("dispatch: live delivery could not send its commit stamps; retrying", "commits", len(queued), "error", err)
 		}
 		d.mu.Lock()
-		d.outgoing = append(queued, d.outgoing...)
+		newer := d.outgoing
+		d.outgoing, d.outgoingEvents = queued, count
+		for _, stamp := range newer {
+			d.queueStampLocked(stamp)
+		}
 		d.mu.Unlock()
 		return false
 	}

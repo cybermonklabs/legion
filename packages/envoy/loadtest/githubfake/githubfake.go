@@ -233,7 +233,7 @@ func New(options Options) (*Fake, error) {
 	}
 	fake := &Fake{
 		log:          options.Log,
-		started:      time.Now().Truncate(time.Second),
+		started:      time.Now(),
 		byOwner:      map[string]*installation{},
 		byID:         map[int64]*installation{},
 		checkRuns:    sample.checkRunCounts(),
@@ -337,20 +337,24 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer.status, answer.body = http.StatusNotModified, nil
 		}
 	}
-	if spends != nil {
-		resource := cmp.Or(matched.resource, core)
-		points := 0
-		if !matched.free && answer.status != http.StatusNotModified {
-			points = cmp.Or(answer.cost, 1)
-		}
-		used, limit, reset := f.charge(spends, resource, points)
-		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
-		answer.header.Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-used, 0)))
-		answer.header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
-		answer.header.Set("X-RateLimit-Used", strconv.Itoa(used))
-		answer.header.Set("X-RateLimit-Resource", resource)
+	resource := cmp.Or(matched.resource, core)
+	points := 0
+	if !matched.free && answer.status != http.StatusNotModified {
+		points = cmp.Or(answer.cost, 1)
 	}
+	var used, limit int
+	var reset time.Time
 	f.mu.Lock()
+	if spends != nil {
+		used, limit, reset = f.chargeLocked(spends, resource, points)
+	}
+	if answer.graphQLFingerprint != "" {
+		if answer.graphQLKind == "" {
+			f.graphQLPricing.Unpriced[answer.graphQLFingerprint]++
+		} else {
+			f.graphQLPricing.Priced[answer.graphQLKind]++
+		}
+	}
 	if f.requests[matched.class] == nil {
 		f.requests[matched.class] = map[string]int{}
 	}
@@ -359,6 +363,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.apps[app]++
 	}
 	f.mu.Unlock()
+	if spends != nil {
+		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
+		answer.header.Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-used, 0)))
+		answer.header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		answer.header.Set("X-RateLimit-Used", strconv.Itoa(used))
+		answer.header.Set("X-RateLimit-Resource", resource)
+	}
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
 }
@@ -458,14 +469,13 @@ func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
 }
 
 func (f *Fake) windowAt(now time.Time) (start, reset time.Time) {
-	start = f.started.Add(now.Sub(f.started) / window * window)
+	origin := f.started.Truncate(time.Second)
+	start = origin.Add(now.Sub(origin) / window * window)
 	return start, start.Add(window)
 }
 
-func (f *Fake) charge(spends budgets, resource string, points int) (used, limit int, reset time.Time) {
+func (f *Fake) chargeLocked(spends budgets, resource string, points int) (used, limit int, reset time.Time) {
 	start, reset := f.windowAt(time.Now())
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	counter := spends[resource]
 	last := len(counter.windows) - 1
 	if points > 0 {
@@ -538,6 +548,7 @@ type Window struct {
 }
 
 // Counts is a copy of what the fake has counted.
+// Each handled request's count, GraphQL pricing classification and charged points are included together.
 func (f *Fake) Counts() Counts {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -565,11 +576,13 @@ func (f *Fake) Counts() Counts {
 }
 
 type answer struct {
-	status    int
-	body      []byte
-	header    http.Header
-	unhandled string
-	cost      int
+	status             int
+	body               []byte
+	header             http.Header
+	unhandled          string
+	cost               int
+	graphQLKind        string
+	graphQLFingerprint string
 }
 
 func unhandledAnswer(why string) answer { return answer{unhandled: why} }

@@ -50,20 +50,23 @@ type pgLockWaitGroup struct {
 }
 
 type pgStatementsOut struct {
-	Database           string            `json:"database"`
-	ServerVersion      string            `json:"server_version"`
-	Extension          string            `json:"extension"`
-	ExtensionVersion   string            `json:"extension_version"`
-	StartedAt          time.Time         `json:"started_at"`
-	EndedAt            time.Time         `json:"ended_at"`
-	WindowS            float64           `json:"window_s"`
-	Statements         []rankedStatement `json:"statements"`
-	StatementsPartial  bool              `json:"statements_partial"`
-	LockSamples        int               `json:"lock_samples"`
-	LockSampleFailures int               `json:"lock_sample_failures"`
-	LockIntervalS      float64           `json:"lock_interval_s"`
-	LockWaitSource     string            `json:"lock_wait_source"`
-	LockWaits          []pgLockWaitGroup `json:"lock_waits"`
+	Database           string               `json:"database"`
+	ServerVersion      string               `json:"server_version"`
+	Extension          string               `json:"extension"`
+	ExtensionVersion   string               `json:"extension_version"`
+	StartedAt          time.Time            `json:"started_at"`
+	EndedAt            time.Time            `json:"ended_at"`
+	WindowS            float64              `json:"window_s"`
+	Statements         []rankedStatement    `json:"statements"`
+	StatementsPartial  bool                 `json:"statements_partial"`
+	StatementsStart    []pgStatementReading `json:"statements_start"`
+	StatementsEnd      []pgStatementReading `json:"statements_end"`
+	LockSamples        int                  `json:"lock_samples"`
+	LockSampleFailures int                  `json:"lock_sample_failures"`
+	LockIntervalS      float64              `json:"lock_interval_s"`
+	LockWaitSource     string               `json:"lock_wait_source"`
+	LockWaits          []pgLockWaitGroup    `json:"lock_waits"`
+	WALFsync           walFsyncReading      `json:"wal_fsync"`
 }
 
 type pgSizeOut struct {
@@ -97,6 +100,7 @@ type pgStatsDB interface {
 	statementsDealloc(ctx context.Context) (int64, error)
 	lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error)
 	databaseSize(ctx context.Context) (int64, error)
+	walFsyncs(ctx context.Context) (walFsyncCounters, error)
 	close()
 }
 
@@ -308,6 +312,7 @@ type pgStatementsOptions struct {
 	interval    time.Duration
 	window      time.Duration
 	windowStart func() (time.Time, bool)
+	walEvery    time.Duration
 	lg          *log.Logger
 }
 
@@ -349,6 +354,8 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	out.StartedAt = time.Now().UTC()
+	wal := newWALFsyncSampler(opt.walEvery, opt.lg)
+	wal.read(db, out.StartedAt)
 	edge, edgeCancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer edgeCancel()
 	startStatements, err := db.windowStatements(edge)
@@ -367,6 +374,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	samples := make([]pgLockSample, 0, 1024)
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
+		if now := time.Now(); wal.due(now) {
+			wal.read(db, now)
+		}
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
 		waits, err := db.lockWaits(read, waitstart)
@@ -378,6 +388,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
+	out.WALFsync = wal.reading()
 
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
@@ -392,6 +403,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	ranked, partial := topStatementsByIncrease(startStatements, endStatements, endDealloc > startDealloc, opt.top)
 	out.Statements = append(out.Statements, ranked...)
 	out.StatementsPartial = partial
+	out.StatementsStart, out.StatementsEnd = startStatements, endStatements
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	return out, nil
@@ -430,16 +442,23 @@ func runPGStatements(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-window <duration>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" at the window's start (-meta's window_start), samples the lock waits of")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases and those waits as "+pgStatementsFileName+".")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and, each minute from the window's start, the WAL's fsyncs in pg_stat_io, and on SIGTERM reads every row")
+		_, _ = fmt.Fprintln(fs.Output(), "again and writes the ranked increases, those waits and the fsyncs of each minute as "+pgStatementsFileName+".")
 		_, _ = fmt.Fprintln(fs.Output(), `
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
-  lock_interval_s, lock_wait_source and lock_waits.
+  lock_interval_s, lock_wait_source, lock_waits and wal_fsync.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
   rows_increase, shared_blks_read_increase and shared_blks_hit_increase.
   Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
-  observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.`)
+  observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.
+  wal_fsync has source, minutes, failures (the reads that failed) and reason (why
+  it read no minute: a server before PostgreSQL 18, or track_wal_io_timing off).
+  Each minutes entry, from one read to the next a minute later, has from, to,
+  fsyncs, fsync_time_ms and mean_ms (null for a minute of no fsync). A minute
+  with a failed read at either end, or that spans more than a minute and a half,
+  is left out.`)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -484,15 +503,15 @@ pg-statements.json fields:
 	if *meta != "" {
 		windowStart = pgStatementsWindowStart(*meta)
 	}
-	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, lg: lg})
+	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, walEvery: walFsyncEvery, lg: lg})
 	if err != nil {
 		return err
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
-	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
-		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures)
+	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed); %d minutes of WAL fsyncs (%d reads failed)",
+		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures, len(f.WALFsync.Minutes), f.WALFsync.Failures)
 	return nil
 }
 
@@ -586,13 +605,13 @@ func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSiz
 }
 
 type pgStatementReading struct {
-	QueryID        int64
-	Calls          int64
-	TotalExecTime  float64
-	Rows           int64
-	SharedBlksRead int64
-	SharedBlksHit  int64
-	Query          string
+	QueryID        int64   `json:"queryid"`
+	Calls          int64   `json:"calls"`
+	TotalExecTime  float64 `json:"total_exec_time"`
+	Rows           int64   `json:"rows"`
+	SharedBlksRead int64   `json:"shared_blks_read"`
+	SharedBlksHit  int64   `json:"shared_blks_hit"`
+	Query          string  `json:"query"`
 }
 
 var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}

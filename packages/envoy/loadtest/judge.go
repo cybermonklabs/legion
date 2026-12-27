@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,10 @@ type judgeInput struct {
 	LockWaits             *int
 	DiskReadOps           *float64
 	DiskWriteOps          *float64
+	NodeDisk              *podDiskReading
+	DBConnectionsMax      *float64
+	CopyMaxConnections    string
+	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
 	Fleet                 *reportFleet
@@ -87,14 +92,18 @@ type judgeInput struct {
 	BusStream             *busStreamReading
 	CILane                *ciLaneRecord
 	NamedChanges          []heldChange
+	LiveClient            *liveClientFrames
 }
 
 type replayEntryCounts struct {
 	Entry    string `json:"entry"`
+	Method   string `json:"method,omitempty"`
+	Route    string `json:"route,omitempty"`
 	Offered  int64  `json:"offered"`
 	Sent     int64  `json:"sent"`
 	Answered int64  `json:"answered"`
 	Dropped  int64  `json:"dropped"`
+	FiveXX   int64  `json:"5xx"`
 }
 
 func percentileLimitsFor(family routeFamily, kind routeKind) (p95, p99 float64) {
@@ -114,7 +123,11 @@ func runJudgeMeasures(in judgeInput) []measure {
 		l := limit
 		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
-	requestMeasures := func(idOf func(stat string) string, keep func(map[string]string) bool, p95Limit, p99Limit float64) []measure {
+	var logged map[mountedRoute]float64
+	if len(in.Entries) > 0 && !in.Window.Unmeasured {
+		logged = loggedFivesByRoute(in.Window.Delta)
+	}
+	requestMeasures := func(idOf func(stat string) string, keep func(map[string]string) bool, p95Limit, p99Limit float64, countReplay bool) []measure {
 		reason := in.Window.Reason
 		if !in.Window.Unmeasured {
 			reason = in.shortOf(keep)
@@ -123,15 +136,20 @@ func runJudgeMeasures(in judgeInput) []measure {
 			return []measure{unmeasured(idOf("p95"), unitSeconds, p95Limit, reason), unmeasured(idOf("p99"), unitSeconds, p99Limit, reason),
 				unmeasured(idOf("5xx_rate"), unitRatio, errorShareLimitFamily, reason)}
 		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep)
-		return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit),
-			errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, keep, errorShareLimitFamily)}
+		h := in.Window.histogram(httpDurationMetric, keep)
+		var share measure
+		if countReplay {
+			share = in.errorShareCountingReplay(idOf("5xx_rate"), keep, errorShareLimitFamily, logged)
+		} else {
+			share = errorShareMeasure(idOf("5xx_rate"), in.Window, keep, errorShareLimitFamily)
+		}
+		return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit), share}
 	}
 
 	for _, class := range in.Families {
 		p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
 		idOf := func(stat string) string { return fmt.Sprintf(measureFamilyIDFormat, class.Family, class.Kind, stat) }
-		measures = append(measures, requestMeasures(idOf, keepClass(class), p95Limit, p99Limit)...)
+		measures = append(measures, requestMeasures(idOf, keepClass(class), p95Limit, p99Limit, true)...)
 	}
 
 	for _, route := range sortedKeys(in.RouteDaily) {
@@ -145,14 +163,20 @@ func runJudgeMeasures(in judgeInput) []measure {
 		class := classifyRoute(method, pattern)
 		p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
 		idOf := func(stat string) string { return fmt.Sprintf(measureRouteIDFormat, method, pattern, stat) }
-		measures = append(measures, requestMeasures(idOf, keepRoute(method, pattern), p95Limit, p99Limit)...)
+		measures = append(measures, requestMeasures(idOf, keepRoute(method, pattern), p95Limit, p99Limit, false)...)
 	}
 
-	measures = append(measures, unmeasuredWhere(resultsMeasures(in), in.shortOf(keepResults))...)
+	measures = append(measures, ungated(unmeasuredWhere(resultsMeasures(in), in.shortOf(keepResults)))...)
 	if in.GitHubFake != nil {
 		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
 	}
-	measures = append(measures, unmeasuredWhere(deployMeasures(in), in.shortOf(keepDeploys))...)
+	deploys := unmeasuredWhere(deployMeasures(in), in.shortOf(keepDeploys))
+	for i := range deploys {
+		if deploys[i].ID != measureDeployOpenChecks {
+			deploys[i].Gated = false
+		}
+	}
+	measures = append(measures, deploys...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
 	measures = append(measures, artifactsRouteMeasures(in)...)
@@ -164,18 +188,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	case in.shortOf(all) != "":
 		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal, in.shortOf(all)))
 	default:
-		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, all, errorShareLimitGlobal))
+		measures = append(measures, in.errorShareCountingReplay(measureErrorsAll5xx, all, errorShareLimitGlobal, logged))
 	}
 
-	for _, path := range events.DeliveryPaths {
-		id := fmt.Sprintf(measureLiveP99Format, path)
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit, in.Window.Reason))
-			continue
-		}
-		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
-		measures = append(measures, percentileMeasure(id, h, 0.99, liveDeliveryLimit))
-	}
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
 
@@ -252,7 +267,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	if !in.Window.Unmeasured {
 		for _, class := range in.Families {
-			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepClass(class))
+			h := in.Window.histogram(httpDurationMetric, keepClass(class))
 			if h.Count <= 0 {
 				continue
 			}
@@ -264,28 +279,25 @@ func judgeDiagnostics(in judgeInput) []measure {
 				continue
 			}
 			method, pattern, _ := strings.Cut(route, " ")
-			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepRoute(method, pattern))
+			h := in.Window.histogram(httpDurationMetric, keepRoute(method, pattern))
 			if h.Count <= 0 {
 				continue
 			}
 			out = append(out, countP50Fives(fmt.Sprintf("route.%s %s", method, pattern), in.Window.Delta, h, keepRoute(method, pattern))...)
 		}
 		for _, pool := range distinctLabel(in.Window.Delta, poolAcquireMetric+"_count", "pool") {
-			h := aggregateHistogram(in.Window.Delta, poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
+			h := in.Window.histogram(poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
-				out = append(out, diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds))
-			}
-		}
-		for _, path := range events.DeliveryPaths {
-			h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
-			if p50, ok := h.interpolatedPercentile(0.5); ok {
-				out = append(out, diagnostic(fmt.Sprintf("live.%s.p50", path), p50, unitSeconds))
-			}
-			if n, ok := in.Window.Delta[metricKey(liveDeliveryBeforeStartMetric, map[string]string{"path": string(path)})]; ok {
-				out = append(out, diagnostic(fmt.Sprintf(measureLiveBeforeStartFormat, path), n, unitCount))
+				m := diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds)
+				m.Reason = h.edgeReason()
+				out = append(out, m)
 			}
 		}
 	}
+	for _, path := range events.DeliveryPaths {
+		out = append(out, liveDeliveryMeasures(in.Window, path)...)
+	}
+	out = append(out, liveClientMeasures(in.LiveClient)...)
 	if in.OutboxOldestUnsentMax != nil {
 		out = append(out, diagnostic("outbox.oldest_unsent.max", *in.OutboxOldestUnsentMax, unitSeconds))
 	}
@@ -302,6 +314,9 @@ func judgeDiagnostics(in judgeInput) []measure {
 	if in.DiskWriteOps != nil {
 		out = append(out, diagnostic("db.disk.write_ops", *in.DiskWriteOps, unitCount))
 	}
+	out = append(out, nodeDiskMeasures(in.NodeDisk)...)
+	out = append(out, databaseConnectionsMeasure(in))
+	out = append(out, diskStallMeasures(in.DiskStalls, in.CPU, in.CPUFile, in.Measured)...)
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
 		if in.StatementsPartial {
@@ -313,7 +328,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 		for _, c := range []struct {
 			suffix string
 			value  int64
-		}{{"offered", e.Offered}, {"sent", e.Sent}, {"answered", e.Answered}, {"dropped", e.Dropped}} {
+		}{{"offered", e.Offered}, {"sent", e.Sent}, {"answered", e.Answered}, {"dropped", e.Dropped}, {"5xx", e.FiveXX}} {
 			out = append(out, diagnostic(fmt.Sprintf("replay.%s.%s", e.Entry, c.suffix), float64(c.value), unitCount))
 		}
 	}
@@ -321,7 +336,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 		if in.Window.Unmeasured {
 			continue
 		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepFamily(family))
+		h := in.Window.histogram(httpDurationMetric, keepFamily(family))
 		seriesP95, ok := h.interpolatedPercentile(0.95)
 		if !ok {
 			continue
@@ -329,9 +344,126 @@ func judgeDiagnostics(in judgeInput) []measure {
 		m := diagnostic(fmt.Sprintf(measureAgreementFormat, family), seriesP95, unitSeconds)
 		m.ValueKind = valueInterpolated
 		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
+		if edges := h.edgeReason(); edges != "" {
+			m.Reason += "; " + edges
+		}
 		out = append(out, m)
 	}
 	return out
+}
+
+func nodeDiskMeasures(d *podDiskReading) []measure {
+	if d == nil {
+		return nil
+	}
+	const disk = "the disk of the Postgres pod's node"
+	const why = "every process on the node writes to it, so it is reported, not gated"
+	at := func(t *time.Time) string {
+		if t == nil {
+			return "an unrecorded time"
+		}
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	var out []measure
+	if d.Reason != "" {
+		out = append(out, measure{ID: "db.disk.writes_per_s", Unit: unitWritesPerSecond, State: measureUnmeasured,
+			Reason: fmt.Sprintf("%s holds no rate of %s: %s; %s", podCPUFileName, disk, d.Reason, why)})
+	}
+	for _, dev := range slices.Sorted(maps.Keys(d.Devices)) {
+		r := d.Devices[dev]
+		reason := fmt.Sprintf("%s %s, from %s to %s (%s); %s", disk, dev, at(d.From), at(d.To), podCPUFileName, why)
+		peak := reason + "; the highest rate between two samples in that time"
+		for _, l := range []struct {
+			suffix, unit, reason string
+			value                float64
+		}{
+			{"writes_per_s", unitWritesPerSecond, reason, r.WritesPerS},
+			{"bytes_per_s", unitBytesPerSecond, reason, r.BytesPerS},
+			{"writes_per_s_peak_5s", unitWritesPerSecond, peak, r.WritesPerSPeak5s},
+			{"bytes_per_s_peak_5s", unitBytesPerSecond, peak, r.BytesPerSPeak5s},
+		} {
+			m := diagnostic(fmt.Sprintf("db.disk.%s.%s", dev, l.suffix), l.value, l.unit)
+			m.Reason = l.reason
+			out = append(out, m)
+		}
+	}
+	for _, dev := range slices.Sorted(maps.Keys(d.LeftOut)) {
+		out = append(out, measure{ID: fmt.Sprintf("db.disk.%s.writes_per_s", dev), Unit: unitWritesPerSecond, State: measureUnmeasured,
+			Reason: fmt.Sprintf("%s left out %s %s, from %s to %s: %s; %s", podCPUFileName, disk, dev, at(d.From), at(d.To), d.LeftOut[dev], why)})
+	}
+	return out
+}
+
+func liveDeliveryMeasures(window windowSeries, path events.DeliveryPath) []measure {
+	p99ID := fmt.Sprintf(measureLiveP99Format, path)
+	if window.Unmeasured {
+		l := liveDeliveryLimit
+		return []measure{{ID: p99ID, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, State: measureUnmeasured, Reason: window.Reason}}
+	}
+	h := window.histogram(liveDeliveryMetric, keepDeliveryPath(path))
+	var out []measure
+	for _, q := range []struct {
+		name     string
+		quantile float64
+	}{{"p50", 0.5}, {"p95", 0.95}} {
+		if v, ok := h.interpolatedPercentile(q.quantile); ok {
+			m := diagnostic(fmt.Sprintf("live.%s.%s", path, q.name), v, unitSeconds)
+			m.Reason = h.edgeReason()
+			out = append(out, m)
+		}
+	}
+	p99 := percentileMeasure(p99ID, h, 0.99, liveDeliveryLimit)
+	p99.Gated = false
+	out = append(out, p99)
+	if n, ok := window.Delta[metricKey(liveDeliveryBeforeStartMetric, map[string]string{"path": string(path)})]; ok {
+		out = append(out, diagnostic(fmt.Sprintf(measureLiveBeforeStartFormat, path), n, unitCount))
+	}
+	return out
+}
+
+func ungated(measures []measure) []measure {
+	for i := range measures {
+		measures[i].Gated = false
+	}
+	return measures
+}
+
+func liveClientMeasures(c *liveClientFrames) []measure {
+	if c == nil {
+		return nil
+	}
+	times := c.MsFromCreatedAt
+	reason := "no frame of an event created after its socket subscribed reached the replay's live sockets before the window's end"
+	if times.N > 0 {
+		reason = fmt.Sprintf("%d frames of events created after their socket subscribed that reached the replay's live sockets before the window's end, "+
+			"fresh or replayed after a reconnect, an event counted once for each socket that got it, "+
+			"timed from created_at (its transaction's start, on Postgres's clock) to the frame's arrival (on the runner's clock); "+
+			"live.socket's time starts at the commit, so this one also holds the rest of the transaction, the commit, the network and any skew between the clocks: %s",
+			times.N, c.PGClock.text())
+	}
+	p99 := atMostMeasure("live.client.p99", times.P99/1000, liveDeliveryLimit, unitSeconds)
+	out := []measure{diagnostic("live.client.p50", times.P50/1000, unitSeconds), diagnostic("live.client.p95", times.P95/1000, unitSeconds), p99}
+	for i := range out {
+		if times.N == 0 {
+			out[i].Value, out[i].State = nil, measureUnmeasured
+		}
+		out[i].Reason = reason
+	}
+	return out
+}
+
+func (o pgClockOffset) text() string {
+	switch {
+	case o.AheadS != nil && o.BoundS != nil:
+		side := "ahead of"
+		if *o.AheadS < 0 {
+			side = "behind"
+		}
+		return fmt.Sprintf("Postgres's clock was %.4f s ± %.4f s %s the runner's", math.Abs(*o.AheadS), *o.BoundS, side)
+	case o.Error != "":
+		return "Postgres's clock was not read: " + o.Error
+	}
+	return "Postgres's clock was not read"
 }
 
 func countP50Fives(base string, delta map[string]float64, h seriesHist, keep func(map[string]string) bool) []measure {
@@ -345,6 +477,9 @@ func countP50Fives(base string, delta map[string]float64, h seriesHist, keep fun
 		out = append(out, m)
 	}
 	out = append(out, diagnostic(base+".5xx_count", fives, unitCount))
+	for i := range out {
+		out[i].Reason = h.edgeReason()
+	}
 	return out
 }
 
@@ -365,6 +500,8 @@ type requestLines struct {
 	sweeps           []compactionSweepPass
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
+	windowStart      time.Time
+	windowEnd        time.Time
 }
 
 func (rl *requestLines) read(r io.Reader) error {
@@ -394,6 +531,9 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 		line, err := requestLineOf(time.Time{}, fields)
 		if err != nil {
+			continue
+		}
+		if !rl.windowStart.IsZero() && (line.At.Before(rl.windowStart) || !line.At.Before(rl.windowEnd)) {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
@@ -456,38 +596,119 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 
 func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure {
 	l := limit
-	if h.Count <= 0 {
-		return measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: "no request in the window"}
+	m := measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: h.edgeReason()}
+	if h.guaranteedCount() <= 0 {
+		if m.Reason == "" {
+			m.Reason = "no request in the window"
+		}
+		return m
 	}
 	atOrBelow := h.atOrBelow(limit)
-	state := measureFail
-	if atOrBelow/h.Count >= quantile {
-		state = measurePass
+	lower := max(0, atOrBelow-h.Outside) / (h.Count - min(h.Outside, atOrBelow))
+	upper := atOrBelow / (h.Count - min(h.Outside, h.Count-atOrBelow))
+	switch {
+	case lower >= quantile:
+		m.State = measurePass
+	case upper < quantile:
+		m.State = measureFail
+	default:
+		m.Reason += "; outside samples can change the percentile verdict"
+		return m
 	}
 	value, _ := h.interpolatedPercentile(quantile)
-	return measure{
-		ID: id, Value: &value, ValueKind: valueInterpolated, Unit: unitSeconds,
-		Limit: &l, Comparison: compareAtMost, Gated: true, State: state,
-		Basis: &measureBasis{AtOrBelow: int64(atOrBelow), Total: int64(h.Count)},
-	}
+	m.Value, m.ValueKind = &value, valueInterpolated
+	m.Basis = &measureBasis{AtOrBelow: int64(atOrBelow), Total: int64(h.Count)}
+	return m
 }
 
-func errorShareMeasure(id string, delta map[string]float64, keep func(map[string]string) bool, limit float64) measure {
-	total := aggregateHistogram(delta, httpDurationMetric, keep).Count
-	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
+type replayFailures struct {
+	sent, unanswered, fives, beyond int64
+}
+
+func (r replayFailures) reason(serverFives, serverTotal float64) string {
+	return fmt.Sprintf("server 5xx: %g of %g requests; replay: %d of %d sent unanswered, %d answered 5xx; client-side failures counted: %d, those beyond the server's 5xx on each route",
+		serverFives, serverTotal, r.unanswered, r.sent, r.fives, r.beyond)
+}
+
+func loggedFivesByRoute(delta map[string]float64) map[mountedRoute]float64 {
+	out := map[mountedRoute]float64{}
+	for key, v := range delta {
+		name, labels := splitMetricKey(key)
+		if name == httpDurationMetric+"_count" && labels["code"] == "5xx" {
+			out[mountedRoute{Method: labels["method"], Pattern: labels["route"]}] += v
+		}
+	}
+	return out
+}
+
+func (in judgeInput) replayFailuresOf(keep func(map[string]string) bool, logged map[mountedRoute]float64) (replayFailures, bool) {
+	var r replayFailures
+	failed := map[mountedRoute]int64{}
+	for _, e := range in.Entries {
+		if !keep(map[string]string{"method": e.Method, "route": e.Route}) {
+			continue
+		}
+		unanswered := max(0, e.Sent-e.Answered)
+		r.sent += e.Sent
+		r.unanswered += unanswered
+		r.fives += e.FiveXX
+		failed[mountedRoute{Method: e.Method, Pattern: e.Route}] += unanswered + e.FiveXX
+	}
+	for route, n := range failed {
+		r.beyond += max(0, n-int64(logged[route]))
+	}
+	return r, len(failed) > 0
+}
+
+func (in judgeInput) errorShareCountingReplay(id string, keep func(map[string]string) bool, limit float64, logged map[mountedRoute]float64) measure {
+	r, found := in.replayFailuresOf(keep, logged)
+	if !found {
+		m := errorShareMeasure(id, in.Window, keep, limit)
+		m.Reason = joinReasons(m.Reason, "no mix replay entry sent these routes: the server's 5xx alone are counted")
+		return m
+	}
+	return errorShareCounting(id, in.Window, keep, limit, &r)
+}
+
+func errorShareMeasure(id string, window windowSeries, keep func(map[string]string) bool, limit float64) measure {
+	return errorShareCounting(id, window, keep, limit, nil)
+}
+
+func errorShareCounting(id string, window windowSeries, keep func(map[string]string) bool, limit float64, replay *replayFailures) measure {
+	h := window.histogram(httpDurationMetric, keep)
+	fives := window.histogram(httpDurationMetric, func(labels map[string]string) bool {
 		return keep(labels) && labels["code"] == "5xx"
-	}).Count
+	})
 	l := limit
-	if total <= 0 {
-		return measure{ID: id, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: "no request in the window"}
+	m := measure{ID: id, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: h.edgeReason()}
+	if h.guaranteedCount() <= 0 && m.Reason == "" {
+		m.Reason = "no request in the window"
 	}
-	share := fives / total
-	state := measurePass
-	if share > limit {
-		state = measureFail
+	var beyond float64
+	if replay != nil {
+		beyond = float64(replay.beyond)
+		m.Reason = joinReasons(m.Reason, replay.reason(fives.Count, h.Count))
 	}
-	return measure{ID: id, Value: &share, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: state,
-		Basis: &measureBasis{AtOrBelow: int64(fives), Total: int64(total)}}
+	if h.guaranteedCount() <= 0 {
+		return m
+	}
+	outsideFives := min(h.Outside, fives.Outside)
+	outsideOthers := max(0, h.Outside-outsideFives)
+	lower := (max(0, fives.Count-outsideFives) + beyond) / (h.Count - outsideFives + beyond)
+	upper := (fives.Count + beyond) / (h.Count - outsideOthers + beyond)
+	switch {
+	case upper <= limit:
+		m.State = measurePass
+	case lower > limit:
+		m.State = measureFail
+	default:
+		m.Reason = joinReasons(m.Reason, "outside samples can change the error-rate verdict")
+		return m
+	}
+	share := (fives.Count + beyond) / (h.Count + beyond)
+	m.Value = &share
+	m.Basis = &measureBasis{AtOrBelow: int64(fives.Count + beyond), Total: int64(h.Count + beyond)}
+	return m
 }
 
 func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measure {
@@ -528,7 +749,17 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	fmt.Fprint(&b, "# Load test report\n\n")
+	server := "the server's version is not recorded (meta.json postgres_version)"
+	if r.Run.PostgresVersion != "" {
+		server = "the server's `" + r.Run.PostgresVersion + "` (meta.json postgres_version)"
+	}
+	fmt.Fprintf(&b, "PostgreSQL: %s", server)
+	if r.Run.DumpServerVersion != "" {
+		fmt.Fprintf(&b, "; the dump's `%s` and the copy's `%s` (meta.json copy.postgres.dump_server_version and copy_server_version)",
+			r.Run.DumpServerVersion, r.Run.CopyServerVersion)
+	}
+	fmt.Fprintf(&b, ".\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
 	if r.Run.MixMode != "" {
 		fmt.Fprintf(&b, "Mix mode `%s`", r.Run.MixMode)
 		if r.Run.CreateProject != "" {
@@ -559,7 +790,11 @@ func renderReportMarkdown(r report) string {
 		if m.Basis != nil {
 			basis = fmt.Sprintf("%d / %d", m.Basis.AtOrBelow, m.Basis.Total)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
+		state := string(m.State)
+		if !m.Gated {
+			state += " (reported)"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, state, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
@@ -598,6 +833,9 @@ type judgeInputJSON struct {
 	LockWaits             *int                     `json:"lock_waits"`
 	DiskReadOps           *float64                 `json:"disk_read_ops"`
 	DiskWriteOps          *float64                 `json:"disk_write_ops"`
+	DBConnectionsMax      *float64                 `json:"database_connections_max,omitempty"`
+	CopyMaxConnections    string                   `json:"copy_max_connections,omitempty"`
+	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
 	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
 	Fleet                 *reportFleet             `json:"fleet,omitempty"`
@@ -622,6 +860,7 @@ type judgeInputJSON struct {
 	AttributionPasses     *attributionPassesRecord `json:"attribution_passes,omitempty"`
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
+	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -651,6 +890,9 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		LockWaits:             j.LockWaits,
 		DiskReadOps:           j.DiskReadOps,
 		DiskWriteOps:          j.DiskWriteOps,
+		DBConnectionsMax:      j.DBConnectionsMax,
+		CopyMaxConnections:    j.CopyMaxConnections,
+		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
@@ -675,10 +917,11 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		AttributionPasses:     j.AttributionPasses,
 		BusStream:             j.BusStream,
 		CILane:                j.CILane,
+		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
-		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)
+		cpu, found, err := readStepFile[podCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)
 		if err != nil {
 			return judgeInput{}, reportRun{}, err
 		}
@@ -686,7 +929,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 			if cpu.Source == "" {
 				cpu.Source = c.source
 			}
-			in.CPU, in.CPUFile = &cpu, c.file
+			in.CPU, in.CPUFile, in.NodeDisk = &cpu.cloudsqlCPUFile, c.file, cpu.Disk
 			break
 		}
 	}

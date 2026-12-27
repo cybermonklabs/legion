@@ -803,7 +803,10 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	if !copyServerVocabulary[private] {
 		t.Fatalf("%s is no word of the server's code, so the test names no vocabulary key", private)
 	}
-	drawn := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeSmallCopySource(t, database, private, 2)
 	writeSmallCopySource(t, database, drawn, 1)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, private); err != nil {
@@ -1241,5 +1244,32 @@ func TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt(t *testing.T) {
 	}
 	if len(images) != 1 {
 		t.Errorf("the copy reads %s as %d values across its places, want one: %v", custom, len(images), images)
+	}
+}
+
+// TestTheCopyKeepsNoPersonsRefreshToken copies a source in which two people hold a sealed sign-in
+// refresh token and its confirmation, as production's people rows do: the copy keeps both people
+// and holds no refresh token and no confirmation, so no production credential reaches the copy
+// and each person a run names signs in again through the run's own issuer.
+func TestTheCopyKeepsNoPersonsRefreshToken(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "TOKS", 1)
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, refresh_token, confirmed_at, sub, name)
+		values ('ann@example.com', 'v1:sealed-ann', now(), 'sub-ann', 'Ann'), ('bob@example.com', 'v1:sealed-bob', now(), 'sub-bob', 'Bob')
+		on conflict (email) do update set refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	var kept, signedIn int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where email in ('ann@example.com', 'bob@example.com')),
+		count(*) filter (where refresh_token is not null or confirmed_at is not null) from people`).Scan(&kept, &signedIn); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 2 || signedIn != 0 {
+		t.Errorf("the copy keeps %d of the 2 people and %d sign-ins with a refresh token or a confirmation, want 2 and 0", kept, signedIn)
 	}
 }

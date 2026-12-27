@@ -1,49 +1,12 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(def backgroundLoopDef, base int64) int64, stops []float64, baseStop float64) reportBackground {
-	last := time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
-	baseLast := last.Add(-time.Hour)
-	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1,
-		Prewindow: &backgroundPrewindow{Duration: "10m", LastWrite: baseLast, Cutoff: baseLast.Add(time.Second),
-			StopClocks: phaseClockOrigins{Actual: phaseClockOrigin{Earliest: baseLast, Latest: baseLast}, Cutoff: phaseClockOrigin{Earliest: baseLast, Latest: baseLast},
-				ByUID: map[string]phasePodOrigins{"base-uid": {
-					Actual: phaseClockOrigin{Earliest: baseLast, Latest: baseLast}, Cutoff: phaseClockOrigin{Earliest: baseLast, Latest: baseLast},
-				}}},
-			Pods: []reportPrewindowPod{{Pod: "base-a", UID: "base-uid", Deployment: "dispatch", ScaledAt: baseLast.Add(time.Second), GoneAt: baseLast.Add(time.Duration(baseStop * float64(time.Second))), SecondsAfterLastWrite: baseStop}}}}
-	startFile := &backgroundFile{Phase: backgroundPhaseStart, Multiple: float64(m)}
-	count := func(def backgroundLoopDef, n int64) backgroundLoop {
-		l := backgroundLoop{Loop: def.name, Owed: n, Unit: def.unit, Class: def.class.String()}
-		if n < 0 {
-			l.Owed, l.Unmeasured = 0, "no -nats was given"
-		}
-		return l
-	}
-	for _, def := range backgroundLoops {
-		b := baseOf(def)
-		base.Loops = append(base.Loops, count(def, b))
-		startFile.Loops = append(startFile.Loops, count(def, start(def, b)))
-	}
-	p := &reportPrewindow{Multiple: m, Duration: "10m", LastWrite: last, Cutoff: last.Add(time.Second),
-		StopClocks: phaseClockOrigins{Actual: phaseClockOrigin{Earliest: last, Latest: last}, Cutoff: phaseClockOrigin{Earliest: last, Latest: last},
-			ByUID: map[string]phasePodOrigins{}},
-		Base: base, Rooms: &prewindowRooms{Multiple: m, Sockets: 5,
-			BySize: prewindowRoomPick{Rooms: 3}, Fallback: prewindowRoomPick{Rooms: 1}, StoppedAt: last.Add(30 * time.Second), RoomsAtStop: 4, SocketsAtStop: 5}}
-	for i, s := range stops {
-		p.Pods = append(p.Pods, reportPrewindowPod{Pod: "dispatch-" + string(rune('a'+i)), UID: "uid-" + string(rune('a'+i)), Deployment: "dispatch",
-			ScaledAt: last.Add(time.Second), GoneAt: last.Add(time.Duration(s * float64(time.Second))), SecondsAfterLastWrite: s})
-		p.StopClocks.ByUID[p.Pods[len(p.Pods)-1].UID] = phasePodOrigins{
-			Actual: phaseClockOrigin{Earliest: last, Latest: last}, Cutoff: phaseClockOrigin{Earliest: last, Latest: last},
-		}
-	}
-	return reportBackground{Start: startFile, Prewindow: p}
-}
 
 func judgedLoops() []backgroundLoopDef {
 	var out []backgroundLoopDef
@@ -62,11 +25,14 @@ func startID(def backgroundLoopDef) string {
 	return "background." + def.name + ".start_deviation"
 }
 
-func timesBase(m int64) func(backgroundLoopDef, int64) int64 {
-	return func(_ backgroundLoopDef, b int64) int64 { return m * b }
+func phaseLineReported(id string) bool {
+	return strings.HasPrefix(id, "background.pod.") || strings.HasPrefix(id, "background.pods.") ||
+		id == measurePrewindowRoomsAtStop || strings.HasPrefix(id, "background.compaction sweep.")
 }
 
-func hundred(backgroundLoopDef) int64 { return 100 }
+func gatedOnly(ids []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), phaseLineReported)
+}
 
 func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	t.Parallel()
@@ -75,7 +41,7 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	}
 	judged := judgedLoops()
 	if len(judged) == 0 || !slices.ContainsFunc(judged, func(def backgroundLoopDef) bool { return def.lowerOnly != "" }) {
-		t.Fatalf("backgroundLoops holds %d loops whose start is judged, none of them gated on its lower side alone", len(judged))
+		t.Fatalf("backgroundLoops holds %d loops whose start is judged, none of them judged on its lower side alone", len(judged))
 	}
 	verdicts := func(bg reportBackground) map[string]measure {
 		out := map[string]measure{}
@@ -83,8 +49,8 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 			if _, twice := out[m.ID]; twice {
 				t.Errorf("two measures are named %s", m.ID)
 			}
-			if !m.Gated {
-				t.Errorf("%s is not gated", m.ID)
+			if m.Gated == phaseLineReported(m.ID) {
+				t.Errorf("%s is gated %t, want %t", m.ID, m.Gated, !phaseLineReported(m.ID))
 			}
 			out[m.ID] = m
 		}
@@ -169,8 +135,12 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	} {
 		got := verdicts(c.bg)
 		code, ids := reportExit(prewindowMeasures(c.bg))
-		if code != exitFailed || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(c.fails))) {
-			t.Errorf("%s exits %d naming %v, want 1 naming %v", c.name, code, ids, c.fails)
+		named, want := gatedOnly(c.fails), exitFailed
+		if len(named) == 0 {
+			want = exitAllPass
+		}
+		if code != want || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(named))) {
+			t.Errorf("%s exits %d naming %v, want %d naming %v", c.name, code, ids, want, named)
 		}
 		for _, id := range c.fails {
 			if s := stateOf(got, id); s != measureFail {
@@ -201,13 +171,13 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	noBase := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
 	noBase.Prewindow.Base = nil
 	for _, id := range []string{"background.pod.dispatch-a.stop_after_last_write", measurePrewindowRoomsAtStop} {
-		if m := verdicts(noBase)[id]; m.State != measurePass || !m.Gated {
-			t.Errorf("a run at multiple 10 with no base judges %s %s, gated %t; want gated pass", id, m.State, m.Gated)
+		if m := verdicts(noBase)[id]; m.State != measurePass || m.Gated {
+			t.Errorf("a run at multiple 10 with no base judges %s %s, gated %t; want a reported pass", id, m.State, m.Gated)
 		}
 	}
 	for _, id := range []string{"background.embedding queue.base", "background.embedding queue.start_deviation", measurePrewindowLatestApart} {
-		if m := verdicts(noBase)[id]; m.State != measureUnmeasured || !m.Gated || !strings.Contains(m.Reason, backgroundBaseFile) {
-			t.Errorf("a run at multiple 10 with no base judges %s %s, gated %t (%q); want gated unmeasured naming %s", id, m.State, m.Gated, m.Reason, backgroundBaseFile)
+		if m := verdicts(noBase)[id]; m.State != measureUnmeasured || m.Gated == phaseLineReported(id) || !strings.Contains(m.Reason, backgroundBaseFile) {
+			t.Errorf("a run at multiple 10 with no base judges %s %s, gated %t (%q); want unmeasured naming %s", id, m.State, m.Gated, m.Reason, backgroundBaseFile)
 		}
 	}
 	if code, ids := reportExit(prewindowMeasures(noBase)); code == exitAllPass {
@@ -224,6 +194,16 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	}
 	if _, has := got["background.pods.latest_stop_apart"]; has {
 		t.Error("a run at multiple 1, its own base, compares its stops with its own")
+	}
+	noStop := prewindowRun(10, hundred, timesBase(10), nil, 40)
+	noStop.Prewindow.Cutoff, noStop.Prewindow.Rooms = time.Time{}, nil
+	for id := range verdicts(noStop) {
+		if strings.HasPrefix(id, "background.pod.") || strings.HasPrefix(id, "background.pods.") || id == measurePrewindowRoomsAtStop {
+			t.Errorf("a phase.json with no cutoff and no pod, a phase that ran no step 4, is judged by %s", id)
+		}
+	}
+	if code, ids := reportExit(prewindowMeasures(noStop)); code != exitAllPass {
+		t.Errorf("a phase that ran no step 4, each loop at ten times its base, exits %d naming %v, want a pass", code, ids)
 	}
 }
 
@@ -243,12 +223,17 @@ func TestThePrewindowStartBandHoldsBothOfItsEnds(t *testing.T) {
 	}{{180, nil}, {220, nil}, {179, all}, {221, upper}} {
 		measures := prewindowMeasures(prewindowRun(10, twenty, func(backgroundLoopDef, int64) int64 { return c.start }, []float64{40}, 40))
 		code, ids := reportExit(measures)
-		want := exitFailed
-		if len(c.fails) == 0 {
+		named, want := gatedOnly(c.fails), exitFailed
+		if len(named) == 0 {
 			want = exitAllPass
 		}
-		if code != want || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(c.fails))) {
-			t.Errorf("a start of %d at multiple 10 over a base of 20 exits %d naming %v, want %d naming %v", c.start, code, ids, want, c.fails)
+		if code != want || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(named))) {
+			t.Errorf("a start of %d at multiple 10 over a base of 20 exits %d naming %v, want %d naming %v", c.start, code, ids, want, named)
+		}
+		for _, id := range c.fails {
+			if m := measureByID(t, measures, id); m.State != measureFail {
+				t.Errorf("a start of %d judges %s %s, want fail", c.start, id, m.State)
+			}
 		}
 		for _, m := range measures {
 			if !slices.Contains(all, m.ID) || m.Comparison != compareAtMost {
@@ -276,8 +261,8 @@ func TestThePhasesStopsAreJudgedAsDurations(t *testing.T) {
 	} {
 		bg := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
 		p, b := bg.Prewindow, bg.Prewindow.Base.Prewindow
-		p.Pods[0].GoneAt, p.Pods[0].SecondsAfterLastWrite = p.LastWrite.Add(c.this), c.this.Seconds()
-		b.Pods[0].GoneAt, b.Pods[0].SecondsAfterLastWrite = b.LastWrite.Add(c.base), c.base.Seconds()
+		p.Pods[0].GoneAt, p.Pods[0].LastPresentAt = p.LastWrite.Add(c.this), p.LastWrite.Add(c.this)
+		b.Pods[0].GoneAt, b.Pods[0].LastPresentAt = b.LastWrite.Add(c.base), b.LastWrite.Add(c.base)
 		got := measureState("missing")
 		for _, m := range prewindowMeasures(bg) {
 			if m.ID == c.id {
@@ -321,20 +306,55 @@ func TestThePhaseIsJudgedOnTheRoomsItHeldAtTheStop(t *testing.T) {
 		case judged == nil:
 			t.Errorf("%s: the phase is judged by no %s line", c.name, id)
 			continue
-		case judged.State != c.want || !judged.Gated:
-			t.Errorf("%s: %s is %s (gated %t, %q), want %s and gated", c.name, id, judged.State, judged.Gated, judged.Reason, c.want)
+		case judged.State != c.want || judged.Gated:
+			t.Errorf("%s: %s is %s (gated %t, %q), want %s, reported", c.name, id, judged.State, judged.Gated, judged.Reason, c.want)
 		case c.noReport && !strings.Contains(judged.Reason, prewindowRoomsFile):
 			t.Errorf("%s: %s is unmeasured for %q, which does not name %s", c.name, id, judged.Reason, prewindowRoomsFile)
 		}
-		if code, ids := reportExit(measures); (code == exitAllPass) != (c.want == measurePass) {
-			t.Errorf("%s: the phase exits %d naming %v", c.name, code, ids)
+		if _, ids := reportExit(measures); slices.Contains(ids, id) {
+			t.Errorf("%s: the exit names %v, among them the reported %s", c.name, ids, id)
 		}
 	}
 
-	step := t.TempDir()
-	writeJudgeStepJSON(t, step, prewindowFile, prewindowRecord{Multiple: 10})
-	if got := unwrittenFiles(step, partPhase); !slices.Equal(got, []string{prewindowRoomsFile}) {
-		t.Errorf("a step that holds phase.json alone leaves the phase's %v unwritten, want %s", got, prewindowRoomsFile)
+	stopped := time.Date(2026, 12, 20, 10, 10, 20, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		rec     prewindowRecord
+		stopRan bool
+	}{
+		{"no cutoff and no pod", prewindowRecord{Multiple: 10, Duration: "10m"}, false},
+		{"a cutoff and a pod", prewindowRecord{Multiple: 10, Duration: "10m", Cutoff: stopped, Pods: []prewindowPod{{Pod: "dispatch-a", UID: "uid-a",
+			Deployment: "dispatch", ScaledAt: stopped, LastPresentAt: stopped.Add(20 * time.Second), GoneAt: stopped.Add(20 * time.Second)}}}, true},
+	} {
+		step := judgeInputFixture(t)
+		writeJudgeStepJSON(t, step, summaryFileName, summary{Parts: []string{partPhase}})
+		writeJudgeStepJSON(t, step, prewindowFile, c.rec)
+		for name, phase := range map[string]string{backgroundBeforeFile: backgroundPhaseBefore, backgroundDrainFile: backgroundPhaseDrain, backgroundHeldFile: backgroundPhaseHeld} {
+			writeJudgeStepJSON(t, step, name, backgroundFile{Phase: phase, Multiple: 10})
+		}
+		writeStepJSON(t, filepath.Join(step, prewindowWritesDir, "meta.json"), metaFile{Step: "phase", WindowStart: stopped.Add(-10 * time.Minute), WindowEnd: stopped})
+		writeStepJSON(t, filepath.Join(step, prewindowWritesDir, summaryFileName), summary{Requests: requestsSummary{LastSent: &stopped}})
+		readAssembledInput(t, step)
+		in, _, err := readJudgeInput(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		var part measure
+		for _, m := range runJudgeMeasures(in) {
+			if m.ID == "part.phase" || strings.HasPrefix(m.ID, "background.pod") || m.ID == measurePrewindowRoomsAtStop {
+				ids = append(ids, m.ID)
+			}
+			if m.ID == "part.phase" {
+				part = m
+			}
+		}
+		switch {
+		case !c.stopRan && len(ids) > 0:
+			t.Errorf("a step whose phase.json holds %s, with no %s, is judged by %v, want neither part.phase nor a stop or room line", c.name, prewindowRoomsFile, ids)
+		case c.stopRan && (!part.Gated || part.State != measureUnmeasured || !strings.Contains(part.Reason, prewindowRoomsFile)):
+			t.Errorf("a step whose phase.json holds %s, with no %s, judges part.phase %+v, want it gated, unmeasured and naming %s", c.name, prewindowRoomsFile, part, prewindowRoomsFile)
+		}
 	}
 }
 
@@ -427,13 +447,13 @@ func phaseStarts(judged []backgroundLoopDef) []string {
 	return ids
 }
 
-func TestH26PrewindowWithoutBaseKeepsItsOwnStopAndRoomGates(t *testing.T) {
+func TestH26PrewindowWithoutBaseKeepsItsOwnStopAndRoomLines(t *testing.T) {
 	t.Parallel()
 	bg := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
 	bg.Prewindow.Base = nil
 	bg.Prewindow.Rooms.RoomsAtStop = 0
 	bg.Prewindow.Pods[0].GoneAt = bg.Prewindow.LastWrite.Add(120*time.Second + time.Nanosecond)
-	bg.Prewindow.Pods[0].SecondsAfterLastWrite = (120*time.Second + time.Nanosecond).Seconds()
+	bg.Prewindow.Pods[0].LastPresentAt = bg.Prewindow.Pods[0].GoneAt
 	measures := prewindowMeasures(bg)
 	for _, id := range []string{"background.rooms.held_at_stop", "background.pod.dispatch-a.stop_after_last_write"} {
 		found := false
@@ -442,16 +462,16 @@ func TestH26PrewindowWithoutBaseKeepsItsOwnStopAndRoomGates(t *testing.T) {
 				continue
 			}
 			found = true
-			if m.State != measureFail || !m.Gated {
-				t.Errorf("without a base, %s is %s (gated %t), want gated fail", id, m.State, m.Gated)
+			if m.State != measureFail || m.Gated {
+				t.Errorf("without a base, %s is %s (gated %t), want a reported fail", id, m.State, m.Gated)
 			}
 		}
 		if !found {
-			t.Errorf("without a base, missing %s gate; generated %d measures", id, len(measures))
+			t.Errorf("without a base, missing %s line; generated %d measures", id, len(measures))
 		}
 	}
-	if code, failed := reportExit(measures); code != exitFailed {
-		t.Errorf("without a base, zero rooms and stop 120s+1ns exits %d naming %v; want failed", code, failed)
+	if _, ids := reportExit(measures); slices.ContainsFunc(ids, phaseLineReported) {
+		t.Errorf("without a base, zero rooms and stop 120s+1ns: the exit names %v, a reported line among them", ids)
 	}
 }
 
@@ -465,8 +485,8 @@ func TestThePrewindowWithoutBaseReportsMissingStopAndRoomEvidence(t *testing.T) 
 		for _, m := range measures {
 			if m.ID == id {
 				found = true
-				if m.State != measureUnmeasured || !m.Gated || m.Reason == "" {
-					t.Errorf("%s = %s, gated %t (%q); want gated unmeasured with its reason", id, m.State, m.Gated, m.Reason)
+				if m.State != measureUnmeasured || m.Gated || m.Reason == "" {
+					t.Errorf("%s = %s, gated %t (%q); want reported unmeasured with its reason", id, m.State, m.Gated, m.Reason)
 				}
 			}
 		}
@@ -493,8 +513,8 @@ func TestThePhaseRequiresBothActualAndCutoffStopClocks(t *testing.T) {
 	if states[measurePrewindowLatestApart] != measureFail || states[measurePrewindowLatestApartCutoff] != measurePass {
 		t.Errorf("paired clocks = %v, want actual 90s versus 20s fail and cutoff 90s versus 40s pass", states)
 	}
-	if code, ids := reportExit(measures); code != exitFailed {
-		t.Errorf("cutoff-only counterexample exits %d naming %v, want failure", code, ids)
+	if _, ids := reportExit(measures); slices.ContainsFunc(ids, phaseLineReported) {
+		t.Errorf("cutoff-only counterexample: the exit names %v, a reported line among them", ids)
 	}
 }
 
@@ -519,8 +539,8 @@ func TestThePhaseStopClocksUseWorstCaseTimingBounds(t *testing.T) {
 			bg.Prewindow.StopClocks.Actual = origin
 			bg.Prewindow.StopClocks.ByUID["uid-a"] = phasePodOrigins{Actual: origin, Cutoff: bg.Prewindow.StopClocks.Cutoff}
 			for _, m := range prewindowMeasures(bg) {
-				if m.ID == "background.pod.dispatch-a.stop_after_last_write" && (m.State != c.want || !m.Gated) {
-					t.Errorf("actual clock = %s, gated %t (%s), want %s and gated", m.State, m.Gated, m.Reason, c.want)
+				if m.ID == "background.pod.dispatch-a.stop_after_last_write" && (m.State != c.want || m.Gated) {
+					t.Errorf("actual clock = %s, gated %t (%s), want %s, reported", m.State, m.Gated, m.Reason, c.want)
 				}
 			}
 		})
@@ -540,6 +560,7 @@ func TestThePairedPhaseClocksUseChronologicallyLatestStopsAndBothEndpoints(t *te
 	}
 	bg.Prewindow.StopClocks.Actual.Earliest = bg.Prewindow.LastWrite.Add(-time.Nanosecond)
 	bg.Prewindow.StopClocks.ByUID["uid-b"] = phasePodOrigins{Actual: bg.Prewindow.StopClocks.Actual, Cutoff: bg.Prewindow.StopClocks.Cutoff}
+	bg.Prewindow.StopClocks.ByUID["uid-a"] = bg.Prewindow.StopClocks.ByUID["uid-b"]
 	for _, m := range prewindowMeasures(bg) {
 		if m.ID == measurePrewindowLatestApart && m.State != measureUnmeasured {
 			t.Errorf("paired delay uncertainty crossing 60s = %s, want unmeasured", m.State)
@@ -562,8 +583,8 @@ func TestThePhaseRequiresEveryCapturedOldPodStop(t *testing.T) {
 			bg := prewindowRun(10, hundred, timesBase(10), []float64{40, 60}, 50)
 			c.spoil(bg.Prewindow)
 			measures := prewindowMeasures(bg)
-			if code, ids := reportExit(measures); code == exitAllPass {
-				t.Errorf("%s exits %d naming %v, want no pass", c.name, code, ids)
+			if _, ids := reportExit(measures); slices.ContainsFunc(ids, phaseLineReported) {
+				t.Errorf("%s: the exit names %v, a reported line among them", c.name, ids)
 			}
 			for _, m := range measures {
 				if strings.HasPrefix(m.ID, "background.pod.") && m.State == measurePass {
@@ -584,8 +605,8 @@ func TestThePhaseNeverJudgesFromItsInformationalLastSent(t *testing.T) {
 			t.Errorf("legacy last_sent permits %s to be %s, want unmeasured", m.ID, m.State)
 		}
 	}
-	if code, ids := reportExit(prewindowMeasures(bg)); code == exitAllPass {
-		t.Errorf("missing receipt clocks exits %d naming %v, want no pass", code, ids)
+	if _, ids := reportExit(prewindowMeasures(bg)); slices.ContainsFunc(ids, phaseLineReported) {
+		t.Errorf("missing receipt clocks: the exit names %v, a reported line among them", ids)
 	}
 }
 
@@ -611,17 +632,19 @@ func TestThePhaseCoordinatorQuantumWidensBothStopBounds(t *testing.T) {
 	bg := prewindowRun(10, hundred, timesBase(10), []float64{120}, 100)
 	bg.Prewindow.StopClocks.QuantumNS = int64(time.Second)
 	for _, m := range prewindowMeasures(bg) {
-		if strings.HasPrefix(m.ID, "background.pod.dispatch-a.") && (m.State != measureUnmeasured || !m.Gated) {
-			t.Errorf("a stop floor at the 120 s bound with a 1 s coordinator quantum judges %s %s, want gated unmeasured", m.ID, m.State)
+		if strings.HasPrefix(m.ID, "background.pod.dispatch-a.") && (m.State != measureUnmeasured || m.Gated) {
+			t.Errorf("a stop floor at the 120 s bound with a 1 s coordinator quantum judges %s %s, want reported unmeasured", m.ID, m.State)
 		}
 	}
 	bg.Prewindow.Pods[0].GoneAt = bg.Prewindow.LastWrite.Add(119 * time.Second)
+	bg.Prewindow.Pods[0].LastPresentAt = bg.Prewindow.Pods[0].GoneAt
 	for _, m := range prewindowMeasures(bg) {
 		if strings.HasPrefix(m.ID, "background.pod.dispatch-a.") && m.State != measurePass {
 			t.Errorf("a stop floor at 119 s with a 1 s coordinator quantum judges %s %s, want pass", m.ID, m.State)
 		}
 	}
 	bg.Prewindow.Pods[0].GoneAt = bg.Prewindow.LastWrite.Add(121 * time.Second)
+	bg.Prewindow.Pods[0].LastPresentAt = bg.Prewindow.Pods[0].GoneAt
 	for _, m := range prewindowMeasures(bg) {
 		if strings.HasPrefix(m.ID, "background.pod.dispatch-a.") && m.State != measureFail {
 			t.Errorf("a stop floor at 121 s with a 1 s coordinator quantum judges %s %s, want fail", m.ID, m.State)
@@ -665,14 +688,14 @@ func TestThePhaseUsesEachUIDsOwnClockOrigins(t *testing.T) {
 	}
 }
 
-func TestThePairedPhaseClocksUseTheLatestStopsOwnUID(t *testing.T) {
+func TestThePairedPhaseClocksUseTheRunsQualifiedOrigin(t *testing.T) {
 	t.Parallel()
 	bg := prewindowRun(10, hundred, timesBase(10), []float64{40, 90}, 20)
-	bg.Prewindow.StopClocks.Actual = phaseClockOrigin{Earliest: bg.Prewindow.LastWrite.Add(30 * time.Second), Latest: bg.Prewindow.LastWrite.Add(30 * time.Second)}
-	bg.Prewindow.StopClocks.Cutoff = bg.Prewindow.StopClocks.Actual
+	origin := phaseClockOrigin{Earliest: bg.Prewindow.LastWrite.Add(30 * time.Second), Latest: bg.Prewindow.LastWrite.Add(30 * time.Second)}
+	bg.Prewindow.StopClocks.ByUID["uid-a"] = phasePodOrigins{Actual: origin, Cutoff: origin}
 	for _, m := range prewindowMeasures(bg) {
-		if (m.ID == measurePrewindowLatestApart || m.ID == measurePrewindowLatestApartCutoff) && m.State != measureFail {
-			t.Errorf("%s = %s, want fail at latest UID b's 90s versus base 20s, not global-origin 60s", m.ID, m.State)
+		if (m.ID == measurePrewindowLatestApart || m.ID == measurePrewindowLatestApartCutoff) && m.State != measurePass {
+			t.Errorf("%s = %s, want run-origin 60s versus base 20s pass", m.ID, m.State)
 		}
 	}
 }

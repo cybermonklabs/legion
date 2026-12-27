@@ -40,8 +40,9 @@ func runJudgeInput(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
-		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
-		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, the one file loadgen judge reads; runs in the run's Job.")
+		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
+		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into judge-input.json, the one file")
+		_, _ = fmt.Fprintln(fs.Output(), "loadgen judge reads; runs in the run's Job.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -84,7 +85,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	window := sampleWindow(ws, procs, judgeScrapeInterval)
+	window := sampleWindow(ws, we, procs, judgeScrapeInterval)
 
 	mixPath, err := findMixFile(step, mixFlag)
 	if err != nil {
@@ -181,7 +182,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if restarts != nil && restarts.Unread != "" {
 		counted = nil
 	}
-	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, counted)
+	sizing, err := sizingReadingsOf(step, layout, procs, ws, we, counted)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -221,6 +222,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
+	if r := sum.Resources; r != nil && r.PGConnsTotal.N > 0 {
+		j.DBConnectionsMax = new(r.PGConnsTotal.Max)
+	}
+	if c, ok := readStepCopy(&meta); ok {
+		j.CopyMaxConnections = c.Postgres.Settings.MaxConnections
+	}
+	j.DiskStalls = readStepDiskStalls(step, meta, ws, we)
 	u := sum.UngrantedLocks
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
@@ -235,6 +243,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	j.BusStream = busStream
 	j.CILane = ciLane
+	if sum.Mix != nil {
+		j.LiveClient = &sum.Mix.Frames.Client
+	}
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
 		j.AttributionPasses = &attribution
@@ -312,6 +323,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		return nil, fmt.Errorf("the run's per-process scrapes: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	withoutFinal := podsWithoutFinalMetricsLog(step)
 	var procs []dispatchProcess
 	dec := json.NewDecoder(f)
 	for rec := 1; ; rec++ {
@@ -343,7 +355,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		}
 		for i := range segments {
 			p := segments[i]
-			p.Pod = r.Pod
+			p.Pod, p.NoFinalSetting = r.Pod, withoutFinal[r.Pod]
 			if i == len(segments)-1 {
 				p.StartTime = r.StartTime
 				p.Ended = r.Ended
@@ -631,7 +643,7 @@ func replayEntries(sum summary) []replayEntryCounts {
 	}
 	out := make([]replayEntryCounts, 0, len(sum.Mix.Entries))
 	for _, e := range sum.Mix.Entries {
-		out = append(out, replayEntryCounts{Entry: e.Name, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped})
+		out = append(out, replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX})
 	}
 	return out
 }
@@ -639,11 +651,15 @@ func replayEntries(sum summary) []replayEntryCounts {
 func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) reportRun {
 	run := reportRun{
 		RunID:           meta.Step,
-		HarnessCommit:   meta.BuildCommit,
+		HarnessCommit:   meta.HarnessCommit,
 		FamiliesVersion: familiesVersion,
 		Window:          reportWindow{From: ws, To: we},
 	}
 	run.ServerCommit, run.ServerImageDigest, run.ServerCommitUnread = serverBuildOf(step, meta)
+	run.PostgresVersion = meta.PostgresVersion
+	if c, ok := readStepCopy(&meta); ok {
+		run.DumpServerVersion, run.CopyServerVersion = c.Postgres.DumpServerVersion, c.Postgres.CopyServerVersion
+	}
 	if sum.Mix != nil {
 		run.MixSHA256 = sum.Mix.MixSHA256
 		run.MixMode = sum.Mix.MixMode

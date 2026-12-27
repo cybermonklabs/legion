@@ -82,6 +82,56 @@ func TestSeededPlainDocumentIDsNameReadableDocuments(t *testing.T) {
 	}
 }
 
+// TestTheReplaysProjectDocumentReadsDrawDocumentsOfNoIssue: GET /api/v1/artifacts/{id}/asks and
+// /comments read a project's documents, and the server refuses an issue's document 400
+// ARTIFACT_LINKED. On a copy of three issues beside its project's documents, the replay draws each
+// route's recorded top document at its weight and the rest of the route's spread from the
+// documents of no issue alone, and every read is answered 2xx. The control is the plain artifacts
+// pool, whose rest draws the issues' specs too.
+func TestTheReplaysProjectDocumentReadsDrawDocumentsOfNoIssue(t *testing.T) {
+	t.Parallel()
+	database, handler, _ := copyWithIssues(t, 3)
+	ctx := context.Background()
+	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`)
+	var top string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where kind = 'doc' and issue_key is null order by created_at, id limit 1`).Scan(&top); err != nil {
+		t.Fatalf("read a project document: %v", err)
+	}
+	ids := mixKeySpread{Hole: "id", Top: []mixKeyWeight{{Key: top, Weight: 0.6}}, Distinct: 6, RestWeight: 0.4}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		readRoute(http.MethodGet, "/api/v1/artifacts/{id}/asks", 2*mixRefuseAbove, ids),
+		readRoute(http.MethodGet, "/api/v1/artifacts/{id}/comments", 2*mixRefuseAbove, ids),
+	}}
+	s := planAsTheRunDoes(t, database, doc, copyRecord{Multiple: 1, Source: copySource{Kind: copySourceDump},
+		ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 3}}})
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(7159, 265))
+	const draws = 400
+	named, refused := 0, 0
+	var first string
+	for range draws {
+		req, held := d.draw(r)
+		if !held {
+			t.Fatal("a project document read has no eligible document")
+		}
+		if strings.Split(req.path, "/")[4] == top {
+			named++
+		}
+		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+			refused++
+			if first == "" {
+				first = fmt.Sprintf("%s answered %d %s", req.path, answer.Code, strings.TrimSpace(answer.Body.String()))
+			}
+		}
+	}
+	if refused > 0 {
+		t.Errorf("%d of %d project document reads were refused, the first: %s", refused, draws, first)
+	}
+	if share := float64(named) / draws; share < 0.5 || share > 0.7 {
+		t.Errorf("the recorded top document took %.3f of reads, want its weight 0.6", share)
+	}
+}
+
 func TestDumpDocumentReadsKeepOwnerAndSlugMarginals(t *testing.T) {
 	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 4)

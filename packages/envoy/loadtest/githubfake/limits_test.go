@@ -7,6 +7,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -125,7 +127,7 @@ func TestGraphQLPricingChargesPointsAndPreservesRequestCounts(t *testing.T) {
   {"kind":"SYNTHETIC.rate-limit","query_sha256":%q,"cost":7,"source":"SYNTHETIC test fixture, not a GitHub measurement"}
 ]
 `, sha256Hex(query))
-	base := serve(t, syntheticPricingCommand(t, table).Options)
+	fake, base := serveFake(t, syntheticPricingCommand(t, table).Options)
 	id := installationOf(t, base, "acme/widgets")
 	const issuer = "header.eyJpc3MiOiJTWU5USEVUSUMifQ.signature"
 	response, body := call(t, http.MethodPost, base+"/app/installations/"+strconv.FormatInt(id, 10)+"/access_tokens", issuer, nil, nil)
@@ -208,5 +210,136 @@ func TestGraphQLPricingChargesPointsAndPreservesRequestCounts(t *testing.T) {
 	afterFree := countsOf(t, base)
 	if free.StatusCode != http.StatusOK || afterFree.Installations["inst-1"].Core.Charged != 1 || afterFree.Installations["inst-1"].GraphQL.Charged != 14 {
 		t.Errorf("rate-limit read answered %d with budgets %+v; want REST 1 and GraphQL 14 unchanged", free.StatusCode, afterFree.Installations["inst-1"])
+	}
+	for _, row := range []struct {
+		name, query, kind string
+		cost              int
+		status            int
+	}{
+		{"priced request", query, "SYNTHETIC.rate-limit", 7, http.StatusOK},
+		{"unpriced request", query + "\n", "", 1, http.StatusOK},
+		{"unhandled request", "{ unknownPricingField }", "", 0, http.StatusNotImplemented},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := countsOf(t, base)
+			encoded, err := json.Marshal(map[string]string{"query": row.query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/graphql", bytes.NewReader(encoded))
+			request.Header.Set("Authorization", "Bearer "+token)
+			finish := heldAfterAnswer(t, fake, request)
+			if during := countsOf(t, base); !reflect.DeepEqual(during, before) {
+				t.Errorf("an uncommitted query changed its snapshot from %+v to %+v", before, during)
+			}
+			answer := finish()
+			after := countsOf(t, base)
+			if answer.Code != row.status || total(after)-total(before) != 1 || !after.Started.Equal(before.Started) ||
+				!reflect.DeepEqual(after.Installations["inst-1"].Core, before.Installations["inst-1"].Core) {
+				t.Errorf("GraphQL answer %d changed counts from %+v to %+v; want one request on the same process with core unchanged", answer.Code, before, after)
+			}
+			if row.status == http.StatusNotImplemented {
+				if after.Unhandled-before.Unhandled != 1 || !reflect.DeepEqual(after.Requests, before.Requests) ||
+					!maps.Equal(after.Apps, before.Apps) || !reflect.DeepEqual(after.GraphQLPricing, before.GraphQLPricing) ||
+					!reflect.DeepEqual(after.Installations, before.Installations) || answer.Header().Get("X-RateLimit-Resource") != "" {
+					t.Errorf("an unhandled query changed accounting from %+v to %+v with headers %v; want only Unhandled advanced", before, after, answer.Header())
+				}
+				return
+			}
+			answered := decode[struct {
+				Data struct {
+					RateLimit struct{ Cost int } `json:"rateLimit"`
+				} `json:"data"`
+			}](t, answer.Body.Bytes())
+			budget := after.Installations["inst-1"].GraphQL
+			if answered.Data.RateLimit.Cost != row.cost ||
+				after.Requests["POST /graphql"][githubfake.TokenInstallation]-before.Requests["POST /graphql"][githubfake.TokenInstallation] != 1 ||
+				after.Apps["SYNTHETIC"]-before.Apps["SYNTHETIC"] != 1 || after.Unhandled != before.Unhandled ||
+				budget.Charged-before.Installations["inst-1"].GraphQL.Charged != row.cost ||
+				len(budget.Windows) != 1 || budget.Windows[0].Used != budget.Charged ||
+				answer.Header().Get("X-RateLimit-Used") != strconv.Itoa(budget.Charged) ||
+				answer.Header().Get("X-RateLimit-Resource") != "graphql" ||
+				answer.Header().Get("X-RateLimit-Limit") != strconv.Itoa(githubfake.GraphQLLimit) ||
+				answer.Header().Get("X-RateLimit-Remaining") != strconv.Itoa(githubfake.GraphQLLimit-budget.Charged) ||
+				answer.Header().Get("X-RateLimit-Reset") != strconv.FormatInt(budget.Windows[0].Reset.Unix(), 10) {
+				t.Errorf("GraphQL answer %s %v changed counts from %+v to %+v; want one request and %d points together", answer.Body, answer.Header(), before, after, row.cost)
+			}
+			wantPriced, wantUnpriced := maps.Clone(before.GraphQLPricing.Priced), maps.Clone(before.GraphQLPricing.Unpriced)
+			if row.kind == "" {
+				wantUnpriced[sha256Hex(row.query)]++
+			} else {
+				wantPriced[row.kind]++
+			}
+			if after.GraphQLPricing.TableSHA256 != sha256Hex(table) || !maps.Equal(after.GraphQLPricing.Priced, wantPriced) ||
+				!maps.Equal(after.GraphQLPricing.Unpriced, wantUnpriced) {
+				t.Errorf("pricing %+v; want unchanged table hash, priced %v and unpriced %v in the charged request's snapshot", after.GraphQLPricing, wantPriced, wantUnpriced)
+			}
+		})
+	}
+	for _, credential := range []struct {
+		name, bearer, class string
+		spends              bool
+	}{
+		{"user", userToken, githubfake.TokenUser, true},
+		{"App", issuer, githubfake.TokenAppJWT, false},
+		{"unknown token", "ghs_mintedbynofake", githubfake.TokenUnknown, false},
+		{"no token", "", githubfake.TokenNone, false},
+	} {
+		t.Run(credential.name, func(t *testing.T) {
+			before := countsOf(t, base)
+			encoded, err := json.Marshal(map[string]string{"query": query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/graphql", bytes.NewReader(encoded))
+			if credential.bearer != "" {
+				request.Header.Set("Authorization", "Bearer "+credential.bearer)
+			}
+			finish := heldAfterAnswer(t, fake, request)
+			if during := countsOf(t, base); !reflect.DeepEqual(during, before) {
+				t.Errorf("an uncommitted %s query changed its snapshot from %+v to %+v", credential.name, before, during)
+			}
+			answer := finish()
+			after := countsOf(t, base)
+			wantRequests := maps.Clone(before.Requests["POST /graphql"])
+			wantRequests[credential.class]++
+			wantPriced := maps.Clone(before.GraphQLPricing.Priced)
+			wantPriced["SYNTHETIC.rate-limit"]++
+			wantApps := maps.Clone(before.Apps)
+			if credential.class == githubfake.TokenAppJWT {
+				wantApps["SYNTHETIC"]++
+			}
+			answered := decode[struct {
+				Data struct {
+					RateLimit struct{ Cost int } `json:"rateLimit"`
+				} `json:"data"`
+			}](t, answer.Body.Bytes())
+			if answer.Code != http.StatusOK || answered.Data.RateLimit.Cost != 7 ||
+				total(after)-total(before) != 1 || !maps.Equal(after.Requests["POST /graphql"], wantRequests) ||
+				!maps.Equal(after.Apps, wantApps) || after.Unhandled != before.Unhandled ||
+				!reflect.DeepEqual(after.Installations, before.Installations) || !after.Started.Equal(before.Started) ||
+				after.GraphQLPricing.TableSHA256 != sha256Hex(table) ||
+				!maps.Equal(after.GraphQLPricing.Priced, wantPriced) ||
+				!maps.Equal(after.GraphQLPricing.Unpriced, before.GraphQLPricing.Unpriced) {
+				t.Errorf("%s query answered %d %s and changed counts from %+v to %+v; want one classified request and no installation charge", credential.name, answer.Code, answer.Body, before, after)
+			}
+			if !credential.spends {
+				for _, name := range []string{"Resource", "Used", "Limit", "Remaining", "Reset"} {
+					if value := answer.Header().Get("X-RateLimit-" + name); value != "" {
+						t.Errorf("%s query answered X-RateLimit-%s %q; want no budget header", credential.name, name, value)
+					}
+				}
+				return
+			}
+			for name, want := range map[string]string{
+				"Resource": "graphql", "Used": "7", "Limit": strconv.Itoa(githubfake.GraphQLLimit),
+				"Remaining": strconv.Itoa(githubfake.GraphQLLimit - 7),
+				"Reset":     strconv.FormatInt(after.Installations["inst-1"].GraphQL.Windows[0].Reset.Unix(), 10),
+			} {
+				if value := answer.Header().Get("X-RateLimit-" + name); value != want {
+					t.Errorf("user query answered X-RateLimit-%s %q; want %q on the user's own budget", name, value, want)
+				}
+			}
+		})
 	}
 }

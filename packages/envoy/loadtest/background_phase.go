@@ -188,6 +188,26 @@ func waitEmbeddingPending(ctx context.Context, conn *pgx.Conn, target, floor int
 	}
 }
 
+func validateBackgroundEmbeddingBaseline(file backgroundFile, target, floor int64) error {
+	if target == 0 {
+		return nil
+	}
+	owed, err := file.owed(embeddingQueueLoop)
+	if err != nil {
+		return err
+	}
+	if file.Embedding == nil {
+		return fmt.Errorf("embedding queue: the recorded baseline holds no pending snapshot")
+	}
+	if owed < floor || file.Embedding.Pending < floor {
+		return fmt.Errorf("embedding queue: recorded B %d and pending snapshot %d do not both meet the floor of %d after the qualifying wait", owed, file.Embedding.Pending, floor)
+	}
+	if owed > target || file.Embedding.Pending > target {
+		return fmt.Errorf("embedding queue: recorded B %d and pending snapshot %d are not both at or below the target %d after the qualifying wait", owed, file.Embedding.Pending, target)
+	}
+	return nil
+}
+
 type documentReader func(ctx context.Context, id string) (int, error)
 
 func httpDocumentReader(client *http.Client, dispatch, token string) documentReader {

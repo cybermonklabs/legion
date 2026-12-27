@@ -3,9 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -21,7 +24,14 @@ const (
 	phaseReceiptFailed   = "failed"
 )
 
-const phaseProbeDialWait = 2 * time.Second
+const (
+	phaseProbeDialWait  = 2 * time.Second
+	phaseRecordWait     = 30 * time.Second
+	phaseRecordLimit    = 256 << 20
+	phaseUnknownKept    = 8
+	phasePublisherTail  = "publisher-tail"
+	phaseEventsAnswered = 64
+)
 
 var phaseEvents atomic.Uint64
 
@@ -45,6 +55,12 @@ type phaseReceipt struct {
 type phaseReceiptLedger struct {
 	Domain   string         `json:"domain"`
 	Attempts []phaseReceipt `json:"attempts"`
+}
+
+type phaseWriterRecord struct {
+	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts"`
+	Attempts      int                 `json:"attempts"`
+	LastSent      *time.Time          `json:"last_sent,omitempty"`
 }
 
 type phaseProbeSample struct {
@@ -87,6 +103,27 @@ type phaseClockOrigins struct {
 	Cutoff    phaseClockOrigin           `json:"cutoff"`
 	ByUID     map[string]phasePodOrigins `json:"by_uid"`
 	QuantumNS int64                      `json:"quantum_ns"`
+}
+
+func (o phaseClockOrigins) bounded() phaseClockOrigins {
+	o.Actual.Unknown, o.Cutoff.Unknown = boundUnknown(o.Actual.Unknown), boundUnknown(o.Cutoff.Unknown)
+	for uid, origins := range o.ByUID {
+		origins.Actual.Unknown, origins.Cutoff.Unknown = boundUnknown(origins.Actual.Unknown), boundUnknown(origins.Cutoff.Unknown)
+		o.ByUID[uid] = origins
+	}
+	return o
+}
+
+func boundUnknown(reasons []string) []string {
+	if len(reasons) <= phaseUnknownKept {
+		return reasons
+	}
+	return append(slices.Clone(reasons[:phaseUnknownKept]),
+		fmt.Sprintf("%d more unresolved conditions; the step's receipt ledgers and probes hold each", len(reasons)-phaseUnknownKept))
+}
+
+func (l phaseReceiptLedger) tailClosed() bool {
+	return slices.ContainsFunc(l.Attempts, func(a phaseReceipt) bool { return a.Correlation == phasePublisherTail && a.EndEvent != 0 })
 }
 
 type phaseBracket struct {
@@ -175,7 +212,6 @@ func phaseStopClocks(cutoff time.Time, oldPods []phaseOldPod, clock phaseCoordin
 	quantum := time.Duration(max(clock.QuantumNS, 0))
 	podsByName := map[string][]phaseOldPod{}
 	uids := map[string]bool{}
-	var latestGone time.Time
 	for _, pod := range oldPods {
 		if pod.Pod == "" || pod.UID == "" || uids[pod.UID] {
 			invalidate("the captured old pod inventory has an empty name, an empty UID or a repeated UID")
@@ -185,9 +221,6 @@ func phaseStopClocks(cutoff time.Time, oldPods []phaseOldPod, clock phaseCoordin
 		}
 		uids[pod.UID] = true
 		podsByName[pod.Pod] = append(podsByName[pod.Pod], pod)
-		if pod.GoneAt.After(latestGone) {
-			latestGone = pod.GoneAt
-		}
 	}
 	if len(oldPods) == 0 {
 		invalidate("no old pod was captured")
@@ -256,19 +289,20 @@ func phaseStopClocks(cutoff time.Time, oldPods []phaseOldPod, clock phaseCoordin
 			attempts = append(attempts, phaseAttempt{label: label, phaseBracket: br, confirmed: confirmed, uid: bound.UID})
 		}
 	}
-	out.Actual.collect("an old pod", phaseCandidates(attempts, "", latestGone, quantum))
-	out.Cutoff.collectAt("an old pod", cutoff, quantum, phaseCandidates(attempts, "", latestGone, quantum))
+	out.Actual.Unknown, out.Cutoff.Unknown = slices.Clone(problems), slices.Clone(problems)
 	for _, pod := range oldPods {
 		candidates := phaseCandidates(attempts, pod.UID, pod.GoneAt, quantum)
 		var origins phasePodOrigins
 		origins.Actual.collect("old pod "+pod.UID, candidates)
 		origins.Cutoff.collectAt("old pod "+pod.UID, cutoff, quantum, candidates)
+		out.Actual.include(phaseAttempt{phaseBracket: phaseBracket{lower: origins.Actual.Earliest, upper: origins.Actual.Latest, lowerKnown: true}})
+		out.Cutoff.include(phaseAttempt{phaseBracket: phaseBracket{lower: origins.Cutoff.Earliest, upper: origins.Cutoff.Latest, lowerKnown: true}})
+		out.Actual.Unknown = append(out.Actual.Unknown, origins.Actual.Unknown...)
+		out.Cutoff.Unknown = append(out.Cutoff.Unknown, origins.Cutoff.Unknown...)
 		origins.Actual.Unknown = append(slices.Clone(problems), origins.Actual.Unknown...)
 		origins.Cutoff.Unknown = append(slices.Clone(problems), origins.Cutoff.Unknown...)
 		out.ByUID[pod.UID] = origins
 	}
-	out.Actual.Unknown = append(slices.Clone(problems), out.Actual.Unknown...)
-	out.Cutoff.Unknown = append(slices.Clone(problems), out.Cutoff.Unknown...)
 	return out
 }
 
@@ -478,20 +512,32 @@ func phaseProbeRun(args []string) error {
 }
 
 func phaseProbeAnswer(args []string, in io.Reader, out io.Writer) error {
-	fs := newCommandFlagSet("phase-probe", "-socket <path>",
+	fs := newCommandFlagSet("phase-probe", "(-socket <path> | -url <url>) [-record]",
 		`Answers each line on stdin with one line, the count of phase events the loadgen process serving -socket
-(-phase-probe) holds at that moment, or "error <reason>" where it cannot be read. The coordinator stamps its own clock
-before it writes the request line and after it reads the answer, and each pair brackets the one count.`)
-	socket := fs.String("socket", "", "the unix socket of the producer's -phase-probe (required)")
+(-phase-probe) or -url holds at that moment, or "error <reason>" where it cannot be read. The coordinator stamps its own
+clock before it writes the request line and after it reads the answer, and each pair brackets the one count. With
+-record, it reads -url once, prints the writer's phase receipt record it answers, and refuses any other answer.`)
+	socket := fs.String("socket", "", "the unix socket of the producer's -phase-probe")
+	url := fs.String("url", "", "an http URL a producer answers with its count of phase events, or with -record its phase receipt record")
+	record := fs.Bool("record", false, "with -url: print the writer's phase receipt record once")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
-	if *socket == "" || fs.NArg() > 0 {
-		return fmt.Errorf("phase-probe takes -socket <path> and no argument")
+	switch {
+	case (*socket == "") == (*url == "") || fs.NArg() > 0:
+		return fmt.Errorf("phase-probe takes one of -socket <path> and -url <url>, and no argument")
+	case *record && *url == "":
+		return fmt.Errorf("phase-probe -record reads the record of -url")
+	case *record:
+		return phaseRecordRead(*url, out)
+	}
+	read := func() string { return phaseProbeRead(*socket) }
+	if *url != "" {
+		read = func() string { return phaseProbeGet(*url) }
 	}
 	requests := bufio.NewScanner(in)
 	for requests.Scan() {
-		_, _ = fmt.Fprintln(out, phaseProbeRead(*socket))
+		_, _ = fmt.Fprintln(out, read())
 	}
 	return requests.Err()
 }
@@ -514,6 +560,64 @@ func phaseProbeRead(socket string) string {
 		return "error " + oneLine(err.Error())
 	}
 	return strings.TrimSpace(line)
+}
+
+func phaseProbeGet(url string) string {
+	client := http.Client{Timeout: phaseProbeDialWait}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "error " + oneLine(err.Error())
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, phaseEventsAnswered))
+	if err != nil {
+		return "error " + oneLine(err.Error())
+	}
+	text := strings.TrimSpace(string(body))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Sprintf("error answered %d: %s", resp.StatusCode, oneLine(text))
+	}
+	if _, err := strconv.ParseUint(text, 10, 64); err != nil {
+		return "error " + oneLine("not a count of phase events: "+text)
+	}
+	return text
+}
+
+func phaseRecordRead(url string, out io.Writer) error {
+	client := http.Client{Timeout: phaseRecordWait}
+	resp, err := client.Get(url)
+	if err != nil {
+		return fmt.Errorf("read the phase receipt record at %s: %w", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, phaseRecordLimit+1))
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the phase receipt record at %s: %w", url, err)
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Errorf("%s answered %d, not a phase receipt record: %s", url, resp.StatusCode, oneLine(string(body[:min(len(body), 200)])))
+	case len(body) > phaseRecordLimit:
+		return fmt.Errorf("%s answered more than %d bytes, past the phase receipt record's bound", url, phaseRecordLimit)
+	}
+	var rec phaseWriterRecord
+	if err := json.Unmarshal(body, &rec); err != nil {
+		return fmt.Errorf("%s answered no phase receipt record: %w", url, err)
+	}
+	if rec.PhaseReceipts == nil || rec.PhaseReceipts.Domain == "" || rec.PhaseReceipts.Attempts == nil || rec.Attempts < 0 {
+		return errors.New(url + " answered a record without a phase_receipts ledger of a named domain and its attempts")
+	}
+	_, err = out.Write(body)
+	return err
+}
+
+func servePhaseEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "the phase event count is read with GET", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = fmt.Fprintf(w, "%d\n", phaseEvents.Load())
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

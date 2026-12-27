@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -229,7 +232,32 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	if len(ok) == 0 {
 		return out
 	}
-	first, last := ok[0].Metrics, ok[len(ok)-1].Metrics
+	canonical := func(series map[string]float64) map[string]float64 {
+		var normalized map[string]float64
+		for key := range series {
+			_, labels := splitMetricKey(key)
+			pool, hasPool := labels["pool"]
+			if hasPool && sizingPoolName(pool) != pool {
+				normalized = maps.Clone(series)
+				break
+			}
+		}
+		if normalized == nil {
+			return series
+		}
+		for key, value := range series {
+			name, labels := splitMetricKey(key)
+			pool, hasPool := labels["pool"]
+			if !hasPool || sizingPoolName(pool) == pool {
+				continue
+			}
+			delete(normalized, key)
+			labels["pool"] = sizingPoolName(pool)
+			normalized[metricKey(name, labels)] += value
+		}
+		return normalized
+	}
+	first, last := canonical(ok[0].Metrics), canonical(ok[len(ok)-1].Metrics)
 	deltas := len(ok) >= 2
 	maxOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
@@ -263,7 +291,11 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 			if name != metric {
 				return "", false
 			}
-			return labels[label], true
+			group := labels[label]
+			if label == "pool" {
+				group = sizingPoolName(group)
+			}
+			return group, true
 		}
 	}
 	ptr := func(m map[string]float64, k string) *float64 {
@@ -287,7 +319,8 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 			if err != nil {
 				continue
 			}
-			buckets[labels["pool"]] = append(buckets[labels["pool"]], histBucket{le: le, count: v - first[key]})
+			pool := sizingPoolName(labels["pool"])
+			buckets[pool] = append(buckets[pool], histBucket{le: le, count: v - first[key]})
 		}
 	}
 	pools := map[string]bool{}
@@ -321,7 +354,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		}
 		out.Pools[p] = pm
 	}
-	if c, has := checkouts["requests"]; has && answered > 0 {
+	if c, has := checkouts["shared"]; has && answered > 0 {
 		v := c / float64(answered)
 		out.CheckoutsPerRequest = &v
 	}
@@ -349,8 +382,9 @@ const envoyMetricsPrefix = "envoy_dispatch_"
 const judgeScrapeInterval = 5 * time.Second
 
 type processScrape struct {
-	At     time.Time
-	Series map[string]float64
+	At          time.Time
+	CompletedAt time.Time
+	Series      map[string]float64
 }
 
 type finalMetrics struct {
@@ -359,13 +393,14 @@ type finalMetrics struct {
 }
 
 type dispatchProcess struct {
-	Address   string
-	Pod       string
-	StartTime time.Time
-	Ended     bool
-	Scrapes   []processScrape
-	Final     *finalMetrics
-	Unstamped int64
+	Address        string
+	Pod            string
+	StartTime      time.Time
+	Ended          bool
+	Scrapes        []processScrape
+	Final          *finalMetrics
+	NoFinalSetting bool
+	Unstamped      int64
 }
 
 type windowSeries struct {
@@ -373,6 +408,20 @@ type windowSeries struct {
 	Unstamped  int64
 	Unmeasured bool
 	Reason     string
+	Outside    map[string]float64
+	Edges      []windowEdge
+	ScrapeEnds []scrapeEnd
+}
+
+type windowEdge struct {
+	Address string
+	From    time.Time
+	To      time.Time
+}
+
+type scrapeEnd struct {
+	Address string
+	At      time.Time
 }
 
 func processCounter(series map[string]float64) float64 {
@@ -418,8 +467,12 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	return out
 }
 
-func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
-	out := windowSeries{Delta: map[string]float64{}}
+func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
+	out := windowSeries{Delta: map[string]float64{}, Outside: map[string]float64{}}
+	if !windowStart.Before(windowEnd) {
+		out.Unmeasured, out.Reason = true, "the measured window has no positive duration"
+		return out
+	}
 	for _, p := range procs {
 		out.Unstamped += p.Unstamped
 		var good []processScrape
@@ -437,7 +490,6 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 		var first map[string]float64
 		from := 0
 		if startedInWindow {
-			first = nil
 			if len(good) == 0 || good[0].At.Sub(p.StartTime) > 2*interval {
 				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" started in the window but its first scrape was not within two intervals of its start"
 			}
@@ -447,8 +499,16 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 		} else {
 			from = -1
 			for i, s := range good {
-				if !s.At.After(windowStart) {
+				if !s.CompletedAt.IsZero() && !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(windowStart) {
 					from = i
+				}
+			}
+			if from < 0 {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has no scrape known to have completed at or before the window's start"
+				for i, s := range good {
+					if !s.At.After(windowStart) {
+						from = i
+					}
 				}
 			}
 			if from < 0 || windowStart.Sub(good[from].At) > 2*interval {
@@ -468,6 +528,10 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			last = good[len(good)-1].Series
 		}
 		switch {
+		case p.NoFinalSetting:
+			if len(good) > 0 {
+				out.ScrapeEnds = append(out.ScrapeEnds, scrapeEnd{Address: p.Address, At: good[len(good)-1].At})
+			}
 		case p.Final != nil:
 			if !p.Final.Complete {
 				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
@@ -482,17 +546,66 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
 		}
 
+		var startInside, endInside map[string]float64
+		startKnown, endKnown := startedInWindow, false
+		startEdge := windowEdge{Address: p.Address, From: windowStart}
+		endEdge := windowEdge{Address: p.Address, From: windowEnd}
+		if from >= 0 && !startedInWindow {
+			startEdge.From = good[from].At
+		}
+		for _, s := range good {
+			if !startKnown && !s.At.Before(windowStart) {
+				startInside, startKnown, startEdge.To = s.Series, true, s.CompletedAt
+			}
+			if !s.CompletedAt.IsZero() && !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(windowEnd) {
+				endInside, endKnown, endEdge.From = s.Series, true, s.At
+			}
+		}
+		if (p.Final == nil || p.NoFinalSetting) && len(good) > 0 {
+			endEdge.To = good[len(good)-1].CompletedAt
+		}
+		startOutside, endOutside := false, false
 		for key, v := range last {
-			out.Delta[key] += v - first[key]
+			delta := v - first[key]
+			out.Delta[key] += delta
+			name, _ := splitMetricKey(key)
+			if delta < 0 && strings.HasSuffix(name, "_count") {
+				out.Unmeasured, out.Reason = true, "a histogram counter of the process at "+p.Address+" decreased in the window"
+			}
+			if !strings.HasSuffix(name, "_count") || delta <= 0 {
+				continue
+			}
+			early := 0.0
+			if !startedInWindow {
+				early = delta
+				if startKnown {
+					early = max(0, startInside[key]-first[key])
+				}
+			}
+			late := delta
+			if endKnown {
+				late = max(0, v-endInside[key])
+			}
+			out.Outside[key] += min(delta, early+late)
+			startOutside, endOutside = startOutside || early > 0, endOutside || late > 0
+		}
+		if startOutside {
+			out.Edges = append(out.Edges, startEdge)
+		}
+		if endOutside {
+			out.Edges = append(out.Edges, endEdge)
 		}
 	}
 	return out
 }
 
 type seriesHist struct {
-	Buckets []histBucket
-	Count   float64
-	Sum     float64
+	Buckets    []histBucket
+	Count      float64
+	Sum        float64
+	Outside    float64
+	Edges      []windowEdge
+	ScrapeEnds []scrapeEnd
 }
 
 func aggregateHistogram(delta map[string]float64, metric string, keep func(labels map[string]string) bool) seriesHist {
@@ -529,6 +642,44 @@ func aggregateHistogram(delta map[string]float64, metric string, keep func(label
 	}
 	sort.Slice(h.Buckets, func(i, j int) bool { return h.Buckets[i].le < h.Buckets[j].le })
 	return h
+}
+
+func (w windowSeries) histogram(metric string, keep func(map[string]string) bool) seriesHist {
+	h := aggregateHistogram(w.Delta, metric, keep)
+	for key, outside := range w.Outside {
+		name, labels := splitMetricKey(key)
+		if name == metric+"_count" && keep(labels) {
+			h.Outside += outside
+		}
+	}
+	h.Outside = min(h.Count, h.Outside)
+	h.Edges, h.ScrapeEnds = w.Edges, w.ScrapeEnds
+	return h
+}
+
+func (h seriesHist) guaranteedCount() float64 {
+	return max(0, h.Count-h.Outside)
+}
+
+func (h seriesHist) edgeReason() string {
+	reason := ""
+	if h.Outside > 0 {
+		reason = fmt.Sprintf("at most %g of %g observed samples may be outside the measured window; at least %g are in the window", h.Outside, h.Count, h.guaranteedCount())
+		for _, edge := range h.Edges {
+			until := "an unknown collection end"
+			if !edge.To.IsZero() {
+				until = edge.To.UTC().Format(time.RFC3339Nano)
+			}
+			reason += fmt.Sprintf("; %s edge from %s to %s", edge.Address, edge.From.UTC().Format(time.RFC3339Nano), until)
+		}
+	}
+	if h.Count > 0 {
+		for _, end := range h.ScrapeEnds {
+			reason = joinReasons(reason, fmt.Sprintf("the process at %s ran without %s, so its window ends at its last scrape, at %s",
+				end.Address, finalMetricsSetting, end.At.UTC().Format(time.RFC3339Nano)))
+		}
+	}
+	return reason
 }
 
 func (h seriesHist) atOrBelow(le float64) float64 {
@@ -569,7 +720,7 @@ const (
 	poolMaxGauge    = "dispatch_db_pool_max_conns"
 )
 
-var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge}
+var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge, "dispatch_db_pool_backend_conns"}
 
 func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
 	return scrapeMetricsPrefix(base, envoyMetricsPrefix, poolGaugePrefix)
@@ -578,6 +729,7 @@ func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
 const (
 	finalMetricsLinePrefix = "dispatch: final metrics "
 	finalMetricsEndMessage = "dispatch: final metrics end"
+	finalMetricsSetting    = "DISPATCH_FINAL_METRICS_LOG"
 )
 
 func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
@@ -629,4 +781,53 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 	}
 	complete := endSeen && endComplete && endLines == read
 	return &finalMetrics{Series: series, Complete: complete}, unstamped, nil
+}
+
+type podEnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type podEnvSpec struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Spec struct {
+		Containers []struct {
+			Name string      `json:"name"`
+			Env  []podEnvVar `json:"env"`
+		} `json:"containers"`
+	} `json:"spec"`
+}
+
+func podsWithoutFinalMetricsLog(step string) map[string]bool {
+	var pods []podEnvSpec
+	for _, name := range []string{podsWindowStartFile, podsWindowEndFile, podsWindowDeletedFile} {
+		b, err := os.ReadFile(filepath.Join(step, name))
+		if err != nil {
+			continue
+		}
+		var f struct {
+			Items  []podEnvSpec `json:"items"`
+			Events []struct {
+				Object podEnvSpec `json:"object"`
+			} `json:"events"`
+		}
+		if json.Unmarshal(b, &f) != nil {
+			continue
+		}
+		pods = append(pods, f.Items...)
+		for _, e := range f.Events {
+			pods = append(pods, e.Object)
+		}
+	}
+	without := map[string]bool{}
+	for _, p := range pods {
+		for _, c := range p.Spec.Containers {
+			if c.Name == cgroupDispatchContainer {
+				without[p.Metadata.Name] = !slices.ContainsFunc(c.Env, func(e podEnvVar) bool { return e.Name == finalMetricsSetting && e.Value == "1" })
+			}
+		}
+	}
+	return without
 }

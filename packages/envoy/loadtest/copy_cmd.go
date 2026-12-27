@@ -239,7 +239,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
-var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources"}
+var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
 
 func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `

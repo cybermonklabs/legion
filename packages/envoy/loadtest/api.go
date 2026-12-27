@@ -225,10 +225,14 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
 }
 
+const displayTreesHeader = "Dispatch-Trees"
+
 type sendOptions struct {
 	ifNoneMatch string
 	userAgent   string
 	anonymous   bool
+	trees       bool
+	asks        bool
 	credential  *callerCredential
 }
 
@@ -276,6 +280,12 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	}
 	if opts.userAgent != "" {
 		req.Header.Set("User-Agent", opts.userAgent)
+	}
+	if opts.trees {
+		req.Header.Set(displayTreesHeader, "1")
+	}
+	if opts.asks {
+		req.Header.Set(contracts.DispatchAsksHeader, "1")
 	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)

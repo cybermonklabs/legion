@@ -13,7 +13,9 @@ import (
 // TestCopyShiftsTimesSoAgesAreKept copies a clone whose recovery point is three days old and finds
 // every time moved forward by the time from the recovery point to the copy's start, so an issue's
 // and a comment's age at the copy's start is its age at the recovery point, in the source and in
-// its replica.
+// its replica. A session's first act in a project (session_projects), a table with no primary key
+// whose replicas the copy writes from the rows it read before the shift, is moved by the same
+// time, and its replica's first_at equals its source's.
 func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -24,6 +26,9 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select created_at from comments where issue_key = 'AGE-1'`).Scan(&commentBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects (session_id, project_key, first_at) values ('ses-age', 'AGE', $1)`, commentBefore); err != nil {
 		t.Fatal(err)
 	}
 	recovery := time.Now().Add(-72 * time.Hour).UTC()
@@ -55,6 +60,18 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 				t.Errorf("%s of %s: age at the copy's start %s, at the recovery point %s", c.name, key, ageAtStart, ageAtRecovery)
 			}
 		}
+	}
+	var sourceFirst, replicaFirst time.Time
+	if err := database.Pool.QueryRow(ctx, `select
+			(select first_at from session_projects where session_id = 'ses-age' and project_key = 'AGE'),
+			(select first_at from session_projects where session_id = 'ses-age-r1' and project_key = 'AGE')`).Scan(&sourceFirst, &replicaFirst); err != nil {
+		t.Fatalf("read the session's first act in AGE and in its replica: %v", err)
+	}
+	if moved := sourceFirst.Sub(commentBefore); (moved - shift).Abs() > time.Millisecond {
+		t.Errorf("session_projects' first_at of the source moved by %s, want the shift %s", moved, shift)
+	}
+	if !replicaFirst.Equal(sourceFirst) {
+		t.Errorf("session_projects' first_at of the replica is %s, its source's %s (%s apart; the shift is %s)", replicaFirst, sourceFirst, replicaFirst.Sub(sourceFirst), shift)
 	}
 }
 

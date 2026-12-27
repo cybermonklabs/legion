@@ -22,30 +22,36 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+type mixTagKey struct {
+	reader, path string
+	browser      bool
+}
+
 type mixTags struct {
 	mu   sync.Mutex
-	tags map[[2]string]string
+	tags map[mixTagKey]string
 }
 
-func newMixTags() *mixTags { return &mixTags{tags: map[[2]string]string{}} }
+func newMixTags() *mixTags { return &mixTags{tags: map[mixTagKey]string{}} }
 
-func (t *mixTags) ifNoneMatch(reader, path string) string {
+func (t *mixTags) ifNoneMatch(reader, path string, browser bool) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.tags[[2]string{reader, path}]
+	return t.tags[mixTagKey{reader, path, browser}]
 }
 
-func (t *mixTags) observe(reader, path string, status int, etag string) {
+func (t *mixTags) observe(reader, path string, browser bool, status int, etag string) {
 	if status/100 != 2 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	key := [2]string{reader, path}
+	key := mixTagKey{reader, path, browser}
 	if etag == "" {
 		delete(t.tags, key)
 		return
@@ -58,7 +64,7 @@ func mixSuccess(status int) bool {
 }
 
 type mixEntryCounts struct {
-	offered, dropped, sent atomic.Int64
+	offered, dropped, sent, trees atomic.Int64
 }
 
 type mixWrite struct {
@@ -93,14 +99,20 @@ type mixRun struct {
 	liveOpened, liveClosed atomic.Int64
 	deadline               time.Duration
 	winEnd                 int64
+	pgClock                pgClockOffset
 	scheduleOnce           sync.Once
 	scheduleLedger         *mixScheduleLedger
+	targetRecordMu         sync.Mutex
+	targetRecordFailures   int64
+	targetRecordError      string
+	docCouplings           map[string]*mixDocTally
 	lg                     *log.Logger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
-		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
+		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{},
+		docCouplings: s.docTallies(), lg: lg}
 	if s.opt.phaseCopies > 0 {
 		mr.phaseReceipts = newPhaseReceiptCollector("run")
 	}
@@ -144,6 +156,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		return err
 	}
 	planned.credentials = s.credentials
+	if err := planned.validateCredentials(); err != nil {
+		return err
+	}
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
 	if pool := planned.pools.targets["POST /api/v1/artifacts/{id}/edits"]; pool != nil {
 		pool.mu.Lock()
@@ -200,6 +215,11 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				reqs, held = []mixRequest{req}, []bool{ok}
 			}
 			entry, offered := reqs[0].entry, len(reqs)
+			if t := mr.docCouplings[entry.Name]; t != nil && in {
+				for _, req := range reqs {
+					t.offer(req)
+				}
+			}
 			sent := reqs[:0]
 			for k, req := range reqs {
 				if held[k] {
@@ -233,18 +253,19 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				st.inflight.Add(1)
 				wg.Go(func() {
 					defer st.inflight.Add(-1)
-					mr.send(ctx, a, req, in, load.recs)
+					mr.send(ctx, a, req, in, load)
 				})
 			}
 		})
+		mr.pgClock = readPGClockOffset(ctx, st.cfg.ep.pg)
 	}()
 	return load, closed
 }
 
-func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[req.credentialKey()]}
+func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials[req.credentialKey()]}
 	if req.conditional {
-		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
+		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
 	var begin uint64
 	call := func(body any) callResult {
@@ -266,8 +287,10 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	} else {
 		res = call(req.body)
 	}
-	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
-		c.sent.Add(1)
+	if mr.recordSend(req.entry, req.scheduleMinute, in, req.trees, res.wrote, load) {
+		if t := mr.docCouplings[req.entry.Name]; t != nil {
+			t.send(req)
+		}
 	}
 	if mr.phaseReceipts != nil && begin != 0 {
 		end := res.wrote
@@ -298,17 +321,21 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		}
 	}
 	if req.landed != nil && res.err == nil && res.status/100 == 2 {
-		req.landed()
-	}
-	if req.scheduleMinute != nil && res.wrote != 0 {
-		req.scheduleMinute.sent.Add(1)
+		if err := req.landed(ctx); err != nil {
+			mr.targetRecordMu.Lock()
+			mr.targetRecordFailures++
+			if mr.targetRecordError == "" {
+				mr.targetRecordError = req.entry.Name + ": " + err.Error()
+			}
+			mr.targetRecordMu.Unlock()
+		}
 	}
 	if up, ok := req.body.(mixUpload); ok && in {
 		mr.uploads.Add(1)
 		mr.uploadBytes.Add(int64(up.Size))
 	}
 	if req.conditional && res.err == nil {
-		mr.tags.observe(req.reader, req.path, res.status, res.etag)
+		mr.tags.observe(req.reader, req.path, req.browser, res.status, res.etag)
 	}
 	if req.marker > 0 {
 		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, wrote: res.wrote != 0,
@@ -324,15 +351,30 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	mr.remapped.Add(int64(req.remapped))
 	mr.presented(req).Add(1)
-	recs.add(reqRec{
+	load.recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
 		transport: res.err != nil,
 		tolerated: res.err == nil && res.status == http.StatusNotModified,
 		at:        res.start,
-		wrote:     res.wrote,
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
+}
+
+func (mr *mixRun) recordSend(entry *mixEntry, minute *mixMinuteCounts, in, trees bool, wrote int64, load *requestLoad) bool {
+	if !in || !load.sends.record(wrote) {
+		return false
+	}
+	if c := mr.counts[entry.Name]; c != nil {
+		c.sent.Add(1)
+		if trees {
+			c.trees.Add(1)
+		}
+	}
+	if minute != nil {
+		minute.sent.Add(1)
+	}
+	return true
 }
 
 const mixRefillEvery = 10 * time.Second
@@ -539,7 +581,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 
 const mixLiveOpenStream = 0x6c6976
 
-func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
+func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestLoad) <-chan struct{} {
 	mr := st.mix
 	mr.live = d.sockets
 	mr.scheduleWindow(st.winStart, st.winEnd)
@@ -562,23 +604,18 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 					minute.offered.Add(1)
 				}
 			}
-			d.sockets.replace(ctx, &d.done, func() {
-				if in {
-					c.sent.Add(1)
-				}
-				if minute != nil {
-					minute.sent.Add(1)
-				}
+			d.sockets.replace(ctx, &d.done, func(wrote int64) {
+				mr.recordSend(e, minute, in, false, wrote, load)
 			}, func(start, end int64, status int, err error) {
 				if !in {
 					return
 				}
-				rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
+				rec := reqRec{route: e.Name, status: status, at: start, latency: time.Duration(end - start),
 					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
 				if rec.transport {
 					rec.connFailure = connFailureOf(err, nil, false)
 				}
-				recs.add(rec)
+				load.recs.add(rec)
 			}, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
@@ -604,7 +641,8 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	rooms := mr.setup.docRooms(n)
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	for i, room := range rooms {
-		url := base + "/ws/doc/" + room + "?schema_version=" + schema + "&schema_creatable=" + creatable
+		url := base + "/ws/doc/" + room + "?schema_creatable=" + creatable + "&schema_version=" + schema +
+			"&delete_count=" + strconv.FormatInt(mr.setup.pools.deletes[room], 10) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 		person := fmt.Sprintf("person-doc-%d", i)
 		wg.Go(func() {
 			opened := false
@@ -769,6 +807,10 @@ type mixRecord struct {
 	LeftOut           []mixLeftOut       `json:"left_out,omitempty"`
 	Frames            mixFrames          `json:"frames"`
 	Schedule          *mixScheduleRecord `json:"schedule,omitempty"`
+	Documents         []mixDocReport     `json:"documents,omitempty"`
+
+	TargetRecordFailures int64  `json:"target_record_failures,omitempty"`
+	TargetRecordError    string `json:"target_record_error,omitempty"`
 }
 
 type mixFrames struct {
@@ -778,8 +820,29 @@ type mixFrames struct {
 	Missed           int                  `json:"missed"`
 	OutOfOrder       int                  `json:"out_of_order"`
 	ReadAfterWindowS float64              `json:"read_after_window_s"`
+	Client           liveClientFrames     `json:"client"`
 	LastAt           time.Time            `json:"-"`
 	MissedEvents     []effectsMissedEvent `json:"-"`
+}
+
+type liveClientFrames struct {
+	MsFromCreatedAt stat          `json:"ms_from_created_at"`
+	PGClock         pgClockOffset `json:"pg_clock"`
+}
+
+type pgClockOffset struct {
+	AheadS *float64 `json:"ahead_s,omitempty"`
+	BoundS *float64 `json:"bound_s,omitempty"`
+	Error  string   `json:"error,omitempty"`
+}
+
+func readPGClockOffset(ctx context.Context, pgURL string) pgClockOffset {
+	r := readPGClock(ctx, pgURL)
+	if r.Error != "" {
+		return pgClockOffset{Error: r.Error}
+	}
+	ahead, bound := *r.OffsetMs/1000, *r.RTTMsMin/2000
+	return pgClockOffset{AheadS: &ahead, BoundS: &bound}
 }
 
 type mixEntryRecord struct {
@@ -793,11 +856,14 @@ type mixEntryRecord struct {
 	Offered             int64       `json:"offered"`
 	Sent                int64       `json:"sent"`
 	Answered            int64       `json:"answered"`
+	FiveXX              int64       `json:"5xx"`
 	Dropped             int64       `json:"dropped"`
 	Unsent              int64       `json:"unsent"`
 	OK                  int64       `json:"ok"`
 	NotModifiedShare    float64     `json:"not_modified_share"`
 	MixNotModifiedShare float64     `json:"mix_not_modified_share"`
+	MixBrowserShare     float64     `json:"mix_browser_share"`
+	TreesShare          float64     `json:"trees_share"`
 	Unmeasured          bool        `json:"unmeasured"`
 	LatencyMs           stat        `json:"latency_ms"`
 }
@@ -817,14 +883,18 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	out.Documents = s.docReports(mr.docCouplings)
+	mr.targetRecordMu.Lock()
+	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
+	mr.targetRecordMu.Unlock()
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()
 		}
 	}
 	type tally struct {
-		answered, ok, notModified int64
-		ms                        []float64
+		answered, fives, ok, notModified int64
+		ms                               []float64
 	}
 	by := map[string]*tally{}
 	for _, r := range recs {
@@ -835,6 +905,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 		if r.status != 0 {
 			t.answered++
+		}
+		if r.status/100 == 5 {
+			t.fives++
 		}
 		if !r.transport && mixSuccess(r.status) {
 			t.ok++
@@ -847,10 +920,14 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
-			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
+			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(),
+			MixNotModifiedShare: e.source.NotModifiedShare, MixBrowserShare: e.source.browserShare()}
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
+		if rec.Sent > 0 {
+			rec.TreesShare = float64(c.trees.Load()) / float64(rec.Sent)
+		}
 		if t := by[e.Name]; t != nil {
-			rec.Answered, rec.OK = t.answered, t.ok
+			rec.Answered, rec.FiveXX, rec.OK = t.answered, t.fives, t.ok
 			if t.answered > 0 {
 				rec.NotModifiedShare = float64(t.notModified) / float64(t.answered)
 			}
@@ -947,7 +1024,31 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	if last != 0 {
 		out.LastAt = time.Unix(0, last).UTC()
 	}
+	out.Client = liveClientFrames{MsFromCreatedAt: owed.msFromCreatedAt(frames), PGClock: mr.pgClock}
 	return out
+}
+
+func (o liveOwed) msFromCreatedAt(frames []liveFrame) stat {
+	type arrival struct {
+		id     int64
+		socket int
+		ms     float64
+	}
+	var arrivals []arrival
+	for _, f := range frames {
+		if f.created != 0 && f.at < o.end && f.created >= o.life(f.socket).subscribed {
+			arrivals = append(arrivals, arrival{f.id, f.socket, float64(f.at-f.created) / 1e6})
+		}
+	}
+	slices.SortFunc(arrivals, func(a, b arrival) int {
+		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.socket, b.socket), cmp.Compare(a.ms, b.ms))
+	})
+	arrivals = slices.CompactFunc(arrivals, func(a, b arrival) bool { return a.id == b.id && a.socket == b.socket })
+	ms := make([]float64, len(arrivals))
+	for i, a := range arrivals {
+		ms[i] = a.ms
+	}
+	return mkStat(ms)
 }
 
 type liveOwed struct {

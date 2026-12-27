@@ -51,9 +51,26 @@ func readGitHubFakeWindow(ctx context.Context, client *http.Client, url string, 
 	return window
 }
 
+func githubFakeProcessReason(from, to *githubfake.Counts) string {
+	switch {
+	case from == nil || to == nil:
+		return "the GitHub fake's process identity is missing at one end of the window"
+	case from.Started.IsZero() || to.Started.IsZero():
+		return "the GitHub fake's counts name no process start at one or both ends of the window"
+	case !from.Started.Equal(to.Started):
+		return fmt.Sprintf("the GitHub fake's process changed in the window: started %s at its start and %s at its end; no complete joined process history was recorded",
+			from.Started.UTC().Format(time.RFC3339Nano), to.Started.UTC().Format(time.RFC3339Nano))
+	default:
+		return ""
+	}
+}
+
 func graphQLPricingWindow(from, to *githubfake.Counts) (*githubfake.GraphQLPricing, string) {
 	if from == nil || to == nil {
 		return nil, ""
+	}
+	if reason := githubFakeProcessReason(from, to); reason != "" {
+		return nil, reason
 	}
 	start, end := from.GraphQLPricing, to.GraphQLPricing
 	switch {

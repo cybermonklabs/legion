@@ -74,15 +74,21 @@ const (
 	finalMetricsEnd     = "dispatch: final metrics end"
 )
 
-func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.Registry, logger *slog.Logger) func(complete bool) {
+func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.Registry, logger *slog.Logger, stopStamps func()) func(complete bool) {
 	if !on {
-		return nil
+		if stopStamps == nil {
+			return nil
+		}
+		return func(bool) { stopStamps() }
 	}
-	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete) }
+	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete, stopStamps) }
 }
 
-func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, registry *metrics.Registry, complete bool) {
+func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, registry *metrics.Registry, complete bool, stopStamps func()) {
 	delivery.AwaitStamps(finalStampWait)
+	if stopStamps != nil {
+		stopStamps()
+	}
 	delivery.GiveUpWaiting()
 	lines := 0
 	for line := range strings.SplitSeq(string(registry.TextWithPrefix(loadTestSeriesPrefix)), "\n") {

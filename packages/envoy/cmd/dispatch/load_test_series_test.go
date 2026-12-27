@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,8 +12,12 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -196,12 +201,12 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_FINAL_METRICS_LOG": "yes"}, "DISPATCH_FINAL_METRICS_LOG")
 	registry := metrics.New()
-	if step := finalMetricsStep(resolveWith(t, nil).FinalMetricsLog, nil, registry, slog.Default()); step != nil {
-		t.Fatal("unset, DISPATCH_FINAL_METRICS_LOG gave the shutdown a final step")
+	if step := finalMetricsStep(resolveWith(t, nil).FinalMetricsLog, nil, registry, slog.Default(), nil); step != nil {
+		t.Fatal("unset, DISPATCH_FINAL_METRICS_LOG and no stamp sender gave the shutdown a final step")
 	}
 	logged := &logtest.Buffer{}
 	step := finalMetricsStep(resolveWith(t, map[string]string{"DISPATCH_FINAL_METRICS_LOG": "1"}).FinalMetricsLog, nil, registry,
-		slog.New(slog.NewJSONHandler(logged, nil)))
+		slog.New(slog.NewJSONHandler(logged, nil)), nil)
 	if step == nil {
 		t.Fatal("DISPATCH_FINAL_METRICS_LOG=1 gave the shutdown no final step")
 	}
@@ -253,7 +258,7 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.cancel = cancel
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
+	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)), nil)
 	server := &http.Server{Handler: handler}
 	go func() {
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService, database.Pool,
@@ -353,9 +358,15 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	broker := events.NewBroker()
 	broker.TimeDelivery(committing)
 	stamps, stopStamps := context.WithCancel(ctx)
-	t.Cleanup(stopStamps)
-	go commitStampListener(framing, other.Pool).Run(stamps)
-	go committing.SendCommits(stamps, (&commitStampSender{pool: other.Pool}).send)
+	sender := &commitStampSender{pool: other.Pool}
+	var stamping sync.WaitGroup
+	stamping.Go(func() { commitStampListener(framing, other.Pool).Run(stamps) })
+	stamping.Go(func() { committing.SendCommits(stamps, sender.send) })
+	t.Cleanup(func() {
+		stopStamps()
+		stamping.Wait()
+		sender.close()
+	})
 	heardOn(t, framing, other.Pool)
 
 	tx, err := other.Pool.Begin(ctx)
@@ -427,7 +438,7 @@ func TestAnOutboxThatMissesTheExitDeadlineEndsIncomplete(t *testing.T) {
 	fake := clocktest.New(began)
 	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	logged := &logtest.Buffer{}
-	final := finalMetricsStep(true, nil, metrics.New(), slog.New(slog.NewJSONHandler(logged, nil)))
+	final := finalMetricsStep(true, nil, metrics.New(), slog.New(slog.NewJSONHandler(logged, nil)), nil)
 	done := make(chan bool, 1)
 	go func() {
 		complete := shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, make(chan struct{}), httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
@@ -463,5 +474,74 @@ func TestAFrameWaitingForItsStampAtShutdownIsTopBucketInTheFinalLine(t *testing.
 	}
 	if unstamped := delivery.Unstamped(); unstamped != 1 {
 		t.Fatalf("Unstamped = %d, want 1", unstamped)
+	}
+}
+
+func TestFinalMetricsJoinTheStampSenderBeforeSerializingItsCounters(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("logging=%t", on), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			registry := metrics.New()
+			delivery := events.NewLiveDelivery(registry, clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)))
+			broker := events.NewBroker()
+			broker.TimeDelivery(delivery)
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := broker.Append(t.Context(), tx, model.Event{
+				Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.PriorityEventPayload{ID: "unstamped-at-exit", Change: model.PriorityChanged},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			unavailable := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+					return errors.New("stamp sender cannot dial")
+				}
+			})
+			sender := &commitStampSender{pool: unavailable.Pool}
+			ctx, cancel := context.WithCancel(context.Background())
+			var stamping sync.WaitGroup
+			stamping.Go(func() { delivery.SendCommits(ctx, sender.send) })
+			var stopped bool
+			stop := sync.OnceFunc(func() {
+				cancel()
+				stamping.Wait()
+				sender.close()
+				stopped = true
+			})
+			t.Cleanup(stop)
+			logged := &logtest.Buffer{}
+			step := finalMetricsStep(on, delivery, registry, slog.New(slog.NewJSONHandler(logged, nil)), stop)
+			if step == nil {
+				t.Fatal("the shutdown has no step to join its stamp sender")
+			}
+			step(true)
+			if !stopped {
+				t.Fatal("the final step returned before its stamp sender was joined")
+			}
+			stop()
+			metric := "envoy_dispatch_live_delivery_commit_stamps_abandoned_total"
+			if got := seriesCount(t, string(registry.Text(metric)), metric+`{reason="shutdown"}`); got != 1 {
+				t.Fatalf("the joined sender abandoned %g event stamps, want its one unsent stamp", got)
+			}
+			if !on {
+				if logged.String() != "" {
+					t.Fatalf("disabled final metrics wrote %q", logged.String())
+				}
+				return
+			}
+			lines, _ := finalLines(t, logged)
+			if got := seriesCount(t, finalText(lines), metric+`{reason="shutdown"}`); got != 1 {
+				t.Fatalf("the final metrics recorded %g abandoned event stamps, want its one stamp after the sender joined", got)
+			}
+		})
 	}
 }

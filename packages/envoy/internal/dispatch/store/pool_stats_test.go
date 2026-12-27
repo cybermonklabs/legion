@@ -5,17 +5,14 @@ import (
 	"testing"
 )
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "shared" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
+		t.Fatalf("initial Stats = %+v, want only shared (MaxConns=%d)", initial, sharedPoolSize)
 	}
 
 	if _, err := database.Pool.TextTrees(); err != nil {
@@ -61,19 +58,19 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize},
-		{"rooms", RoomsPoolSize},
-		{"room-appends", roomAppendsPoolSize},
-		{"health", healthPoolSize},
-		{"listen", listenerPoolSize},
-		{"leases", LeasePoolSize},
-		{"outbox", outboxPoolSize},
-		{"relay", relayPoolSize},
-		{"compaction", compactionPoolSize},
-		{"horizon", horizonPoolSize},
-		{"text-trees", textTreePoolSize},
-		{"github-graphql-bulk", githubGraphQLLanePoolSize},
-		{"github-graphql-targeted", githubGraphQLLanePoolSize},
+		{"shared", sharedPoolSize},
+		{"document rooms", RoomsPoolSize},
+		{"document room appends", roomAppendsPoolSize},
+		{"health probe", healthPoolSize},
+		{"listener", listenerPoolSize},
+		{"loop leases", LeasePoolSize},
+		{"events outbox", outboxPoolSize},
+		{"delivery relay", relayPoolSize},
+		{"document compaction", compactionPoolSize},
+		{"event horizon", horizonPoolSize},
+		{"display tree fill", textTreePoolSize},
+		{"GitHub bulk GraphQL", githubGraphQLLanePoolSize},
+		{"GitHub targeted GraphQL", githubGraphQLLanePoolSize},
 	}
 
 	got := database.Pool.Stats()

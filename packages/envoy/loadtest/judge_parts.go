@@ -61,7 +61,7 @@ var stepPartFiles = map[string][]string{
 	partLayout:        {layoutFileName},
 	partRollout:       {rolloutFileName},
 	partBackground:    {backgroundStartFile, backgroundEndFile},
-	partPhase:         {prewindowFile, prewindowRoomsFile},
+	partPhase:         {prewindowFile},
 	partWebhooks:      {webhooksFile},
 	partStandIns:      {standInsFileName},
 	partAttribution:   {attributionPassesFile},
@@ -121,8 +121,12 @@ func readListenerSessions(base string) (*int64, error) {
 }
 
 func unwrittenFiles(step, part string) []string {
+	files := stepPartFiles[part]
+	if part == partPhase && prewindowStepStopRan(step) {
+		files = append(slices.Clip(files), prewindowRoomsFile)
+	}
 	var missing []string
-	for _, f := range stepPartFiles[part] {
+	for _, f := range files {
 		if _, err := os.Stat(filepath.Join(step, f)); err != nil {
 			missing = append(missing, f)
 		}
@@ -130,10 +134,20 @@ func unwrittenFiles(step, part string) []string {
 	return missing
 }
 
+func prewindowStepStopRan(step string) bool {
+	rec, found, err := readStepFile[prewindowRecord](filepath.Join(step, prewindowFile), "pre-window phase", "a pre-window phase file", true)
+	return err == nil && found && prewindowStopRan(rec.Cutoff, len(rec.Pods))
+}
+
 func unwrittenPartLines(part, reason string) []measure {
 	gated := func(id, unit string, limit float64) measure {
 		l := limit
 		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
+	}
+	reported := func(id, unit string, limit float64) measure {
+		m := gated(id, unit, limit)
+		m.Gated = false
+		return m
 	}
 	switch part {
 	case partProbe:
@@ -143,8 +157,8 @@ func unwrittenPartLines(part, reason string) []measure {
 		}
 		return r.measures()
 	case partMerges:
-		return []measure{gated(measureHubDirtyAgeP99, unitSeconds, hubDirtyAgeLimit), gated(measureHubRecomputeP95, unitSeconds, hubRecomputeP95Limit),
-			gated(measureHubRecomputeP99, unitSeconds, hubRecomputeP99Limit), gated(measureHubMergesUnacked, unitCount, 0)}
+		return []measure{reported(measureHubDirtyAgeP99, unitSeconds, hubDirtyAgeLimit), reported(measureHubRecomputeP95, unitSeconds, hubRecomputeP95Limit),
+			reported(measureHubRecomputeP99, unitSeconds, hubRecomputeP99Limit), reported(measureHubMergesUnacked, unitCount, 0)}
 	case partEffects:
 		return effectsUnwritten(reason)
 	case partPodRestarts:

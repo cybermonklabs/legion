@@ -9,10 +9,6 @@ import (
 
 func noWindowStart() (time.Time, bool) { return time.Time{}, false }
 
-// TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart: of an address's scrapes over the
-// warm-up and the window, the scraper keeps whole the newest at or before the window's start, the
-// count the window starts from, and the newest of all; it cuts the warm-up's earlier scrapes and the
-// window's interior ones to what every scrape needs, dropping their buckets.
 func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing.T) {
 	t.Parallel()
 	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
@@ -20,7 +16,8 @@ func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing
 	for i := range 5 {
 		series := map[string]float64{}
 		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 10*(i+1))...)
-		s.record(addr, processScrape{At: winStart.Add(time.Duration(i-2) * judgeScrapeInterval), Series: series})
+		at := winStart.Add(time.Duration(i-2) * judgeScrapeInterval)
+		s.record(addr, processScrape{At: at, CompletedAt: at, Series: series})
 	}
 	bucket := metricKey(httpDurationMetric+"_bucket", map[string]string{"method": "GET", "route": "/api/v1/issues/{key}", "code": "2xx", "le": "+Inf"})
 	for i, s := range s.scrapes[addr] {
@@ -29,20 +26,30 @@ func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing
 			t.Errorf("scrape %d (%s from the window's start) kept whole %t, want %t", i, s.At.Sub(winStart), whole, want)
 		}
 	}
+	straddled := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
+	for _, times := range [][2]time.Time{
+		{winStart.Add(-2 * time.Second), winStart.Add(-time.Second)},
+		{winStart.Add(-time.Second), winStart.Add(time.Second)},
+		{winStart.Add(2 * time.Second), winStart.Add(3 * time.Second)},
+	} {
+		series := map[string]float64{}
+		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", 0.1)
+		straddled.record(addr, processScrape{At: times[0], CompletedAt: times[1], Series: series})
+	}
+	if _, kept := straddled.scrapes[addr][0].Series[bucket]; !kept {
+		t.Error("a scrape that crosses the window's start displaced the last completed baseline's buckets")
+	}
 }
 
-// TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart: a process up before the window counts
-// from its newest scrape at or before the window's start, not its first, so the warm-up's requests
-// count for nothing; one whose newest such scrape is three intervals old, or that has none, leaves
-// the window unmeasured.
 func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
 	t.Parallel()
 	scrape := func(offset time.Duration, n int) processScrape {
 		series := map[string]float64{}
 		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
-		return processScrape{At: winStart.Add(offset), Series: series}
+		at := winStart.Add(offset)
+		return processScrape{At: at, CompletedAt: at, Series: series}
 	}
-	w := sampleWindow(winStart, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: []processScrape{
+	w := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: []processScrape{
 		scrape(-2*judgeScrapeInterval, 50), scrape(0, 100), scrape(judgeScrapeInterval, 150)}}}, judgeScrapeInterval)
 	if h := aggregateHistogram(w.Delta, httpDurationMetric, keepRoute("GET", "/api/v1/issues/{key}")); w.Unmeasured || h.Count != 50 {
 		t.Errorf("the window holds %g requests (unmeasured %t: %s), want the 50 after its start", h.Count, w.Unmeasured, w.Reason)
@@ -51,7 +58,7 @@ func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
 		"three intervals before": {scrape(-3*judgeScrapeInterval, 50), scrape(judgeScrapeInterval, 150)},
 		"none before the start":  {scrape(judgeScrapeInterval, 150), scrape(2*judgeScrapeInterval, 160)},
 	} {
-		if w := sampleWindow(winStart, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: scrapes}}, judgeScrapeInterval); !w.Unmeasured {
+		if w := sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: scrapes}}, judgeScrapeInterval); !w.Unmeasured {
 			t.Errorf("a process whose newest scrape at or before the window's start is %s: the window is measured", name)
 		}
 	}

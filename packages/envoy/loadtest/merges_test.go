@@ -47,9 +47,6 @@ var mergeTestHeads = []prHead{
 	{Repo: "acme/widgets", Number: 103, SHA: strings.Repeat("3", 40), State: "open"},
 }
 
-// At the driver's ten-times rate, 1,450 merges a day, its arrivals over 30 days of a fake clock
-// average one merge each 59.6 s, within 1%; it publishes each merge's two envelopes at the merge's
-// arrival, and every one the stream acknowledged is counted.
 func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	t.Parallel()
 	msgs, publish := capturedPublishes()
@@ -72,8 +69,9 @@ func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	if math.Abs(mean-59.6) > 0.596 {
 		t.Errorf("the arrivals average one merge each %.2f s over 30 days, want 59.6 s within 1%% (%d arrivals)", mean, len(arrivals))
 	}
-	if rec.Merges != len(arrivals) || rec.Envelopes != 2*rec.Merges || len(*msgs) != rec.Envelopes {
-		t.Errorf("%d arrivals gave %d merges, %d envelopes and %d publishes, want one merge each and two envelopes a merge", len(arrivals), rec.Merges, rec.Envelopes, len(*msgs))
+	if rec.Attempts != len(arrivals) || rec.Merges != len(arrivals) || rec.Envelopes != 2*rec.Merges || len(*msgs) != rec.Envelopes {
+		t.Errorf("%d arrivals gave %d attempts, %d notified merges, %d planned envelopes and %d publishes, want one attempted and notified merge each and two envelopes a merge",
+			len(arrivals), rec.Attempts, rec.Merges, rec.Envelopes, len(*msgs))
 	}
 	if rec.Acked != rec.Envelopes || rec.Unacked != 0 || rec.PerDay != mergesPerDayTenfold {
 		t.Errorf("the record is %+v, want every envelope acknowledged at %d a day", rec, mergesPerDayTenfold)
@@ -91,9 +89,6 @@ func (f silentFuture) Ok() <-chan *nats.PubAck { return nil }
 func (f silentFuture) Err() <-chan error       { return nil }
 func (f silentFuture) Msg() *nats.Msg          { return f.msg }
 
-// An envelope the stream never answers counts as unacknowledged once the wait after the last merge
-// passes, each one of them, and the driver returns; and a run whose context ends returns at once,
-// counting each envelope still unanswered.
 func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
 	t.Parallel()
 	_, acked := capturedPublishes()
@@ -226,20 +221,16 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	connected := make(chan *nats.Conn, 1)
-	publish, transportLastSent, closeNATS, err := jetStreamPublisher(uri, nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
+	publish, transport, closeNATS, err := jetStreamPublisher(uri, nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeNATS()
 	publisher := <-connected
-	refused := false
 	sent := 0
 	var firstTaken, finalTaken *time.Time
 	var beforeFinal time.Time
 	send := func(msg *nats.Msg) (nats.PubAckFuture, error) {
-		if refused {
-			return nil, errors.New("nats: connection closed")
-		}
 		sent++
 		if sent == 6 {
 			beforeFinal = time.Now()
@@ -253,9 +244,12 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 			if _, err := publisher.Buffered(); err != nil {
 				return nil, err
 			}
-			finalTaken = transportLastSent()
+			_, finalTaken = transport.snapshot()
 			if firstTaken == nil {
 				firstTaken = finalTaken
+			}
+			if sent == 6 {
+				return silentFuture{msg: msg}, nil
 			}
 			ok := make(chan *nats.PubAck, 1)
 			ok <- ack
@@ -267,26 +261,61 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		}
 	}
 	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
-		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: send, lastSent: transportLastSent, ackWait: time.Second}
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: send, transport: transport, ackWait: 20 * time.Millisecond}
 	scheduled := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	merges := 0
 	rec := driver.run(context.Background(), scheduled, scheduled.Add(5*time.Second), func(context.Context, time.Time) bool {
 		merges++
 		if merges == 4 {
-			refused = true
+			closeNATS()
 		}
 		return true
 	})
-	if rec.Merges < 4 || rec.Acked != 6 || rec.Unacked == 0 || firstTaken == nil || finalTaken == nil || !finalTaken.After(*firstTaken) {
-		t.Fatalf("record=%+v, first transport write=%v, final transport write=%v; want six accepted envelopes then refusals", rec, firstTaken, finalTaken)
+	if rec.Attempts != merges || rec.Merges != merges || rec.Envelopes != 2*merges || rec.Written != 6 || rec.Acked != 5 || rec.Unacked != 2*merges-5 ||
+		firstTaken == nil || finalTaken == nil || !finalTaken.After(*firstTaken) {
+		t.Fatalf("record=%+v, first transport write=%v, final transport write=%v; want six written envelopes, five acknowledgements then refused publications", rec, firstTaken, finalTaken)
+	}
+	info, err := js.StreamInfo("MERGES_JSON")
+	if err != nil || info.State.Msgs != 6 {
+		t.Fatalf("the receiver holds %+v, %v; want all six written envelopes despite the lost acknowledgement", info, err)
 	}
 	if got := lastSent(rec); got == nil || got.Before(beforeFinal) || !got.Equal(*finalTaken) {
 		t.Errorf("merges.json last_sent=%v, want the final accepted transport write %v (at or after %s), not first %v", got, finalTaken, beforeFinal.Format(time.RFC3339Nano), firstTaken)
 	}
-	driver.lastSent = (&publicationTrace{}).lastSent
+	driver.transport = &publicationTrace{}
 	none := driver.run(context.Background(), scheduled, scheduled.Add(time.Hour), func(context.Context, time.Time) bool { return false })
 	if got := lastSent(none); got != nil {
 		t.Errorf("a run that published nothing records its last send at %s", got)
+	}
+	driver.publish, driver.transport, closeNATS, err = jetStreamPublisher(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeNATS()
+	attempts := 0
+	failed := driver.run(t.Context(), scheduled, scheduled.Add(5*time.Second), func(context.Context, time.Time) bool {
+		attempts++
+		return attempts == 1
+	})
+	if failed.Attempts != 1 || failed.Merges != 1 || failed.Envelopes != 2 || failed.Written != 0 || failed.Acked != 0 || failed.Unacked != 2 ||
+		failed.FirstError == "" || lastSent(failed) != nil {
+		t.Errorf("the closed publisher's record is %+v, want one notified merge, two failed envelope attempts, no writes or acknowledgements, and no last_sent", failed)
+	}
+	body, err := json.Marshal(failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts struct {
+		Attempts *int `json:"attempts"`
+		Written  *int `json:"written"`
+		Acked    int  `json:"acked"`
+		Unacked  int  `json:"unacked"`
+	}
+	if err := json.Unmarshal(body, &counts); err != nil {
+		t.Fatal(err)
+	}
+	if counts.Attempts == nil || *counts.Attempts != 1 || counts.Written == nil || *counts.Written != 0 || counts.Acked != 0 || counts.Unacked != 2 {
+		t.Errorf("closed publisher JSON is %s, want one attempt, explicit zero writes and acknowledgements, and two unacknowledged envelopes", body)
 	}
 }
 

@@ -62,7 +62,9 @@ func logRefusal() {
 // one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
 // statement as the caller wrote it.
 type Pool struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	backendOnce sync.Once
+	backends    *backendConnections
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
 	// pool's close take one lock and a caller that loses the race is told the pool is closed
@@ -1498,13 +1500,21 @@ func (p *Pool) Close() {
 	p.healthRetirementsDone.Wait()
 }
 
-// Config returns a copy of the pool's configuration. Its tracer is the pool's but for the acquire
-// timer (unnamedPool): a pool another package opens from it - the server process registry's
-// (processes.Register), a test's - is none of this package's pools, and observes none of their
-// waits under this pool's name.
+// Config returns a copy without the pool's acquire timer. Its connect tracer remains attached so
+// direct connections and pools opened from the copy stay in the actual backend count.
 func (p *Pool) Config() *pgxpool.Config {
 	config := p.pool.Config()
 	config.ConnConfig.Tracer = unnamedPool(config.ConnConfig.Tracer)
+	return config
+}
+
+// NamedConfig returns a configuration whose acquire timer uses name, sharing this store's
+// histogram without attributing a copied pool's waits to the original pool.
+func (p *Pool) NamedConfig(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if tracer, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
+		config.ConnConfig.Tracer = namedPool(tracer, name, tracer.timer.times)
+	}
 	return config
 }
 
@@ -1526,19 +1536,19 @@ func (p *Pool) Stats() []PoolStats {
 		name string
 		pool *pgxpool.Pool
 	}{
-		{"requests", p.pool},
-		{"rooms", p.rooms},
-		{"room-appends", p.roomAppends},
-		{"health", p.health},
-		{"listen", p.listen},
-		{"leases", p.leases},
-		{"outbox", p.outbox},
-		{"relay", p.relay.Load()},
-		{"compaction", p.compaction},
-		{"horizon", p.horizon},
-		{"text-trees", p.textTrees},
-		{"github-graphql-bulk", p.githubGraphQLBulk},
-		{"github-graphql-targeted", p.githubGraphQLTargeted},
+		{SharedPoolName, p.pool},
+		{"document rooms", p.rooms},
+		{"document room appends", p.roomAppends},
+		{"health probe", p.health},
+		{"listener", p.listen},
+		{"loop leases", p.leases},
+		{"events outbox", p.outbox},
+		{"delivery relay", p.relay.Load()},
+		{"document compaction", p.compaction},
+		{"event horizon", p.horizon},
+		{"display tree fill", p.textTrees},
+		{"GitHub bulk GraphQL", p.githubGraphQLBulk},
+		{"GitHub targeted GraphQL", p.githubGraphQLTargeted},
 	}
 	p.mu.Unlock()
 

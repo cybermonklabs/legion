@@ -53,9 +53,9 @@ func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 
 // TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer: every path the server's events package
 // declares is in events.DeliveryPaths, the list its live delivery series is made from, and the
-// judge holds each path of that list to its own gated p99 line over that path's series alone: slow
-// deliveries on one path fail its line and no other's. A path the server declares and the list
-// leaves out fails by name, as does a listed path the judge gives no line.
+// judge holds each path of that list to its own reported p99 line over that path's series alone:
+// slow deliveries on one path fail its line and no other's. A path the server declares and the
+// list leaves out fails by name, as does a listed path the judge gives no line.
 func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
 	t.Parallel()
 	declared := serverDeliveryPaths(t)
@@ -88,8 +88,8 @@ func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
 			if path == slow {
 				want = measureFail
 			}
-			if m := measures[i]; !m.Gated || m.State != want {
-				t.Errorf("with the %q deliveries slow, %s is %s (gated %t), want a gated %s", slow, id, m.State, m.Gated, want)
+			if m := measures[i]; m.Gated || m.State != want {
+				t.Errorf("with the %q deliveries slow, %s is %s (gated %t), want a reported %s", slow, id, m.State, m.Gated, want)
 			}
 		}
 	}

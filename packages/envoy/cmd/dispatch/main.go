@@ -1,5 +1,7 @@
 package main
 
+import "sync"
+
 func main() {
 	runDispatch(prepareStartup())
 }
@@ -16,6 +18,7 @@ func runDispatch(startup *startupState) {
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
+	startup.stopCommitStamps = sync.OnceFunc(startup.stopCommitStamps)
 	defer startup.stopCommitStamps()
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()

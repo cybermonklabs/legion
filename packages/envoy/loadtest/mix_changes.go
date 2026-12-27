@@ -90,21 +90,9 @@ func (s *mixSetup) apply(c mixChange) error {
 	if src.poll {
 		return fmt.Errorf("-mix-change %q: the answers poll follows the sessions, not a share", c.Text)
 	}
-	var srcRate float64
-	for _, kind := range sortedKeys(src.rates) {
-		srcRate += src.rates[kind]
-	}
-	shares := map[string]float64{}
-	if srcRate > 0 {
-		for kind, rate := range src.rates {
-			shares[kind] = rate / srcRate
-		}
-	} else if src.source != nil {
-		shares = callerShares(src.source)
-	}
-	kinds := sortedKeys(shares)
+	kinds := sortedKeys(src.callerDays)
 	if c.Callers != "" {
-		if shares[c.Callers] <= 0 {
+		if src.callerDays[c.Callers] <= 0 {
 			return fmt.Errorf("-mix-change %q: %s has no callers of kind %s", c.Text, c.Source, c.Callers)
 		}
 		kinds = []string{c.Callers}
@@ -113,30 +101,31 @@ func (s *mixSetup) apply(c mixChange) error {
 	if dst == nil {
 		class := classifyRoute(c.method, c.route)
 		dst = &mixEntry{Name: c.Target, Method: c.method, Route: c.route, Query: c.query, Family: class.Family, Kind: class.Kind,
-			rates: map[string]float64{}, source: src.source}
+			rates: map[string]float64{}, callerDays: map[string]float64{}, callerHours: map[string]mixHours{}, source: src.source}
 		s.entries = append(s.entries, dst)
 	}
-	var fraction float64
 	for _, kind := range kinds {
-		fraction += c.Share * shares[kind]
 		moved := c.Share * src.rates[kind]
+		perDay := c.Share * src.callerDays[kind]
 		dst.rates[kind] += moved
-		if c.Op == "move" {
-			src.rates[kind] -= moved
-		}
-	}
-	if fraction > 0 {
-		perDay := src.perDay * fraction
+		dst.callerDays[kind] += perDay
 		dst.perDay += perDay
-		if c.Op == "move" {
-			src.perDay -= perDay
-		}
-		for h := range src.perHour {
-			perHour := src.perHour[h] * fraction
+		srcHours, dstHours := src.callerHours[kind], dst.callerHours[kind]
+		for h, n := range srcHours {
+			perHour := c.Share * n
+			dstHours[h] += perHour
 			dst.perHour[h] += perHour
 			if c.Op == "move" {
+				srcHours[h] -= perHour
 				src.perHour[h] -= perHour
 			}
+		}
+		dst.callerHours[kind] = dstHours
+		if c.Op == "move" {
+			src.rates[kind] -= moved
+			src.callerDays[kind] -= perDay
+			src.perDay -= perDay
+			src.callerHours[kind] = srcHours
 		}
 	}
 	return nil

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -256,4 +258,132 @@ func TestPrivateProjectKeyAllocationStopsWhenCandidatesAreTaken(t *testing.T) {
 		}
 	}
 	t.Fatal("the bounded project-key allocator did not report exhaustion")
+}
+
+func TestCopyResumesEveryCommittedRoleRewrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var uninterrupted []string
+	for _, interrupted := range []bool{false, true} {
+		database := storetest.Open(t)
+		writeSmallCopySource(t, database, "ROLE", 1)
+		for _, statement := range []string{
+			`update projects set visibility = 'private' where key = 'ROLE'`,
+			`insert into issue_role_holders (issue_key, role, session) values ('ROLE-1', 'release', 'ses-role')`,
+			`insert into legion_observations (project, issue_key, field, value, observed_at) values
+				('ROLE', 'ROLE-1', 'phase', '"step"', now()),
+				('ROLE', 'ROLE-1', 'claim.release', '"running"', now()),
+				('ROLE', 'ROLE-1', 'in_turn.release', 'true', now())`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if interrupted {
+			if _, err := database.Pool.Exec(ctx, `create function loadtest_stop_role_scrub() returns trigger language plpgsql as $$
+				begin raise exception 'stop before linked role rewrite'; end $$;
+				create trigger loadtest_stop_role_scrub before update of field on legion_observations
+				for each row execute function loadtest_stop_role_scrub()`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		opts := copyOptions{CopyID: "role-rewrite-resume", Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+		if interrupted {
+			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), "stop before linked role rewrite") {
+				t.Fatalf("copy interrupted between role stages = %v", err)
+			}
+			var role string
+			if err := database.Pool.QueryRow(ctx, `select role from issue_role_holders where issue_key = 'ROLE-1'`).Scan(&role); err != nil || role == "release" {
+				t.Fatalf("the first role rewrite was not committed: role=%q, %v", role, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `drop trigger loadtest_stop_role_scrub on legion_observations; drop function loadtest_stop_role_scrub()`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := database.Pool.Query(ctx, `select h.role || ':' || o.field || ':' || o.value::text
+			from issue_role_holders h join legion_observations o on o.issue_key = h.issue_key
+			where h.issue_key like $1 || '-%' and o.field <> 'phase' order by h.issue_key, o.field`, record.PrivateProjects[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !interrupted {
+			uninterrupted = held
+		} else if !slices.Equal(held, uninterrupted) {
+			t.Fatalf("resumed role identities = %v, uninterrupted = %v", held, uninterrupted)
+		}
+		if len(held) != 4 {
+			t.Fatalf("role/observation joins = %v, want claim and in_turn on each copy", held)
+		}
+	}
+}
+
+func TestPrivateIdentifierAllocationReportsExhaustion(t *testing.T) {
+	t.Parallel()
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{}}
+	for extra := range 9 {
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			candidate := ids.imageCandidate("Q"+strings.Repeat("0", extra+1), attempt)
+			ids.taken[strings.ToLower(candidate)] = true
+		}
+	}
+	if image, err := ids.image("Q0"); err == nil {
+		t.Fatalf("exhausted private identifier allocation returned %q without an error", image)
+	}
+}
+
+func TestPrivateIdentifierHeldRetriesReportExhaustion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ('Q7', 'Held session', now())`); err != nil {
+		t.Fatal(err)
+	}
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{}, words: map[string]string{"Q0": "Q7"}, keys: map[string]string{}}
+	for extra := range 9 {
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			ids.taken[strings.ToLower(ids.imageCandidate("Q"+strings.Repeat("0", extra+1), attempt))] = true
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	err = ids.avoidHeld(ctx, tx, []copyIDTable{{name: "session_titles", columns: []copyRepoColumn{{table: "session_titles", name: "session_id", typ: "text"}}}})
+	if err == nil || !strings.Contains(err.Error(), "allocation limit") {
+		t.Fatalf("a held identifier whose replacements are exhausted = %v, want the allocation-limit refusal", err)
+	}
+}
+
+func TestCopyAllocatesAllShortPrivateHolderSessions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "SHORT", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'SHORT';
+		insert into issue_role_session_holders (issue_key, role, session)
+		select 'SHORT-1', 'tester', 'Q' || n from generate_series(0, 5) n`); err != nil {
+		t.Fatal(err)
+	}
+	record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count, distinct, leaked int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(distinct session),
+		count(*) filter (where session ~ '^Q[0-5](-r1)?$') from issue_role_session_holders
+		where issue_key like $1 || '-%'`, record.PrivateProjects[0]).Scan(&count, &distinct, &leaked); err != nil {
+		t.Fatal(err)
+	}
+	if count != 12 || distinct != 12 || leaked != 0 {
+		t.Fatalf("short private holder sessions: rows=%d distinct=%d source=%d; want 12,12,0", count, distinct, leaked)
+	}
 }

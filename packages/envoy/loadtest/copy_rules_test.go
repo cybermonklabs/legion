@@ -54,13 +54,23 @@ func isVectorType(udtName string) bool {
 	return false
 }
 
+func isGlobalTextType(udtName string) bool {
+	switch strings.ToLower(udtName) {
+	case "text", "varchar", "json", "jsonb", "_text", "_varchar":
+		return true
+	}
+	return false
+}
+
 // TestEveryTableOfTheSchemaHasACopyRule is the inventory test of Part B step 5: every base table
 // of the migrated public schema has a rule in copyRules; every rule names an existing table and
 // only columns its table holds; every omit rule states why; every replicate table with TextCols
 // lets scrubWhereClause select its private rows (it has PrivateScrubWhere, ProjectKeyCol, or
 // IssueKeyCol); every text-bearing column, uuid column, and key-named column of a replicate table
 // is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
-// and every pgvector column of a replicate table the copy writes is in VectorCols.
+// every text, varchar, json, jsonb and text array column of a global table, copied once, is
+// classified by its rule in the same way; and every pgvector column of a replicate table the copy
+// writes is in VectorCols.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -195,7 +205,13 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 					failures = append(failures, fmt.Sprintf("replicate table %q holds TextCols but scrubWhereClause selects none (needs PrivateScrubWhere, ProjectKeyCol, or IssueKeyCol): %v", table, err))
 				}
 			}
-		case copyRuleGlobal, copyRuleCache:
+		case copyRuleGlobal:
+			for _, c := range cols {
+				if isGlobalTextType(c.UDTName) && !classified[c.Name] {
+					failures = append(failures, fmt.Sprintf("global table %q text column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
+				}
+			}
+		case copyRuleCache:
 		case copyRuleOmit:
 			if strings.TrimSpace(rule.Why) == "" {
 				failures = append(failures, fmt.Sprintf("omit table %q has empty Why", table))

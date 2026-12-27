@@ -95,7 +95,7 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 		}
 	}
 
-	if _, err := scrubPrivateRepositories(ctx, database, private, 7); err != nil {
+	if _, err := scrubPrivateRepositories(ctx, database, private, 7, nil); err != nil {
 		t.Fatalf("scrubPrivateRepositories: %v", err)
 	}
 	dump := strings.ToLower(dumpDataAsCopy(t, ctx, database))
@@ -125,7 +125,7 @@ func TestARowOfNoOwnerIsNoPublicOwnerOfARepository(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if _, err := scrubPrivateRepositories(ctx, database, private, 7); err != nil {
+	if _, err := scrubPrivateRepositories(ctx, database, private, 7, nil); err != nil {
 		t.Fatalf("scrubPrivateRepositories: %v", err)
 	}
 	dump := strings.ToLower(dumpDataAsCopy(t, ctx, database))
@@ -178,7 +178,7 @@ func TestTheRepositoryRuleRenamesEveryFormOfAPrivateRepository(t *testing.T) {
 		}
 		ids[body] = id
 	}
-	if _, err := scrubPrivateRepositories(ctx, database, private, 7); err != nil {
+	if _, err := scrubPrivateRepositories(ctx, database, private, 7, nil); err != nil {
 		t.Fatalf("scrubPrivateRepositories: %v", err)
 	}
 	read := func(before string) (body, quote string) {
@@ -226,7 +226,7 @@ func TestTheRepositoryRuleReadsEachColumnByItsType(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if _, err := scrubPrivateRepositories(ctx, database, private, 7); err != nil {
+	if _, err := scrubPrivateRepositories(ctx, database, private, 7, nil); err != nil {
 		t.Fatalf("scrubPrivateRepositories: %v", err)
 	}
 	var label, name, names, notes, blob string
@@ -263,7 +263,7 @@ func TestTheRepositoryRuleRefusesACompositeColumnByName(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	_, err := scrubPrivateRepositories(ctx, database, private, 7)
+	_, err := scrubPrivateRepositories(ctx, database, private, 7, nil)
 	if err == nil || !strings.Contains(err.Error(), "comments.planted_pair") {
 		t.Fatalf("the repository rule over a composite column answered %v, want a refusal naming comments.planted_pair", err)
 	}

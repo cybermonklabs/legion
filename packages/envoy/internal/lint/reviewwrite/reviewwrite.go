@@ -16,15 +16,17 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "reviewwrite",
-	Doc:      "reports a write of artifact_reviews in a non-test file outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go, and that file holding another number of inserts or updates of the table than the rule's",
+	Doc:      "reports a write of artifact_reviews in a non-test file outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go, and loadtest/copy_version_text.go's content_sha256 rewrite, and either file holding another number of writes of the table than the rule's",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
 
 const (
-	Writer        = "internal/dispatch/docs/approval_review.go"
-	WriterInserts = 1
-	WriterUpdates = 2
+	Writer          = "internal/dispatch/docs/approval_review.go"
+	WriterInserts   = 1
+	WriterUpdates   = 2
+	CopyHashWriter  = "loadtest/copy_version_text.go"
+	CopyHashUpdates = 1
 )
 
 var reviewTable = sqltext.TablePattern("artifact_reviews")
@@ -32,12 +34,13 @@ var reviewTable = sqltext.TablePattern("artifact_reviews")
 var (
 	reviewInsertStatement = regexp.MustCompile(`(?i)\b(?:insert\s+into|merge\s+into|copy)\s+` + reviewTable)
 	reviewUpdateStatement = regexp.MustCompile(`(?i)\bupdate\s+(?:only\s+)?` + reviewTable)
+	reviewCopyHashUpdate  = regexp.MustCompile(`(?i)^update\s+(?:only\s+)?` + reviewTable + `(?:\s+[a-z_][a-z0-9_]*)?\s+set\s+content_sha256\s*=\s*[^,\s;]+\s+(?:from|where)\b[^;]*$`)
 )
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	inserts, updates := 0, 0
-	var writer *ast.File
+	inserts, updates, copyHashUpdates := 0, 0, 0
+	var writer, copyHashWriter *ast.File
 	for _, file := range folded.Files {
 		if file.Test {
 			continue
@@ -49,6 +52,10 @@ func run(pass *analysis.Pass) (any, error) {
 		isWriter := site.Path == Writer
 		if isWriter {
 			writer = file.Syntax
+		}
+		isCopyHashWriter := site.Path == CopyHashWriter
+		if isCopyHashWriter {
+			copyHashWriter = file.Syntax
 		}
 		names := false
 		for _, statement := range file.Statements() {
@@ -70,6 +77,10 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 				continue
 			}
+			if isCopyHashWriter && !insert && update && reviewCopyHashUpdate.MatchString(statement.Text) {
+				copyHashUpdates++
+				continue
+			}
 			report.Reportf(pass, statement.Expr.Pos(), "a write of artifact_reviews outside docs.QueueReview (%s): %q. %s", Writer, statement.Text, recordThroughQueueReview)
 		}
 		if !isWriter && names {
@@ -78,17 +89,31 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); !ok || within != path.Dir(Writer) {
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
+	if !ok {
 		return nil, nil
 	}
-	at := token.NoPos
-	if writer != nil {
-		at = writer.Package
-	}
-	if inserts != WriterInserts || updates != WriterUpdates {
-		report.Absence(pass, at, "%s holds %d inserts and %d updates of artifact_reviews that the fold can see, want %d insert and %d updates: "+
-			"if QueueReview's statements moved or were written around a value the fold cannot resolve, this rule now passes by seeing nothing",
-			Writer, inserts, updates, WriterInserts, WriterUpdates)
+	switch within {
+	case path.Dir(Writer):
+		at := token.NoPos
+		if writer != nil {
+			at = writer.Package
+		}
+		if inserts != WriterInserts || updates != WriterUpdates {
+			report.Absence(pass, at, "%s holds %d inserts and %d updates of artifact_reviews that the fold can see, want %d insert and %d updates: "+
+				"if QueueReview's statements moved or were written around a value the fold cannot resolve, this rule now passes by seeing nothing",
+				Writer, inserts, updates, WriterInserts, WriterUpdates)
+		}
+	case path.Dir(CopyHashWriter):
+		at := token.NoPos
+		if copyHashWriter != nil {
+			at = copyHashWriter.Package
+		}
+		if copyHashUpdates != CopyHashUpdates {
+			report.Absence(pass, at, "%s holds %d content_sha256 updates of artifact_reviews that the fold can see, want %d: "+
+				"if writeReviewSums moved or was written around a value the fold cannot resolve, this rule now passes by seeing nothing",
+				CopyHashWriter, copyHashUpdates, CopyHashUpdates)
+		}
 	}
 	return nil, nil
 }

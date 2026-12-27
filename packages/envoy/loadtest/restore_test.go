@@ -276,7 +276,8 @@ func restoreTestPublicTables(t *testing.T, dsn string) int {
 // TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules restores a seed's dump into an
 // empty database, the restore starting 24 hours after the dump's snapshot: every table holds the
 // source's rows, a masked column its rule's value and no seeded credential, and the database
-// records the dump as the copy's source, with the restore's start as the start of the copy's build.
+// records the dump as the copy's source, with the restore's start as the start of the copy's build
+// and the server versions of the dump's source and of the copy, which are one server here.
 func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.T) {
 	t.Parallel()
 	snapshot := time.Now().Add(-25 * time.Hour).UTC()
@@ -330,6 +331,15 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 	}
 	if recorded.SnapshotTime != src.SnapshotTime || recorded.ManifestSHA256 != src.ManifestSHA256 {
 		t.Errorf("the recorded source %+v is not the one restoreDump returned %+v", recorded, src)
+	}
+	var server, dumped, copied string
+	if err := restored.Pool.QueryRow(ctx, `select current_setting('server_version'),
+		coalesce(record->>'dump_server_version', ''), coalesce(record->>'copy_server_version', '')
+		from `+restoreSourceSchema+`.source`).Scan(&server, &dumped, &copied); err != nil {
+		t.Fatal(err)
+	}
+	if dumped != server || copied != server {
+		t.Errorf("the source record names the dump's server version %q and the copy's %q; want the test server's %q for both", dumped, copied, server)
 	}
 }
 
@@ -595,4 +605,70 @@ func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
 	start := snapshot.Add(25 * time.Hour)
 	restoreRefusal(t, snapshot, start, func(string, map[string]any) {},
 		"25h0m0s", snapshot.Format(time.RFC3339Nano), start.Format(time.RFC3339))
+}
+
+func restoreTestTOC(dumpedFrom string) string {
+	var b strings.Builder
+	b.WriteString(";\n; Archive created at 2026-12-19 03:00:00 UTC\n;     dbname: dispatch\n;     TOC Entries: 2\n" +
+		";     Compression: gzip\n;     Dump Version: 1.16-0\n;     Format: CUSTOM\n;     Integer: 4 bytes\n;     Offset: 8 bytes\n")
+	if dumpedFrom != "" {
+		b.WriteString(";     Dumped from database version: " + dumpedFrom + "\n")
+	}
+	b.WriteString(";     Dumped by pg_dump version: 18.7 (Debian 18.7-1.pgdg13+5)\n;\n;\n; Selected TOC Entries:\n;\n" +
+		"2; 3079 16384 EXTENSION - vector\n3735; 0 0 COMMENT - EXTENSION vector\n")
+	return b.String()
+}
+
+// TestTheRestoreRefusesADumpOfAnotherMinorThanTheCopysPostgres: a dump whose TOC names 18.6 is
+// refused on a copy that runs 18.7, naming both, and taken on a copy that runs 18.6 of another
+// package build.
+func TestTheRestoreRefusesADumpOfAnotherMinorThanTheCopysPostgres(t *testing.T) {
+	t.Parallel()
+	dump, err := dumpServerVersion(map[string]dumpTOC{"dispatch.pgdump": {serverVersion: tocServerVersion(restoreTestTOC("18.6 (Debian 18.6-1.pgdg13+1)"))}})
+	if err != nil {
+		t.Fatalf("a TOC that names 18.6: %v", err)
+	}
+	const refusal = "the dump is of PostgreSQL 18.6 and the copy runs 18.7: a run counts only on the source's version; bring the copy up on an image of 18.6"
+	if err := checkCopyServerVersion(dump, "18.7 (Debian 18.7-1.pgdg13+5)"); err == nil || err.Error() != refusal {
+		t.Errorf("a dump of %s on a copy of 18.7 answered %v; want %q", dump, err, refusal)
+	}
+	if err := checkCopyServerVersion(dump, "18.6 (Debian 18.6-1.pgdg13+2)"); err != nil {
+		t.Errorf("a dump of %s on a copy of 18.6 was refused: %v", dump, err)
+	}
+}
+
+func TestTheRestoreRefusesADumpWhoseTOCNamesNoVersion(t *testing.T) {
+	t.Parallel()
+	_, err := dumpServerVersion(map[string]dumpTOC{"dispatch.pgdump": {serverVersion: tocServerVersion(restoreTestTOC(""))}})
+	if err == nil || !strings.Contains(err.Error(), "the TOC of part dispatch.pgdump names no PostgreSQL version") {
+		t.Errorf("a TOC that names no version answered %v; want a refusal naming the part", err)
+	}
+}
+
+func TestTheRestoreRefusesADumpWhosePartsNameTwoVersions(t *testing.T) {
+	t.Parallel()
+	_, err := dumpServerVersion(map[string]dumpTOC{
+		"a.pgdump": {serverVersion: tocServerVersion(restoreTestTOC("18.6"))},
+		"b.pgdump": {serverVersion: tocServerVersion(restoreTestTOC("18.7"))},
+	})
+	if err == nil || !strings.Contains(err.Error(), "a.pgdump and b.pgdump") || !strings.Contains(err.Error(), "18.6 and 18.7") {
+		t.Errorf("parts dumped from 18.6 and 18.7 answered %v; want a refusal naming both", err)
+	}
+}
+
+// TestTheRestoreRefusesADumpWithNoCustomFormatPartBeforeItLoadsAnything: no TOC names the version
+// of a dump of .sql and .copy parts alone, so the restore loads none of them.
+func TestTheRestoreRefusesADumpWithNoCustomFormatPartBeforeItLoadsAnything(t *testing.T) {
+	t.Parallel()
+	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(dir string, m map[string]any) {
+		if err := os.Remove(filepath.Join(dir, "dispatch.pgdump")); err != nil {
+			t.Fatal(err)
+		}
+		custom := func(v any) bool {
+			e := v.(map[string]any)
+			return e["name"] == "dispatch.pgdump" || e["part"] == "dispatch.pgdump"
+		}
+		m["parts"] = slices.DeleteFunc(m["parts"].([]any), custom)
+		m["load"] = slices.DeleteFunc(m["load"].([]any), custom)
+	}, "the dump holds no custom-format part")
 }

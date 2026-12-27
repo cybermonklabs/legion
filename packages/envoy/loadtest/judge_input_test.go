@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,13 +51,13 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.LockWaits == nil || *j.LockWaits != 3 {
 		t.Errorf("lock_waits = %v, want the 3 groups the file held", shown(j.LockWaits))
 	}
-	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
+	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Method: "GET", Route: "/api/v1/issues/{key}", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
 	}
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
 		t.Errorf("request_line_p95 = %+v, want an issue-read p95 from the pod logs", j.RequestLineP95)
 	}
-	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
+	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.HarnessCommit != "harnesscommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
 		t.Errorf("run identity = %+v, want it from meta.json and summary.json's mix block", j.Run)
 	}
 	if len(j.Run.MixChanges) != 1 || !strings.HasPrefix(j.Run.MixChanges[0], "move 0.5 GET /api/v1/issues/{key}") {
@@ -63,6 +65,23 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// The mix record counts each entry's answers whose status is a 5xx, and judge-input's entries carry
+// that count with the entry's method and route, which the judge maps to the route's family.
+func TestJudgeInputCarriesEachReplayEntrysRouteAndAnswered5xx(t *testing.T) {
+	t.Parallel()
+	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
+	entry := s.entries[0]
+	var recs []reqRec
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusNotFound, 0} {
+		recs = append(recs, reqRec{route: entry.Name, status: status, transport: status == 0})
+	}
+	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{})})
+	want := replayEntryCounts{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 4, FiveXX: 2}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
 	}
 }
 
@@ -445,7 +464,7 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	windowEnd := winStart.Add(30 * time.Minute)
 	writeJudgeStepJSON(t, dir, "meta.json", metaFile{
 		Step: "tenfold", Start: winStart.Add(-30 * time.Second), WindowStart: winStart, WindowEnd: windowEnd,
-		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+		DispatchCommit: "servercommit", BuildCommit: "servercommit", HarnessCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 	at := func(d time.Duration) *time.Time {
 		v := winStart.Add(d)

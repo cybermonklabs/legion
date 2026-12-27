@@ -332,48 +332,66 @@ type restoreOptions struct {
 	Jobs       int
 }
 
-func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
+type restoreRecord struct {
+	copySource
+	DumpServerVersion string `json:"dump_server_version"`
+	CopyServerVersion string `json:"copy_server_version"`
+}
+
+func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (restoreRecord, error) {
 	m, raw, err := readDumpManifest(opts.Dir)
 	if err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	if err := m.checkMaskedColumns(); err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
 		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
 	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	if err := verifyDumpParts(opts.Dir, m); err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	target, err := newRestoreTarget(dsn)
 	if err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return copySource{}, fmt.Errorf("connect to the target: %w", err)
+		return restoreRecord{}, fmt.Errorf("connect to the target: %w", err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var tables int
 	if err := conn.QueryRow(ctx, `select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = 'public' and c.relkind in ('r', 'p')`).Scan(&tables); err != nil {
-		return copySource{}, fmt.Errorf("read the target's tables: %w", err)
+		return restoreRecord{}, fmt.Errorf("read the target's tables: %w", err)
 	}
 	if tables > 0 {
-		return copySource{}, fmt.Errorf("the target database holds %d tables in public; the restore loads an empty database", tables)
+		return restoreRecord{}, fmt.Errorf("the target database holds %d tables in public; the restore loads an empty database", tables)
 	}
 	listDir, err := os.MkdirTemp("", "loadgen-restore-toc-")
 	if err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	defer func() { _ = os.RemoveAll(listDir) }()
 	tocs, err := readDumpTOCs(ctx, opts.Dir, m, listDir)
 	if err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
+	dumpVersion, err := dumpServerVersion(tocs)
+	if err != nil {
+		return restoreRecord{}, err
+	}
+	var copyVersion string
+	if err := conn.QueryRow(ctx, `show server_version`).Scan(&copyVersion); err != nil {
+		return restoreRecord{}, fmt.Errorf("read the target's server_version: %w", err)
+	}
+	if err := checkCopyServerVersion(dumpVersion, copyVersion); err != nil {
+		return restoreRecord{}, err
+	}
+	logger.Printf("the dump is of PostgreSQL %s and the copy runs %s", dumpVersion, copyVersion)
 	var extensions []string
 	for _, toc := range tocs {
 		extensions = append(extensions, toc.extensions...)
@@ -382,10 +400,10 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	extensions = slices.Compact(extensions)
 	missing, err := missingExtensions(ctx, conn, extensions)
 	if err != nil {
-		return copySource{}, err
+		return restoreRecord{}, err
 	}
 	if len(missing) > 0 {
-		return copySource{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
+		return restoreRecord{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
 	}
 	for _, part := range sortedKeys(tocs) {
 		if len(tocs[part].extensions) == 0 {
@@ -394,7 +412,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		path := filepath.Join(opts.Dir, filepath.FromSlash(part))
 		if err := target.run(ctx, logger, "pg_restore", "--use-list="+tocs[part].extensionList, "--no-owner", "--no-privileges",
 			"--exit-on-error", "--dbname="+target.database, path); err != nil {
-			return copySource{}, fmt.Errorf("create the extensions of %s: %w", part, err)
+			return restoreRecord{}, fmt.Errorf("create the extensions of %s: %w", part, err)
 		}
 	}
 	logger.Printf("created the dump's extensions: %s", strings.Join(extensions, ", "))
@@ -414,23 +432,26 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 			err = copyPartInto(ctx, conn, path, step)
 		}
 		if err != nil {
-			return copySource{}, fmt.Errorf("load step %d (%s%s): %w", i, step.Part, sectionSuffix(step.Section), err)
+			return restoreRecord{}, fmt.Errorf("load step %d (%s%s): %w", i, step.Part, sectionSuffix(step.Section), err)
 		}
 		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 	}
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
-		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
+		return restoreRecord{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
 	sum := sha256.Sum256(raw)
 	restored := time.Now().UTC()
-	src := copySource{
-		Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
-		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
+	rec := restoreRecord{
+		copySource: copySource{
+			Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
+			ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
+		},
+		DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion,
 	}
-	if err := writeRestoreSource(ctx, conn, src); err != nil {
-		return copySource{}, err
+	if err := writeRestoreSource(ctx, conn, rec); err != nil {
+		return restoreRecord{}, err
 	}
-	return src, nil
+	return rec, nil
 }
 
 func sectionSuffix(section string) string {
@@ -443,11 +464,50 @@ func sectionSuffix(section string) string {
 var (
 	tocExtension        = regexp.MustCompile(`^\d+; \d+ \d+ EXTENSION - (\S+)`)
 	tocExtensionComment = regexp.MustCompile(`^\d+; \d+ \d+ COMMENT - EXTENSION \S+`)
+	tocDumpedFrom       = regexp.MustCompile(`(?m)^;[ \t]+Dumped from database version: (\S.*?)[ \t]*$`)
 )
 
 type dumpTOC struct {
 	extensionList, restList string
 	extensions              []string
+	serverVersion           string
+}
+
+func tocServerVersion(list string) string {
+	if m := tocDumpedFrom.FindStringSubmatch(list); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func dumpServerVersion(tocs map[string]dumpTOC) (string, error) {
+	var version, from string
+	for _, part := range sortedKeys(tocs) {
+		v := tocs[part].serverVersion
+		switch {
+		case v == "":
+			return "", fmt.Errorf("the TOC of part %s names no PostgreSQL version it was dumped from (pg_restore --list prints no \"Dumped from database version\"): a run counts only on the source's version", part)
+		case version != "" && v != version:
+			return "", fmt.Errorf("parts %s and %s of the dump were dumped from two PostgreSQL versions, %s and %s", from, part, version, v)
+		}
+		version, from = v, part
+	}
+	if version == "" {
+		return "", errors.New("the dump holds no custom-format part, so no TOC names the PostgreSQL version it was dumped from: a run counts only on the source's version")
+	}
+	return version, nil
+}
+
+func checkCopyServerVersion(dumped, copied string) error {
+	if d, c := majorMinor(dumped), majorMinor(copied); d != c {
+		return fmt.Errorf("the dump is of PostgreSQL %s and the copy runs %s: a run counts only on the source's version; bring the copy up on an image of %s", d, c, d)
+	}
+	return nil
+}
+
+func majorMinor(serverVersion string) string {
+	release, _, _ := strings.Cut(serverVersion, " ")
+	return release
 }
 
 func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir string) (map[string]dumpTOC, error) {
@@ -460,9 +520,10 @@ func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir stri
 		if err != nil {
 			return nil, fmt.Errorf("pg_restore --list %s: %w", step.Part, err)
 		}
-		var toc dumpTOC
+		list := string(out)
+		toc := dumpTOC{serverVersion: tocServerVersion(list)}
 		var extensionLines, restLines []string
-		for line := range strings.Lines(string(out)) {
+		for line := range strings.Lines(list) {
 			switch {
 			case tocExtension.MatchString(line):
 				extensionLines = append(extensionLines, line)
@@ -513,7 +574,7 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 	return err
 }
 
-func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) error {
+func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src restoreRecord) error {
 	record, err := json.Marshal(src)
 	if err != nil {
 		return err
@@ -563,13 +624,17 @@ func runRestore(args []string) error {
 	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
-build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
+build (its build_started_at). The record, loadtest_restore.source, also holds the PostgreSQL
+version the dump's TOC names (dump_server_version) and the target's server_version
+(copy_server_version). The dump is one prefix of the dump's bucket, mounted or copied: its
 manifest.json and every part it lists.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or names
 other masked columns than the masking decision's; a part whose SHA-256 or size differs, naming it;
 a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
-and an extension the dump creates that the target's server does not offer, naming it. It then
+a dump whose custom-format parts' TOCs name no PostgreSQL version, or another major.minor than the
+target's server runs, naming both, since a run counts only on the source's version; and an
+extension the dump creates that the target's server does not offer, naming it. It then
 creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
 the parts in the manifest's load order: pg_restore --section for a custom-format part, psql -v
 ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)

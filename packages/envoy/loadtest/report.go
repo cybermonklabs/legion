@@ -62,6 +62,9 @@ type reportRun struct {
 	ServerCommit       string                     `json:"server_commit"`
 	ServerCommitUnread string                     `json:"server_commit_unread,omitempty"`
 	HarnessCommit      string                     `json:"harness_commit"`
+	PostgresVersion    string                     `json:"postgres_version"`
+	DumpServerVersion  string                     `json:"dump_server_version,omitempty"`
+	CopyServerVersion  string                     `json:"copy_server_version,omitempty"`
 	MixSHA256          string                     `json:"mix_sha256"`
 	MixMode            string                     `json:"mix_mode"`
 	CreateProject      string                     `json:"create_project"`
@@ -109,10 +112,12 @@ const (
 )
 
 const (
-	unitSeconds = "s"
-	unitRatio   = "ratio"
-	unitCount   = "count"
-	unitGiB     = "GiB"
+	unitSeconds         = "s"
+	unitRatio           = "ratio"
+	unitCount           = "count"
+	unitGiB             = "GiB"
+	unitWritesPerSecond = "writes/s"
+	unitBytesPerSecond  = "bytes/s"
 )
 
 const (
@@ -126,6 +131,7 @@ const (
 	measureDBCPUMax              = "db.cpu.max_1m"
 	measurePodsRestarts          = "pods.restarts"
 	measureDBLockWaits           = "db.lock_waits"
+	measureDBConnectionsMax      = "db.connections.max"
 	measureEffectsLost           = "effects.lost"
 	measureEffectsDoubled        = "effects.doubled"
 	measureEffectsGaps           = "effects.number_gaps"

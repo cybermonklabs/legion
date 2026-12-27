@@ -116,6 +116,11 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	if a.Scrapes[2].Series != nil || a.Scrapes[3].Series != nil {
 		t.Error("pod A's scrapes after it stopped answering carry a series, not the null a failed scrape says")
 	}
+	for _, scrape := range a.Scrapes {
+		if !scrape.CompletedAt.After(scrape.At) {
+			t.Errorf("scrape at %s has no later completion bound: %s", scrape.At, scrape.CompletedAt)
+		}
+	}
 	if !a.Ended || a.FinalLog != "final-a.log" || a.Unstamped != 7 || !a.StartTime.IsZero() {
 		t.Errorf("pod A's record did not take its -pods edges: %+v", a)
 	}
@@ -162,8 +167,12 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 	if s.scrapes[slowAddr][0].Series == nil {
 		t.Fatal("the slow address's scrape gave up before the fast address was asked: the round scraped them one after another")
 	}
-	if at, slowAt := s.scrapes[fastAddr][0].At, <-answered; at.After(slowAt) {
-		t.Errorf("the fast address was stamped at %s, after the slow address answered at %s; a slow address shifted it", at, slowAt)
+	slowAnswered := <-answered
+	if at := s.scrapes[fastAddr][0].At; at.After(slowAnswered) {
+		t.Errorf("the fast address was stamped at %s, after the slow address answered at %s; a slow address shifted it", at, slowAnswered)
+	}
+	if completed := s.scrapes[slowAddr][0].CompletedAt; completed.Before(slowAnswered) || completed.IsZero() {
+		t.Errorf("the slow scrape's completion %s precedes the response at %s", completed, slowAnswered)
 	}
 }
 
@@ -182,6 +191,7 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 			"envoy_dispatch_db_pool_acquire_seconds_bucket{pool=\"shared\",le=\"0.005\"} %d\n"+
 			"dispatch_db_pool_in_use_conns{pool=\"shared\"} %d\n"+
 			"dispatch_db_pool_max_conns{pool=\"shared\"} 64\n"+
+			"dispatch_db_pool_backend_conns{pool=\"shared\"} 70\n"+
 			"go_goroutines 12\n", envoyMetricsBody, n, 10*n)
 	}))
 	defer srv.Close()
@@ -199,6 +209,9 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 	for i, scrape := range got {
 		if v, ok := scrape.Series[inUse]; !ok || v != float64(10*(i+1)) {
 			t.Errorf("scrape %d holds the pool's connections in use %v (kept %t), want %d", i+1, v, ok, 10*(i+1))
+		}
+		if v, ok := scrape.Series[metricKey("dispatch_db_pool_backend_conns", map[string]string{"pool": "shared"})]; !ok || v != 70 {
+			t.Errorf("scrape %d lost the actual backend count: %g (kept %t)", i+1, v, ok)
 		}
 		if _, ok := scrape.Series["go_goroutines"]; ok {
 			t.Errorf("scrape %d kept a series that is neither the server's nor a pool gauge", i+1)

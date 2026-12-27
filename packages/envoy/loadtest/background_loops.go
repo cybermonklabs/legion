@@ -130,8 +130,7 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classPhase, why: "step 1 reads each live owed document once, which queues its room on the reading process " +
 			"(PgVersioned.loadStored notes it, noteStoredUpdates queues it), and counts apart one deleted or with no document row, and one whose read answers 410 " +
 			"or 404 in a project the reader does not see, which only the hourly sweep compacts; step 3's edits owe each edited " +
-			"document a compaction (docs/append_writes.go:315-318), and step 4's stop of every api and rooms pod leaves each pod's " +
-			"queued rooms owed",
+			"document a compaction (docs/append_writes.go:315-318)",
 		drain: &phaseDrain{bound: 5 * time.Minute, readDocuments: true, period: "internal/dispatch/docs.compactTail",
 			begin: 18 * time.Minute, beginPeriod: "internal/dispatch/docs.compactMaxTailAge",
 			how: "one read of each live owed document's text (" + phaseDocumentRead + ") queues it on the reading process, whose queue first checks it compactTail (2 minutes) on and compacts it once it is due, " +
@@ -458,6 +457,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
 		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},
 	{"webhook redelivery sweep", "asks GitHub to redeliver the App webhook's failed deliveries each interval (cmd/dispatch/startup_github_loops.go's startGitHubLoops); GitHub's list of failures owes it work, not the data or the load"},
+	{"CI record revisions", "watches the CI records bucket's revision metadata in memory so cache validation reads no bucket (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state, which no write owes work"},
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go's startGitHubLoops); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go's startGitHubLoops), a fixed count of reads"},
 	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state, which no write owes work"},

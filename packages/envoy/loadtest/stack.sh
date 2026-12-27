@@ -950,8 +950,9 @@ cmd_setup() {
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
 # stack.sh: settings from the outage-load reproduction report of 2026-10-27
-# (dispatch://INFRA-514/artifact/load-reproduction-2026-10-27-md), plus commit timestamps for
-# delivery from commit and TCP only
+# (dispatch://INFRA-514/artifact/load-reproduction-2026-10-27-md), production's logging and I/O
+# timing flags, commit timestamps for delivery from commit, a log line for each statement of 1 s or
+# more with its parameters cut to 1kB, WAL I/O timing for pg_stat_io, and TCP only
 # (no socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
@@ -964,7 +965,13 @@ track_commit_timestamp = on
 logging_collector = on
 log_directory = '$PGDIR/log'
 log_filename = 'postgresql-%Y%m%d-%H%M.log'
-log_min_duration_statement = 50ms
+log_min_duration_statement = 1s
+log_parameter_max_length = 1kB
+log_parameter_max_length_on_error = 1kB
+log_temp_files = 8
+log_connections = on
+track_io_timing = on
+track_wal_io_timing = on
 log_lock_waits = on
 log_line_prefix = '%m [%p] %a '
 EOF

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -299,6 +300,106 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 	}
 }
 
+type timedBusPublisher struct {
+	Publisher
+	ctx          context.Context
+	acknowledged func()
+}
+
+func (p timedBusPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return timedBusSender{Sender: p.Publisher.WindowUntil(deadline), ctx: p.ctx, acknowledged: p.acknowledged}
+}
+
+type timedBusSender struct {
+	bus.Sender
+	ctx          context.Context
+	acknowledged func()
+}
+
+func (s timedBusSender) PublishAsync(item contracts.Envelope) <-chan error {
+	err := awaitAnswer(s.ctx, s.Sender.PublishAsync(item))
+	if err == nil {
+		s.acknowledged()
+	}
+	return answered(err)
+}
+
+func TestEachBusPublishKeepsItsLastAckBeforeItsOwnerSettles(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(at)
+	registry := metrics.New()
+	rig.broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
+	seedIssue(t, rig.database, "T-1", nil)
+	written := appendEvents(t, rig.database, rig.broker,
+		model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "first"}},
+		model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "second"}})
+	acknowledgements := []time.Duration{10 * time.Millisecond, 50 * time.Millisecond, 1100 * time.Millisecond, 1200 * time.Millisecond}
+	acknowledged := 0
+	deps := rig.deps()
+	deps.Publisher = timedBusPublisher{Publisher: rig.client, ctx: ctx, acknowledged: func() {
+		if acknowledged >= len(acknowledgements) {
+			t.Fatal("the two events sent more than their two issue subjects each")
+		}
+		fake.Set(at.Add(acknowledgements[acknowledged]))
+		acknowledged++
+	}}
+	outbox := holding(t, deps)
+	result, err := scanBatch(ctx, outbox.deps, unfenced{}, outbox.instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acknowledged != 4 || result.published != 2 {
+		t.Fatalf("acknowledged %d destinations and published %d events, want 4 and 2", acknowledged, result.published)
+	}
+	for _, event := range written {
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Errorf("event %d was not marked published", event.ID)
+		}
+	}
+	if count, sum := busSeries(t, registry); count != 2 || math.Abs(sum-1.25) > 1e-9 {
+		t.Errorf("the two bus deliveries count %d and sum %g s, want 2 and 1.25 s from their own last acknowledgements", count, sum)
+	}
+	text := string(registry.Text(events.LiveDeliveryMetric))
+	for _, want := range []string{
+		events.LiveDeliveryMetric + `_bucket{path="bus",le="0.05"} 1`,
+		events.LiveDeliveryMetric + `_bucket{path="bus",le="1"} 1`,
+		events.LiveDeliveryMetric + `_bucket{path="bus",le="1.5"} 2`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("bus timing lacks %q:\n%s", want, text)
+		}
+	}
+	if result.commitToAck.stamped != 2 || result.commitToAck.slowest != 1200*time.Millisecond || result.commitToAck.slowestID != written[1].ID {
+		t.Errorf("the batch's commit-to-ack summary is %+v, want two stamped events, slowest event %d at 1.2 s", result.commitToAck, written[1].ID)
+	}
+}
+
+func TestABusPublishWithNoAcknowledgedDestinationAddsNoTiming(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(at)
+	registry := metrics.New()
+	broker := events.NewBroker()
+	broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
+	broker.Delivery().Heard("", fmt.Sprintf("%d:1", at.UnixMicro()))
+	event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 1, CreatedAt: at}}}
+	event.sends = []*chainSend{
+		{event: event, state: refused},
+		{event: event, state: skipped},
+		{event: event, state: reached, dest: destination{forward: &roleForward{skip: "no holder"}}},
+	}
+	event.outcome = outcome{state: published, reached: []string{"unused role route"}}
+	result := observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event})
+	if count, _ := busSeries(t, registry); count != 0 || result.stamped != 0 || result.unstamped != 0 {
+		t.Fatalf("an event with no acknowledged destination recorded %d bus observations and %+v, want no timing", count, result)
+	}
+}
+
 func TestTheSentBatchLineNamesItsSlowestCommitToAck(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
@@ -310,17 +411,18 @@ func TestTheSentBatchLineNamesItsSlowestCommitToAck(t *testing.T) {
 	event := func(id int64, created time.Duration, state outcomeState) *batchEvent {
 		e := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id, CreatedAt: now.Add(-created)}}}
 		e.outcome = outcome{id: id, state: state, reached: []string{"notifications.dispatch.issue.T-1.updated"}}
+		e.acked = now.Add(50 * time.Millisecond)
 		e.sends = []*chainSend{{event: e, state: reached}, {event: e, state: reached},
 			{event: e, dest: destination{forward: &roleForward{skip: "no holder"}}, state: reached}}
 		return e
 	}
-	acked := now.Add(50 * time.Millisecond)
 	skipped := event(16, 10*time.Second, published)
 	skipped.sends = skipped.sends[2:]
+	skipped.acked = time.Time{}
 	var batch batchResult
-	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(11, 5*time.Second, published), event(15, 2*time.Second, owedAgain)}, acked))
+	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(11, 5*time.Second, published), event(15, 2*time.Second, owedAgain)}))
 	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(12, 701*time.Millisecond, published), event(13, 301*time.Millisecond, published),
-		event(14, 10*time.Second, published), skipped}, acked))
+		event(14, 10*time.Second, published), skipped}))
 	batch.sent, batch.published, batch.firstID, batch.lastID = 5, 5, 11, 15
 	var line bytes.Buffer
 	slog.New(slog.NewTextHandler(&line, nil)).Info(sentBatchMessage, sentBatchAttrs(uuid.Nil, batch)...)

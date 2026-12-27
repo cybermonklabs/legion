@@ -44,7 +44,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 	if len(logs) == 0 {
 		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
 	}
-	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	rl := requestLines{byFamily: map[routeFamily][]int64{}, windowStart: ws, windowEnd: we}
 	var unread string
 	for _, path := range logs {
 		f, err := os.Open(path)

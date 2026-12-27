@@ -467,7 +467,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance, check Pr
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
-	config := pool.Config()
+	config := pool.NamedConfig("registry")
 	config.MaxConns = store.RegistryPoolSize()
 	config.MinConns = 0
 	config.MinIdleConns = 0

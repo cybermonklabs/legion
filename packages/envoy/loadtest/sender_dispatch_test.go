@@ -202,7 +202,7 @@ func TestEveryMergeCopyTellsTheFakeBeforeItsOwnEnvelopesAndNotTheOthers(t *testi
 	defer github.Close()
 	defer unhold()
 
-	publish, _, closeNATS, err := jetStreamPublisher(uri)
+	publish, transport, closeNATS, err := jetStreamPublisher(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestEveryMergeCopyTellsTheFakeBeforeItsOwnEnvelopesAndNotTheOthers(t *testi
 	arrivals := 0
 	driver := &mergesDriver{
 		perDay: 86_400, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: open, authors: []string{"alice"},
-		copies: copies, replicas: replicas, publish: publish, ackWait: 30 * time.Second,
+		copies: copies, replicas: replicas, publish: publish, transport: transport, ackWait: 30 * time.Second,
 		receipts: newPhaseReceiptCollector("run"),
 		tell: func(ctx context.Context, m githubfake.Merge) error {
 			return githubfake.TellMerge(ctx, github.Client(), github.URL, m)
@@ -260,8 +260,8 @@ func TestEveryMergeCopyTellsTheFakeBeforeItsOwnEnvelopesAndNotTheOthers(t *testi
 	case <-time.After(30 * time.Second):
 		t.Fatal("the driver did not finish once copy 1's notification was answered")
 	}
-	if rec.Merges != copies || rec.Envelopes != 2*copies || rec.Acked != 2*copies || rec.Unacked != 0 {
-		t.Errorf("the record is %+v; want %d merges, each told to the fake and its two envelopes acknowledged", rec, copies)
+	if rec.Attempts != copies || rec.Merges != copies || rec.Envelopes != 2*copies || rec.Acked != 2*copies || rec.Unacked != 0 {
+		t.Errorf("the record is %+v; want %d attempted merges, each told to the fake and its two envelopes acknowledged", rec, copies)
 	}
 	if rec.PhaseReceipts == nil || len(rec.PhaseReceipts.Attempts) != 2*copies {
 		t.Fatalf("the phase's receipt ledger is %+v, want %d independent NATS attempts", rec.PhaseReceipts, 2*copies)
@@ -293,11 +293,11 @@ func TestTheMergeReportBoundsPublisherWritesThroughItsFinalClose(t *testing.T) {
 	var closed uint64
 	var finalWrite time.Time
 	run := &mergesRun{
-		driver: &mergesDriver{receipts: receipts, lastSent: trace.lastSent},
+		driver: &mergesDriver{receipts: receipts, transport: trace},
 		views:  &deliveryViews{}, record: record, tailReceipt: tail,
 		close: func() {
 			finalWrite = time.Now()
-			trace.wrote(finalWrite)
+			trace.wrote(finalWrite, 1)
 			closed = phaseEvent()
 		},
 	}
@@ -313,6 +313,9 @@ func TestTheMergeReportBoundsPublisherWritesThroughItsFinalClose(t *testing.T) {
 	}
 	if got.LastSent == nil || !got.LastSent.Equal(finalWrite) {
 		t.Errorf("merges.json last_sent=%v, want the write during final close at %v", got.LastSent, finalWrite)
+	}
+	if got.Written != 1 {
+		t.Errorf("merges.json written=%d, want the publication write during final close", got.Written)
 	}
 	if got.PhaseReceipts == nil || got.PhaseReceipts.Domain != "run" || len(got.PhaseReceipts.Attempts) != 2 {
 		t.Fatalf("merges.json kept %+v, want the run ledger including the final publisher tail", got.PhaseReceipts)

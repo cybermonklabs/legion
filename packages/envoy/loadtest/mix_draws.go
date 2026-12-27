@@ -124,12 +124,6 @@ func (s *mixSetup) planHoles() {
 			if h.resolver == resolveUUID && !e.correlation.fills(hole) && e.correlation != correlateOwned {
 				h.mapPlainIDs(s, e.Route, holeSpread(e.source.Keys, hole))
 			}
-			if e.correlation == correlateDoc && hole == "key" && s.pools.read {
-				h.rest = s.pools.docRoutes[e.Route].tail
-			}
-			if e.correlation == correlateDoc && hole == "slug" {
-				h.poolRest = true
-			}
 			if pool := s.pools.targets[e.Method+" "+e.Route]; pool != nil && hole == correlatedPoolHole(e) {
 				h.rest, h.poolRest = pool.sources.tail, true
 			}
@@ -483,12 +477,12 @@ func (s *mixSetup) docOwners(route string) (owners []string, project bool) {
 
 func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (map[string]string, map[string]string, int, string) {
 	s := d.s
-	owners, project := s.docOwners(e.Route)
-	src := ""
-	if h := s.holeOf(e, "key"); h != nil {
-		src, _ = h.draw(r)
-	}
+	_, project := s.docOwners(e.Route)
 	if s.pools.dry {
+		src := ""
+		if h := s.holeOf(e, "key"); h != nil {
+			src, _ = h.draw(r)
+		}
 		key := src
 		var source string
 		if project {
@@ -508,60 +502,29 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 		}
 		return vals, srcs, 0, key
 	}
-	remapped := 0
-	owner, source := src, src
-	if stand, ok := s.pools.docRoutes[e.Route].stand[src]; ok {
-		owner = stand
-		remapped++
-	}
-	docs := s.pools.docs[owner]
-	if len(docs) == 0 {
-		if len(owners) > 0 {
-			owner = owners[r.IntN(len(owners))]
-			source, docs = owner, s.pools.docs[owner]
-		}
-		remapped++
-	}
-	if len(docs) == 0 {
+	c := s.pools.docJoint[e.Route]
+	if c == nil {
 		return nil, nil, 0, ""
 	}
-	slugs := s.pools.docSlugs[e.Route][owner]
-	sourceSlug := ""
-	if h := s.holeOf(e, "slug"); h != nil {
-		sourceSlug, _ = h.draw(r)
+	pair, sent := c.draw(r)
+	owner, slug := c.owners[pair.owner], c.slugs[pair.slug]
+	srcs := map[string]string{"key": owner.source, "slug": slug.source}
+	if !sent {
+		return nil, srcs, 0, ""
 	}
-	slug := sourceSlug
-	if stand, ok := slugs.stand[slug]; ok {
-		slug = stand
-		remapped++
-	} else if !slices.Contains(slugs.list, slug) {
-		available := slugs.tail
-		if len(available) == 0 {
-			available = slugs.list
-		}
-		if len(available) > 0 {
-			slug = available[r.IntN(len(available))]
-		}
+	remapped := 0
+	if owner.source != owner.image {
 		remapped++
 	}
-	var doc mixDoc
-	for _, held := range docs {
-		if held.slug == slug {
-			doc = held
-			break
-		}
+	if slug.source != slug.image {
+		remapped++
 	}
-	key := owner
-	if project {
-		if s.spans[owner] == 0 {
-			key = s.project(r)
-			remapped++
-		}
-	} else {
-		key, _ = s.replicaKey(owner, r)
+	doc := s.pools.docs[owner.image][pair.doc]
+	key := owner.image
+	if !project {
+		key, _ = s.replicaKey(owner.image, r)
 	}
 	vals := map[string]string{"key": key, "slug": doc.slug}
-	srcs := map[string]string{"key": source, "slug": cmp.Or(sourceSlug, doc.slug)}
 	if withNumber {
 		num := "1"
 		if len(doc.versions) > 0 {

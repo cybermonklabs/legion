@@ -115,16 +115,6 @@ func poolConstructorNames(t *testing.T) []string {
 	return names
 }
 
-// Every pool this package opens observes its waits under a name of its own, once each, whatever
-// context it is asked on: the shared pool's under SharedPoolName, a request's acquire as a
-// background worker's, and each separate pool's under the name it is opened with, which its copy
-// of the shared pool's configuration does not add to the shared pool's series. A wait that ends
-// in a failed acquire is observed too, and so is the wait behind a held connection. A pool another
-// package opens from Pool.Config (the server process registry's) observes nothing. The list of
-// pools is read from pool.go and store.go themselves, so a pool added there without a row here
-// fails by name. The store is a database of its own opened through Open, which storetest.Open's
-// clone is opened through too: storetest imports this package, so its tests cannot use it.
-//
 //nolint:paralleltest // the acquire that waits behind its 200 ms hold of the health pool's connection must begin in the hold's first 100 ms, time the load of tests running beside it could use up.
 func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 	ctx := context.Background()
@@ -283,6 +273,37 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 		contended := poolSeriesOf(t, registry)["health probe"]
 		if got, took := contended.count-failed.count, contended.sum-failed.sum; got != 1 || took < (hold/2).Seconds() {
 			t.Fatalf("the contended acquire added %d observations of %g s, want one of at least %s", got, took, hold/2)
+		}
+	})
+
+	t.Run("a named copied pool observes only its own waits", func(t *testing.T) {
+		config := database.Pool.NamedConfig("registry")
+		config.MaxConns = 1
+		config.MinConns = 0
+		config.MinIdleConns = 0
+		copied, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer copied.Close()
+		before := poolSeriesOf(t, registry)
+		holder, err := copied.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bounded, cancel := context.WithCancel(ctx)
+		cancel()
+		if unexpected, err := copied.Acquire(bounded); err == nil {
+			unexpected.Release()
+			t.Error("an acquire on the full pool succeeded after cancellation")
+		}
+		holder.Release()
+		after := poolSeriesOf(t, registry)
+		if got := after["registry"].count - before["registry"].count; got != 2 {
+			t.Errorf("one successful and one canceled registry acquire added %d observations, want 2", got)
+		}
+		if after[SharedPoolName] != before[SharedPoolName] {
+			t.Errorf("the copied pool changed shared waits from %+v to %+v", before[SharedPoolName], after[SharedPoolName])
 		}
 	})
 

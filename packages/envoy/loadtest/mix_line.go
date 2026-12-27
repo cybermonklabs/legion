@@ -201,7 +201,10 @@ type userAgent struct {
 	Browser bool
 }
 
-const userAgentNone = "(none)"
+const (
+	userAgentNone    = "(none)"
+	userAgentBrowser = "browser"
+)
 
 var browserProducts = []struct{ token, product string }{
 	{"Edg/", "Edge"},
@@ -222,7 +225,7 @@ func parseUserAgent(ua string) userAgent {
 				return userAgent{Product: browser.product, Version: major, Browser: true}
 			}
 		}
-		return userAgent{Product: "browser", Browser: true}
+		return userAgent{Product: userAgentBrowser, Browser: true}
 	}
 	first, rest, _ := strings.Cut(ua, " ")
 	product, version, _ := strings.Cut(first, "/")
@@ -232,6 +235,18 @@ func parseUserAgent(ua string) userAgent {
 		}
 	}
 	return userAgent{Product: product, Version: version}
+}
+
+func browserProduct(product string) bool {
+	if product == userAgentBrowser {
+		return true
+	}
+	for _, browser := range browserProducts {
+		if browser.product == product {
+			return true
+		}
+	}
+	return false
 }
 
 func pathHoles(route, path string) []lineField {

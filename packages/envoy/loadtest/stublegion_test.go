@@ -79,12 +79,6 @@ func writeLegionSample(t *testing.T, lines ...any) string {
 	return path
 }
 
-// TestStubLegionReadsEachProjectsDayFromItsWholeReads: the sample's whole read lines give each
-// project its answers (their time and size), its whole reads of the day, its events of the day from
-// the stateSeq of its first and last good read of the store its last good read names, and the
-// issues its smallest answer holds; a project with fewer than two good reads of one store has no
-// events. The answer time is every line's. A line of another message, another day or no time is
-// refused by its number.
 func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
 	t.Parallel()
 	sample := writeLegionSample(t,
@@ -129,15 +123,6 @@ func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
 	}
 }
 
-// TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient: Dispatch's own client
-// (legion.Client.State), presenting a project's bearer, reads a state of that project the intake's
-// whole read takes as a good one (its daemon block's project, stateSeq, stateId and stateRun, and a
-// dispatch_url), holding the project's issues, at the size and after the time drawn from the
-// project's answers. A read drawn from a failed read of the day fails as it did, a 503 of its size
-// after its time, and one whose record alone failed is answered good; each is the daemon's answer,
-// counted so. A bearer the stand-in does not hold is refused 403, as the daemon refuses it, and the
-// stand-in counts the answers and the refusal under its stand-ins.json key.
-//
 //nolint:paralleltest // it sends on http.DefaultTransport (Dispatch's Legion client, legion.New), whose idle connections another test's httptest.Server.Close closes.
 func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *testing.T) {
 	sample := writeStubSample(t, "2026-11-30", "a test",
@@ -197,10 +182,6 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 	}
 }
 
-// TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple: each project's schedule sends its events
-// of the day and a gap for each of its whole reads of the day, both times the multiple, as one
-// Poisson process; each message carries one event at the sequence after the last, but a gap's,
-// which skips one, so the stream lacks an event the state holds and Dispatch reads it whole.
 func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
 	t.Parallel()
 	sample := writeStubSample(t, "2026-11-30", "a test",
@@ -247,14 +228,6 @@ func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
 	}
 }
 
-// TestStubLegionFeedsDispatchsOwnLegionIntake: Dispatch's own Legion state intake, on a copy's
-// database and NATS, with the run's bearer bound to the stand-in's URL, reads each project whole
-// from the stand-in and takes it as a good read (the cursor at the stand-in's store and sequence),
-// applies each message the stand-in publishes (one legion_reads row of kind events each, the
-// cursor at the last), and owes a gap read for a gap; the whole read line it logs is one the
-// stand-in's sample reader reads back once it holds only the fields the stand-in reads, and refuses
-// as logged. No message fails to publish.
-//
 //nolint:paralleltest // it swaps slog's default logger for the intake's lines (logtest.SetDefault).
 func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	database := storetest.Open(t)
@@ -343,16 +316,16 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish := func(msg *natsgo.Msg) error { _, err := js.PublishMsg(msg); return err }
+	publish := func(_ context.Context, msg *natsgo.Msg) error { _, err := js.PublishMsg(msg); return err }
 	r := mathrand.New(mathrand.NewPCG(1, 1))
 	const messages = 5
 	for range messages {
-		stand.publishOne(publish, state, r.IntN(len(state.phases)), 1, false)
+		stand.publishOne(ctx, publish, nil, state, r.IntN(len(state.phases)), 1, false)
 	}
 	waitFor("apply each message", func(c cursor) bool {
 		return c.applied == messages && c.lastSeq != nil && *c.lastSeq == state.currentSeq()
 	})
-	stand.publishOne(publish, state, r.IntN(len(state.phases)), 1, true)
+	stand.publishOne(ctx, publish, nil, state, r.IntN(len(state.phases)), 1, true)
 	waitFor("owe a gap read for the gap", func(c cursor) bool { return strings.Contains(strings.Join(c.reasons, ","), legion.ReadReasonGap) })
 	if failed := standInServedAt(t, server)[stubLegionKey].FailedPublishes; failed != 0 {
 		t.Errorf("the stand-in failed to publish %d of its messages to the copy's NATS", failed)
@@ -438,14 +411,84 @@ func (p *legionPublished) since(n int) ([]stubLegionMessage, []string) {
 	return slices.Clone(p.messages[n:]), slices.Clone(p.ids[n:])
 }
 
-func legionPublishing(t testing.TB, stand *stubLegion, published *legionPublished) func(query string) int {
+func (p *legionPublished) open(context.Context) (stubLegionTransport, error) {
+	var mu sync.Mutex
+	closed := false
+	return stubLegionTransport{
+		publish: func(_ context.Context, msg *natsgo.Msg) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if closed {
+				return natsgo.ErrConnectionClosed
+			}
+			return p.publish(msg)
+		},
+		close: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			closed = true
+		},
+	}, nil
+}
+
+func legionEvidence(t testing.TB, stand *stubLegion, wantLastSent bool) phaseWriterRecord {
+	t.Helper()
+	response := httptest.NewRecorder()
+	stand.handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/loadgen/phase-receipts", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("phase receipts answered %d: %s", response.Code, response.Body.String())
+	}
+	var evidence phaseWriterRecord
+	if err := json.Unmarshal(response.Body.Bytes(), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence.PhaseReceipts == nil || evidence.PhaseReceipts.Domain != "legion" {
+		t.Fatalf("phase receipts supplied the wrong domain: %+v", evidence)
+	}
+	if wantLastSent {
+		if evidence.LastSent == nil || evidence.LastSent.IsZero() {
+			t.Fatalf("actual NATS transport omitted raw write last_sent: %+v", evidence)
+		}
+	} else if evidence.LastSent != nil {
+		t.Fatalf("phase receipts fabricated last_sent without a raw write trace: %+v", evidence)
+	}
+	for _, attempt := range evidence.PhaseReceipts.Attempts {
+		if attempt.Writer != "legion" || attempt.Transport != "nats" || attempt.Outcome != phaseReceiptUnknown ||
+			attempt.Process != "" || attempt.ReceiptAt != nil {
+			t.Fatalf("NATS publication supplied receiver evidence: %+v", attempt)
+		}
+	}
+	return evidence
+}
+
+func legionFinishedTail(t testing.TB, evidence phaseWriterRecord) phaseReceipt {
+	t.Helper()
+	attempts := evidence.PhaseReceipts.Attempts
+	if len(attempts) < 2 || evidence.Attempts != len(attempts)-1 {
+		t.Fatalf("phase evidence did not count its dial/publish attempts separately from its tail: %+v", evidence)
+	}
+	tail := attempts[0]
+	if !evidence.PhaseReceipts.tailClosed() || tail.Correlation != phasePublisherTail ||
+		tail.BeginEvent == 0 || tail.EndEvent <= tail.BeginEvent || tail.SendEnd.Before(tail.SendStart) {
+		t.Fatalf("publisher lifetime is not closed: %+v", tail)
+	}
+	for _, attempt := range attempts[1:] {
+		if attempt.BeginEvent <= tail.BeginEvent || attempt.EndEvent <= attempt.BeginEvent || attempt.EndEvent >= tail.EndEvent {
+			t.Fatalf("publisher tail does not enclose its attempt: tail %+v, attempt %+v", tail, attempt)
+		}
+	}
+	return tail
+}
+
+func legionPublishing(t testing.TB, stand *stubLegion, open func(context.Context) (stubLegionTransport, error)) func(query string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		stand.publish(ctx, published.publish)
+		stand.publish(ctx, open)
 		close(done)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
+	<-stand.ready
 	handler := stand.handler()
 	return func(query string) int {
 		response := httptest.NewRecorder()
@@ -454,8 +497,6 @@ func legionPublishing(t testing.TB, stand *stubLegion, published *legionPublishe
 	}
 }
 
-// TestStubLegionCountsAMessageItFailedToPublish: a message the stand-in could not publish is counted
-// on its served route as a failed publish, beside a message it published.
 func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 	t.Parallel()
 	opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
@@ -466,20 +507,13 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 	server := httptest.NewServer(stand.handler())
 	t.Cleanup(server.Close)
 	refused := errors.New("nats: no responders available for request")
-	stand.publishOne(func(*natsgo.Msg) error { return refused }, stand.states["LGA"], 0, 3, false)
-	stand.publishOne(func(*natsgo.Msg) error { return nil }, stand.states["LGA"], 0, 1, false)
+	stand.publishOne(context.Background(), func(context.Context, *natsgo.Msg) error { return refused }, nil, stand.states["LGA"], 0, 3, false)
+	stand.publishOne(context.Background(), func(context.Context, *natsgo.Msg) error { return nil }, nil, stand.states["LGA"], 0, 1, false)
 	if served := standInServedAt(t, server)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3}) {
 		t.Errorf("after 3 messages failed to publish and 1 published, the stand-in served %+v, want 3 failed publishes", served)
 	}
 }
 
-// TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3: from the pre-window
-// phase's step 2 the stand-in publishes nothing; in step 3 it publishes each project's day at
-// multiple 1 for the phase's time, each message M times, each copy a transaction of its own changing
-// the same issue, under a message id of its own, then nothing until step 7 sets the window's
-// multiple again; and a phase at multiple 3, after a longer window, draws the same messages as one
-// at multiple 1: the phase draws afresh, whatever the window published. A setting the route cannot
-// read is refused 400.
 func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t *testing.T) {
 	t.Parallel()
 	sample, tokens := legionPhaseSample(t), writeLegionTokens(t, map[string]string{"LGA": "token-a"})
@@ -490,7 +524,7 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 				t.Fatal(err)
 			}
 			stand, published := newStubLegion(opts, log.New(io.Discard, "", 0)), &legionPublished{}
-			return stand, published, legionPublishing(t, stand, published)
+			return stand, published, legionPublishing(t, stand, published.open)
 		}
 		waitFor := func(what string, done func() bool) {
 			t.Helper()
@@ -546,10 +580,44 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 				}
 				groups = append(groups, group[0])
 			}
+			evidence := legionEvidence(t, stand, false)
+			tail := legionFinishedTail(t, evidence)
+			if evidence.Attempts != len(messages)+1 {
+				t.Errorf("phase counted %d attempts for %d messages and its dial", evidence.Attempts, len(messages))
+			}
+			before := phaseEvents.Load()
+			probe := httptest.NewRecorder()
+			stand.handler().ServeHTTP(probe, httptest.NewRequest(http.MethodGet, "/loadgen/phase-events", nil))
+			event, err := strconv.ParseUint(strings.TrimSuffix(probe.Body.String(), "\n"), 10, 64)
+			if err != nil || !strings.HasSuffix(probe.Body.String(), "\n") || event < before || event > phaseEvents.Load() || event < tail.EndEvent {
+				t.Fatalf("phase-events is not the receipt event clock: %q (%v), tail %+v", probe.Body.String(), err, tail)
+			}
+			if status := set("mode=hold"); status != http.StatusOK {
+				t.Fatalf("verification hold answered %d", status)
+			}
+			if got := legionEvidence(t, stand, false); !slices.Equal(got.PhaseReceipts.Attempts, evidence.PhaseReceipts.Attempts) || got.Attempts != evidence.Attempts {
+				t.Fatalf("verification hold extended the completed publisher lifetime: before %+v, after %+v", evidence, got)
+			}
 			if status := set("mode=window"); status != http.StatusOK {
 				t.Fatalf("mode=window answered %d", status)
 			}
 			waitFor("publish again at step 7", func() bool { return published.count() > after })
+			if got := legionEvidence(t, stand, false); !slices.Equal(got.PhaseReceipts.Attempts, evidence.PhaseReceipts.Attempts) || got.Attempts != evidence.Attempts {
+				t.Fatalf("window publishing replaced completed phase evidence: before %+v, after %+v", evidence, got)
+			}
+			if status := set("mode=phase&copies=1&for=300ms"); status != http.StatusOK {
+				t.Fatalf("second phase answered %d", status)
+			}
+			waitFor("hold after the second phase", func() bool {
+				stand.mu.Lock()
+				defer stand.mu.Unlock()
+				return stand.publishing.Mode == stubLegionHold
+			})
+			later := legionEvidence(t, stand, false)
+			laterTail := legionFinishedTail(t, later)
+			if laterTail.BeginEvent <= tail.EndEvent || evidence.PhaseReceipts.Attempts[0] != tail {
+				t.Fatalf("new phase did not reset evidence after closing the old phase: old %+v, new %+v", evidence, later)
+			}
 			for _, bad := range []string{"mode=phase&copies=0&for=1s", "mode=phase&copies=2&for=0s", "mode=phase&copies=2", "mode=fly", "mode=hold&copies=2"} {
 				if status := set(bad); status != http.StatusBadRequest {
 					t.Errorf("%s answered %d, want 400", bad, status)
@@ -565,4 +633,253 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 			}
 		}
 	})
+}
+
+func TestStubLegionJoinsBlockedPublisherBeforeEndingItsTail(t *testing.T) {
+	t.Parallel()
+	sample, tokens := legionPhaseSample(t), writeLegionTokens(t, map[string]string{"LGA": "token-a"})
+	for _, mode := range []string{"hold", "window", "phase", "timeout", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				opts, err := stubLegionArgs([]string{"-sample", sample, "-token-file", tokens, "-nats", "nats://127.0.0.1:1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stand := newStubLegion(opts, log.New(io.Discard, "", 0))
+				stand.setPublishing(stubLegionPublishing{Mode: stubLegionHold})
+				entered, closing := make(chan struct{}), make(chan struct{})
+				releaseClose, releasePublish := make(chan struct{}), make(chan struct{})
+				var unblockClose, unblockPublish sync.Once
+				release := func() {
+					unblockClose.Do(func() { close(releaseClose) })
+					unblockPublish.Do(func() { close(releasePublish) })
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				var closedEvent, joinedEvent uint64
+				opens := 0
+				published := &legionPublished{}
+				open := func(ctx context.Context) (stubLegionTransport, error) {
+					opens++
+					if opens > 1 {
+						return published.open(ctx)
+					}
+					return stubLegionTransport{
+						publish: func(context.Context, *natsgo.Msg) error {
+							close(entered)
+							<-closing
+							<-releasePublish
+							joinedEvent = phaseEvent()
+							return natsgo.ErrConnectionClosed
+						},
+						close: func() {
+							close(closing)
+							<-releaseClose
+							closedEvent = phaseEvent()
+						},
+					}, nil
+				}
+				go func() { stand.publish(ctx, open); close(done) }()
+				t.Cleanup(func() { release(); cancel(); <-done })
+				<-stand.ready
+				set := func(query string) int {
+					response := httptest.NewRecorder()
+					stand.handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, stubLegionPublishingRoute+"?"+query, nil))
+					return response.Code
+				}
+				if status := set("mode=phase&copies=3&for=1h"); status != http.StatusOK {
+					t.Fatalf("phase answered %d", status)
+				}
+				<-entered
+				before := legionEvidence(t, stand, false)
+				stand.mu.Lock()
+				prior := stand.receipts
+				stand.mu.Unlock()
+				returned := make(chan int, 1)
+				go func() {
+					switch mode {
+					case "shutdown":
+						cancel()
+						<-done
+						returned <- http.StatusOK
+					case "timeout":
+						stand.mu.Lock()
+						changed := stand.changed
+						stand.mu.Unlock()
+						<-changed
+						returned <- http.StatusOK
+					case "phase":
+						returned <- set("mode=phase&copies=1&for=1h")
+					default:
+						returned <- set("mode=" + mode)
+					}
+				}()
+				<-closing
+				assertPending := func(what string) {
+					t.Helper()
+					synctest.Wait()
+					select {
+					case status := <-returned:
+						t.Fatalf("%s returned %d before %s", mode, status, what)
+					default:
+					}
+					if tail := prior.snapshot().Attempts[0]; tail.EndEvent != 0 || !tail.SendEnd.IsZero() {
+						t.Fatalf("tail ended before %s: %+v", what, tail)
+					}
+				}
+				assertPending("transport close")
+				unblockClose.Do(func() { close(releaseClose) })
+				assertPending("blocked publish joined")
+				unblockPublish.Do(func() { close(releasePublish) })
+				if status := <-returned; status != http.StatusOK {
+					t.Fatalf("%s answered %d", mode, status)
+				}
+				completed := prior.snapshot()
+				tail := legionFinishedTail(t, phaseWriterRecord{PhaseReceipts: &completed, Attempts: len(completed.Attempts) - 1})
+				if tail.EndEvent <= closedEvent || tail.EndEvent <= joinedEvent || closedEvent == 0 || joinedEvent == 0 {
+					t.Fatalf("tail ended before close/join: tail %+v, close %d, join %d", tail, closedEvent, joinedEvent)
+				}
+				if len(completed.Attempts) != 3 {
+					t.Fatalf("stopped publisher attempted later copies after cancellation: %+v", completed)
+				}
+				if before.PhaseReceipts.Attempts[0].EndEvent != 0 {
+					t.Fatal("completed tail rewrote a previously read snapshot")
+				}
+				if mode == "phase" {
+					later := legionEvidence(t, stand, false)
+					if later.PhaseReceipts.Attempts[0].BeginEvent <= tail.EndEvent {
+						t.Fatalf("new phase began before prior transport joined: old %+v, new %+v", tail, later)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestStubLegionKeepsFailedDialAttemptsAndControlMethods(t *testing.T) {
+	t.Parallel()
+	opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		stand := newStubLegion(opts, log.New(io.Discard, "", 0))
+		stand.setPublishing(stubLegionPublishing{Mode: stubLegionHold})
+		refused := errors.New("dial refused")
+		set := legionPublishing(t, stand, func(context.Context) (stubLegionTransport, error) {
+			return stubLegionTransport{}, refused
+		})
+		for _, route := range []string{"/loadgen/phase-events", "/loadgen/phase-receipts"} {
+			response := httptest.NewRecorder()
+			stand.handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, route, nil))
+			if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+				t.Fatalf("POST %s answered %d with Allow %q", route, response.Code, response.Header().Get("Allow"))
+			}
+		}
+		response := httptest.NewRecorder()
+		stand.handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, stubLegionPublishingRoute, nil))
+		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodPost {
+			t.Fatalf("GET publishing answered %d with Allow %q", response.Code, response.Header().Get("Allow"))
+		}
+		if status := set("mode=phase&copies=1&for=300ms"); status != http.StatusOK {
+			t.Fatalf("phase answered %d", status)
+		}
+		testwait.Eventually(t, "the failed-dial phase to finish", func() bool {
+			stand.mu.Lock()
+			defer stand.mu.Unlock()
+			return stand.publishing.Mode == stubLegionHold
+		})
+		evidence := legionEvidence(t, stand, false)
+		legionFinishedTail(t, evidence)
+		if evidence.Attempts < 2 || evidence.PhaseReceipts.Attempts[1].Correlation != "publisher-open" {
+			t.Fatalf("failed dial disappeared from phase evidence: %+v", evidence)
+		}
+		for _, attempt := range evidence.PhaseReceipts.Attempts[1:] {
+			if attempt.Error != refused.Error() {
+				t.Errorf("failed-dial attempt lost its error: %+v", attempt)
+			}
+		}
+		if failed := stand.counts.of(stubLegionKey).failedPublishes.Load(); failed != int64(evidence.Attempts-1) {
+			t.Errorf("served %d failed publishes for %d failed message attempts", failed, evidence.Attempts-1)
+		}
+	})
+}
+
+func TestStubLegionClosesActualNATSPublisherAndKeepsPubAckUnknown(t *testing.T) {
+	t.Parallel()
+	_, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	relay := testnats.StartReplyHold(t, natsURL)
+	opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", relay.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand := newStubLegion(opts, log.New(io.Discard, "", 0))
+	stand.setPublishing(stubLegionPublishing{Mode: stubLegionHold})
+	transports := make(chan stubLegionTransport, 2)
+	disconnected := make(chan struct{}, 1)
+	connected := make(chan *natsgo.Conn, 2)
+	set := legionPublishing(t, stand, func(ctx context.Context) (stubLegionTransport, error) {
+		transport, err := openStubLegionPublisher(ctx, relay.URL(), natsgo.DisconnectErrHandler(func(nc *natsgo.Conn, _ error) {
+			if nc.IsReconnecting() {
+				select {
+				case disconnected <- struct{}{}:
+				default:
+				}
+			}
+		}), natsgo.ConnectHandler(func(nc *natsgo.Conn) {
+			connected <- nc
+		}))
+		if err == nil {
+			transports <- transport
+		}
+		return transport, err
+	})
+	if status := set("mode=phase&copies=1&for=1h"); status != http.StatusOK {
+		t.Fatalf("phase answered %d", status)
+	}
+	first := testwait.Receive(t, "the phase's NATS connection", transports)
+	testwait.Receive(t, "the first phase's connected NATS transport", connected)
+	testwait.Eventually(t, "a real PubAck", func() bool { return stand.published.Load() > 0 })
+	if status := set("mode=hold"); status != http.StatusOK {
+		t.Fatalf("hold answered %d", status)
+	}
+	completed := legionEvidence(t, stand, true)
+	tail := legionFinishedTail(t, completed)
+	msg, err := stand.states["LGA"].change(0, time.Now(), false).natsMsg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.publish(context.Background(), msg); !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Fatalf("the joined transport can publish again: %v", err)
+	}
+	held := relay.Hold(contracts.LegionStateSubject(stubLegionToken("LGA")))
+	if status := set("mode=phase&copies=1&for=1h"); status != http.StatusOK {
+		t.Fatalf("second phase answered %d", status)
+	}
+	second := testwait.Receive(t, "the second phase's NATS connection", transports)
+	secondConnection := testwait.Receive(t, "the second phase's connected NATS transport", connected)
+	testwait.Receive(t, "the second phase's withheld PubAck", held.Withheld())
+	relay.Cut()
+	testwait.Receive(t, "the phase publisher to enter reconnect", disconnected)
+	if !secondConnection.IsReconnecting() {
+		t.Fatal("the blocked phase did not retain its reconnecting NATS transport")
+	}
+	if status := set("mode=hold"); status != http.StatusOK {
+		t.Fatalf("hold while reconnecting answered %d", status)
+	}
+	later := legionEvidence(t, stand, true)
+	if next := legionFinishedTail(t, later); next.BeginEvent <= tail.EndEvent {
+		t.Fatalf("second phase reused the first transport lifetime: first %+v, second %+v", tail, next)
+	}
+	if err := second.publish(context.Background(), msg); !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Fatalf("the blocked publisher's transport stayed usable after hold: %v", err)
+	}
+	relay.Restore()
+	if !secondConnection.IsClosed() {
+		t.Fatal("hold left the reconnecting NATS connection open")
+	}
+	if completed.PhaseReceipts.Attempts[0] != tail {
+		t.Fatal("later phase changed the completed prior read")
+	}
 }
