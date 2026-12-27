@@ -505,6 +505,13 @@ type TaskView struct {
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+
+	MissingIndependentPasses []IndependentPassView `json:"missingIndependentPasses,omitempty"`
+}
+
+type IndependentPassView struct {
+	Task string `json:"task"`
+	Head string `json:"head,omitempty"`
 }
 
 type AgentStepView struct {

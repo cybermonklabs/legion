@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type Inputs struct {
@@ -328,8 +329,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var merging, verifying string
-			var merges, mergingRead, verifies, verifyingRead bool
+			merging, merges := (&record.StoredPlan{Tasks: tasks}).MergingTask()
+			var verifying string
+			var verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -347,13 +349,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
 					}
 				}
-				if view.Tasks[i].MergeWait != nil {
-					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
-						mergingRead = true
-					}
-					if merges && task.Task == merging {
-						view.MergeWait = view.Tasks[i].MergeWait
+				if merges && task.Task == merging {
+					view.MergeWait = view.Tasks[i].MergeWait
+					if view.Tasks[i].Wait == string(record.StepWaitAttestation) {
+						owed, err := mergePassesOwed(ctx, in, issue, task.Task, prs.Tasks)
+						if err != nil {
+							return api.State{}, err
+						}
+						view.Tasks[i].MissingIndependentPasses = owed
 					}
 				}
 			}
@@ -968,6 +971,28 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 		given = entryOf(held, role).given
 	}
 	return entry, given, role
+}
+
+func mergePassesOwed(ctx context.Context, in Inputs, issue record.Issue, task string, pulls map[string]*record.PullRequest) ([]api.IndependentPassView, error) {
+	stored, err := in.Store.Plan(ctx, in.Tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil || !stored.TaskAttestations {
+		return nil, err
+	}
+	evidence, err := in.Store.Attestations(ctx, in.Tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	protected := make(map[string]bool, len(pulls))
+	for id, pr := range pulls {
+		protected[id] = record.IssueMergedOnto(pr, issue.DefaultBranch) &&
+			!record.LeftBehind(&issue, pr, strings.EqualFold)
+	}
+	var owed []api.IndependentPassView
+	for _, id := range workflow.MissingIndependentPasses(stored, task, evidence, protected) {
+		row, _ := stored.TaskOf(id)
+		owed = append(owed, api.IndependentPassView{Task: id, Head: row.PassedHead})
+	}
+	return owed, nil
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {

@@ -84,10 +84,16 @@ func mergedImplementationsOf(stored *record.StoredPlan, task string, onMain map[
 // everyMergedImplementationIndependent reports whether every implementation the merge includes
 // holds a current pass from a named agent that wrote none of it.
 func everyMergedImplementationIndependent(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
-	for _, id := range mergedImplementationsOf(stored, task, onMain) {
+	return len(MissingIndependentPasses(stored, task, evidence, onMain)) == 0
+}
+
+// MissingIndependentPasses names the implementations whose current independent pass the merge lacks.
+func MissingIndependentPasses(stored *record.StoredPlan, task string, evidence []record.Attestation, onProtectedBase map[string]bool) []string {
+	var missing []string
+	for _, id := range mergedImplementationsOf(stored, task, onProtectedBase) {
 		if !independentPassStands(stored, id, evidence) {
-			return false
+			missing = append(missing, id)
 		}
 	}
-	return true
+	return missing
 }

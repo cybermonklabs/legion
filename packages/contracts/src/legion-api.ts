@@ -306,6 +306,9 @@ const legionTaskView = z.object({
       position: z.number().int().positive().optional(),
     })
     .optional(),
+  missingIndependentPasses: z
+    .array(z.object({ task: nonEmptyString, head: optionalNonEmptyString }))
+    .optional(),
   pullRequest: legionPullRequestView
     .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
     .optional(),

@@ -822,6 +822,7 @@
 ["TestTheRoutesOwnWriteSaysWhoAsked"]	300
 ["TestTheRunAClaimServesSurvivesARestart"]	300
 ["TestTheSettingsCarryThePlanOfAVariant"]	300
+["TestTheStateNamesTheInputsThatNeedAnIndependentPassBeforeMerge"]	300
 ["TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess"]	300
 ["TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess"]	300
 ["TestTheStateRouteServesACallerItsPluginContractsSlotsReading"]	300

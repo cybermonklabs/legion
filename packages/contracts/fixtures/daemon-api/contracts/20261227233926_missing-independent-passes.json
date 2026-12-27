@@ -1,0 +1,25 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "tasks.*.missingIndependentPasses",
+        "tasks.*.missingIndependentPasses.*",
+        "tasks.*.missingIndependentPasses.*.head",
+        "tasks.*.missingIndependentPasses.*.task"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.tasks.*.missingIndependentPasses",
+        "issues.*.tasks.*.missingIndependentPasses.*",
+        "issues.*.tasks.*.missingIndependentPasses.*.head",
+        "issues.*.tasks.*.missingIndependentPasses.*.task"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}
