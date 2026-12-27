@@ -218,7 +218,6 @@ for pair in "${annotations[@]}"; do
 done
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
-# A MultiKueue manager deletes the pod and its log when the Job ends, and this script reads both after it.
 export KUBECONFIG=/dev/null
 command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: the cache container's admitted CPU request is read back with it"
 
