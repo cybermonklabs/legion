@@ -49,6 +49,20 @@ type plan struct {
 	reach                                     []string
 	acquires                                  int
 	dupInTurn                                 string
+	// stop asks for a stop once the schedule is otherwise idle and waits for it to complete.
+	stop bool
+	// replayReport sends the first drained processes_ended again under its challenge, once
+	// unchanged and once with another cutoff, and records what the log answered.
+	replayReport bool
+	// noToolwrap points the executor at a helper path that does not exist, so a call's generation
+	// opens and its reaper runs but the reaper's exec fails and nothing is cloned.
+	noToolwrap bool
+	// settlements, when positive, is the exact number of evidence_settled rows the run must hold.
+	settlements int
+	// killReaper makes loseAt a machine loss: the generation's reaper is killed with the record,
+	// because a new executor over the same directory otherwise adopts the live reaper and nothing
+	// is lost (ImplA4, e5ddb7657ce8: the socket path is sha256(Config.Dir), not the record dir).
+	killReaper bool
 }
 
 func (p plan) faults() []string {
@@ -57,6 +71,7 @@ func (p plan) faults() []string {
 		"killBefore": p.killBefore, "killAfter": p.killAfter, "pauseAt": p.pauseAt, "dropWrite": p.dropWrite,
 		"killOnStart": p.killOnStart, "pauseOnStart": p.pauseOnStart,
 		"restartAt": p.restartAt, "loseAt": p.loseAt, "cancelAt": p.cancelAt, "modelFault": p.modelFault,
+		"stop": boolInt(p.stop), "replayReport": boolInt(p.replayReport),
 	} {
 		if n > 0 {
 			out = append(out, name)
@@ -90,6 +105,39 @@ var savedPlans = []plan{
 		reach: []string{"cancel_applied", "tool_result:cancelled", "turn_ended:cancelled"}},
 	{name: "lost-write-reply", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1, dropWrite: 2,
 		reach: []string{"tool_result:ok"}},
+}
+
+// stopPlans are the Stop schedules. They complete only where the executor has a delegated cgroup
+// v2 subtree (LEGION_TEST_CGROUP_ROOT) in which its reaper can take a drain challenge, kill and
+// observe the group empty: the hosted guest //packages/daemon/internal/agentsession/sim:stop_guest,
+// run by //packages/daemon/internal/agentsession/credentialtest:stop_test. Elsewhere the executor
+// pins its own cgroup as a shared scope, EndProcesses refuses, and these schedules fail there.
+var stopPlans = []plan{
+	// A generation whose reaper is up and forks nothing: the reaper's exec of the helper fails, the
+	// call ends not_started with no tool_started, and the stop's drained report has cutoff 0.
+	{name: "stop-reaper-no-tool", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
+		noToolwrap: true, stop: true, settlements: 1,
+		reach: []string{"tool_result:not_started", "processes_ended", "evidence_settled", "stop_complete"}},
+	// The drained report answers its challenge once: the same body again writes nothing, and a
+	// different body under that challenge is refused with stale_report.
+	{name: "stop-replayed-report", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
+		stop: true, replayReport: true, settlements: 1,
+		reach: []string{"tool_result:ok", "processes_ended", "evidence_settled", "stop_complete"}},
+	// The machine loses its record and its reaper while the tool runs: the executor's EndProcesses
+	// answers that incarnation lost and writes no evidence for it, the log records processes_lost,
+	// and only after the instance is retired does the group kill and its report let the stop end.
+	// Nothing is asserted about emptiness before that kill: the killed reaper's tools are
+	// reparented, not gone.
+	{name: "stop-after-lost-generation", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1,
+		loseAt: 1, killReaper: true, stop: true, acquires: 2,
+		reach: []string{"tool_result:may_have_run", "processes_lost", "processes_ended", "stop_complete"}},
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 var sweepShapes = []struct {
@@ -691,7 +739,19 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nYou run tools when asked.\n")
 	xl := &execLog{log: db.exec, gate: newGate(), hold: func(string) bool { return false }, started: w.started,
 		prestart: parentage.prestart}
-	w.m = newMachine(t, xl, w.tools)
+	replay := &replayedReport{}
+	if p.replayReport {
+		xl.evidence = func(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64) {
+			if replay.resend(ctx, db.exec, sid, reporter, ev, seq) {
+				w.fire("replayReport")
+			}
+		}
+	}
+	var opts []machineOption
+	if p.noToolwrap {
+		opts = append(opts, withoutToolwrap)
+	}
+	w.m = newMachine(t, xl, w.tools, opts...)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
 	w.front = newFront(t, w.ctx, gl, "sim-executor")
 	w.model = &fakeModel{t: t, w: w, plan: p}
@@ -751,6 +811,11 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}
 		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") {
 			w.fire("loseAt")
+			if p.killReaper {
+				if err := killReapers(ctx, w.db, w.sid); err != nil {
+					t.Fatal(err)
+				}
+			}
 			w.m.lose()
 			if s := w.holder(alive); s != nil {
 				s.kill()
@@ -777,7 +842,17 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 		if w.settled(acks) {
-			break
+			if !p.stop {
+				break
+			}
+			if !fired("stop") {
+				w.fire("stop")
+				if _, err := w.front.stop(w.sid, "stop-"+p.name); err != nil {
+					t.Fatalf("request the stop: %v", err)
+				}
+			} else if w.stopped() {
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -847,6 +922,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}) {
 			t.Errorf("the schedule did not reach its situation: no %s in the log, whose kinds are %v", want, kindsOf(evs))
 		}
+	}
+	if p.stop {
+		checkStop(t, p, evs, replay)
 	}
 	if len(obs.acquired) < p.acquires {
 		t.Errorf("the schedule took %d leases, want at least %d", len(obs.acquired), p.acquires)

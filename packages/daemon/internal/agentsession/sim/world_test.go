@@ -318,6 +318,9 @@ type execLog struct {
 	// executor keeps the tool's child held until that write commits, so the child is live and has
 	// not run the tool yet, whatever happens to it afterwards.
 	prestart func(ev event.Event)
+	// evidence, when set, is called after each evidence row the log accepted, with the reporter
+	// that sent it, so a schedule can send the same observation again under its challenge.
+	evidence func(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64)
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
@@ -420,6 +423,24 @@ func (l *execLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, report
 	return l.log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
 }
 
+// The stop path goes to the executor's own login too, unanswered by the wrapper: a pending stop,
+// a drain challenge and each evidence row are the log's to accept or refuse.
+func (l *execLog) StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error) {
+	return l.log.StopStatus(ctx, sid)
+}
+
+func (l *execLog) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, req sessionlog.DrainRequest) (sessionlog.Drain, error) {
+	return l.log.ConfirmDrained(ctx, sid, reporter, req)
+}
+
+func (l *execLog) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error) {
+	seq, err := l.log.AppendEvidence(ctx, sid, reporter, ev)
+	if err == nil && l.evidence != nil {
+		l.evidence(ctx, sid, reporter, ev, seq)
+	}
+	return seq, err
+}
+
 func callOf(ev event.Event) string {
 	var b struct {
 		CallID string `json:"call_id"`
@@ -476,7 +497,7 @@ func (m *machine) newest(sid uuid.UUID) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 }
 
-func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
+func newMachine(t *testing.T, log *execLog, tl *tools, opts ...machineOption) *machine {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -490,6 +511,9 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	}
 	if err := os.Mkdir(m.eof, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	for _, opt := range opts {
+		opt(m)
 	}
 	m.start()
 	t.Cleanup(func() {
@@ -534,7 +558,11 @@ func (m *machine) start() {
 	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
 		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
-		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
+		// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as
+		// a shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host
+		// where that cgroup holds everything else too: a stop schedule cannot complete there.
+		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"),
+		Resolve:    m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
@@ -759,6 +787,18 @@ type submitted struct {
 
 func (f *front) cancelTurn(sid uuid.UUID) error {
 	return f.client.conn.Cancel(f.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())})
+}
+
+// stop asks the gateway to stop the session, as an owner's client does.
+func (f *front) stop(sid uuid.UUID, deliveryID string) (legionacp.StopResult, error) {
+	raw, err := f.client.conn.CallExtension(f.ctx, legionacp.MethodStop, legionacp.StopParams{
+		SessionID: sid.String(), DeliveryID: deliveryID, Reason: "sim stop schedule",
+	})
+	var res legionacp.StopResult
+	if err == nil {
+		err = json.Unmarshal(raw, &res)
+	}
+	return res, err
 }
 
 type acpClient struct {

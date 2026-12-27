@@ -103,6 +103,7 @@ go_test(
         "sim_test.go",
         "stop_model_check_test.go",
         "stop_rows_check_test.go",
+        "stop_sim_test.go",
         "trace_invariants_check_test.go",
         "trace_invariants_test.go",
         "world_test.go",
@@ -127,6 +128,51 @@ go_test(
     shared_inner = True,  # keep
     tags = SIM_TAGS,  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/agentsession/leancopy",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/modelreplay",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# The Stop schedules' guest: this package's tests built with the simstop tag, run only as a raw
+# executable inside //packages/daemon/internal/agentsession/credentialtest:stop_test, which gives it
+# a delegated cgroup v2 subtree (LEGION_TEST_CGROUP_ROOT), a PG18 container (LEGION_TEST_PG_DSN) and
+# the reaper binary (LEGION_TEST_TOOLREAP), and runs -test.run '^TestSimulationStop$'. The sources are
+# a glob because only Bazel compiles this list: a source left out would be a case the binary cannot
+# run, and no local go test would show it.
+# keep
+go_test(
+    name = "stop_guest",
+    size = "small",
+    srcs = glob(["*_test.go"]),
+    embed = [":sim"],
+    embedsrcs = glob(["testdata/**/*.itf.json"]),
+    fixture_binary = True,
+    gotags = ["simstop"],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
