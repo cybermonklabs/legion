@@ -9,15 +9,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // FencedCheckStart reads an outstanding fence through the claim's last-start row.
 // A finished row cannot authorize another launch.
 func FencedCheckStart(ctx context.Context, tx pgx.Tx, project, issue string, id int64) (*SuperviseRequest, error) {
+	if !claim.KeyOfProject(project, issue) {
+		return nil, nil
+	}
 	var payload []byte
 	err := tx.QueryRow(ctx, `select payload from outbox where project = $1 and issue = $2 and id = $3
-		and kind = 'supervise' and payload ? 'roundFence'`, project, issue, id).Scan(&payload)
+		and kind = 'supervise' and payload ? 'roundFence'`, claim.ProjectOfKey(issue), issue, id).Scan(&payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -46,12 +50,13 @@ func decodeCheckStart(id int64, issue string, payload []byte) (*SuperviseRequest
 func PutCheckStartRound(ctx context.Context, tx pgx.Tx, project, issue string, id int64, lease OutboxRow,
 	now time.Time, before *CheckStartRound, next CheckStartRound) (bool, error) {
 	if !next.valid() || before != nil && before.TreeGeneration != next.TreeGeneration ||
-		lease.ID <= 0 || lease.LeaseToken == "" || lease.Issue != issue {
+		lease.ID <= 0 || lease.LeaseToken == "" || lease.Issue != issue || !claim.KeyOfProject(project, issue) {
 		return false, nil
 	}
+	key := claim.ProjectOfKey(issue)
 	var leasedPayload []byte
 	err := tx.QueryRow(ctx, `select payload from outbox where project = $1 and issue = $2 and id = $3 and kind = $4
-		and lease_until > $5 and `+heldUnder("$6")+` for update`, project, issue, lease.ID, string(lease.Kind), now, lease.LeaseToken).Scan(&leasedPayload)
+		and lease_until > $5 and `+heldUnder("$6")+` for update`, key, issue, lease.ID, string(lease.Kind), now, lease.LeaseToken).Scan(&leasedPayload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -81,7 +86,7 @@ func PutCheckStartRound(ctx context.Context, tx pgx.Tx, project, issue string, i
 		}
 		replacement = &value
 		err = tx.QueryRow(ctx, `select payload from outbox where project = $1 and issue = $2 and id = $3
-			and `+pods.StartWaitsForPodSQL("outbox")+` for update`, project, issue, id).Scan(&startPayload)
+			and `+pods.StartWaitsForPodSQL("outbox")+` for update`, key, issue, id).Scan(&startPayload)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
