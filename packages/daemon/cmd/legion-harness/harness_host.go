@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -112,6 +113,22 @@ func removeStaleSocket(path string) error {
 		return fmt.Errorf("replace the socket a stopped service left: %w", err)
 	}
 	return nil
+}
+
+// hostSessions asks the executor which session a delegated cgroup belongs to; the executor owns
+// that table, because it places every reaper and call in it (D32).
+type hostSessions struct{ ex sessionCgroups }
+
+// sessionCgroups is the executor's side of that question. N5e owns its implementation.
+type sessionCgroups interface {
+	SessionForCgroup(ctx context.Context, cgroup string) (uuid.UUID, bool, error)
+}
+
+func (h hostSessions) SessionForCgroup(ctx context.Context, cgroup string) (uuid.UUID, bool, error) {
+	if h.ex == nil {
+		return uuid.Nil, false, errors.New("this executor cannot name the session a cgroup belongs to")
+	}
+	return h.ex.SessionForCgroup(ctx, cgroup)
 }
 
 // The host's fixed paths (D30). The service and the helper read configuration only from

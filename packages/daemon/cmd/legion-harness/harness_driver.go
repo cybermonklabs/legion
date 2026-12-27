@@ -512,7 +512,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	}
 	if endpoint.socket != "" {
 		opts.RequireToolUser, opts.ToolUsers, opts.PeerUsers, opts.PeerCgroupRoot = true, host.toolUsers, host.peers, host.cgroupRoot
-		opts.PeerSessions = ex
+		opts.PeerSessions = hostSessions{ex}
 	}
 	g, err := gateway.New(ctx, log, opts)
 	if err != nil {
