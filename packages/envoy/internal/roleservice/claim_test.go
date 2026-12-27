@@ -159,6 +159,7 @@ func TestAReleaseEndsTheKeySoThatTheNextHolderSurvivesALoss(t *testing.T) {
 		t.Fatalf("the release = %+v, and the key stands %t", got, keyStands(t, world))
 	}
 	second := engine.Claim(t.Context(), b, soft("p2"))
+	world.Pass(time.Second)
 	world.Leases.Lose()
 	if again := engine.Claim(t.Context(), b, soft("p2")); again.Result != native.RoleClaimResultHeld || again.HolderEpoch <= second.HolderEpoch {
 		t.Errorf("after the loss B's claim = %+v, want an epoch above %d", again, second.HolderEpoch)
