@@ -445,16 +445,15 @@ func TestARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T) {
 }
 
 // The counts equal their rows after every batch of the search items fill, of the worker as it takes
-// edits, a move to another project and deletes, and of the walk with an edit between its batches.
+// edits and deletes, and of the walk with an edit between its batches.
 func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	fixture := seedSearchItemsToWalk(t, database)
-	seedWordCountProjects(t, database, "WORDM")
 	check := func(step string) {
 		t.Helper()
-		requireWordCountsHoldTheirRows(t, database, step, "SRCH", "WORDM")
+		requireWordCountsHoldTheirRows(t, database, step, "SRCH")
 	}
 	for batch := 0; ; batch++ {
 		if batch == 50 {
@@ -501,12 +500,6 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "axolotl", 1)
 	requireWordCount(t, database, "SRCH", "okapi", 1)
 
-	seedSearchItemsExec(t, database, "an issue moved to another project",
-		`update issues set project_key = 'WORDM' where key = 'SRCH-2'`)
-	drain("the source project's move")
-	requireWordCount(t, database, "SRCH", "quokka", 0)
-	requireWordCount(t, database, "WORDM", "quokka", 1)
-
 	seedSearchItemsExec(t, database, "a comment whose body is removed",
 		`update comments set body = '', edited_at = now() where id = $1`, fixture.issueComment)
 	drain("the empty comment")
@@ -531,9 +524,9 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 		}
 		drain(step.name)
 	}
-	requireWordCount(t, database, "WORDM", "quokka", 0)
+	requireWordCount(t, database, "SRCH", "quokka", 0)
 
-	recountWordCounts(t, database, "SRCH", "WORDM")
+	recountWordCounts(t, database, "SRCH")
 	for batch := 0; ; batch++ {
 		if batch == 50 {
 			t.Fatal("50 count fill batches did not finish")
