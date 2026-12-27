@@ -225,6 +225,12 @@ func ownCITestStream(lines ...string) []byte {
 	return append(withLines(stream, lines...), cutLine...)
 }
 
+func ownCICombinedStream(lines ...string) []byte {
+	return ownCITestStream(append([]string{
+		`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request","--nobuild_tests_only"]}}`,
+	}, lines...)...)
+}
+
 type ownCIEventRecord struct {
 	Number           int
 	BaseRef, BaseSHA string
@@ -422,6 +428,23 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "test_stream_without_build_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(
 				`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`)})
+		}},
+		{name: "combined_stream_stopped_at_limit", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCICombinedStream()})
+		}},
+		{name: "combined_stream_build_failure", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCICombinedStream(
+				`{"id":{"targetCompleted":{"label":"//a:binary"}},"completed":{"failureDetail":{"message":"compile error"}}}`)})
+		}},
+		{name: "combined_stream_test_failure", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCICombinedStream(
+				`{"id":{"testSummary":{"label":"//a:smoke_test"}},"testSummary":{"overallStatus":"FAILED"}}`)})
+		}},
+		{name: "test_only_stream_overrode_combined_flag", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stream := bytes.Replace(ownCICombinedStream(),
+				[]byte(`"--nobuild_tests_only"`),
+				[]byte(`"--nobuild_tests_only","--build_tests_only"`), 1)
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": stream})
 		}},
 		{name: "artifact_of_other_attempt", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, timeoutFiles(t))

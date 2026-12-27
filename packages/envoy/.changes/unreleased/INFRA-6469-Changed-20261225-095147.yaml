@@ -3,6 +3,7 @@ body: |-
   `merge-bot-check goal` no longer reads runs of `main-cache.yaml` on `main`, and its report of a
   landing despite a failed staging run no longer lists the failed tests of `main`'s latest failed
   `main-cache` run beside the staging run's. Legion's repository no longer has that workflow.
+  The merge bot can also read a single hosted Bazel result that includes builds and tests.
 time: 2026-12-25T09:51:47Z
 custom:
     Issue: INFRA-6469

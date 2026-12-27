@@ -98,12 +98,11 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
 //     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
 //     GitHub still answers the run's attempt 1 once the artifact is read;
-//   - its Bazel streams, read each to its last whole line: build.json where the test invocation
-//     started and bep.json for the last invocation (ci.yaml's Collect test reports renames
-//     build.json to bep.json where the test invocation never started). A test stream with no build
-//     stream before it is unread. A stream before the last ends with a finished event of success,
-//     the last has no finished event, and no stream shows a failed or aborted target or a failed
-//     test;
+//   - its Bazel streams, read each to its last whole line, account for builds and tests.
+//     A combined test stream in bep.json must explicitly include non-test builds.
+//     A separate test-only stream still requires the preceding build.json.
+//     Any preceding stream ended successfully, the last has no finished event, and
+//     no stream shows a failed or aborted target or a failed test;
 //   - the first stream's optionsParsed holds the comparison kind pull-request and a base that is
 //     the merge base of head with the base commit the event's record names, the base at the
 //     event, not at the read.
@@ -347,9 +346,11 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 	switch {
 	case o.build != nil && o.build.command == "build" && o.last.command == "test":
 		streams = []*ownCIStream{o.build, o.last}
-	case o.build == nil && o.last.command == "test":
+	case o.build != nil:
+		return mergebot.OwnCIUnread, "streams"
+	case o.last.command == "test" && (!o.last.includesBuilds || o.last.testsOnly):
 		return mergebot.OwnCIUnread, "test_stream_without_build_stream"
-	case o.build != nil || o.last.command != "build":
+	case o.last.command != "build" && o.last.command != "test":
 		return mergebot.OwnCIUnread, "streams"
 	}
 	if slices.ContainsFunc(streams, func(s *ownCIStream) bool { return s.failure }) {
@@ -380,6 +381,7 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 type ownCIStream struct {
 	command                    string
 	finished, success, failure bool
+	includesBuilds, testsOnly  bool
 	kind, base                 string
 }
 
@@ -450,6 +452,12 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 				}
 				if value, ok := strings.CutPrefix(option, ownCIBaseSHAOption); ok {
 					s.base = value
+				}
+				switch option {
+				case "--nobuild_tests_only":
+					s.includesBuilds = true
+				case "--build_tests_only":
+					s.testsOnly = true
 				}
 			}
 		}

@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds affected targets and runs affected small tests.
+On a GitHub pull request, `ci` asks Bazel to build affected targets and run affected small tests in one invocation.
 The `bazel-bep` artifact contains `bep.json`, Bazel's Build Event Protocol (BEP) records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -13,7 +13,7 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 ## Failed targets and interruptions
 
-Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for build failures and small-test results.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
@@ -34,7 +34,6 @@ An interrupted or timed-out client cannot attest its file, so no event in it cou
 `test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
-A timeout in `build` reports `tests_judged: 0` because the test command did not run.
 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.

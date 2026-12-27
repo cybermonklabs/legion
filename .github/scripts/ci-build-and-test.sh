@@ -30,18 +30,11 @@ ci_bazel_run() {
 }
 
 record() {
-  local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json
-  if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then
-    mv -- "$build_bep" "$test_bep"
-    build_bep=$BEP_DIR/bep.json
-    test_bep=$BEP_DIR/build.json
-  fi
-  local termination=not_started bep=$test_bep command='' status=''
+  local termination=not_started command='' status=''
   local args=(--producer "$1" --run-id "$2" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
   if [[ -s "$state/command" ]]; then
     command=$(<"$state/command")
     args+=(--command "$command")
-    if [[ $command == build ]]; then bep=$build_bep; fi
     termination=interrupted
     if [[ -s "$state/$command.exit" ]]; then
       status=$(<"$state/$command.exit")
@@ -57,7 +50,7 @@ record() {
   if [[ -f "$BEP_DIR/test-xml-index.json" ]]; then args+=(--xml-index "$BEP_DIR/test-xml-index.json"); fi
   mkdir -p "$BEP_DIR"
   local record_status=0
-  python3 "$script_dir/ci-failed-targets.py" "$bep" "$BEP_DIR/ci-failed-targets.json" \
+  python3 "$script_dir/ci-failed-targets.py" "$BEP_DIR/bep.json" "$BEP_DIR/ci-failed-targets.json" \
     --termination "$termination" "${args[@]}" || record_status=$?
   if (( record_status != 0 )); then
     echo "::error::ci-failed-targets.json could not be written (exit $record_status)" >&2
