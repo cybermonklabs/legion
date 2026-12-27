@@ -454,12 +454,14 @@ func (p Publish) Describe() (Class, []WriteKind) { return p.Class, []WriteKind{p
 
 // ExecutorAction is the description of one listener action on the no-lease path, which the role
 // service's executor runs: the action's exact recorded target, the canonical envelope, the message
-// id, the holder facts that the action recorded before execution (nil where it recorded none), the
-// delivery mode that the action recorded, and the deadline at and after which it sends no request.
+// id, the publication digest that the act stamps on its copy, the holder facts that the action
+// recorded before execution (nil where it recorded none), the delivery mode that the action
+// recorded, and the deadline at and after which it sends no request.
 type ExecutorAction struct {
 	Target   string
 	Envelope []byte
 	MsgID    string
+	Digest   native.PublicationDigest
 	Holder   *HolderSnapshot
 	Mode     SendMode
 	Deadline time.Time
@@ -468,19 +470,24 @@ type ExecutorAction struct {
 // ExecutionOutcome is the result of one execution of a listener action.
 type ExecutionOutcome string
 
-// The outcomes of an execution. Only ExecutionStored is a positive result.
+// The outcomes of an execution. Stored met the action's own copy. Bound met or wrote the action's
+// binding, which names another writer's copy or holds the refusal that the act selected. The others
+// left no evidence, and the action stays open.
 const (
 	ExecutionStored       ExecutionOutcome = "stored"
+	ExecutionBound        ExecutionOutcome = "bound"
 	ExecutionNotSent      ExecutionOutcome = "not_sent"
 	ExecutionNoResponders ExecutionOutcome = "no_responders"
 	ExecutionUncaptured   ExecutionOutcome = "uncaptured_subject"
 	ExecutionTurnRefused  ExecutionOutcome = "turn_refused"
 )
 
-// ExecutionResult is an execution's answer: its outcome and, for a stored one, the copy.
+// ExecutionResult is an execution's answer: its outcome and, for a stored one, the copy, or for a
+// bound one, the binding.
 type ExecutionResult struct {
 	Outcome ExecutionOutcome
 	Copy    *MailboxCopy
+	Binding *FenceBinding
 }
 
 // Executor runs listener actions. An execution whose answer is lost returns ErrAnswerLost: its

@@ -282,15 +282,16 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 	key, storedKey := recKey(3, legacyForward()), recKey(3, storedSend())
 	actionValue := encodeSend(t, key, legacyForward())
 	decisions := map[string]rolelease.MoveDecision{
-		"stored-own-copy":          {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
-		"stored-bound-copy":        {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 10, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}},
-		"refused":                  {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
-		"refused-too-large":        {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}},
-		"canonical-ordinary":       {ActivationID: recActivation, Canonical: rolelease.ModeOrdinary},
-		"canonical-connected-only": {ActivationID: recActivation, Canonical: rolelease.ModeConnectedOnly},
-		"old-record-end":           {ActivationID: recActivation, Lost: true},
+		"stored-own-copy":          {ActivationID: recActivation, Digest: recDigest, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
+		"stored-bound-copy":        {ActivationID: recActivation, Digest: recDigest, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 10, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}},
+		"refused":                  {ActivationID: recActivation, Digest: recDigest, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
+		"refused-too-large":        {ActivationID: recActivation, Digest: recDigest, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}},
+		"canonical-ordinary":       {ActivationID: recActivation, Digest: recDigest, Canonical: rolelease.ModeOrdinary},
+		"canonical-connected-only": {ActivationID: recActivation, Digest: recDigest, Canonical: rolelease.ModeConnectedOnly},
+		"old-record-end":           {ActivationID: recActivation, Digest: recDigest, Lost: true},
 		"never-executed":           {ActivationID: recActivation, Close: rolelease.ControlNeverExecuted},
 		"effect-unknown":           {ActivationID: recActivation, Close: rolelease.ControlEffectUnknown},
+		"stored-on-a-duplicate":    {ActivationID: recActivation, Digest: recDigest, DuplicateAt: recAt(time.Hour), Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 11, StoredAt: recNow}},
 	}
 	storedDecision, err := rolelease.EncodeMoveDecision(decisions["stored-own-copy"])
 	if err != nil {
@@ -675,7 +676,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			data, err := rolelease.EncodeMoveDecision(decisions[name])
 			admissions.valid("move-"+name, "", data, err)
 		}
-		otherMove, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recOtherMove, Lost: true})
+		otherMove, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recOtherMove, Digest: recDigest, Lost: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +688,10 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("move-canonical-without-mode", "", string(recSet(t, noOutcome, "canonical", "")))
 		admissions.malformed("move-convert-selects-at-decision", "", string(recSet(t, noOutcome, "convert", map[string]any{"outcome": "delivered", "holder": map[string]any{"session": recSession, "process": "proc-1", "holder_state": "live"}})))
 		admissions.malformed("move-keep-deadline-in-seconds", "", string(recSet(t, storedDecision, "stored.keep_until", "2026-12-27T17:33:01Z")))
-		admissions.malformed("move-close-of-another-state", "", string(recSet(t, noOutcome, "close", "done")))
+		admissions.malformed("move-close-of-another-state", "", string(recSet(t, recSet(t, noOutcome, "digest", recDelete), "close", "done")))
+		admissions.malformed("move-with-no-action", "", string(recSet(t, storedDecision, "digest", recDelete)))
+		admissions.malformed("move-close-of-an-action", "", string(recSet(t, noOutcome, "close", "never_executed")))
+		admissions.malformed("move-duplicate-without-a-copy", "", string(recSet(t, recSet(t, noOutcome, "lost", true), "duplicate_at", rolelease.FormatFixedTime(recNow))))
 		recCheckVectors(t, admissions, func(key string, value []byte) ([]byte, error) {
 			if key == "" {
 				decision, err := rolelease.DecodeMoveDecision(recActivation, value)

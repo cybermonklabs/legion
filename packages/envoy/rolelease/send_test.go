@@ -103,7 +103,7 @@ func (e *laneExecutor) Execute(ctx context.Context, action rolelease.ExecutorAct
 	if answer.lose {
 		e.lane.LoseNextAnswer()
 	}
-	p := rolelease.NewPublish(rolelease.WriteSendCopy, action.Target, action.MsgID, nil, action.Envelope)
+	p := rolelease.NewPublish(rolelease.WriteSendCopy, action.Target, action.MsgID, native.Headers{{Name: native.HeaderPublicationDigest, Value: action.Digest.String()}}, action.Envelope)
 	p.StopAt = action.Deadline
 	published, err := e.lane.Publish(ctx, p)
 	if err != nil {
@@ -138,15 +138,16 @@ type s3Impl struct {
 	decideExecution  func(rolelease.SendRecord, rolelease.ExecutionContext) (*rolelease.ExecutorAction, error)
 	applyResult      func(string, rolelease.Entry, rolelease.ExecutionResult, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	checkCompletion  func(rolelease.VerifiedCaller, rolelease.SendRecord) error
-	decideAct        func(rolelease.SendRecord, string, rolelease.ExecutionEvidence) (rolelease.ActDecision, error)
+	decideAct        func(rolelease.SendRecord, rolelease.ExecutionEvidence) (rolelease.ActDecision, error)
 	recordPreemption func(string, rolelease.Entry, string) (rolelease.SendRecord, rolelease.Batch, error)
 	settleBinding    func(string, rolelease.Entry, rolelease.FenceBinding, rolelease.ActionSettlement) (*rolelease.Batch, error)
+	settleEvidence   func(string, rolelease.Entry, rolelease.EvidenceCopy, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	settleOwnCopy    func(string, rolelease.Entry, rolelease.StoredCopy, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	endAction        func(string, rolelease.Entry, rolelease.LeaseRead, rolelease.ActionRead, *rolelease.ForwardRead, time.Time) (*rolelease.Batch, error)
 	discharge        func(string, rolelease.Entry, rolelease.LeaseRead, rolelease.MailboxCopy, rolelease.MailboxCopy) (*rolelease.Batch, error)
 	owedNonce        func(string, rolelease.Entry, rolelease.LeaseRead, string) (*rolelease.Batch, error)
 	settleDone       func(string, rolelease.Entry, rolelease.ActionDone, time.Time) (rolelease.SendRecord, rolelease.Batch, error)
-	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, string, rolelease.MoveSendEvidence) (rolelease.MoveDecision, error)
+	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, rolelease.MoveSendEvidence) (rolelease.MoveDecision, error)
 	applyMoveSend    func(string, rolelease.Entry, rolelease.MoveApply) (*rolelease.Batch, error)
 	decideMoveCtl    func(rolelease.MoveInput, rolelease.ControlRecord) (rolelease.MoveDecision, error)
 	applyMoveCtl     func(string, rolelease.Entry, rolelease.MoveDecision) (*rolelease.Batch, error)
@@ -187,7 +188,8 @@ func realS3() s3Impl {
 		decideAct:        rolelease.DecideAct,
 		recordPreemption: rolelease.RecordPreemption,
 		settleBinding:    rolelease.SettleBinding,
-		settleOwnCopy:    rolelease.SettleOwnCopy,
+		settleEvidence:   rolelease.SettleOwnCopy,
+		settleOwnCopy:    s3SettleOwn,
 		endAction:        rolelease.EndAction,
 		discharge:        rolelease.DischargeNotice,
 		owedNonce:        rolelease.ReplaceOwedNonce,
@@ -200,7 +202,7 @@ func realS3() s3Impl {
 		claimStart:       rolelease.ClaimControlStart,
 		recordMove:       s3RecordWithImport,
 		purge:            rolelease.PurgeSendRecord,
-		moveCopy:         rolelease.MoveCopy,
+		moveCopy:         rcMoveCopy,
 		lookUp:           rolelease.LookUpSend,
 		admitRefusal:     rolelease.AdmitRefusal,
 		uncapturedStore:  s3StoreNothing,
@@ -1104,7 +1106,7 @@ func s3FreshCopyID(send func(rolelease.SendRecord, string, uint64) (rolelease.Pu
 func s3ListenerFree(activation string, fence uint64) rolelease.Activating {
 	return rolelease.Activating{
 		ActivationID: activation, Deadline: rolelease.RecordTime(time.Now().Add(30 * time.Second).UTC()), Mover: rolelease.MoverFirstUse, Phase: rolelease.PhaseQuiesced,
-		Quiesced: &rolelease.Quiesced{FenceAck: rolelease.StreamPosition{StreamID: recStream, Sequence: fence}, NoWriter: &rolelease.NoWriter{RoundsCertified: true}},
+		Quiesced: &rolelease.Quiesced{Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, FenceAck: rolelease.StreamPosition{StreamID: recStream, Sequence: fence}, NoWriter: &rolelease.NoWriter{RoundsCertified: true}},
 	}
 }
 
@@ -1174,7 +1176,7 @@ func s3NL6(impl s3Impl) error {
 				s3Expect(open.State == rolelease.SendAccepting && s3Landed(w) == landed, "no responders changed the record to %s or wrote %d writes", open.State, s3Landed(w)-landed),
 				s3Expect(fwd.Record.Outstanding == 1, "the outstanding count is %d, want 1", fwd.Record.Outstanding))
 			in := rolelease.MoveInput{ActivationID: recActivation, Activating: s3ListenerFree(recActivation, 7), Scan: rolelease.MoveScan{Complete: true, CapturedAt: time.Now()}}
-			decision, err := w.impl.decideMoveSend(in, open, recDigest, rolelease.MoveSendEvidence{})
+			decision, err := w.impl.decideMoveSend(in, open, rolelease.MoveSendEvidence{})
 			if err != nil {
 				return err
 			}
@@ -1220,7 +1222,7 @@ func s3NL6(impl s3Impl) error {
 			}
 			record, read, _ := w.record(key)
 			stopped := &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: rolelease.HolderStopped}
-			act, err := w.impl.decideAct(record, recDigest, rolelease.ExecutionEvidence{Holder: stopped})
+			act, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: stopped})
 			if err != nil {
 				return err
 			}
@@ -1685,7 +1687,7 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 		{"stored-before-index", "receipt", storedFirst},
 		{"copy-the-stored-record-before-its-index", "generation-copy", s3With(real, func(i *s3Impl) {
 			i.moveCopy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-				plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+				plan, err := rcMoveCopy(copy, movingAck, listing, at)
 				var batches []rolelease.Batch
 				for _, b := range plan.Batches {
 					for n := len(b.Ops) - 1; n >= 0; n-- {

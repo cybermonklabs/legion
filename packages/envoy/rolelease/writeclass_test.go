@@ -522,7 +522,7 @@ func classForward(ctx context.Context, rec *classRecorder) error {
 	if forward, err = rolelease.ReadForward(rolelease.ForwardKey(s3Gen), entry); err != nil {
 		return err
 	}
-	settled, err := rolelease.SettleOwnCopy(s3Key(91), action, rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: time.Now().UTC()}, rolelease.ActionSettlement{Forward: &forward})
+	settled, err := s3SettleOwn(s3Key(91), action, rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: time.Now().UTC()}, rolelease.ActionSettlement{Forward: &forward})
 	if err := classNeed("the forward action's terminal batch", settled, err); err != nil {
 		return err
 	}
@@ -583,7 +583,7 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 	if listing, err = b.List(ctx); err != nil {
 		return err
 	}
-	plan, err := rolelease.MoveCopy(copy, movingAck, listing, time.Now())
+	plan, err := rcMoveCopy(copy, movingAck, listing, time.Now())
 	if err != nil {
 		return err
 	}

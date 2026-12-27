@@ -2328,7 +2328,7 @@ func s2DeadlineLostNotice(impl s2Impl) error {
 			w.byPub[pub] = key
 			deadline := rolelease.LegacyActionDeadline(record.CreatedAt)
 			synctest.Sleep(deadline.Add(offset + 2*time.Millisecond).Sub(time.Now()))
-			decision, err := rolelease.DecideMoveSend(s3MoveAt(deadline.Add(offset)), record, recDigest, rolelease.MoveSendEvidence{})
+			decision, err := rolelease.DecideMoveSend(s3MoveAt(deadline.Add(offset)), record, rolelease.MoveSendEvidence{})
 			if err != nil {
 				return err
 			}

@@ -46,7 +46,8 @@ type RetryDecision struct {
 
 // AnswerSendRetry decides a same-id SEND retry over record, keeping the record's persistence state
 // apart from its wire answer. A retry whose current projects lack the record's project is refused
-// forbidden_caller, which names none of the record's outcome, holder or sequence. An open legacy
+// forbidden_caller, which names none of the record's outcome, holder or sequence and writes nothing,
+// unless that refusal is itself the record's outcome, which is anchored as any other. An open legacy
 // action or an uncertain record answers unavailable with PendingRetryAfterMS, executes nothing, and
 // starts the role's move while firstUseMoves is true and the role has no lease. An accepting record
 // is completed from its copy first, and answers unavailable only while that completion waits. A
@@ -70,9 +71,6 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 		a, err := DecideRoleSendAnswer(s)
 		return RetryDecision{Step: RetryAnswer, Answer: a}, err
 	}
-	if !slices.Contains(retry.Projects, send.Project) {
-		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonForbiddenCaller})
-	}
 	outcome := func(s SendSituation) (RetryDecision, error) {
 		if !send.AnsweredAt.IsZero() {
 			return answer(s)
@@ -87,7 +85,10 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 		}
 		return RetryDecision{Step: RetryPersistAnswer, Write: &batch}, nil
 	}
+	forbidden := send.State == SendRefused && send.Answer.Reason == ReasonForbiddenCaller
 	switch {
+	case !forbidden && !slices.Contains(retry.Projects, send.Project):
+		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonForbiddenCaller})
 	case openAction(send):
 		d, err := answer(SendSituation{Condition: ConditionPending})
 		d.StartMove = retry.FirstUseMoves && retry.NoLease

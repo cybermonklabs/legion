@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -165,6 +166,11 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"daemon-lapsed-too-large", tooLarge(s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderGone))), rolelease.ChooseRefusal, rolelease.ReasonHolderLapsed},
 		{"no-lease-authority", s3Admission(session, ordinary, rolelease.AuthorityNoLease, nil), rolelease.ChooseAction, ""},
 		{"role-moving", s3Admission(session, ordinary, rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
+		{"role-moving-outside-scope", s3Admission(s3Verified(rolelease.CallerSession, recSender, "OTHER"), ordinary, rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
+		{"role-moving-unknown-mode", s3Admission(session, "sometime", rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
+		{"unknown-mode", s3Admission(session, "sometime", lease, nil), rolelease.ChooseRefusal, rolelease.ReasonForbiddenMode},
+		{"no-mode", s3Admission(daemon, "", lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseRefusal, rolelease.ReasonForbiddenMode},
+		{"unknown-mode-with-no-lease", s3Admission(session, "sometime", rolelease.AuthorityNoLease, nil), rolelease.ChooseRefusal, rolelease.ReasonForbiddenMode},
 		{"listener-delegates", delegated(listener, session), rolelease.ChooseCanonical, ""},
 		{"operator-delegates", delegated(operator, session), rolelease.ChooseRejected, rolelease.ReasonForbiddenCaller},
 		{"session-delegates", delegated(session, dispatch), rolelease.ChooseRejected, rolelease.ReasonForbiddenCaller},
@@ -293,6 +299,25 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 					s3Expect(len(w.mailbox.Stored()) == 0, "the refused send stored %d copies", len(w.mailbox.Stored())))
 			})
 		}},
+		{"recorded-forbidden-caller", func(impl s3Impl) error {
+			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				in := s3Admission(s3Verified(rolelease.CallerSession, recSender, "OTHER"), ordinary, lease, nil)
+				key := s3SendKey(s3Gen, in, "pub-1")
+				first, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
+				if err != nil {
+					return err
+				}
+				record, _, err := w.record(key)
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.AnswerWindow)
+				purged, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
+				return s3Check(err, s3Answer(first, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonForbiddenCaller)}),
+					s3Expect(!record.AnsweredAt.IsZero(), "the recorded forbidden_caller answer has no first-answer time"),
+					s3Expect(purged == 1, "72 hours after its answer the purge removes %d records, want the refusal", purged))
+			})
+		}},
 		{"full-mailbox", func(impl s3Impl) error {
 			first := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				in := s3Admission(session, ordinary, lease, nil)
@@ -407,6 +432,31 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		}
 	})
 	faults := []recFault[s3Impl]{
+		{"refuse-before-the-role-has-moved", "admission-paths", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				if caller, _, ok := rolelease.SendingCallerOf(in.Sender); ok && in.Authority == rolelease.AuthorityMoving && !slices.Contains(caller.Projects, in.Project) {
+					in.Authority = rolelease.AuthorityLease
+				}
+				return rolelease.DecideSendAdmission(in)
+			}
+		})},
+		{"store-an-unknown-mode", "admission-paths", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				if in.Mode != only {
+					in.Mode = ordinary
+				}
+				return rolelease.DecideSendAdmission(in)
+			}
+		})},
+		{"answer-a-recorded-forbidden-caller-with-no-anchor", "recorded-forbidden-caller", s3With(real, func(i *s3Impl) {
+			i.answerRetry = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				if !slices.Contains(retry.Projects, recProject) {
+					a, err := rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: rolelease.ReasonForbiddenCaller})
+					return rolelease.RetryDecision{Step: rolelease.RetryAnswer, Answer: a}, err
+				}
+				return rolelease.AnswerSendRetry(key, read, retry, now)
+			}
+		})},
 		{"refuse-no-holder-sends", "admission-paths", s3With(real, func(i *s3Impl) {
 			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
 				d, err := rolelease.DecideSendAdmission(in)

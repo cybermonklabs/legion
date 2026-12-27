@@ -94,7 +94,7 @@ func realCtl() s3Ctl {
 		drainDelete: rolelease.DrainDelete,
 		gate:        rolelease.CheckRebuildGate,
 		moveApply:   rolelease.ApplyMoveControl,
-		moveCopy:    rolelease.MoveCopy,
+		moveCopy:    rcMoveCopy,
 		purge:       rolelease.PurgeSendRecord,
 	}
 }
@@ -424,7 +424,7 @@ func (w *ctlWorld) running(ctx context.Context, n int, executor string) error {
 func ctlQuiesced(activation string) rolelease.MoveInput {
 	activating := rolelease.Activating{
 		ActivationID: activation, Deadline: rolelease.RecordTime(time.Now().Add(30 * time.Second).UTC()), Mover: rolelease.MoverOperator, Phase: rolelease.PhaseQuiesced,
-		Quiesced: &rolelease.Quiesced{FenceAck: rolelease.StreamPosition{StreamID: recStream, Sequence: 9}, ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 4}},
+		Quiesced: &rolelease.Quiesced{Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, FenceAck: rolelease.StreamPosition{StreamID: recStream, Sequence: 9}, ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 4}},
 	}
 	return rolelease.MoveInput{ActivationID: activation, Activating: activating, Scan: rolelease.MoveScan{Complete: true, CapturedAt: time.Now()}}
 }
@@ -509,7 +509,7 @@ func (w *ctlWorld) closeHead(ctx context.Context) (uint64, error) {
 
 func ctlCopyRewrite(rewrite func(rolelease.ControlRecord) *rolelease.ControlRecord) func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error) {
 	return func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-		plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+		plan, err := rcMoveCopy(copy, movingAck, listing, at)
 		if err != nil {
 			return plan, err
 		}
