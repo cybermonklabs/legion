@@ -16,8 +16,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { z } from "zod"
 import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
-import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
 import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
+import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
 import pkg from "../package.json" with { type: "json" }
 import { readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
@@ -488,7 +488,15 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
   expect(held).toEqual([])
 })
 
-async function checkQueuedOutcome(response: "accepted" | "retry" | "permanent"): Promise<void> {
+type OutcomeRefusal = {
+  readonly status: number
+  readonly body: object
+  readonly keepsLifecycle?: true
+}
+
+async function checkQueuedOutcome(
+  response: "accepted" | "retry" | "permanent" | OutcomeRefusal,
+): Promise<void> {
   useRowGuard(10_000)
   const home = scratch()
   const marker = join(home, "thread.json")
@@ -537,6 +545,9 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
           return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
         case "/legion/v1/claims/turn-outcome":
           outcomes.push(await request.json())
+          if (typeof response === "object" && outcomes.length === 1) {
+            return Response.json(response.body, { status: response.status })
+          }
           if (response === "permanent" || (response === "retry" && outcomes.length === 1)) {
             return Response.json(
               { code: "UNAVAILABLE", error: "fixture refused the report" },
@@ -631,30 +642,78 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
       }
       if (response !== "accepted") {
         const priorEvents = `ready\n${"handled\n".repeat(4)}`
-        await until("the lifecycle to acknowledge inputs before the outcome", () =>
-          progress.text() === priorEvents || lifecycle.exitCode !== null,
+        await until(
+          "the lifecycle to acknowledge inputs before the outcome",
+          () => progress.text() === priorEvents || lifecycle.exitCode !== null,
         )
         expect(progress.text()).toBe(priorEvents)
         lifecycle.stdin.write(`${JSON.stringify(failed)}\n`)
         await lifecycle.stdin.flush()
+        if (typeof response === "object") {
+          if (response.keepsLifecycle === true) {
+            const handled = `${priorEvents}handled\n`
+            await until(
+              "the lifecycle to acknowledge the turn after the daemon refuses its outcome",
+              () => lifecycle.exitCode !== null || progress.text() === handled,
+            )
+            expect(progress.text()).toBe(handled)
+            expect(outcomes).toEqual([refusal])
+            lifecycle.stdin.write(
+              `${JSON.stringify({ event: "turn-started" })}\n` +
+                `${JSON.stringify({ event: "turn-ended", outcome: { sequence: 3 } })}\n`,
+            )
+            await lifecycle.stdin.flush()
+            await lifecycle.stdin.end()
+            expect(
+              await settled(
+                "the lifecycle to exit after reporting a later event",
+                lifecycle.exited,
+              ),
+            ).toBe(0)
+            expect(await progress.ended).toBe(`${handled}handled\nhandled\n`)
+            expect(outcomes).toEqual([
+              refusal,
+              { ...capability, sequence: 3, outcome: "clean", unprompted: true },
+            ])
+          } else {
+            await until(
+              "the lifecycle to exit or acknowledge the unrelated refusal",
+              () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
+            )
+            expect(progress.text()).toBe(priorEvents)
+            expect(
+              await settled("the lifecycle to exit after an unrelated refusal", lifecycle.exited),
+            ).not.toBe(0)
+            expect(await progress.ended).toBe(priorEvents)
+            expect(outcomes).toEqual([refusal])
+          }
+          return
+        }
         if (response === "permanent") {
-          await until("the lifecycle to exit or acknowledge the rejected outcome", () =>
-            lifecycle.exitCode !== null || progress.text() !== priorEvents,
+          await until(
+            "the lifecycle to exit or acknowledge the rejected outcome",
+            () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
           )
           expect(outcomes).toEqual([refusal, refusal, refusal])
           expect(progress.text()).toBe(priorEvents)
-          expect(await settled("the lifecycle to exit after retry exhaustion", lifecycle.exited)).not.toBe(0)
+          expect(
+            await settled("the lifecycle to exit after retry exhaustion", lifecycle.exited),
+          ).not.toBe(0)
           expect(await progress.ended).toBe(priorEvents)
           return
         }
-        await until("the lifecycle to retry the carried outcome or finish handling it", () =>
-          outcomes.length >= 2 || progress.text() !== priorEvents || lifecycle.exitCode !== null,
+        await until(
+          "the lifecycle to retry the carried outcome or finish handling it",
+          () =>
+            outcomes.length >= 2 || progress.text() !== priorEvents || lifecycle.exitCode !== null,
         )
         expect(outcomes).toEqual([refusal, refusal])
         expect(progress.text()).toBe(priorEvents)
         replyToRetry.resolve()
         await lifecycle.stdin.end()
-        expect(await settled("the lifecycle to exit after the accepted retry", lifecycle.exited)).toBe(0)
+        expect(
+          await settled("the lifecycle to exit after the accepted retry", lifecycle.exited),
+        ).toBe(0)
         expect(await progress.ended).toBe(`${priorEvents}handled\n`)
         expect(outcomes).toEqual([refusal, refusal])
         return
@@ -689,9 +748,7 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
       ])
       await lifecycle.stdin.end()
       expect(await lifecycle.exited).toBe(0)
-      expect(await progress.ended).toBe(
-        `ready\n${"handled\n".repeat(4 + events.length)}`,
-      )
+      expect(await progress.ended).toBe(`ready\n${"handled\n".repeat(4 + events.length)}`)
       expect(await errors).toContain("the Codex bridge sent an invalid turn outcome")
     } finally {
       replyToRetry.resolve()
@@ -704,16 +761,45 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
 }
 
 test("the native lifecycle reports a failed queued task with its carried delivery", () =>
-  checkQueuedOutcome("accepted"),
-)
+  checkQueuedOutcome("accepted"))
 
 test("Codex queued outcome retries the same carried refusal before acknowledging the event", () =>
-  checkQueuedOutcome("retry"),
-)
+  checkQueuedOutcome("retry"))
 
 test("Codex queued outcome exits without acknowledging a carried refusal after three rejected attempts", () =>
-  checkQueuedOutcome("permanent"),
-)
+  checkQueuedOutcome("permanent"))
+
+// The authenticated daemon route sends a plain error for these two contract refusals.
+const stalePluginOutcome =
+  "pi-legion speaks daemon API contract 426; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
+const missingPluginOutcome =
+  "pi-legion registered no daemon API contract; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
+for (const { name, ...refusal } of [
+  {
+    name: "a stale plugin",
+    status: 409,
+    body: { error: stalePluginOutcome },
+    keepsLifecycle: true,
+  },
+  {
+    name: "a missing plugin contract",
+    status: 409,
+    body: { error: missingPluginOutcome },
+    keepsLifecycle: true,
+  },
+  { name: "a wrong secret", status: 403, body: { error: "Invalid session secret" } },
+  { name: "an absent route", status: 404, body: { error: "not found" } },
+  { name: "a stale generation", status: 409, body: { error: "Stale generation" } },
+  { name: "a malformed refusal", status: 409, body: { message: stalePluginOutcome } },
+  {
+    name: "another conflict",
+    status: 409,
+    body: { error: `another conflict: ${stalePluginOutcome}` },
+  },
+] as const) {
+  const action = "keepsLifecycle" in refusal ? "continues" : "stops"
+  test(`Codex queued outcome ${action} on ${name}`, () => checkQueuedOutcome(refusal))
+}
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
   useRowGuard(7_000)
@@ -792,9 +878,13 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
     await writeFile(configFile, JSON.stringify({ envoy: { url: listener.url.origin } }))
     await writeFile(tokenFile, `${projectedToken}\n`, { mode: 0o600 })
     const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-    await writeFile(join(home, ROLE_KEY_FILE), privateKey.export({ type: "pkcs8", format: "pem" }), {
-      mode: 0o600,
-    })
+    await writeFile(
+      join(home, ROLE_KEY_FILE),
+      privateKey.export({ type: "pkcs8", format: "pem" }),
+      {
+        mode: 0o600,
+      },
+    )
     const role = await startPhaseFixture({
       home,
       daemon: daemon.url.origin,
@@ -867,12 +957,10 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
 }
 
 test("Codex phase notices use the configured listener and the parent thread's broker credential", () =>
-  checkPhaseNotice("probe"),
-)
+  checkPhaseNotice("probe"))
 
 test("Codex joint phase ordering resets the unanswered reminder count on a matched tool call", () =>
-  checkPhaseNotice("tool-call"),
-)
+  checkPhaseNotice("tool-call"))
 
 test("an unsent wait report follows the same Codex thread across launch markers", async () => {
   useRowGuard(7_000)
@@ -981,7 +1069,9 @@ test("the shared native consumption receipt recovers an unbound ordinary input",
   const { threadId, clientId, updateMark, declarationSequence } = relayConsumptionWire
   const directory = codexPhaseNewsDirectory(home, threadId)
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), { mode: 0o600 })
+  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), {
+    mode: 0o600,
+  })
   expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
   await writeFile(
     join(directory, `${clientId}.consumed.json`),
@@ -1005,7 +1095,9 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const { threadId, clientId, declarationSequence, observedWaitId } = observedConsumptionWire
   const directory = codexPhaseNewsDirectory(home, threadId)
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  const sharedObservation = await readFile(new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url))
+  const sharedObservation = await readFile(
+    new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url),
+  )
   const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
   const previous = { ...source, generation: 6 }
   writeCodexObservedWait(previous, "previous-generation-wait")
@@ -1015,8 +1107,12 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   expect((await stat(publishedObservation)).mode & 0o777).toBe(0o600)
   writeCodexObservedWait(source, undefined)
   expect(await readFile(publishedObservation, "utf8")).toBe("")
-  expect(await readFile(join(directory, "observed-wait-6"), "utf8")).toBe("previous-generation-wait")
-  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), { mode: 0o600 })
+  expect(await readFile(join(directory, "observed-wait-6"), "utf8")).toBe(
+    "previous-generation-wait",
+  )
+  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), {
+    mode: 0o600,
+  })
   await writeFile(
     join(directory, `${clientId}.consumed.json`),
     JSON.stringify(observedConsumptionWire),
@@ -1144,6 +1240,5 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
 
 for (const control of waitNewsControls) {
   test(`the managed native queue preserves the pod update exemption with ${control}`, () =>
-    checkNativePhaseWait(control),
-  )
+    checkNativePhaseWait(control))
 }

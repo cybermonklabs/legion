@@ -74,7 +74,6 @@ type lifetime struct {
 	Execution  string
 	Server     processIdentity
 	ServerArgs string
-	teardown   bool
 }
 
 func main() { os.Exit(runCLI(os.Args[1:])) }
@@ -201,34 +200,18 @@ func runLifetime(args []string) (result int) {
 	}
 	work.Env = append(os.Environ(), "LEGION_RETIRE_STATE="+statePath, "LEGION_RETIRE_SESSION=1")
 	work.Stdin, work.Stdout, work.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_, settled := runOwnedResult(work, 0, true, &outcome)
+	_, settled := runOwned(work, 0, true, &outcome)
 	if settled != nil {
 		return outcome.fail(settled)
 	}
-	err = completeRegistrations()
+	return state.finishLifetime(statePath, stateID, completeRegistrations, stopServers, &outcome)
+}
+
+func (s *lifetime) finishLifetime(statePath string, stateID identity, completeRegistrations, stopServers func() error, outcome *lifetimeResult) int {
+	err := completeRegistrations()
 	outcome.recordError(err)
 	if err == nil {
-		err = verifyIdentities([]identity{stateID})
-		outcome.recordError(err)
-	}
-	if err == nil {
-		file, err = openState(statePath, false)
-		outcome.recordError(err)
-		if err == nil {
-			var final lifetime
-			err = readState(file, &final)
-			outcome.recordError(err)
-			file.Close()
-			if err == nil {
-				err = state.verifyFinal(&final)
-				outcome.recordError(err)
-			}
-			if err == nil {
-				final.teardown = true
-				err = final.retire()
-				outcome.recordError(err)
-			}
-		}
+		err = s.retireState(statePath, stateID, outcome)
 	}
 	if regErr := stopServers(); regErr != nil {
 		outcome.recordError(regErr)
@@ -238,6 +221,33 @@ func runLifetime(args []string) (result int) {
 		return outcome.fail(fmt.Errorf("cleanup refused or failed: %w", err))
 	}
 	return 0
+}
+
+func (s *lifetime) retireState(statePath string, stateID identity, outcome *lifetimeResult) (err error) {
+	var file *os.File
+	defer func() {
+		outcome.recordError(err)
+		if file != nil {
+			file.Close()
+		}
+	}()
+	if err = verifyIdentities([]identity{stateID}); err != nil {
+		return err
+	}
+	file, err = openState(statePath, false)
+	if err != nil {
+		return err
+	}
+	var final lifetime
+	if err = readState(file, &final); err != nil {
+		return err
+	}
+	file.Close()
+	file = nil
+	if err = s.verifyFinal(&final); err != nil {
+		return err
+	}
+	return final.retire(outcome)
 }
 
 func (s *lifetime) verifyFinal(final *lifetime) error {
@@ -463,7 +473,7 @@ func execute(binary string, args []string, directory string) int {
 	return exitStatus(cmd.Run())
 }
 
-func (s *lifetime) retire() error {
+func (s *lifetime) retire(outcome *lifetimeResult) error {
 	if s.Refusal != "" {
 		return errors.New(s.Refusal)
 	}
@@ -485,7 +495,7 @@ func (s *lifetime) retire() error {
 		}
 		return removeOwnedTree(s.Scratch)
 	}
-	if err := s.validateWorktree(); err != nil {
+	if err := s.validateWorktree(false, outcome); err != nil {
 		return err
 	}
 	if s.Phase == "captured" {
@@ -500,7 +510,7 @@ func (s *lifetime) retire() error {
 			args = append(args, "--output_base="+s.Output, "clean", "--expunge")
 			cmd := exec.Command(s.Bazel, args...)
 			cmd.Dir, cmd.Stdout, cmd.Stderr = s.Workspace, os.Stdout, os.Stderr
-			status, settled := runOwned(cmd, expungeCommandWait, false)
+			status, settled := runOwned(cmd, expungeCommandWait, false, outcome)
 			if settled != nil {
 				return settled
 			}
@@ -518,7 +528,7 @@ func (s *lifetime) retire() error {
 	if err := verifyIdentities(s.Roots); err != nil {
 		return err
 	}
-	if err := s.validateWorktree(); err != nil {
+	if err := s.validateWorktree(false, outcome); err != nil {
 		return err
 	}
 	if err := s.checkProtection(); err != nil {
@@ -526,7 +536,7 @@ func (s *lifetime) retire() error {
 	}
 	cmd := exec.Command("git", "worktree", "remove", "--force", s.Workspace)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = s.Repository, os.Stdout, os.Stderr
-	status, settled := runOwned(cmd, worktreeCommandWait, false)
+	status, settled := runOwned(cmd, worktreeCommandWait, false, outcome)
 	if settled != nil {
 		return settled
 	}

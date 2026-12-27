@@ -30,7 +30,7 @@ func TestAPageFiltersSinceBeforeEligibilityAndDropsExcludedPayloads(t *testing.T
 		decided = append(decided, msg.Sequence)
 		return msg.Sequence != 2
 	}}
-	items, passed, err := s.readPass(context.Background(), r, 0, 4, 4096, nil, nil)
+	items, passed, _, err := s.readPass(context.Background(), r, true, 0, 4, 4096, nil, nil)
 	if err != nil || passed != 4 {
 		t.Fatalf("page pass passed through %d (%v), want through sequence 4", passed, err)
 	}
@@ -40,7 +40,7 @@ func TestAPageFiltersSinceBeforeEligibilityAndDropsExcludedPayloads(t *testing.T
 	if items[0].kept || items[0].item.Envelope != nil {
 		t.Fatalf("excluded row retained its payload: %+v", items[0])
 	}
-	page, heldBack, err := takePage(r, items, 0, 4096)
+	page, heldBack, err := takePage(r, items, 0, passed, 4096)
 	var got []uint64
 	for _, msg := range page.Messages {
 		got = append(got, msg.Seq)

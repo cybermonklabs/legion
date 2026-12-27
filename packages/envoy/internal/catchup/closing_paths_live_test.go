@@ -4,6 +4,8 @@ package catchup_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -130,12 +132,20 @@ func newClosingSendCaseWithTail(t *testing.T, path closingPath, hooks catchup.Ho
 		if path.name == "inherited_read" {
 			sid, cid = pred, newContext()
 		}
-		copies := 3
+		agent := catchuptest.SessionCopy{SessionID: sid, ContextID: cid, OriginSubject: contracts.AgentSubject(closingP, sid), Data: body}
+		mail := []catchuptest.SessionCopy{agent, agent, agent}
 		if captureOwnTail && n == c.n {
-			copies = 1
+			mail = mail[:1]
 		}
-		for range copies {
-			seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: cid, OriginSubject: contracts.AgentSubject(closingP, sid), Data: body})
+		if path.name == "merged_view" {
+			github := catchuptest.SessionCopy{
+				SessionID: sid, ContextID: cid, SessionContexts: []string{cid, c.n.ctx, c.m.ctx}, OriginSubject: c.subject,
+				Data: githubEvent(t, c.subject, fmt.Sprintf(`{"kind":"push","repo":"acme/closing","head_subject":%q}`, body)),
+			}
+			mail = []catchuptest.SessionCopy{agent, agent, github, github}
+		}
+		for _, stored := range mail {
+			seq := r.writer.SessionCopy(stored)
 			if n == c.n {
 				c.copies = append(c.copies, seq)
 			}
@@ -193,8 +203,12 @@ func (c *closingSendCase) requireClosed(result closingResult) {
 }
 func (c *closingSendCase) requireOpen(result closingResult) {
 	c.t.Helper()
-	if got := c.content(result); len(got) < 3 {
+	got := c.content(result)
+	if len(got) < 3 {
 		c.t.Fatalf("%s sent %v, want P's copies", c.path.name, got)
+	}
+	if c.path.name == "merged_view" && slices.ContainsFunc(c.copies, func(seq uint64) bool { return !slices.Contains(got, seq) }) {
+		c.t.Fatalf("%s sent %v, want each agent and GitHub copy of P in N's sibling mailbox, %v", c.path.name, got, c.copies)
 	}
 }
 func (c *closingSendCase) requireWait(result closingResult) {

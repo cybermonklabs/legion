@@ -330,6 +330,7 @@ go_test(
         "rooms_test.go",
         "send_core_reconnect_test.go",
         "service_reply_gate_live_test.go",
+        "service_stop_registration_live_test.go",
         "service_token_test.go",
         "session_consumer_cut_test.go",
         "session_consumer_data_loss_test.go",
