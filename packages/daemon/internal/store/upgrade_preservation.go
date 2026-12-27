@@ -194,7 +194,8 @@ func preservationSteps() conversionSteps {
 func preservationStepsOf(captures []rowCapture) conversionSteps {
 	return conversionSteps{
 		before: func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, version int) error {
-			if len(c.pending) > 0 && c.pending[0].Version == version {
+			lossy := slices.IndexFunc(c.pending, func(m migrations.Migration) bool { return slices.Contains(migrations.LossyVersions, m.Version) })
+			if lossy >= 0 && c.pending[lossy].Version == version {
 				if err := captureOriginalRows(ctx, tx, c, captures); err != nil {
 					return err
 				}
@@ -251,7 +252,7 @@ func captureOriginalRows(ctx context.Context, tx *pg.MigrationTx, c *upgradeConv
 	}
 	if _, err := tx.Exec(ctx, `create temporary table upgrade_claim_images on commit drop as
 		select r.token, `+claimImage+` as image from claims r`); err != nil {
-		return fmt.Errorf("take each claim's image before the first pending migration: %w", err)
+		return fmt.Errorf("take each claim's image before the first pending lossy migration: %w", err)
 	}
 	for _, capture := range due {
 		if err := captureRows(ctx, tx, c, capture); err != nil {
