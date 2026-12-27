@@ -1,0 +1,9 @@
+# whole search with TLC 2, one instance a line
+m_send HOLDS, whole (depth 20), 136608 distinct states found
+m_copy HOLDS, whole (depth 20), 162560 distinct states found
+g_retry FAILS in 9 states, 8150 distinct states found
+g_stamp FAILS in 8 states, 3722 distinct states found
+g_margin FAILS in 9 states, 4926 distinct states found
+g_id FAILS in 4 states, 49 distinct states found
+g_short FAILS in 9 states, 5299 distinct states found
+g_own FAILS in 8 states, 4485 distinct states found
