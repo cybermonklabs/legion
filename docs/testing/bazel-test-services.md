@@ -97,10 +97,6 @@ After migrating and before taking the backup, the fixture builder disables `fsyn
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
-The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
-Each write still waits for its own flush.
-No ClickHouse service here merges `system.query_log`, which the server flushes every 7.5 s into a new part.
-Without that setting, the server merges those parts again and again while a test runs, and such a merge can take all the memory left under the server's limit, so that a test's own query fails.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
 The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
 A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
@@ -109,6 +105,9 @@ When the target's own time limit ends the test, the runner kills the launcher, s
 In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
 The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
 The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
+The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
+Each write still waits for its own flush, which does not sync the disk, because both Keeper configurations turn `force_sync` off.
+No ClickHouse service here merges `system.query_log`; `bazel/clickhouse/config.xml` says why.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.
