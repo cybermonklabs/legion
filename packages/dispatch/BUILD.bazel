@@ -501,7 +501,7 @@ _E2E_UNREAD = [
 tool_harness_test(
     name = "browser_cover_operator_test",
     size = "small",
-    src = "e2e/tools/browser-cover/run_test.py",
+    src = "e2e/tools/browser-cover/run.test.sh",
     data = [
         "e2e/tools/browser-cover/all.sh",
         "e2e/tools/browser-cover/job.template.yaml",
@@ -512,8 +512,8 @@ tool_harness_test(
     ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
     tools = [
         "jq",
-        "pyyaml",
         "tar",
+        "yq",
     ],
 )
 
