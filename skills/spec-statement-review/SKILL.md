@@ -1,134 +1,105 @@
 ---
 name: spec-statement-review
-description: "Use when you review a change request of The Spec, even one that `dispatch spec-form` finds clean. A change request is a proposed spec of statements, checks and terms, before its approval request."
+description: "Use when reviewing a change request of The Spec (proposed statements, checks and terms before its approval request), even if `dispatch spec-form` finds nothing."
 ---
 
 # Spec statement review
 
-You review a change request of The Spec: the spec of an issue that proposes statements, checks and terms.
-Review only a change request that you did not write, because an author reads its own words with the meaning it intended.
+Review a proposed change to statements, checks and terms under a Dispatch spec root (The Spec).
+Look for the eight kinds of finding below.
+Review only a request you did not write: its author reads the words with the meaning they intended.
 
-The form check of Dispatch reads the statements, the checks, the purposes of components and the definitions of terms.
-In them it decides the count of sentences and words, the hard findings of the ASD-STE100 program `ste-lint` and the instructions of a procedure.
-It also decides a link to a record of Dispatch, and the name of an incident, a pull request or a person.
-It decides each rule only in the forms that the rule reads, so a text that the check passes can still break the rule.
-Step 6 names those forms, and you read them.
-You also judge what no program decides, in steps 3 to 5.
+**Done when:** you have checked the whole request and reported each finding or `NO FINDING`, or a failed command has stopped the review with `NOT REVIEWED`.
 
 ## Steps
 
-1. Run `dispatch spec-form --issue <KEY> --artifact <document>`.
-   It prints the findings of the form check, one line for each: `- <kind> <node> in <document> version <n>: <detail>.`
-   Dispatch decided each finding already, so do not report it again.
-   With no finding, it prints how many statements, claims, purposes and definitions it read.
-   Then run the same command with `--terms`, which prints the list of terms in place of the findings.
-   The list has one line for each term: `<term>: <definition> (<document> version <n> of <KEY>)`.
+If any command fails, print `NOT REVIEWED: <the command> failed: <the first line of its error>` and stop.
+Form findings are not command failures. Without the term list, `NO FINDING` would hide an incomplete noun review.
 
-2. Read the change request with `dispatch doc-read --issue <KEY> --artifact <document>`.
-   Its statements are its requirement blocks, such as `:::requirement{#door-close}`, and its entry lines, such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
-   Its checks are its check blocks, such as `:::check{#v-door-close run="…"}`.
-   The text of a check is its claim, `run` is its procedure, and `serves` names its statements.
-   Its terms are the lines under a heading Terms, each in the form `- **<term>**: <definition>`.
-   No other text of the document is a statement, a check or a term.
-   A statement or a check is named by its id, and a term by its name in bold.
-   Then run `dispatch read --issue <KEY>`, which lists the documents of the issue.
-   When they include `verification.md`, run `dispatch spec-form` and `dispatch doc-read` with `--artifact verification.md` too.
+1. **Run the form check.** Run `dispatch spec-form --issue <KEY> --artifact <document>`.
+   It checks statements, checks, term definitions and component purposes such as `Purpose of <id>:`.
+   It checks sentences, words, hard findings (not advice) from ASD-STE100's `ste-lint`, and procedure instructions.
+   It also checks for links to Dispatch records and names of incidents, pull requests and people.
+   Step 6 covers forms the tool misses.
+   Do not repeat its findings: `- <kind> <node> in <document> version <n>: <detail>.`.
+   With no finding, Dispatch prints how many statements, claims, purposes and definitions it read.
+   Add `--terms` to that command for the root's approved terms instead.
+   Dispatch prints one line per term: `<term>: <definition> (<document> version <n> of <KEY>)`.
 
-   When a command fails, print `NOT REVIEWED: <the command> failed: <the first line of its error>` and stop.
-   A review without the list of terms cannot find an undefined noun, and `NO FINDING` would tell the author a false thing.
+2. **Read the request.** Run `dispatch doc-read --issue <KEY> --artifact <document>`.
+   Use these forms to identify statements, checks and terms. Treat all other text as prose.
 
-3. Read each statement for these two kinds.
+   - **Statement:** a requirement block such as `:::requirement{#door-close}` or an entry line such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
+     An entry line needs the bold statement, its id in code font and `· under:`.
+     Use its id.
 
-   - `principle`: a statement must state a specific of the system.
-     A specific is what a part of the system does, holds or refuses, in a case that a check can show.
-     Where it names a quantity, it gives the limit and the unit, such as "at most 20 findings" or "after 10 minutes".
-     Name a statement of a value, an aim or a quality with no act that a check can show, such as "the daemon is reliable".
-     Also name a statement with a quantity that has no limit or no unit, such as "Legion answers fast".
+   - **Check:** a check block such as `:::check{#v-door-close run="…"}`.
+     Use its id. The block text states the claim, `run` the procedure and `serves` the linked statement ids.
 
-   - `agent-choice`: no statement says what an agent may or may not do while it works on the code.
-     Name a statement that only the choice of an agent can make true, such as "the planner reads the goals before it writes a plan".
-     What the software does for an agent is a specific, such as "the daemon gives each planner the goals in its first prompt".
+   - **Term:** a line under a heading Terms, in the form `- **<term>**: <definition>`.
+     Its bold name identifies the term.
 
-   A rule on how the code is built is a specific, such as "only one component writes the phase of an issue".
-   A description of how the code works is a specific too, such as "the daemon keeps its waiting line in memory".
-   Do not name a statement that holds a rule, a description or both.
+   Run `dispatch read --issue <KEY>` to list the issue's documents.
+   If they include `verification.md`, run `dispatch spec-form` and `dispatch doc-read` with `--artifact verification.md` too.
+   Include that document in the manual review.
 
-4. Read each statement for its nouns of the system.
-   A noun of the system names a thing that Legion, Dispatch or Envoy makes, keeps, sends or shows.
-   To test a noun, put its usual English meaning in its place.
-   If the statement then says less, or not what the thing holds, it is a noun of the system.
+3. **Check each statement for a specific of the system.** A specific says what a part of the system does, holds or refuses.
+   A check must be able to show it in a concrete case.
+   Accept a rule for how the code is built ("only one component writes the phase of an issue"), a description of how the code works ("the daemon keeps its waiting line in memory"), or both.
+
+   - `principle`: Flag a value, aim or quality with no act a check can show ("the daemon is reliable"), or a quantity with no limit or unit ("Legion answers fast").
+     A statement that names a quantity gives both the limit and the unit, as in "at most 20 findings" or "after 10 minutes".
+
+   - `agent-choice`: Flag a statement that only an agent's choice can make true ("the planner reads the goals before it writes a plan").
+     A direction to an agent working on the code is not a statement about the software.
+     A rule the software enforces or an action it takes for an agent can be a specific ("the daemon gives each planner the goals in its first prompt").
+
+4. **Check each statement's system nouns.** A system noun names a thing Legion, Dispatch or Envoy makes, keeps, sends or shows, including a role or state.
+   Replace the noun with its usual English meaning. It is a system noun if this loses part of the statement's meaning.
    Otherwise it is a common noun, such as page, minute, file or database.
-   A role or a state in them is a noun of the system too.
-   The names Legion, Dispatch and Envoy are not nouns of the system.
-   A word in code font is not one either.
-   When the list defines such a noun, it is a term.
-   A term matches in its singular and its plural.
+   The names Legion, Dispatch and Envoy and words in code font are outside this category.
+   A system noun in the term list is a term; its singular and plural both match.
 
-   - `undefined-noun`: name each noun of the system that neither the list nor the terms of the request define.
-     Write one line for each noun, at the first statement that uses it.
+   - `undefined-noun`: Report a system noun defined by neither the list nor the request's terms.
+     Write one line per noun, at the first statement that uses it.
 
-   - `other-meaning`: name a term that a statement uses with a meaning other than its definition.
-     Write one line for each term, at the first statement that uses it with that other meaning.
+   - `other-meaning`: Report a listed term used for a different system meaning.
+     Write one line per term, at the first statement that uses that other meaning.
 
-   - `repeated-meaning`: name a new term of the request whose definition gives the meaning of a term of the list.
-     Its node is `terms`.
+   - `repeated-meaning`: Report a new term with the same meaning as a term in the list. Use `terms` as the node.
+     Leave a second definition of a listed term to the form check.
 
-   A second definition of a term of the list is a finding of the form check, so do not report it.
+5. **Compare each check with the statements it serves.** Report these findings:
 
-5. Read each check against the statements that it serves.
+   - `wide-claim`: A claim must be narrower than its statement. Report a claim that covers its entire statement.
+     Also report a case, actor, route or limit the linked statements do not support.
 
-   - `wide-claim`: a claim must be narrower than its statement.
-     Name a check whose claim holds a case, an actor, a route or a limit that its statements do not hold.
+   - `agent-where-program`: Use an agent only when deciding the claim requires a judgment a program cannot make.
+     Report an agent procedure if a program can decide the claim from a status code, count, field, exact text or order of events.
 
-   - `agent-where-program`: an agent is the procedure only where no program can decide the claim.
-     Name a check whose procedure is an agent that reads what a program can decide.
-     Examples are a status code, a count, a field, an exact text and an order of events.
+   Accept several checks for one statement, such as a normal case, a boundary and a failure. Those claims are no reason to split the statement.
+   Accept a claim narrower than its statement. Accept an agent check that needs a judgement of meaning, such as whether a text states a principle.
+   Of the three procedure kinds (program, query, agent), only a program check names a test and job.
 
-   These are right, so do not name them:
+6. **Check forms that Dispatch can miss.** Read `skill://spec-statement-review/references/form-limits.md` before scanning for these forms.
+   Scan every statement, check and term, and the prose outside them. Use the rules that apply to each part.
+   Use the applicable rule as the subject of any `form-limit` finding.
 
-   - A statement with several checks, such as one of a normal case, one of a boundary and one of a failure.
-     Several claims are no reason to split a statement.
-
-   - A claim that is narrower than its statement.
-
-   - A query check or an agent check that names no test.
-     Only a check that a program runs names its test and its job.
-
-   - An agent check whose claim needs a judgement of meaning, such as whether a text states a principle.
-
-6. Read each statement, check and term of step 2, and the prose of the document outside them.
-   Name a break of the form that the form check does not read.
-
-   - `form-limit`: name a text in one of these forms, which the form check passes:
-     - Prose outside the texts of step 2 that links to a record of Dispatch, or names an incident, a pull request or a person.
-       Prose is a paragraph, a heading, a table or the title of a callout.
-     - A sentence of a procedure with a second instruction after a relative clause, as in `Read each request that Dispatch opens and record its version`.
-     - A sentence of a procedure with a second instruction whose verb the check does not know, as in `Seed the database and run the test`.
-     - A sentence of a procedure whose verb comes before a word that starts no object for the check, as in `Run tests against the server and record each failure`.
-       The check reads no instruction in it, so it does not count a second instruction.
-     - A text that is not in English, because the rules that count sentences and words read English text only.
-     - A name of a person with a letter such as `é`, which the check finds only in the Unicode form of the person's email.
-     - A name of an incident, a pull request or a person beside the letters of a script with no spaces, as in `见#12`.
-
-     Its subject is the rule that the text breaks: `instructions`, `dispatch-link`, `incident`, `pull-request` or `person`, or `language` for a text that is not in English.
-
-7. Print one line for each finding, and no other text:
+7. **Print the review.** Print one line for each finding and no other text:
 
    ```text
    FINDING <kind> <node> <subject>: <one sentence>
    ```
 
-   - `<kind>` is one of the eight kinds.
-     The lines come in this order of kinds: `principle`, `undefined-noun`, `other-meaning`, `repeated-meaning`, `wide-claim`, `agent-choice`, `agent-where-program`, `form-limit`.
+   - `<kind>` is one of these eight kinds, in output order: `principle`, `undefined-noun`, `other-meaning`, `repeated-meaning`, `wide-claim`, `agent-choice`, `agent-where-program`, `form-limit`.
 
-   - `<node>` is the id of the statement or the check, with no `#`, or `terms` for a definition, or `prose`.
+   - `<node>` is the statement or check id without `#`, `terms` for a definition, or `prose`.
 
-   - `<subject>` is the noun or the term as the text writes it, for the three kinds of step 4, and the rule for `form-limit`.
-     It is `-` for the other four kinds.
+   - `<subject>` is the noun or term as written for the three kinds of step 4, the rule for `form-limit`, or `-` for the other four kinds.
 
-   - The sentence says what is wrong.
+   State the defect. Name the document if the node alone cannot locate it.
 
-   When you find nothing, print `NO FINDING` and no other text.
+   If the manual review finds nothing, print `NO FINDING` and no other text.
 
    One line of each kind, then the line for no finding and the line for a failed command:
 

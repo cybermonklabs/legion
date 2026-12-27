@@ -9,7 +9,13 @@ from unittest import mock
 
 from bazel_patterns import RuleGraph
 from casecap import stale
-from casecap.graph import compare, declarations, read_rows, scan_scope, trusted_rows
+from casecap.graph import (
+    cap_inputs_changed,
+    compare,
+    declarations,
+    read_rows,
+    trusted_rows,
+)
 
 A = "//a:test"
 B = "//b:test"
@@ -183,12 +189,12 @@ class CaseGraphTests(unittest.TestCase):
                 ("default", A, "default", None, None, "missing exception fragment"),
                 ("shard row", shard, reference, label, None, f"key them by {A}"),
                 (
-                    "other test",
+                    "other test selects the fragment",
                     A,
                     reference,
                     label,
                     label,
-                    f"{B}: reaches {label}, reserved for {A}",
+                    f"{B}: cap fragment must be //bazel/casecap/fragments:b/test.tsv",
                 ),
             ):
                 with self.subTest(name=name):
@@ -200,7 +206,7 @@ class CaseGraphTests(unittest.TestCase):
                             test_rule(
                                 shard, cap=cap, fragment=fragment, tags=["go-case-cap"]
                             ),
-                            test_rule(B, cap="default", fragment=reader),
+                            test_rule(B, cap=reference if reader else "default", fragment=reader),
                         ]
                     )
                     errors = []
@@ -366,15 +372,16 @@ class CaseGraphTests(unittest.TestCase):
                     compare(retained, retained, defaults, problems, base_tests=base_tests)
                     self.assertEqual((len(problems), len(warnings)), counts, (problems, warnings))
 
-    def test_case_scan_scope_keeps_launch_changes_full(self):
-        self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())
-        self.assertIsNone(scan_scope({"a/test.ts": "A"}, True))
-        self.assertIsNone(scan_scope({"a/BUILD.bazel": "M"}, True))
-        self.assertIsNone(scan_scope({"a/test.ts": "M"}, False))
-        self.assertEqual(
-            scan_scope({"bazel/casecap/fragments/a/test.tsv": "M"}, True),
-            {"//bazel/casecap/fragments:a/test.tsv"},
-        )
+    def test_cap_inputs_include_launches_and_fragments(self):
+        self.assertFalse(cap_inputs_changed({"a/test.ts": "M"}))
+        for path, status in (
+            ("a/test.ts", "A"),
+            ("a/BUILD.bazel", "M"),
+            ("bazel/casecap/fragments/a/test.tsv", "M"),
+            ("bazel/test-case-exceptions.tsv", "M"),
+        ):
+            with self.subTest(path=path, status=status):
+                self.assertTrue(cap_inputs_changed({path: status}))
 
     def test_missing_base_is_instrumentation_failure(self):
         with (

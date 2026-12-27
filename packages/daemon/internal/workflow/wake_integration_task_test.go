@@ -6,11 +6,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
+func TestAFailedSettlementAtAnIntegrationTasksHeadTellsItsTester(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 		seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
@@ -19,10 +18,16 @@ func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
 	})
 	seedTaskBranch(t, rig.pool, "LEGION-208", "f", "legion/LEGION-208")
 	seedTaskBranch(t, rig.pool, "LEGION-208", "d", "legion/LEGION-208.d")
-	seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+	seedWakeClaimOf(t, rig.pool, "LEGION-208", claim.RoleTester, "session-tester", 0)
 
 	rig.apply("settled", settlement("head1", "build"))
 
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleTester, pods.WakeChecks, "head1", "build")
-	t.Logf("the woken tester's task: %q", start.Task)
+	body := toldBody(`CI settled at head1: "build" failed`)
+	assertRoleMessages(t, rig.pool, "LEGION-208", []record.RoleMessage{
+		{Role: roleToken(t, claim.RoleArchitect), Body: body},
+		{Role: roleToken(t, claim.RoleTester), Body: body},
+	})
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("supervise start rows = %+v, want none from the settlement", starts)
+	}
 }

@@ -176,6 +176,37 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
+	t.Parallel()
+	const binary = "/opt/legion/codex/bin/codex"
+	const (
+		initPID = 3000 + iota
+		shimPID
+		bridgePID
+		serverPID
+		toolPID
+		lookalikePID
+	)
+	exe, parent := launcherExe(t), os.Getpid()
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: parent, exe: exe, args: []string{"legion", "launcher", "role-init"}},
+		guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{"legion", "worker-shim"}},
+		guardProcess{pid: bridgePID, ppid: shimPID, exe: exe, args: []string{"legion", "codex-bridge", "--", binary, "app-server"}},
+		guardProcess{pid: serverPID, ppid: bridgePID, exe: binary, args: []string{binary, "app-server", "--listen", "unix://"}},
+		guardProcess{pid: toolPID, ppid: serverPID, exe: "/bin/sh", args: []string{"/bin/sh", "-c", "make"}},
+		guardProcess{pid: lookalikePID, ppid: toolPID, exe: binary, args: []string{binary, "app-server"}},
+	)
+	managers := []*manager{{role: "implementer", child: &child{pid: initPID}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	for pid, want := range map[int]bool{bridgePID: true, serverPID: true, toolPID: false, lookalikePID: false} {
+		if got := classes[pid]; got.Role != "implementer" || got.Protected != want {
+			t.Errorf("pid %d: class %+v, want implementer and Protected=%t", pid, got, want)
+		}
+	}
+}
+
 func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	t.Parallel()
 	pod := controllerTree(t, nil)
@@ -287,6 +318,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	listener := listenForLauncher(t, tokens...)
 	stderr := &lockedBuffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
+	cfg = launcherFor(t, cfg)
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
@@ -339,8 +371,8 @@ func (r *guardRig) baseStay() {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reviewer uint64
@@ -388,8 +420,8 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
+	t.Parallel()
 	older := defaultsAck()
 	if line, err := json.Marshal(older); err != nil || strings.Contains(string(line), "agentKills") {
 		t.Fatalf("the older daemon's acknowledgement encodes as %s (%v), want no agentKills member", line, err)

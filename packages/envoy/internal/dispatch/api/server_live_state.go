@@ -17,11 +17,12 @@ type serverLiveState struct {
 
 	natsExit natsExitWait
 
-	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
-	brokerTokenCheck     func(*http.Request) error
-	socketCheckBound     time.Duration
-	heartbeatChecks      atomic.Int64
-	roomReadsStarted     atomic.Int64
-	roomReadsAnswered    atomic.Int64
-	testHooks            *testHookFanout
+	liveWriterBeforePick      func(socket *liveSocket, takesStream bool)
+	brokerTokenCheck          func(*http.Request) error
+	socketCheckBound          time.Duration
+	heartbeatChecks           atomic.Int64
+	liveChecksAwaitingUpgrade atomic.Int64
+	roomReadsStarted          atomic.Int64
+	roomReadsAnswered         atomic.Int64
+	testHooks                 *testHookFanout
 }
