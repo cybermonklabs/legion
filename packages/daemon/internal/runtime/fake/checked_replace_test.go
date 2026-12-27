@@ -1,0 +1,135 @@
+package fake
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const issue, pod = "LEGION-208", "uid-pod-1"
+	refused := errors.New("the caller's transaction refused")
+
+	t.Run("apply marks", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		applied := 0
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+			applied++
+			return write()
+		})
+		if err != nil || mark != runtime.Marked {
+			t.Fatalf("the checked replacement = %s, %v; want %s", mark, err, runtime.Marked)
+		}
+		if applied != 1 {
+			t.Fatalf("apply ran %d times, want once", applied)
+		}
+		if calls := r.CallsOf("ReplaceCheckedIssuePod"); len(calls) != 1 || calls[0].PodUID != pod {
+			t.Fatalf("the fake recorded %v, want one call naming %s", calls, pod)
+		}
+	})
+
+	t.Run("apply declines", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(context.Context, func() error) error { return nil })
+		if err != nil || mark != runtime.Declined {
+			t.Fatalf("the checked replacement whose apply marked nothing = %s, %v; want %s", mark, err, runtime.Declined)
+		}
+	})
+
+	t.Run("apply fails before its mark", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(context.Context, func() error) error { return refused })
+		if !errors.Is(err, refused) || mark != 0 {
+			t.Fatalf("the checked replacement whose apply failed = %s, %v; want no mark with the apply's error", mark, err)
+		}
+	})
+
+	t.Run("apply fails after its mark", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+			if err := write(); err != nil {
+				return err
+			}
+			return refused
+		})
+		if !errors.Is(err, refused) || mark != runtime.Marked {
+			t.Fatalf("the checked replacement whose apply failed after its mark = %s, %v; want %s with the apply's error", mark, err, runtime.Marked)
+		}
+	})
+
+	t.Run("the mark writes at most once", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		var second error
+		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+			if err := write(); err != nil {
+				return err
+			}
+			second = write()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(second, runtime.ErrMarkSpent) {
+			t.Fatalf("the second mark = %v, want %v", second, runtime.ErrMarkSpent)
+		}
+	})
+
+	t.Run("the pod is gone", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, "uid-pod-of-another-round")
+		applied := 0
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+			applied++
+			return write()
+		})
+		if err != nil || mark != runtime.PodGone || applied != 0 {
+			t.Fatalf("the checked replacement of a pod that is gone = %s, %v after %d applies; want %s and no apply", mark, err, applied, runtime.PodGone)
+		}
+	})
+
+	t.Run("the pod is already marked", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		r.FindPodAlreadyMarked(true)
+		applied := 0
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+			applied++
+			return write()
+		})
+		if err != nil || mark != runtime.AlreadyMarked || applied != 0 {
+			t.Fatalf("the checked replacement of a pod already marked = %s, %v after %d applies; want %s and no apply", mark, err, applied, runtime.AlreadyMarked)
+		}
+	})
+
+	t.Run("the fake is told to fail", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		r.FailReplaceCheckedIssuePod(refused)
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error { return write() })
+		if !errors.Is(err, refused) {
+			t.Fatalf("the checked replacement the fake was told to fail = %s, %v; want %v", mark, err, refused)
+		}
+	})
+
+	t.Run("the fake holds the call", func(t *testing.T) {
+		r := NewRuntime()
+		r.ScriptIssuePod(issue, pod)
+		held := 0
+		r.HoldReplaceCheckedIssuePod(func() { held++ })
+		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error { return write() }); err != nil {
+			t.Fatal(err)
+		}
+		if held != 1 {
+			t.Fatalf("the hold ran %d times, want once", held)
+		}
+	})
+}

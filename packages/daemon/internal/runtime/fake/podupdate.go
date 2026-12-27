@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -59,6 +60,14 @@ func (r *Runtime) HoldReplaceIssuePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holdIssue = hold
+}
+
+func (r *Runtime) FailReplaceCheckedIssuePod(err error) { r.fail("ReplaceCheckedIssuePod", err) }
+
+func (r *Runtime) HoldReplaceCheckedIssuePod(hold func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdChecked = hold
 }
 
 func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
@@ -291,6 +300,74 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	}
 	r.decided[podUID] = true
 	return runtime.Marked, nil
+}
+
+// ReplaceCheckedIssuePod answers as the sandbox runtime does: a pod gone or already marked runs no
+// apply; apply that calls no mark is Declined; the mark writes at most once, and only while apply
+// runs; a mark then apply's error answers Marked with that error.
+func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string,
+	apply func(context.Context, func() error) error) (runtime.RoundMark, error) {
+	r.mu.Lock()
+	hold := r.holdChecked
+	r.mu.Unlock()
+	if hold != nil {
+		hold()
+	}
+	r.turn.Lock()
+	defer r.turn.Unlock()
+	call := Call{Issue: issue, PodUID: podUID}
+	r.mu.Lock()
+	switch {
+	case r.podGone(issue, podUID):
+		call.Method = "ReplaceCheckedIssuePodNoPod"
+		r.calls = append(r.calls, call)
+		r.mu.Unlock()
+		return runtime.PodGone, nil
+	case r.replaceAlreadyMarked:
+		call.Method = "ReplaceCheckedIssuePodAlreadyMarked"
+		r.calls = append(r.calls, call)
+		r.mu.Unlock()
+		return runtime.AlreadyMarked, nil
+	}
+	r.mu.Unlock()
+	var (
+		once          sync.Mutex
+		spent, marked bool
+	)
+	err := apply(ctx, func() error {
+		once.Lock()
+		defer once.Unlock()
+		if spent {
+			return runtime.ErrMarkSpent
+		}
+		spent = true
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err := r.failures["ReplaceCheckedIssuePod"]; err != nil {
+			return err
+		}
+		r.decided[podUID] = true
+		marked = true
+		return nil
+	})
+	once.Lock()
+	spent = true
+	once.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case !marked && err != nil:
+		call.Method = "ReplaceCheckedIssuePodNotMarked"
+		r.calls = append(r.calls, call)
+		return 0, err
+	case !marked:
+		call.Method = "ReplaceCheckedIssuePodDeclined"
+		r.calls = append(r.calls, call)
+		return runtime.Declined, nil
+	}
+	call.Method = "ReplaceCheckedIssuePod"
+	r.calls = append(r.calls, call)
+	return runtime.Marked, err
 }
 
 // EvictIssuePod answers as the API server does for the pod the fake holds for issue: the recorded

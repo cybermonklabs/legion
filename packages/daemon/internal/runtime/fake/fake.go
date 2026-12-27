@@ -12,16 +12,17 @@ import (
 )
 
 var (
-	_ runtime.Runtime             = (*Runtime)(nil)
-	_ runtime.IssuePodReader      = (*Runtime)(nil)
-	_ runtime.IssuePodReplacer    = (*Runtime)(nil)
-	_ runtime.IssuePodEvicter     = (*Runtime)(nil)
-	_ runtime.LaunchSessionNamer  = (*Runtime)(nil)
-	_ runtime.WorkspaceWorkReader = (*Runtime)(nil)
-	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
-	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
-	_ runtime.ActReader           = (*Runtime)(nil)
-	_ runtime.GatewayClassWriter  = (*Runtime)(nil)
+	_ runtime.Runtime                 = (*Runtime)(nil)
+	_ runtime.IssuePodReader          = (*Runtime)(nil)
+	_ runtime.IssuePodReplacer        = (*Runtime)(nil)
+	_ runtime.IssuePodEvicter         = (*Runtime)(nil)
+	_ runtime.CheckedIssuePodReplacer = (*Runtime)(nil)
+	_ runtime.LaunchSessionNamer      = (*Runtime)(nil)
+	_ runtime.WorkspaceWorkReader     = (*Runtime)(nil)
+	_ runtime.PodWorkspaceReader      = (*Runtime)(nil)
+	_ runtime.IssueVolumeReader       = (*Runtime)(nil)
+	_ runtime.ActReader               = (*Runtime)(nil)
+	_ runtime.GatewayClassWriter      = (*Runtime)(nil)
 )
 
 type Call struct {
@@ -84,6 +85,7 @@ type Runtime struct {
 	replaceNoPod          bool
 	replaceAlreadyMarked  bool
 	holdIssue             func()
+	holdChecked           func()
 	stopped               map[stoppedProcess]bool
 	holdStop              func(runtime.Locator)
 	suspendedOver         map[string]bool
