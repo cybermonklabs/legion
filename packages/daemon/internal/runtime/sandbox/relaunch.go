@@ -2030,27 +2030,34 @@ func (r *Runtime) roundFenceHolds(ctx context.Context, spec runtime.SpawnSpec, l
 		return fmt.Errorf("launch %s: read its sandbox for its round fence: %w", spec.Claim, err)
 	}
 	var marks map[string]string
+	var owner types.UID
 	if s != nil {
-		marks = s.Annotations
+		marks, owner = s.Annotations, s.UID
+	}
+	standing := ""
+	if pod := r.storedPod(l.name); ownedBy(pod, owner) {
+		standing = string(pod.UID)
 	}
 	round, operation, displaced := marks[roundDisplacedAnnotation], marks[roundOperationAnnotation], marks[displacedAnnotation]
 	switch {
-	case fence.PodUID == "" && round == "" && displaced == "":
-		return nil
-	case fence.PodUID != "" && round == fence.PodUID && operation == string(fence.Operation):
-		return nil
+	case fence.PodUID == "":
+		if standing == "" || round != standing && displaced != standing {
+			return nil
+		}
+	default:
+		if round == fence.PodUID && operation == string(fence.Operation) && (standing == "" || standing == fence.PodUID) {
+			return nil
+		}
 	}
 	pod := types.UID(fence.PodUID)
 	if pod == "" {
-		if stored := r.storedPod(l.name); stored != nil {
-			pod = stored.UID
-		}
+		pod = types.UID(standing)
 	}
 	return fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 		Pod: r.locatorFor(spec.Claim, spec.Role, pod, spec.Generation),
 		Reason: fmt.Sprintf("its round fence names pod %q and operation %q, and its sandbox records pod %q for its round under operation %q, "+
-			"with pod %q displaced; this launch writes nothing until the decision it carries out is the one its caller read",
-			fence.PodUID, fence.Operation, round, operation, displaced),
+			"with pod %q displaced, while pod %q stands; this launch writes nothing until the decision it carries out is the one its caller read",
+			fence.PodUID, fence.Operation, round, operation, displaced, standing),
 	})
 }
 

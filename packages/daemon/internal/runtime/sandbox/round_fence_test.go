@@ -99,28 +99,77 @@ func TestALaunchCarriesOutOnlyTheRoundItsFenceNames(t *testing.T) {
 	}
 }
 
-func TestAFenceOverAPodThatWentCarriesOutItsOwnRound(t *testing.T) {
+func TestAFenceReadsThePodThatStandsBesideTheMark(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
-	markedWith(t, g, g.r, recorded, firstOperation)
-	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
-		t.Fatal(err)
-	}
-	g.eventually("the pod store to lose the pod the round marked", func() bool {
-		pod := g.r.storedPod(name)
-		return pod == nil || string(pod.UID) != recorded
-	})
-	if err := fencedResume(t, g, g.r, loc, &runtime.RoundFence{PodUID: recorded, Operation: firstOperation}); err != nil {
-		var awaiting *runtime.AwaitingPodRound
-		if errors.As(err, &awaiting) {
-			t.Fatalf("the launch under its own fence over a pod that went = %v, want its fence to hold: the mark it names is its own", err)
-		}
-	}
-	if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != recorded && s.Annotations[roundOperationAnnotation] != "" {
-		t.Fatalf("the Sandbox records %q for its round under %q, want the caller's own mark read, not cleared by another path",
-			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation])
+	for name, tc := range map[string]struct {
+		rebuild bool
+		fence   func(gone string) *runtime.RoundFence
+		refused bool
+		cleared bool
+	}{
+		"its own mark over a pod that went, with none in its place": {
+			fence: func(gone string) *runtime.RoundFence {
+				return &runtime.RoundFence{PodUID: gone, Operation: firstOperation}
+			},
+		},
+		"its own mark over a pod that went, with another standing": {
+			rebuild: true,
+			fence: func(gone string) *runtime.RoundFence {
+				return &runtime.RoundFence{PodUID: gone, Operation: firstOperation}
+			},
+			refused: true,
+		},
+		"a fence that saw no mark, over a stale mark of a pod that went": {
+			rebuild: true,
+			fence:   func(string) *runtime.RoundFence { return &runtime.RoundFence{} },
+			cleared: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			name, gone := loc.Sandbox.Name, loc.Sandbox.PodUID
+			markedWith(t, g, g.r, gone, firstOperation)
+			if !tc.rebuild {
+				g.setHold(true)
+			}
+			if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+				t.Fatal(err)
+			}
+			standing := ""
+			g.eventually("the store to lose the pod the round marked", func() bool {
+				pod := g.r.storedPod(name)
+				if pod == nil {
+					return !tc.rebuild
+				}
+				standing = string(pod.UID)
+				return tc.rebuild && standing != gone
+			})
+			if tc.rebuild && standing == "" {
+				t.Fatal("no pod stands in place of the one that went, so this case proves nothing")
+			}
+			g.clearActions()
+			err := fencedResume(t, g, g.r, loc, tc.fence(gone))
+			var awaiting *runtime.AwaitingPodRound
+			if tc.refused {
+				if !errors.As(err, &awaiting) {
+					t.Fatalf("the launch whose fence names a pod that went, while %s stands, = %v; want it refused with a wait", standing, err)
+				}
+				if wrote := g.writes(); len(wrote) > 0 {
+					t.Fatalf("the refused launch wrote %v, want nothing", wrote)
+				}
+				return
+			}
+			if err != nil && errors.As(err, &awaiting) {
+				t.Fatalf("the launch under a fence that holds = %v, want it carried out", err)
+			}
+			if tc.cleared {
+				if mark := g.sandbox(name).Annotations[roundDisplacedAnnotation]; mark == gone {
+					t.Fatalf("the Sandbox still names the pod that went, %s, for its round; want the stale mark cleared as a launch clears one", gone)
+				}
+			}
+		})
 	}
 }
 

@@ -437,7 +437,7 @@ func (r *Runtime) Methods() []string {
 
 // roundFenceHolds answers as the sandbox runtime does for a launch's round fence: a fence that
 // names a pod and an operation holds only over the decision that operation made over that pod; an
-// empty fence holds only while the fake records no decision over the issue's pod; a half-set fence
+// empty fence holds only while no decision names the pod that stands; a half-set fence
 // is a caller's mistake, answered at once; a nil fence is an unguarded start.
 func (r *Runtime) roundFenceHolds(spec runtime.SpawnSpec) error {
 	fence := spec.RoundFence
@@ -450,13 +450,18 @@ func (r *Runtime) roundFenceHolds(spec runtime.SpawnSpec) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	held, read := r.issuePods[spec.Issue]
+	standing := ""
+	if held, read := r.issuePods[spec.Issue]; read {
+		if now, live := r.podNow(held); live {
+			standing = now
+		}
+	}
 	holds := false
 	switch {
 	case fence.PodUID == "":
-		holds = !read || held == "" || !r.decided[held]
+		holds = standing == "" || !r.decided[standing]
 	default:
-		holds = r.replaysOwnMark(fence.PodUID, fence.Operation)
+		holds = r.replaysOwnMark(fence.PodUID, fence.Operation) && (standing == "" || standing == fence.PodUID)
 	}
 	if holds {
 		return nil
