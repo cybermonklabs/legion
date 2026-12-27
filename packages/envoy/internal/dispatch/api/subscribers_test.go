@@ -1133,6 +1133,37 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 	}
 }
 
+func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	const session = "ses_reported_at_once"
+	seedExec(t, rig.database, "report each request of the session as it is stored", `
+		create function report_unsubscribe_request() returns trigger language plpgsql as $$
+		begin
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, published_at)
+			values (new.issue_key, new.artifact_id, new.project_key, new.seq + 1000000, 'subscription.removed', new.actor,
+				jsonb_build_object('session_id', new.payload ->> 'session_id', 'topics', new.payload -> 'topics',
+					'request_event_id', new.id, 'reported', true), now());
+			return null;
+		end $$;
+		create trigger report_unsubscribe_request after insert on events for each row
+			when (new.type = 'subscription.remove_requested' and new.payload ->> 'session_id' = 'ses_reported_at_once')
+			execute function report_unsubscribe_request()`)
+	for _, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			rig.follow(session, place.topic)
+			attempts := rig.attempts()
+			requestNamedBy(t, "a press whose request is reported at once", rig.press(t, place, session))
+			if got := rig.attempts(); got != attempts {
+				t.Errorf("the listener was asked %d times to change its record, want none once the request is reported", got-attempts)
+			}
+			if follows := rig.follows(session); !slices.Equal(follows, []string{place.topic}) {
+				t.Errorf("the listener's record holds %v, want the follow made since: %s", follows, place.topic)
+			}
+		})
+	}
+}
+
 func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testServerOptions{})

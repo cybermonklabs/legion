@@ -462,12 +462,40 @@ func (s *server) unsubscribeSession(
 	ctx := outlivingTheClient(r)
 	s.publish(ctx, request)
 	if len(listed) > 0 {
-		if _, err := s.deps.Envoy.Unsubscribe(ctx, sessionID, listed); err != nil {
-			s.log().WarnContext(ctx, "dispatch: the Envoy listener did not take the topics of an unsubscribe request out of its record; the request stands",
+		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
+			s.log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
 				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
 		}
 	}
 	WriteJSON(w, http.StatusAccepted, unsubscribeAnswer{})
+}
+
+func (s *server) unlistUnlessReported(ctx context.Context, own owner, requestID int64, sessionID string, topics []string) error {
+	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
+	if err != nil || !open {
+		return err
+	}
+	_, err = s.deps.Envoy.Unsubscribe(ctx, sessionID, topics)
+	return err
+}
+
+func (s *server) unsubscribeRequestOpen(ctx context.Context, own owner, requestID int64) (bool, error) {
+	column, value, err := subscriptionOwnerColumn(own)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	requests, err := unsubscribeRequests(ctx, tx, column, value)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(requests, func(request recordedUnsubscribeRequest) bool {
+		return request.ID == requestID && request.Open
+	}), nil
 }
 
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
