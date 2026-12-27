@@ -227,17 +227,19 @@ func TestApplyReturnsARefusedCreate(t *testing.T) {
 	}
 }
 
-type leaderlessAnswers struct {
+const temporarilyUnavailable = `{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+
+type replacedAnswers struct {
 	reconcile.Requester
-	prefix, contains string
+	prefix, contains, answer string
 }
 
-func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	msg, err := l.Requester.RequestWithContext(ctx, subject, data)
-	if err != nil || !strings.HasPrefix(subject, l.prefix) || !strings.Contains(string(data), l.contains) {
+func (r *replacedAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	msg, err := r.Requester.RequestWithContext(ctx, subject, data)
+	if err != nil || !strings.HasPrefix(subject, r.prefix) || !strings.Contains(string(data), r.contains) {
 		return msg, err
 	}
-	return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)}, nil
+	return &nats.Msg{Subject: subject, Data: []byte(r.answer)}, nil
 }
 
 func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
@@ -276,7 +278,7 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 				h.clear(t)
 				tc.prepare(t, h)
 			}
-			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
+			h.api = &replacedAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains, answer: temporarilyUnavailable}
 			changes, err := h.apply(t, stores)
 			var write *reconcile.UnansweredWrite
 			if !errors.As(err, &write) || !reconcile.IsMomentary(err) {
@@ -284,6 +286,60 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			}
 			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
 				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
+			}
+		}})
+	}
+	onHubs(t, 1, cases)
+}
+
+func TestApplyNamesTheChangeOfAWriteAnsweredPeerOffline(t *testing.T) {
+	t.Parallel()
+	row := eventsRow(t)
+	stores := []topology.Store{row}
+	const (
+		peerOffline         = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
+		insufficientStorage = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, insufficient storage"}}`
+	)
+	var cases []hubRow
+	for _, tc := range []struct {
+		name, prefix, answer string
+		possiblyMade         bool
+		prepare              func(t *testing.T, h *hub)
+	}{
+		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: peerOffline, possiblyMade: true},
+		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), answer: peerOffline, possiblyMade: true, prepare: func(t *testing.T, h *hub) {
+			h.applied(t, stores)
+			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
+		}},
+		{name: "stream create answered insufficient storage", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: insufficientStorage},
+	} {
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
+			carried := []reconcile.Change{{Stream: row.Name()}}
+			if tc.prepare != nil {
+				tc.prepare(t, h)
+				changes, err := h.apply(t, stores)
+				if err != nil || len(changes) == 0 {
+					t.Fatalf("Apply of the prepared hub returned %v and changes %v, want the update's changes", err, changes)
+				}
+				carried = changes
+				h.clear(t)
+				tc.prepare(t, h)
+			}
+			h.api = &replacedAnswers{Requester: h.api, prefix: tc.prefix, answer: tc.answer}
+			changes, err := h.apply(t, stores)
+			if held := h.stream(t, row.Name()).MaxBytes; held != row.Config().MaxBytes {
+				t.Fatalf("the hub holds %s with max_bytes %d after the %s, want the write made: %d", row.Name(), held, tc.name, row.Config().MaxBytes)
+			}
+			var answer *reconcile.APIError
+			if !errors.As(err, &answer) || answer.ErrCode != reconcile.ErrCodeNoSuitablePeers || len(changes) != 0 {
+				t.Fatalf("Apply with the %s answered %s returned changes %v and %v, want no changes and that answer", tc.name, tc.answer, changes, err)
+			}
+			var write *reconcile.UnansweredWrite
+			if errors.As(err, &write) != tc.possiblyMade {
+				t.Fatalf("Apply with the %s answered %s returned %v, want an UnansweredWrite: %t", tc.name, tc.answer, err, tc.possiblyMade)
+			}
+			if tc.possiblyMade && !slices.Equal(write.Changes, carried) {
+				t.Fatalf("Apply with the %s answered %s returned an UnansweredWrite carrying %v, want %v", tc.name, tc.answer, write.Changes, carried)
 			}
 		}})
 	}

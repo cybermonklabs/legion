@@ -33,8 +33,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
     it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
     run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, which the hub may still
-    have made, is listed once a later run is taken.
+    each such answer with the time. A create or an update answered 10008, or 10005 for a peer
+    offline, which the hub may still have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.

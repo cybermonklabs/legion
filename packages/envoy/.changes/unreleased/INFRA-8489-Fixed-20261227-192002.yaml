@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `envoy-infra topology apply` now prints the store or consumer that the hub made from a create or
+  an update it answered `no suitable peers for placement, peer offline` (error code 10005), as it
+  already did for one answered 10008. A paused member that runs again and wins an election can make
+  such a request from its queue after another member answered it. `apply` ran again after that
+  answer, but the later run found the store as declared and printed nothing, so stdout left out a
+  store the hub had made for this run. Such an item is now listed once a later run is taken, and
+  left out when `apply` exits 1 unless a later run made it. The runs again and the lines on stderr
+  are unchanged.
+time: 2026-12-27T19:20:02Z
+custom:
+  Issue: INFRA-8489

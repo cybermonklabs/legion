@@ -838,3 +838,67 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		})
 	}
 }
+
+type requestFunc func(context.Context, string, []byte) (*nats.Msg, error)
+
+func (f requestFunc) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return f(ctx, subject, data)
+}
+
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T) {
+	var listener topology.Store
+	for _, store := range topology.Declared() {
+		if store.Name() == "KV_"+topology.ListenerStateBucket {
+			listener = store
+		}
+	}
+	require.NotNil(t, listener.Bucket, "the table declares the listener's bucket")
+	create := "$JS.API.STREAM.CREATE." + listener.Name()
+	const peerOffline = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
+	start := time.Date(2026, time.December, 27, 5, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name    string
+		made    bool
+		creates int
+	}{
+		{"made by the hub", true, 1},
+		{"made by the next run", false, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+			conn := testnats.Connect(t, cluster.Servers[0].URL())
+			t.Cleanup(conn.Close)
+			creates := 0
+			answered := requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+				if subject != create {
+					return conn.RequestWithContext(ctx, subject, data)
+				}
+				creates++
+				if creates > 1 {
+					return conn.RequestWithContext(ctx, subject, data)
+				}
+				if row.made {
+					if _, err := conn.RequestWithContext(ctx, subject, data); err != nil {
+						return nil, err
+					}
+				}
+				return &nats.Msg{Subject: subject, Data: []byte(peerOffline)}, nil
+			})
+			fake := clocktest.New(start)
+			returned := startWait(testwait.Context(t), fake, io.Discard, 0, func(ctx context.Context) ([]reconcile.Change, error) {
+				return reconcile.Apply(ctx, answered, []topology.Store{listener})
+			})
+			fake.AwaitArmedAt(t, "the pause after the create answered peer offline", start.Add(command.MomentaryPause))
+			fake.Set(start.Add(command.MomentaryPause))
+			got := testwait.Receive(t, "the wait's return after the second run", returned)
+			require.NoError(t, got.err)
+			var listed []string
+			for _, change := range got.made {
+				listed = append(listed, change.String())
+			}
+			require.Equal(t, []string{"made stream " + listener.Name()}, listed, "the lines apply prints after its second run")
+			require.Equal(t, row.creates, creates, "the creates apply sent")
+		})
+	}
+}
