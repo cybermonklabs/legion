@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  The daemon no longer suspends an agent. A backlog save, a project pause, an issue that left its
+  tree, a lingering tree, a left pod's close, a step of another agent and a carried child each end
+  the agent's session, keep it, and leave the claim queued; a claim in a turn is not cut off, and
+  the row asks again. What runs is decided by the desired state: the boot and a project's resume
+  start each queued owner of an open step in a running tree, whatever ended its session, and the
+  controller keeper spawns a queued controller. No record of a pause's stops decides what a resume
+  starts.
+time: 2026-12-15T17:28:50Z
+custom:
+    Issue: INFRA-3570

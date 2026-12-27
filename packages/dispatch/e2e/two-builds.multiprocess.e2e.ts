@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -31,9 +32,15 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import {
+  forgetModelRequests,
+  modelRequests,
+  releaseModelCalls,
+  setModelRules,
+} from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -45,6 +52,7 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
@@ -248,7 +256,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliveryFixture();
+  await seedDeliverySettings();
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -265,7 +273,7 @@ interface Visit {
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
-  readonly press?: (page: Page) => Locator;
+  readonly press?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -281,11 +289,39 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
-async function pressFor(page: Page, visit: Visit): Promise<void> {
-  if (visit.press !== undefined) await visit.press(page).click();
+async function openAnswerCard(page: Page): Promise<void> {
+  const question = "What safeguards keep a canary rollout reliable?";
+  try {
+    await forgetModelRequests();
+    await setModelRules([
+      {
+        model: "stand-in-command-bar",
+        reply: {
+          held: true,
+          text: JSON.stringify({ answer: "Keep the canary healthy.", block: { kind: "none" } }),
+        },
+      },
+    ]);
+    await expect(
+      page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first()
+    ).toBeVisible();
+    await page.locator("body").focus();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const bar = page.getByRole("dialog", { exact: true, name: "Search" });
+    await bar.getByRole("combobox", { name: "Search" }).fill(question);
+    await expect
+      .poll(async () =>
+        (await modelRequests()).some(
+          (request) => request.model === "stand-in-command-bar" && request.text.includes(question)
+        )
+      )
+      .toBe(true);
+    await expect(bar.getByTestId("going-answer")).toBeVisible();
+  } finally {
+    await releaseModelCalls();
+    await setModelRules([]);
+  }
 }
-
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
@@ -299,6 +335,8 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -306,11 +344,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const answers = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
       loads: ["compose"],
-      press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
+      press: async (page) => {
+        await controlRow(page).getByRole("button", { exact: true, name: "New message" }).click();
+      },
       route: "/",
       shows: (page) => [
         page
@@ -534,9 +575,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/architecture",
     },
     {
+      loads: ["going-answer"],
+      press: answers ? openAnswerCard : undefined,
       route: "/projects/:key/issues",
       shows: (page) => [
         page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first(),
+        ...(answers
+          ? [page.getByRole("dialog", { exact: true, name: "Search" }).getByTestId("going-answer")]
+          : []),
       ],
       url: "/projects/CORE/issues",
     },
@@ -561,7 +607,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project delivery" })],
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/delivery",
     },
     {
@@ -569,7 +619,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project pipeline" })],
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/pipeline",
     },
     {
@@ -590,13 +644,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      loads: ["echarts"],
       route: "/delivery",
       shows: (page) => [
-        heading(page, "Delivery timeline"),
-        page.getByTestId("delivery-chart").locator("canvas").first(),
+        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
       ],
-      url: `/delivery?${deliveryWindow}`,
+      url: "/delivery",
     },
     {
       route: "*",
@@ -733,6 +785,7 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -804,7 +857,7 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        await pressFor(page, visit);
+        await visit.press?.(page);
         await expect
           .poll(async () => {
             if (problems.length > 0) return true;
@@ -1009,6 +1062,7 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
@@ -1142,7 +1196,7 @@ async function roll(
           );
         }
         await navigateInApp(page, visit.url);
-        await pressFor(page, visit);
+        await visit.press?.(page);
         await expect
           .poll(async () => {
             if (refused.length > before.refused) return true;

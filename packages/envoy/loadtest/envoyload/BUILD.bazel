@@ -107,7 +107,7 @@ _TEST_BINARIES = {
         ([], "//packages/envoy/cmd/dispatch"),
     ],
     "envoy-listener": [
-        ([], "//packages/envoy/cmd/listener:listener_test_default"),
+        ([], "//packages/envoy/cmd/listener:listener_test_plain"),
         (
             [
                 "-tags",
