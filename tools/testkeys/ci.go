@@ -253,8 +253,12 @@ var (
 	// harmlessOptions change neither what Bazel compiles nor what a test meets when it runs.
 	// build_runfile_links is one since it says when Bazel writes the links to a test's runfiles, for
 	// every target it builds or for a test about to run, and the test finds the same links.
+	// run_validations says whether Bazel lints beside a build. experimental_output_paths gives an action
+	// that Bazel can run under a shared output directory that directory's name in its command, and a
+	// modify_execution_info that takes supports-path-mapping away keeps actions out of it.
 	harmlessOptions = regexp.MustCompile(`^--(no)?(build_runfile_links|config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
 		`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
+		`run_validations|experimental_output_paths|modify_execution_info=[^,]+=-supports-path-mapping|` +
 		`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
 	// The program of --run_under is put before every test, and Bazel's list of what a test gets leaves it out.
 	// Every key holds the files of bazel/sh, so it can be one of those and no other.

@@ -261,7 +261,8 @@ func TestTheOptionsOfTheCommandJoinTheSettingsOrRefuse(t *testing.T) {
 		t.Errorf("the command's options are %v, refused because %q, want %v and no refusal", got.options, got.unknown, want)
 	}
 	for _, o := range []string{"--config=race", "--jobs=1", "--build_event_publish_all_actions", "--noremote_upload_local_results",
-		"--nobuild_runfile_links", "--build_runfile_links", "--build_runfile_links=false"} {
+		"--nobuild_runfile_links", "--build_runfile_links", "--build_runfile_links=false", "--run_validations=false", "--experimental_output_paths=strip",
+		"--modify_execution_info=(?!RunNogo$).*=-supports-path-mapping"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !slices.Equal(got.options, want) || got.unknown != "" {
 			t.Errorf("%s changed the settings to %v, refused because %q, want neither", o, got.options, got.unknown)
 		}
@@ -271,7 +272,8 @@ func TestTheOptionsOfTheCommandJoinTheSettingsOrRefuse(t *testing.T) {
 	}
 	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race",
 		"--run_under=//packages/other:program", "--run_under=//bazel/sh:test_path_ci --flag", "--run_under=strace", "--run_under=//bazel/shell:x",
-		"--nobuild_runfile_manifests", "--an_option_of_a_later_bazel"} {
+		"--nobuild_runfile_manifests", "--an_option_of_a_later_bazel", "--modify_execution_info=TestRunner=+requires-network",
+		"--modify_execution_info=RunNogo=-supports-path-mapping,TestRunner=+requires-network"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !strings.Contains(got.unknown, o) {
 			t.Errorf("%s is refused because %q, want it refused", o, got.unknown)
 		}
