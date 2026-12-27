@@ -66,6 +66,9 @@ body: |-
   shared pool keeps `DATABASE_URL`'s name. The room-sync listener
   (`dispatch-listener <process id>`) and sender (`dispatch-sender <process id>`) keep their
   process-specific names unchanged.
+  Each release that changes an entry's Deployment sets every field that it gives, the replica
+  count included, whatever somebody set there by hand. A release that takes a running entry from
+  a fixed count to an autoscaler drops it to one pod.
 time: 2026-12-03T13:00:00Z
 custom:
     Issue: INFRA-7369

@@ -103,6 +103,8 @@ func outputStrings(dispatch string, values []any, labels ...string) ([]string, e
 
 const safeToEvictAnnotation = "cluster-autoscaler.kubernetes.io/safe-to-evict"
 
+const patchForceAnnotation = "pulumi.com/patchForce"
+
 func dispatchSpread(selector *metav1.LabelSelectorArgs) (*corev1.AffinityArgs, corev1.TopologySpreadConstraintArray) {
 	affinity := &corev1.AffinityArgs{PodAntiAffinity: &corev1.PodAntiAffinityArgs{
 		RequiredDuringSchedulingIgnoredDuringExecution: corev1.PodAffinityTermArray{corev1.PodAffinityTermArgs{
@@ -532,6 +534,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		meta, strategy := metadata(name), dispatchStrategyFor(replicas, maxSurge)
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
+		}
+		if slices.ContainsFunc(s.roles, func(entry dispatchRole) bool { return entry.name == name }) {
+			annotations, _ := meta.Annotations.(pulumi.StringMap)
+			forced := pulumi.StringMap{patchForceAnnotation: pulumi.String("true")}
+			maps.Copy(forced, annotations)
+			meta.Annotations = forced
 		}
 		var replicaCount pulumi.IntPtrInput
 		if !autoscaled {
