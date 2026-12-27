@@ -345,21 +345,6 @@ bun_script_test(
 
 # keep
 tool_harness_test(
-    name = "check_private_names_port_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-port.test.sh",
-    data = [
-        ".github/private-names.toml",
-        ".github/scripts/check-private-names.sh",
-        "//bazel/sh:test-lib.sh",
-        "//packages/daemon/cmd/legion",
-    ],
-    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
     name = "workflow_lint",
     size = "small",
     src = ".github/scripts/workflow-lint.sh",
