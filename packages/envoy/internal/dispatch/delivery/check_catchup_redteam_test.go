@@ -1,8 +1,11 @@
 package delivery
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -39,7 +42,57 @@ func (r *checksRig) enumerationStopRecorded(requested time.Time) bool {
 	return reason != nil && *reason != ""
 }
 
-func TestDeliveryCheckCatchUpRereadCountsAPathlessLegacyRunDeletedBeforeListingAsUnavailable(t *testing.T) {
+func (r *checksRig) repositoryRead() string {
+	return "GET /repos/" + r.settings.DeployRepo
+}
+
+func (r *checksRig) requireDeletedCount(when string, requested time.Time, want int) {
+	r.t.Helper()
+	var got *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(c) ->> 'deleted' from delivery_check_catchups c where repo = $1 and requested_at = $2`,
+		r.settings.DeployRepo, requested).Scan(&got); err != nil {
+		r.t.Fatalf("%s: read the deleted count of the request: %v", when, err)
+	}
+	if describeText(got) != strconv.Itoa(want) {
+		r.t.Fatalf("%s: the request counts deleted %s, want %d: a run proved deleted is counted apart from the runs read and the runs unavailable",
+			when, describeText(got), want)
+	}
+}
+
+func (r *checksRig) requireDeletionReads(when string, requested time.Time, id int64, runStatus, repositoryStatus string) {
+	r.t.Helper()
+	var run, repository *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(g) ->> 'run_read_status', to_jsonb(g) ->> 'repository_read_status'
+		from delivery_check_catchup_gaps g where repo = $1 and requested_at = $2 and run_id = $3`,
+		r.settings.DeployRepo, requested, id).Scan(&run, &repository); err != nil {
+		r.t.Fatalf("%s: read the recorded reads of the gap of run %d: %v", when, id, err)
+	}
+	if describeText(run) != runStatus || describeText(repository) != repositoryStatus {
+		r.t.Fatalf("%s: the gap of run %d records the run's read as %s and the repository's read as %s, want %s and %s: a 404 is judged only with both responses of its pass recorded",
+			when, id, describeText(run), describeText(repository), runStatus, repositoryStatus)
+	}
+}
+
+func (r *checksRig) checkCatchupGate() (bool, map[string]any, string) {
+	r.t.Helper()
+	request, err := NewestCheckCatchup(r.ctx, r.pool, r.settings.DeployRepo)
+	if err != nil {
+		r.t.Fatalf("read the newest check catch-up as the settings routes answer it: %v", err)
+	}
+	raw, err := json.Marshal(request.ScopedTo(r.settings))
+	if err != nil {
+		r.t.Fatalf("encode the check catch-up answer: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		r.t.Fatalf("decode the check catch-up answer %s: %v", raw, err)
+	}
+	passes := fields != nil && fields["reread_proved"] == true && fields["enumerated_at"] != nil &&
+		fields["open"] == float64(0) && fields["unavailable"] == float64(0) && fields["stop_reason"] == nil
+	return passes, fields, string(raw)
+}
+
+func TestDeliveryCheckCatchUpRereadProvesDeletedAPathlessLegacyRunGitHubDeletedBeforeListing(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
 	const legacy = 70011
@@ -59,13 +112,15 @@ func TestDeliveryCheckCatchUpRereadCountsAPathlessLegacyRunDeletedBeforeListingA
 
 	rig.catchUp(checksStart)
 	if !rig.gapKept(requested, legacy) {
-		t.Fatalf("the reread kept no gap of run %d, a running kind='pr_checks' row with no workflow path that GitHub deleted before the listing; want a gap: a run the old poll's window held must be read or counted unavailable", legacy)
+		t.Fatalf("the reread kept no gap of run %d, a running kind='pr_checks' row with no workflow path that GitHub deleted before the listing; want a gap: a run the old poll's window held must be read or proved deleted", legacy)
 	}
-	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 1)
-	rig.requireGap("after the reread request's pass", requested, legacy, "unavailable", "run_not_found", 1)
+	rig.requireGap("after the reread request's pass", requested, legacy, "deleted", "", 1)
+	rig.requireDeletionReads("after the reread request's pass", requested, legacy, "404", "200")
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 0)
+	rig.requireDeletedCount("after the reread request's pass", requested, 1)
 }
 
-func TestDeliveryCheckCatchUpRereadCountsADeployRowOfThePRChecksWorkflowDeletedBeforeListingAsUnavailable(t *testing.T) {
+func TestDeliveryCheckCatchUpRereadProvesDeletedADeployRowOfThePRChecksWorkflowGitHubDeletedBeforeListing(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
 	const deployRow = 70012
@@ -85,10 +140,61 @@ func TestDeliveryCheckCatchUpRereadCountsADeployRowOfThePRChecksWorkflowDeletedB
 
 	rig.catchUp(checksStart)
 	if !rig.gapKept(requested, deployRow) {
-		t.Fatalf("the reread kept no gap of run %d, a running deploy row of the workflow now named for PR checks that GitHub deleted before the listing; want a gap counted unavailable", deployRow)
+		t.Fatalf("the reread kept no gap of run %d, a completed deploy row of the workflow now named for PR checks that GitHub deleted before the listing; want a gap: a run the old poll's window held must be read or proved deleted", deployRow)
 	}
+	rig.requireGap("after the reread request's pass", requested, deployRow, "deleted", "", 1)
+	rig.requireDeletionReads("after the reread request's pass", requested, deployRow, "404", "200")
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 0)
+	rig.requireDeletedCount("after the reread request's pass", requested, 1)
+}
+
+func (r *checksRig) storeARunGitHubDeletedBeforeTheReread(id int64) (requested, done time.Time) {
+	r.t.Helper()
+	created := checksStart.Add(-30 * time.Minute)
+	done = checksStart.Add(-20 * time.Minute)
+	r.putChecksRun(id, 1, created, created.Add(time.Minute), &done)
+	r.storeAsThePoll(id)
+	r.github.remove(id)
+	requested = checksStart.Add(-time.Minute)
+	r.requestRereadProved(requested, id)
+	return requested, done
+}
+
+func TestDeliveryCheckCatchUpRereadPassesTheGateOverARunProvedDeleted(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const deleted = 70081
+	requested, done := rig.storeARunGitHubDeletedBeforeTheReread(deleted)
+
+	asked := rig.catchUp(checksStart)
+	rig.requireGap("after the reread request's pass", requested, deleted, "deleted", "", 1)
+	rig.requireDeletionReads("after the reread request's pass", requested, deleted, "404", "200")
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 0)
+	rig.requireDeletedCount("after the reread request's pass", requested, 1)
+	if i := slices.Index(asked, rig.runRead(deleted)); i < 0 || i+1 >= len(asked) || asked[i+1] != rig.repositoryRead() {
+		t.Fatalf("the reread request's pass asked GitHub %v, want the run's read by its id followed at once by the repository's read in the same pass", asked)
+	}
+	if passes, fields, raw := rig.checkCatchupGate(); !passes || fields["deleted"] != float64(1) {
+		t.Fatalf("the settings routes answer the reread as %s; want it to pass the gate (enumerated, open 0, unavailable 0, no stop_reason) with deleted 1: a run proved deleted needs no read", raw)
+	}
+	rig.requireCompleted(deleted, 1, done)
+}
+
+func TestDeliveryCheckCatchUpRereadCountsARunWhoseRepositoryReadFailsAsUnavailable(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const deleted = 70082
+	requested, _ := rig.storeARunGitHubDeletedBeforeTheReread(deleted)
+	rig.github.answerRepositoryWith(http.StatusInternalServerError)
+
+	rig.catchUp(checksStart)
+	rig.requireGap("after the reread request's pass", requested, deleted, "unavailable", "run_not_found", 1)
+	rig.requireDeletionReads("after the reread request's pass", requested, deleted, "404", "500")
 	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 1)
-	rig.requireGap("after the reread request's pass", requested, deployRow, "unavailable", "run_not_found", 1)
+	rig.requireDeletedCount("after the reread request's pass", requested, 0)
+	if passes, _, raw := rig.checkCatchupGate(); passes {
+		t.Fatalf("the settings routes answer the reread as %s, which passes the gate; want it blocked: a 404 proves no deletion while the repository's read in the same pass fails", raw)
+	}
 }
 
 func TestDeliveryCheckCatchUpRereadBoundToANewerRunStillReadsAnOlderRunOfThePollsWindow(t *testing.T) {

@@ -46,6 +46,8 @@ type runsGitHub struct {
 	listingLinkNext bool
 	listingPerPage  int
 	redirect        func(*http.Request) bool
+	repository      string
+	repoStatus      int
 	asked           []string
 	served          []string
 	client          *githubapp.Client
@@ -57,8 +59,10 @@ func newRunsGitHub(t *testing.T, repo string) *runsGitHub {
 		t: t, fake: newFakeGitHub(t), runs: map[int64]map[string]any{}, listedAs: map[int64]map[string]any{},
 		jobs: map[int64][]map[string]any{}, earlierJobs: map[string][]map[string]any{}, jobsStatus: map[string]int{},
 		jobsHooks: map[int64]func(){}, jobsAnswers: map[int64]http.HandlerFunc{}, runStatus: map[int64]int{}, runHooks: map[int64]func(){},
+		repository: repo,
 	}
 	actions := "GET /repos/" + repo + "/actions"
+	g.fake.handle("GET /repos/"+repo, g.answerRepository)
 	g.fake.handle(actions+"/runs/{run_id}", g.answerRun)
 	g.fake.handle(actions+"/runs/{run_id}/jobs", g.answerJobs)
 	g.fake.handle(actions+"/runs/{run_id}/attempts/{attempt}/jobs", g.answerJobs)
@@ -240,6 +244,23 @@ func (g *runsGitHub) take() []string {
 func (g *runsGitHub) refuse(w http.ResponseWriter, status int) {
 	w.WriteHeader(status)
 	mustEncode(g.t, w, map[string]any{"message": http.StatusText(status)})
+}
+
+func (g *runsGitHub) answerRepositoryWith(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repoStatus = status
+}
+
+func (g *runsGitHub) answerRepository(w http.ResponseWriter, _ *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.repoStatus != 0 && g.repoStatus != http.StatusOK {
+		g.refuse(w, g.repoStatus)
+		return
+	}
+	_, name, _ := strings.Cut(g.repository, "/")
+	mustEncode(g.t, w, map[string]any{"name": name, "full_name": g.repository, "default_branch": "main"})
 }
 
 func (g *runsGitHub) answerRun(w http.ResponseWriter, r *http.Request) {
