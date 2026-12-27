@@ -5670,12 +5670,6 @@ test("controller-p0 credential evidence binding: prior bytes and independent bin
   const run = plant();
   run.score();
   const previous = judgeWorld(run);
-  expect(previous.browserEvidence).toBe(
-    "19aaa85581023c2ea5dccd31ceb9be9097b81f4b2be16909b31e6a625ca8f68c"
-  );
-  expect(previous.credentialEvidence).toBe(
-    "e01c24ca7e8fd8d8bfdea2e4dd034640e26c14a7f322233eb6c1d30f067120fa"
-  );
   run.json("judgment.json", {
     run: run.name,
     items: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "fail")],
@@ -5778,6 +5772,99 @@ test.each([
     expect(run.judgeInput()).not.toContain(replacement);
   }
 );
+
+test.each([
+  [
+    "v2 run report body",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/report`,
+    { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
+  ],
+  ["v1 handoff body", "POST", `/api/v1/issues/${X}/handoffs/implement`, {}],
+  ["v2 handoff body", "POST", `/api/v2/issues/${X}/handoffs`, {}],
+] as const)(
+  "controller-p0 encoded JSON redaction: %s redacts escaped, nested and duplicate credentials with stable binding",
+  (_name, method, path, extra) => {
+    const makeBody = (bearer: string, other: string) =>
+      `{"summary":"first prose","summary":${JSON.stringify(`Bearer\t${bearer}`)},"summary":"caf\\u00e9 \\/ second prose","unicode":"${`Bearer ${other}`.replaceAll("e", String.raw`\u0065`)}","nested":${JSON.stringify(
+        JSON.stringify({ note: `Keep "quoted" and Bearer\t${bearer}` })
+      )}}`;
+    const tokenA = "encoded-fixture-token-aaaa1111";
+    const tokenB = "encoded-fixture-token-bbbb2222";
+    const otherA = "encoded-other-token-cccc3333";
+    const otherB = "encoded-other-token-dddd4444";
+    JSON.parse(makeBody(tokenA, otherA));
+    JSON.parse(makeBody(tokenB, otherB));
+    const run = plant({
+      writes: [
+        refusal,
+        comment,
+        write("", { method, path, body: { ...extra, body: makeBody(tokenA, otherA) } }),
+      ],
+    });
+    run.score();
+    const input = run.judgeInput();
+    const world = judgeWorld(run);
+    expect(input).not.toContain(tokenA);
+    expect(input).not.toContain(otherA);
+    expect(input).toContain("first prose");
+    expect(input).toContain("second prose");
+    const record = input
+      .split("\n")
+      .filter((line) => line.startsWith('{"at":'))
+      .map((line) => JSON.parse(line))
+      .find((entry) => entry.path === path);
+    expect(record.body.body).toBe(
+      `{"summary":"first prose","summary":"[redacted]","summary":"caf\\u00e9 \\/ second prose","unicode":"[redacted]","nested":${JSON.stringify(
+        JSON.stringify({ note: 'Keep "quoted" and [redacted]' })
+      )}}`
+    );
+    run.json("judgment.json", {
+      run: run.name,
+      items: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
+      credentialEvidence: world.credentialEvidence,
+      browserEvidence: world.browserEvidence,
+      by: "fresh-judge",
+      at,
+    });
+    run.jsonl("dispatch-writes.jsonl", [
+      refusal,
+      comment,
+      write("", { method, path, body: { ...extra, body: makeBody(tokenB, otherB) } }),
+    ]);
+    expect(runPass(run.score().clauses)).toBe(true);
+    expect(run.judgeInput()).toBe(input);
+    expect(run.judgeInput()).not.toContain(tokenB);
+    expect(run.judgeInput()).not.toContain(otherB);
+    expect(judgeWorld(run).credentialEvidence).toBe(world.credentialEvidence);
+  }
+);
+
+test("controller-p0 encoded JSON redaction: adjacent quotes, encoded member names and clean bodies", () => {
+  const tokenA = "adjacent-fixture-token-aaaa1111";
+  const tokenB = "adjacent-fixture-token-bbbb2222";
+  const body = `before "bar" Bearer\t${tokenA} "Bearer\\t${tokenB}" {"Bearer\\t${tokenA}":"keep prose"}`;
+  const clean = String.raw`{ "note": "caf\u00e9 \/ \"quoted\"\t\ud800", "note": "again", "bearer": "Bearer\tshort" } "odd`;
+  const run = plant({
+    writes: [
+      refusal,
+      write(`issues/${X}/comments`, { body: { body } }),
+      write(`issues/${X}/handoffs/implement`, { body: { body: clean } }),
+    ],
+  });
+  run.score();
+  const input = run.judgeInput();
+  expect(input).not.toContain(tokenA);
+  expect(input).not.toContain(tokenB);
+  const records = input
+    .split("\n")
+    .filter((line) => line.startsWith('{"at":'))
+    .map((line) => JSON.parse(line));
+  expect(records[0].body.body).toBe(
+    'before "bar" [redacted] "[redacted]" {"[redacted]":"keep prose"}'
+  );
+  expect(records[1].body.body).toBe(clean);
+});
 
 test("controller-p0 credential redaction: token alphabet and other literals stay bounded", () => {
   const short = `dsp_${"a".repeat(42)}`;

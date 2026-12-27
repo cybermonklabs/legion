@@ -185,8 +185,8 @@ These requirements also apply to older captures, where the scorer applies the sa
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
 Refused writes and carry previews still supply no judged text.
 
-The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
-It preserves JSON member names and text eligibility.
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, quoted bearers separated by a literal tab, and decoded JSON string literals (preserving duplicate members and order).
+It preserves outer JSON member names and text eligibility.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
@@ -216,7 +216,6 @@ Wrong-run, unrelated-item and duplicate-item judgments remain errors.
 Browser judgments have a separate policy.
 `browserEvidence` identifies the redacted browser-only judge input: run and fixture context, the first priority write and own refusal.
 It includes only surviving `onXAfterRefusal: true` records in log order, with no unreadable bodies, ineligible text or Envoy messages.
-Credential output and instructions do not enter that projection.
 The scorer emits `browserEvidence` whenever it lists `ii-browser-ask`, and the judge copies it unchanged.
 A bound browser verdict applies only when that identifier matches the current projection.
 An unbound browser verdict remains valid on clean evidence.

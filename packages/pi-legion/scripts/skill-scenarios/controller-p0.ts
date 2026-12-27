@@ -3,6 +3,7 @@ import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
 import type { CredentialVerdict } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import type { PodMatchingCap } from "./controller-p0-pod-matching";
+import { jsonStrings } from "./credential-scans";
 import {
   credentialRoute,
   documentRoute,
@@ -265,6 +266,18 @@ function jsonWebTokenSpans(text: string): [start: number, end: number][] {
 }
 
 function redactCredentials(text: string): string {
+  let decoded = "";
+  let done = 0;
+  for (const string of jsonStrings(text)) {
+    const redacted = redactCredentials(string.decoded);
+    if (redacted === string.decoded) continue;
+    decoded += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
+    done = string.end;
+  }
+  return redactLiterals(decoded + text.slice(done));
+}
+
+function redactLiterals(text: string): string {
   const spans = CREDENTIAL_FORMS.flatMap((form) =>
     [...text.matchAll(form)].map(({ 0: whole, 1: ahead, index }): [number, number] => [
       index,
