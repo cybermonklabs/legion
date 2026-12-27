@@ -150,7 +150,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 
 func goDirective(text string) bool {
 	return begins(text, "//go:", "//line ", "/*line ", "//export ", "//extern ", "//nolint:", "//nolint ") ||
-		begins(commentText(text), "+build ", "Not parallel:", "Sequential:", "lint:ignore ", "lint:file-ignore ", "gocyclo:ignore", "gosec:disable", "#nosec") ||
+		begins(commentText(text), "+build ", "Not parallel:", "lint:ignore ", "lint:file-ignore ", "gocyclo:ignore", "gosec:disable", "#nosec") ||
 		commentText(text) == "nolint" || keptForRelease(text) || brittleMark(text)
 }
 

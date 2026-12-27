@@ -102,7 +102,6 @@ const (
 
 func TestSerial() {
 	// Not parallel: the test changes the environment.
-	// Sequential: the subtests share one server.
 	_ = 2
 }
 

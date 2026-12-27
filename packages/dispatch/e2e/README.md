@@ -1166,8 +1166,8 @@ runs before its own Playwright command. The stubbed layer is left out of a deplo
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
-well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour that the paragraph
-of `webkit` or `firefox` below names.
+well, `@webkit` and `@firefox`, for one of the two reasons that the paragraph of `phoneTagged`
+gives.
 `webkit` covers where a caret lands beside a collaborator's cursor, and `firefox` covers text
 typed over what follows a block's last line break, which that engine's own editing mishandles.
 Both run `e2e/download-names.e2e.ts`, which reads how the engine names a download from the
