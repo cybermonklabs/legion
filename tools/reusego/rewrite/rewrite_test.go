@@ -94,8 +94,9 @@ func TestEveryRewrittenLineKeepsItsNumberAndItsFile(t *testing.T) {
 		}
 		// The rewrite can hold one declaration the source does not: the import of the hooks, which
 		// stands on the package clause's own line. Each declaration a person wrote must stand where
-		// it stood. go/token reads a relative directive against the directory of the file holding
-		// it, and the compiler against its own, so the file is compared by its end.
+		// it stood. These sources are relative and the output directory is not, so the directive
+		// holds the path as given and only its end can be compared here;
+		// TestARewriteNamesItsSourceExactly compares the whole path.
 		stands := map[int]string{}
 		for _, decl := range now.Decls {
 			at := fset.PositionFor(decl.Pos(), true)
@@ -110,6 +111,33 @@ func TestEveryRewrittenLineKeepsItsNumberAndItsFile(t *testing.T) {
 				t.Errorf("the rewrite of %s names %s at line %d, want the path of %s", name, got, want.Line, want.Filename)
 			}
 		}
+	}
+}
+
+// Bazel gives the rewriter a source and an output directory that are both relative to one root,
+// and the compiler joins a relative directive to the directory of the file that holds it, as
+// go/parser does here. A directive holding the source's path as given, which was this change's
+// first form, names a file below the output directory and is wrong.
+func TestARewriteNamesItsSourceExactly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	source, out := filepath.Join("packages", "p", "a.go"), filepath.Join("bin", "packages", "p", "p.record")
+	if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("package p\n\nfunc F() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rewrite(Options{ImportPath: "example.com/p", Var: "p", Out: out, Files: []string{source}}); err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join(out, "a.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := fset.PositionFor(file.Decls[len(file.Decls)-1].Pos(), true)
+	if at.Filename != source || at.Line != 3 {
+		t.Errorf("the rewrite places F at %s:%d, want %s:3", at.Filename, at.Line, source)
 	}
 }
 
