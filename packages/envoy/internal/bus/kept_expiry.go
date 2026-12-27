@@ -29,6 +29,9 @@ type Keep struct {
 	Receipts bool
 	Receipt  KeptReceipt
 	Origin   string
+	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
+	// header took it past the server's max payload. No header carries it.
+	OriginDropped func()
 }
 
 const (

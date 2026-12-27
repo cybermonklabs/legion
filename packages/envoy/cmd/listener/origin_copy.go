@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -27,7 +28,7 @@ const (
 	originCopyHandover = "handover"
 
 	originCopyTooLargeLine = "listener ended a message whose copy is too large with the header that names the subject it was first published on"
-	originDroppedLine      = "listener stored, or may have stored, a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
+	originDroppedLine      = "listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
 	publishersHandOverLine = "listener handed over a publisher's copy that was first published on an agent subject"
 )
 
@@ -41,7 +42,7 @@ func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter
 
 func newOriginsDroppedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_headers_dropped_total",
-		"Copies the listener stored, or may have stored, without the Envoy-Origin-Subject header because only that header took them past the server's max payload, by path (lane, route, keep, drain, late, relay, takeover or handover) and the source the message claims, other for a source no envelope has. An attempt that no answer came to counts, and its retry can count again. Each is logged at WARN",
+		"Messages the listener sent a copy of without the Envoy-Origin-Subject header because only that header took the copy past the server's max payload, by path (lane, route, keep, drain, late, relay, takeover or handover) and the source the message claims, other for a source no envelope has. Counted before the send, whatever comes of it. Each is logged at WARN",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyRoute, originCopyKeep, originCopyDrain, originCopyLate, originCopyRelay, originCopyTakeover, originCopyHandover}},
 		metrics.Label{Name: "source", Values: envelopeSources})
 }
@@ -51,18 +52,16 @@ func originCopyTooLarge(err error) bool {
 	return errors.As(err, &refused)
 }
 
-func reportOriginDropped(cfg listenerDeliveryHandlerConfig, path string, keep bus.Keep, item contracts.Envelope, ack bus.StoredAck) {
-	if !ack.OriginDropped || ack.Duplicate && !ack.Resent {
-		return
-	}
-	cfg.originsDropped.Inc(path, item.Source)
-	cfg.logger.Warn(originDroppedLine,
-		slog.String("path", path),
-		slog.String("source", item.Source),
-		slog.String("origin_subject", keep.Origin),
-		slog.String("event_id", item.EventID),
-		slog.String("topic", item.Topic),
-		slog.Uint64("sequence", ack.Sequence))
+func originDropReport(cfg listenerDeliveryHandlerConfig, path, origin string, item contracts.Envelope) func() {
+	return sync.OnceFunc(func() {
+		cfg.originsDropped.Inc(path, item.Source)
+		cfg.logger.Warn(originDroppedLine,
+			slog.String("path", path),
+			slog.String("source", item.Source),
+			slog.String("origin_subject", origin),
+			slog.String("event_id", item.EventID),
+			slog.String("topic", item.Topic))
+	})
 }
 
 func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Level, path, origin string, seq uint64, item contracts.Envelope, attrs ...slog.Attr) {

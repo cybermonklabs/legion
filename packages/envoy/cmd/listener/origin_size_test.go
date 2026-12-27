@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,23 +71,15 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 	if err := r.harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
 		t.Fatalf("write %s's handover record: %v", previous, err)
 	}
-	pass := func() error {
-		records, err := r.harness.client.TakeoverRecords(ctx, role)
-		if err != nil {
-			t.Fatalf("read the handover records of %s: %v", role, err)
-		}
-		at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
-		if at < 0 {
-			t.Fatalf("%s has no handover record of %s", role, previous)
-		}
-		_, err = runTakeoverPass(ctx, r.cfg, records[at])
-		return err
-	}
-	err := pass()
-	if errors.Is(err, bus.ErrUnacknowledged) {
-		err = pass()
-	}
+	records, err := r.harness.client.TakeoverRecords(ctx, role)
 	if err != nil {
+		t.Fatalf("read the handover records of %s: %v", role, err)
+	}
+	at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
+	if at < 0 {
+		t.Fatalf("%s has no handover record of %s", role, previous)
+	}
+	if _, err := runTakeoverPass(ctx, r.cfg, records[at]); err != nil {
 		t.Fatalf("the hand-over pass of %s: %v", previous, err)
 	}
 }
@@ -163,25 +155,18 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			return rig.harness, routeSend(rig, publishRoute, holder, topic, roleFields(topic), http.StatusOK)
 		}
 	}
-	drain := func(change func(*listenerDeliveryHandlerConfig)) func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-		return func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			rig, role := newSizedRig(t), "ORIGIN.sized-drain"
-			change(&rig.cfg)
-			held(t, rig, role)
-			topic := contracts.RoleTopicPrefix + role
-			return rig.harness, func(t *testing.T, payload string) (string, string, string) {
-				item := listenerCopy(role, sizedSender, "a kept message")
-				item.Payload = payload
-				rig.store(t, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role), topic)
-				err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now)
-				if errors.Is(err, bus.ErrForwardNotStored) {
-					err = drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now)
-				}
-				if err != nil {
-					t.Fatalf("drain role %s's lane: %v", role, err)
-				}
-				return holder, item.EventID, topic
+	drain := func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
+		rig, role := newSizedRig(t), "ORIGIN.sized-drain"
+		held(t, rig, role)
+		topic := contracts.RoleTopicPrefix + role
+		return rig.harness, func(t *testing.T, payload string) (string, string, string) {
+			item := listenerCopy(role, sizedSender, "a kept message")
+			item.Payload = payload
+			rig.store(t, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role), topic)
+			if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+				t.Fatalf("drain role %s's lane: %v", role, err)
 			}
+			return holder, item.EventID, topic
 		}
 	}
 	takeover := func(change func(*listenerDeliveryHandlerConfig)) func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
@@ -243,8 +228,8 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
 				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}, http.StatusAccepted)
 		}},
-		{"the forward retry", originCopyRoute, 2, sizedRetry},
-		{"the kept lane's drain", originCopyDrain, 1, drain(asWired)},
+		{"the forward retry", originCopyRoute, 1, sizedRetry},
+		{"the kept lane's drain", originCopyDrain, 1, drain},
 		{"the takeover copy", originCopyTakeover, 1, takeover(asWired)},
 		{"the successor hand-over", originCopyHandover, 1, handOver(asWired)},
 		{"the relay's copy", originCopyRelay, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
@@ -260,14 +245,10 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				return bus.KeptRoleSubject(role), item.EventID, topic
 			}
 		}},
-		{"the role lane's keep, which the bus sent twice", originCopyKeep, 1, laneKeep(storedBefore(true))},
-		{"the takeover copy that an earlier pass stored", originCopyTakeover, 0, takeover(storedBefore(false))},
-		{"the role lane's keep, whose answer was lost", originCopyKeep, 1, laneKeep(firstKeepUnanswered)},
-		{"the takeover copy, whose first answer was lost", originCopyTakeover, 1, takeover(firstKeepUnanswered)},
-		{"the successor hand-over, whose first answer was lost", originCopyHandover, 1, handOver(firstKeepUnanswered)},
-		{"the publish route's forward, whose first answer was lost", originCopyRoute, 1, routeForward(firstForwardUnanswered(true))},
-		{"the kept lane's drain, whose first answer was lost", originCopyDrain, 1, drain(firstForwardUnanswered(true))},
-		{"the publish route's forward, which meets another listener's copy after an attempt of its own with no answer", originCopyRoute, 0, routeForward(firstForwardUnanswered(false))},
+		{"the role lane's keep, sent again while its first copy is in process", originCopyKeep, 1, laneKeep(inProcessTwice)},
+		{"the takeover copy, sent again while its first copy is in process", originCopyTakeover, 1, takeover(inProcessTwice)},
+		{"the successor hand-over, sent again while its first copy is in process", originCopyHandover, 1, handOver(inProcessTwice)},
+		{"the publish route's forward, sent again after no answer", originCopyRoute, 1, routeForward(firstForwardUnanswered)},
 		{"a late frame's copy", originCopyLate, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 			rig, role := newSizedRig(t), "ORIGIN.sized-late"
 			topic := contracts.RoleTopicPrefix + role
@@ -332,49 +313,61 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 
 func asWired(*listenerDeliveryHandlerConfig) {}
 
-func storedBefore(ownResend bool) func(*listenerDeliveryHandlerConfig) {
-	return func(cfg *listenerDeliveryHandlerConfig) {
-		publish := cfg.keepPublish
-		cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-			if ack, err := publish(ctx, subject, item, msgID, keep); err != nil {
-				return ack, err
-			}
-			ack, err := publish(ctx, subject, item, msgID, keep)
-			ack.Resent = ownResend
-			return ack, err
+func TestAWithdrawalMarkThatLosesItsOriginIsCounted(t *testing.T) {
+	t.Parallel()
+	const role, holder, calibration = "ORIGIN.sized-mark", "ses_sized_mark", 300
+	rig := newSizedRig(t)
+	topic := contracts.RoleTopicPrefix + role
+	marked := func(seq uint64, length int) (*natsgo.RawStreamMsg, contracts.Envelope) {
+		t.Helper()
+		item := listenerCopy(role, sizedSender, strings.Repeat("m", length))
+		withdrawn, err := withdrawLateForward(testwait.Context(t), rig.cfg, role, holder, item, seq, bus.ForwardKeep(topic, bus.Keep{}))
+		if err != nil || !withdrawn {
+			t.Fatalf("the withdrawal of a forward with a summary of %d bytes: withdrawn %t, %v", length, withdrawn, err)
 		}
+		return rawCopy(t, rig.harness.client, bus.KeptRoleSubject(role), item.EventID), item
+	}
+	first, _ := marked(1, calibration)
+	requireOrigin(t, "the first mark", first.Header[originWire], topic)
+	second, item := marked(2, sizedCap-storedBytes(first.Header, first.Data)+calibration+sizedMargin)
+	if got := second.Header[originWire]; len(got) != 0 {
+		t.Fatalf("UNKNOWN: the second mark, of %d bytes, names origin %q: it is not in the gap", storedBytes(second.Header, second.Data), got)
+	}
+	if lines := linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyLate, "event_id": item.EventID, "origin_subject": topic}); len(lines) != 1 {
+		t.Errorf("the listener logged %v for the mark, want one line", lines)
+	}
+	if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_headers_dropped_total{path="late",source="agent"}`); got != 1 {
+		t.Errorf("the marks count %d dropped headers, want 1", got)
 	}
 }
 
-func firstKeepUnanswered(cfg *listenerDeliveryHandlerConfig) {
+func inProcessTwice(cfg *listenerDeliveryHandlerConfig) {
 	publish := cfg.keepPublish
 	var sent sync.Map
 	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 		ack, err := publish(ctx, subject, item, msgID, keep)
-		if _, again := sent.LoadOrStore(msgID, true); again || err != nil {
-			return ack, err
+		sends, _ := sent.LoadOrStore(msgID, new(atomic.Int64))
+		if err == nil && sends.(*atomic.Int64).Add(1) <= 2 {
+			return bus.StoredAck{}, fmt.Errorf("the copy: %w: %w", bus.ErrUnacknowledged, bus.ErrDuplicateInProcess)
 		}
-		return bus.StoredAck{OriginDropped: ack.OriginDropped}, fmt.Errorf("the copy's answer was lost: %w", bus.ErrUnacknowledged)
+		return ack, err
 	}
 }
 
-func firstForwardUnanswered(reports bool) func(*listenerDeliveryHandlerConfig) {
-	return func(cfg *listenerDeliveryHandlerConfig) {
-		forward := cfg.forwardRole
-		var sent sync.Map
-		cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(ctx, subject, item, msgID, timeout, keep)
-			if _, again := sent.LoadOrStore(msgID, true); again || err != nil {
-				return wait, err
-			}
-			return func() (bus.StoredAck, error) {
-				ack, err := wait()
-				if err != nil {
-					return ack, err
-				}
-				return bus.StoredAck{OriginDropped: reports && ack.OriginDropped}, fmt.Errorf("the forward's answer was lost: %w", bus.ErrForwardNotStored)
-			}, nil
+func firstForwardUnanswered(cfg *listenerDeliveryHandlerConfig) {
+	forward := cfg.forwardRole
+	var sent sync.Map
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+		if _, again := sent.LoadOrStore(msgID, true); again || err != nil {
+			return wait, err
 		}
+		return func() (bus.StoredAck, error) {
+			if ack, err := wait(); err != nil {
+				return ack, err
+			}
+			return bus.StoredAck{}, fmt.Errorf("the forward's answer was lost: %w", bus.ErrForwardNotStored)
+		}, nil
 	}
 }
 

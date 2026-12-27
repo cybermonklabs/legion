@@ -102,6 +102,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
+		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin, item)
 		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
 		if originCopyTooLarge(err) {
 			go f.endTooLarge(forward, err)
@@ -112,8 +113,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			continue
 		}
 		go func() {
-			ack, err := wait()
-			reportOriginDropped(f.cfg, originCopyLane, keep, item, ack)
+			_, err := wait()
 			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
 		}()
 	}

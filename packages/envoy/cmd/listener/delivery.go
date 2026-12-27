@@ -377,11 +377,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
-		if message.mode == coreDelivery && strings.ContainsAny(message.subject, "*>") {
-			applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
-				logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
-					slog.String("source_session", item.SourceSession), slog.String("subject", message.subject))
-			}})
+		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsOnWildcard(cfg, message.subject, item) {
+			message.finalize(false)
 			return
 		}
 		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
@@ -401,6 +398,17 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func endsOnWildcard(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
+	if !strings.ContainsAny(subject, "*>") {
+		return false
+	}
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("subject", subject))
+	}})
+	return true
 }
 
 type roleLaneClaims struct {

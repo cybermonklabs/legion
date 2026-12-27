@@ -6,18 +6,18 @@ body: |-
   successor's hand-over. No route takes the header from a caller. A role message published on a private
   project's role subject whose own topic names no project now reaches only a holder with that project.
   Where only the header takes a copy past the server's max payload, the copy is stored without it, with
-  a WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`, also where no answer
-  says whether it was stored. A relay frame that only
-  its `Envoy-Scope-Subject` takes past the limit goes without it, unless the copy is stored on a
-  per-session form. A Dispatch direct message of no project that is handed over without either reaches
+  a WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`, both made before the
+  send. A relay frame that only its `Envoy-Scope-Subject` takes past the limit goes without it, unless
+  the copy is stored on a per-session form. A Dispatch direct message of no project that is handed over without either reaches
   no successor that a project rule limits. A header that alone names the message's project or repository
   is never left out: the message ends, counted on `envoy_origin_copies_too_large_total{path}`, and the
   session it names as its sender gets one dead letter. A hand-over logs one line for each copy under a
   publisher's source, the listener's own `envoy` among them, that was first published on an agent
   subject. The publish route's 400 for a role topic that is malformed or holds a `*` or a `>` names the
   topic field and says why, where it gave the role store's own error, such as `not a key nats.go
-  accepts`. The role lane ends a message that a client published by hand on such a subject, with a WARN
-  line and the `skipped` count, since no reader takes it as an origin.
+  accepts`. A role message that a client published by hand on a subject that holds a `*` or a `>` is
+  copied by no path: the role lane, the durable path and the relay end it, with a WARN line and the
+  `skipped` count, since no reader takes such an origin.
 time: 2026-12-27T02:00:00Z
 custom:
     Issue: INFRA-9529

@@ -45,13 +45,16 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 	return without, true, nil
 }
 
-func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope) (originDropped bool, err error) {
-	header, originDropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func()) error {
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
 	if err != nil {
-		return false, err
+		return err
 	}
 	msg.Header = header
-	return originDropped, nil
+	if dropped && originDropped != nil {
+		originDropped()
+	}
+	return nil
 }
 
 // OriginNamesMore reports whether origin names a project or a repository that item's own topic and role do

@@ -162,7 +162,7 @@ The three share one module, which pins their dependency versions, and one image;
   The one exception is a header that names a project or repository that no reader finds in the copy's own role and topic: the listener then stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
   A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
-  No reader takes an origin that is malformed or holds a wildcard, so the publish route refuses such a role topic, and the role lane ends a message that a client published by hand on a subject with a literal `*` or `>`, which nats-server allows.
+  No reader takes an origin that is malformed or holds a wildcard, so the publish route refuses such a role topic, and no path copies a role message that a client published by hand on a subject with a literal `*` or `>`, which nats-server allows: the role lane, the durable path and the relay end it.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.

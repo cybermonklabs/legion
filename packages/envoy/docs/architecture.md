@@ -102,8 +102,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - A copy too large for its origin header: each forward and keep of the listener names, in `Envoy-Origin-Subject`, the subject its message was first published on ("Each forward and keep", below), and one rule in the bus weighs the stored copy with that header at every store and at the publish route's check of a forward (`fitHeader`, `internal/bus/origin_fit.go`).
   Where only that header takes the stored copy past the max payload, the listener stores the copy without it, writes a WARN line and counts it on `envoy_origin_headers_dropped_total{path,source}`: the message goes where it would go with no header, and a reader then judges the copy by the subject it is stored on.
-  Each attempt reports its own copy, and none looks back at an earlier one (`reportOriginDropped`): the bus says that the copy went out without the header and is stored, or that no answer came and it may be (`bus.StoredAck.OriginDropped`).
-  So an attempt with no answer counts though nothing may be stored, and names sequence 0, its retry can count again where it stores the copy, and a duplicate of a copy that the stream already holds does not count.
+  The line and the count come where the bus leaves the header out, before the send and whatever comes of it (`bus.Keep.OriginDropped`, `originDropReport`), so the count can be too high and never too low: a send that the server refuses counts, and so does one that finds its copy stored already.
+  One request, forward or copy counts once, however often it is sent again; a later pass or walk that sends the copy again counts again.
   So a Dispatch direct message of no project that a successor is handed without it reaches only a successor that every project's frames reach.
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
@@ -806,7 +806,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above) | sum |
-| `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each copy the listener stores, or may have stored, without its `Envoy-Origin-Subject` header because only that header took it past the max payload, with a WARN line ("A copy too large for its origin header", above) | sum |
+| `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
@@ -1912,9 +1912,11 @@ direct send's own store carries no such header, since it lies on that subject. E
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
 takes it from a caller. `bus.KeepOf` reads it back, whatever well-formed subject with no wildcard it names, only
 on the three-token agent subject and the listener's own lanes, and takes the stored subject everywhere else.
-The role lane ends a message published on a subject that holds a literal `*` or `>`, before it reads the claim:
-nats-server takes such a publish from a client that asks for no strict checks, no reader takes such an origin, and
-the copy would then lose the project that the subject names.
+A role message on a subject that holds a literal `*` or `>` is copied by no path (`endsOnWildcard`): nats-server takes
+such a publish from a client that asks for no strict checks, no reader takes such an origin, and the copy would then
+lose the project that the subject names. The role lane, the durable path and a relay that would copy the message to
+its role's kept lane each end it, with one WARN line and the `skipped` count, and no dead letter. A session whose
+relay hands it the message itself still gets it, judged by the subject it is stored on.
 A hand-over writes one INFO line for each copy under a publisher's source, the listener's own `envoy` among them,
 that was first published on an agent subject (`handOverDirectFrame`); a copy handed over again writes it again.
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,57 +15,44 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestASendSaysThatItsCopyWentOutWithoutItsOriginWhereItMayBeStored(t *testing.T) {
+func TestASendSaysBeforeItGoesOutThatItsCopyLosesItsOrigin(t *testing.T) {
 	t.Parallel()
-	const maxPayload, msgID = 4096, "origin-dropped"
-	answers := func(text string) func(*nats.Msg) {
-		return func(msg *nats.Msg) { _ = msg.Respond([]byte(text)) }
+	const maxPayload = 4096
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithMaxPayloadCap(maxPayload))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
 	}
-	silent := func(*nats.Msg) {}
-	forward := func(ctx context.Context, client *Client, item contracts.Envelope, keep Keep) (StoredAck, error) {
+	t.Cleanup(client.Close)
+	store := func(ctx context.Context, item contracts.Envelope, msgID string, keep Keep) error {
+		_, err := client.PublishStoredAckKeptFor(ctx, item.Topic, item, msgID, keep)
+		return err
+	}
+	forward := func(ctx context.Context, item contracts.Envelope, msgID string, keep Keep) error {
 		pending, err := client.StartRequestStoredWithin(ctx, item.Topic, item, msgID, keep)
-		if err != nil {
-			return StoredAck{}, err
+		if err == nil {
+			_, err = pending.Wait()
 		}
-		return pending.Wait()
+		return err
 	}
-	store := func(ctx context.Context, client *Client, item contracts.Envelope, keep Keep) (StoredAck, error) {
-		return client.PublishStoredAckKeptFor(ctx, item.Topic, item, msgID, keep)
-	}
-	const short = 700 * time.Millisecond
-	for at, row := range []struct {
-		name    string
-		send    func(context.Context, *Client, contracts.Envelope, Keep) (StoredAck, error)
-		answer  func(*nats.Msg)
-		window  time.Duration
-		before  func(*testnats.Proxy)
-		taken   func(*testnats.Proxy)
-		fits    bool
-		dropped bool
-		want    error
+	long := strings.Repeat("f", 200)
+	stored, unheard := contracts.LegacyAgentSubject("ses_origin_dropped"), "test.origin.dropped"
+	for _, row := range []struct {
+		name, on, origin string
+		send             func(context.Context, contracts.Envelope, string, Keep) error
+		fits, ended      bool
+		said             int
+		fails            error
 	}{
-		{name: "a forward the stream stored", send: forward, answer: answers(`{"stream":"S","seq":7}`), dropped: true},
-		{name: "a forward with no answer in its window", send: forward, answer: silent, window: short, dropped: true, want: ErrForwardNotStored},
-		{name: "a forward whose connection was lost after the send", send: forward, answer: silent, taken: (*testnats.Proxy).Cut, dropped: true, want: ErrRequestLostWithConnection},
-		{name: "a forward whose flush got no answer", send: forward, answer: silent, window: short, before: (*testnats.Proxy).FreezeServerReplies, dropped: true, want: context.DeadlineExceeded},
-		{name: "a forward the stream refused", send: forward, answer: answers(`{"error":{"code":503,"err_code":10077,"description":"no"}}`), want: ErrForwardNotStored},
-		{name: "a forward nobody listens to", send: forward, want: nats.ErrNoResponders},
-		{name: "a forward with its origin and no answer", send: forward, answer: silent, window: short, fits: true, want: ErrForwardNotStored},
-		{name: "a store with no answer in its window", send: store, answer: silent, window: short, dropped: true, want: ErrUnacknowledged},
-		{name: "a store the stream refused", send: store, answer: answers(`{"error":{"code":503,"err_code":10077,"description":"no"}}`), want: errAnyRefusal},
+		{name: "a store", on: stored, origin: "test.first." + long, send: store, said: 1},
+		{name: "a forward", on: stored, origin: "test.first." + long, send: forward, said: 1},
+		{name: "a store that never goes out", on: stored, origin: "test.first." + long, send: store, ended: true, said: 1, fails: context.Canceled},
+		{name: "a forward that no stream takes", on: unheard, origin: "test.first." + long, send: forward, said: 1, fails: ErrForwardNotStored},
+		{name: "a store that keeps its origin", on: stored, origin: "test.first." + long, send: store, fits: true},
+		{name: "a store that may not lose its origin", on: stored, origin: contracts.RoleTopicPrefix + "ACME." + long, send: store, fails: ErrTooLarge},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			proxy := testnats.StartProxy(t, url)
-			client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1), WithMaxPayloadCap(maxPayload))
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(client.Close)
-			t.Cleanup(proxy.Restore)
-			item := contracts.Envelope{EventID: msgID, Source: "agent", Topic: "test.origin.dropped." + strconv.Itoa(at), PayloadSummary: "a sized copy"}
-			keep := ForwardKeep("test.first."+strings.Repeat("f", 200), Keep{})
+			msgID := "origin-dropped-" + strings.ReplaceAll(row.name, " ", "-")
+			item := contracts.Envelope{EventID: msgID, Source: "agent", Topic: row.on, PayloadSummary: "a sized copy"}
 			bare, err := json.Marshal(item)
 			if err != nil {
 				t.Fatal(err)
@@ -74,48 +60,30 @@ func TestASendSaysThatItsCopyWentOutWithoutItsOriginWhereItMayBeStored(t *testin
 			if !row.fits {
 				item.Payload = strings.Repeat("m", maxPayload-len(bare)-MessageBytes(&nats.Msg{Header: withMsgID(nil, msgID)})-64)
 			}
-			taken := make(chan nats.Header, 4)
-			if row.answer != nil {
-				listener := testnats.Connect(t, url)
-				if _, err := listener.Subscribe(item.Topic, func(msg *nats.Msg) {
-					taken <- msg.Header
-					if row.taken != nil {
-						row.taken(proxy)
-					}
-					row.answer(msg)
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if err := listener.Flush(); err != nil {
-					t.Fatal(err)
-				}
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+			defer cancel()
+			if row.ended {
+				cancel()
 			}
-			ctx := testwait.Context(t)
-			if row.window != 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, row.window)
-				defer cancel()
+			said := 0
+			keep := ForwardKeep(row.origin, Keep{})
+			keep.OriginDropped = func() { said++ }
+			if err := row.send(ctx, item, msgID, keep); (err == nil) != (row.fails == nil) || !errors.Is(err, row.fails) {
+				t.Fatalf("the send ended with %v, want %v", err, row.fails)
 			}
-			if row.before != nil {
-				row.before(proxy)
+			if said != row.said {
+				t.Errorf("the send said %d times that its copy loses its origin, want %d", said, row.said)
 			}
-			ack, err := row.send(ctx, client, item, keep)
-			switch {
-			case row.want == nil && err != nil, row.want == errAnyRefusal && (err == nil || errors.Is(err, ErrUnacknowledged)),
-				row.want != nil && row.want != errAnyRefusal && !errors.Is(err, row.want):
-				t.Fatalf("the send ended with %v, want %v", err, row.want)
-			}
-			if ack.OriginDropped != row.dropped {
-				t.Errorf("the send answered %+v with %v; want a copy without its origin reported: %t", ack, err, row.dropped)
-			}
-			if row.answer == nil {
+			if row.fails != nil {
 				return
 			}
-			if header := testwait.Receive(t, "the copy at its listener", taken); (header.Get("Envoy-Origin-Subject") != "") != row.fits {
-				t.Errorf("the copy went out with headers %v, want its origin on it: %t", header, row.fits)
+			copied, err := client.LastStoredMessage(testwait.Context(t), row.on)
+			if err != nil || copied.MsgID != msgID {
+				t.Fatalf("the stream's last copy on %s is %q (%v), want %s", row.on, copied.MsgID, err, msgID)
+			}
+			if carries := copied.Keep.Origin == row.origin; carries != row.fits {
+				t.Errorf("the stored copy names %s as its origin, want %s on it: %t", copied.Keep.Origin, row.origin, row.fits)
 			}
 		})
 	}
 }
-
-var errAnyRefusal = errors.New("a refusal that leaves nothing stored")

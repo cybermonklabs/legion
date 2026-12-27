@@ -602,3 +602,61 @@ func TestARoleMessageOnAWildcardSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *te
 		t.Errorf("the role's kept lane holds %v, want only the two messages on subjects with no wildcard, %v", kept, want)
 	}
 }
+
+func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
+	t.Parallel()
+	const role, wild, named = "lead-reviewer-stored", contracts.DispatchIssueTopicPrefix + "PRIV.*", contracts.DispatchIssueTopicPrefix + "PRIV.PRIV-1.comment.created"
+	keptOf := func(t *testing.T, rig *privateRig) []string {
+		t.Helper()
+		var kept []string
+		for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
+			kept = append(kept, stored.item.EventID)
+		}
+		return kept
+	}
+	requireEnded := func(t *testing.T, rig *privateRig, item contracts.Envelope) {
+		t.Helper()
+		if lines := linesIn(rig.harness.logs.String(), roleLaneWildcardLine, map[string]any{"level": "WARN", "event_id": item.EventID, "subject": wild}); len(lines) != 1 {
+			t.Errorf("the listener logged %v for the message on %s, want one line", lines, wild)
+		}
+	}
+	t.Run("the durable path", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateRig(t)
+		rig.makePrivate(t, "PRIV")
+		deliver := func(subject string) contracts.Envelope {
+			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
+			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
+			return item
+		}
+		wildcard, concrete := deliver(wild), deliver(named)
+		if kept := keptOf(t, rig); !slices.Equal(kept, []string{concrete.EventID}) {
+			t.Errorf("the role's kept lane holds %v, want only the message on %s, %s", kept, named, concrete.EventID)
+		}
+		requireEnded(t, rig, wildcard)
+	})
+	t.Run("the relay of a session that follows the subject", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateRig(t)
+		owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+		requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, privTopic), http.StatusOK, "the follower's registration")
+		intruder := rig.personToken(privIntruder, "INFRA")
+		requireStatus(t, rig.subscribe(t, intruder, privIntruder), http.StatusOK, "the holder's registration")
+		requireStatus(t, rig.claimAs(t, intruder, privIntruder, role), http.StatusOK, "the role's claim")
+		rig.makePrivate(t, "PRIV")
+		store := func(subject string) contracts.Envelope {
+			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the message on %s: %v", subject, err)
+			}
+			return item
+		}
+		wildcard, concrete := store(wild), store(named)
+		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privOwner))
+		owner.noneBefore(t, marker)
+		if kept := keptOf(t, rig); !slices.Equal(kept, []string{concrete.EventID}) {
+			t.Errorf("the role's kept lane holds %v, want only the message on %s, %s", kept, named, concrete.EventID)
+		}
+		requireEnded(t, rig, wildcard)
+	})
+}

@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -9,8 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -80,28 +77,5 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 				t.Errorf("the refusal gives %d bytes, want the %d of the copy with no origin, which is what has to fit", tooLarge.Size, row.data+without)
 			}
 		})
-	}
-}
-
-func TestACopyThatWasNeverSentDropsNoOrigin(t *testing.T) {
-	t.Parallel()
-	const maxPayload = 4096
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithMaxPayloadCap(maxPayload))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	role := "ACME." + strings.Repeat("r", 180)
-	item := contracts.Envelope{EventID: "never-sent", Source: "agent", Topic: contracts.RoleTopicPrefix + role, Role: role, DedupeKey: "never-sent", PayloadSummary: "a role message"}
-	keep := ForwardKeep(item.Topic, Keep{})
-	size, _, _ := client.measured(item)
-	item.Payload = strings.Repeat("m", int(maxPayload-size)-MessageBytes(&nats.Msg{Header: forwardHeader("never-sent", Keep{})})-64)
-	ended, cancel := context.WithCancel(testwait.Context(t))
-	cancel()
-	if ack, err := client.PublishStoredAckKeptFor(ended, KeptRoleSubject(role), item, "never-sent", keep); err == nil || ack.OriginDropped {
-		t.Errorf("a store under an ended context answers %+v, %v; want an error and no dropped origin", ack, err)
-	}
-	if ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), KeptRoleSubject(role), item, "never-sent", keep); err != nil || !ack.OriginDropped || ack.Sequence == 0 {
-		t.Errorf("control: the same store under a live context answers %+v, %v; want it stored without its origin", ack, err)
 	}
 }

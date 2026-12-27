@@ -2091,24 +2091,19 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
-// StoredAck is the stream's answer to one store. OriginDropped reports that the copy went out without its
-// Envoy-Origin-Subject header, which alone took it past the server's max payload, and that the stream took
-// it or may have: with an error it says that no answer came after the send. A Duplicate that is not Resent
-// carries it too, though the copy the stream holds is then another attempt's.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
-	OriginDropped   bool
 	copiedFileBytes int
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
@@ -2123,29 +2118,26 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func()) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func()) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	originDropped, err := c.fitForward(msg, item)
-	if err != nil {
+	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	ack, err := c.sendStoredWithin(ctx, msg)
-	ack.OriginDropped = originDropped && (err == nil || errors.Is(err, ErrUnacknowledged))
-	return ack, err
+	return c.sendStoredWithin(ctx, msg)
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2487,8 +2479,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	originDropped, err := c.fitForward(forward, item)
-	if err != nil {
+	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	if err := c.connForRequest(ctx); err != nil {
@@ -2505,24 +2496,16 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, c.refusedAtSend(subject, err)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
-	sent := false
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward, func(msg *nats.Msg) error {
-		err := watch.conn.PublishMsg(msg)
-		sent = err == nil
-		return err
-	})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
+			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 		}
 		endReplies(replies, false)
-		if originDropped && sent && !errors.Is(err, ErrPublishDenied) {
-			return &PendingForward{unflushed: err, originDropped: true}, nil
-		}
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
+	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 }
 
 type PendingForward struct {
@@ -2531,20 +2514,9 @@ type PendingForward struct {
 	ctx         context.Context
 	deadline    time.Time
 	unconfirmed error
-
-	// unflushed is why the forward's flush failed. The server may have taken the forward all the same,
-	// and only Wait can say that it went out without its origin.
-	unflushed     error
-	originDropped bool
 }
 
-// Wait waits for the stream's answer. Its StoredAck says with an error too whether a forward that the
-// stream may have stored went out without its origin.
 func (f *PendingForward) Wait() (StoredAck, error) {
-	unanswered := StoredAck{OriginDropped: f.originDropped}
-	if f.unflushed != nil {
-		return unanswered, f.unflushed
-	}
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
 	deadlineCtx := f.ctx
@@ -2561,7 +2533,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				response = readyReply(f.replies)
 				if response == nil {
-					return unanswered, named
+					return StoredAck{}, named
 				}
 				err = nil
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
@@ -2573,7 +2545,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
-			return unanswered, err
+			return StoredAck{}, err
 		}
 		ack, ok := readPublishAcknowledgement(response.Data)
 		if !ok {
@@ -2587,12 +2559,12 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate, OriginDropped: f.originDropped}, nil
+		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
-		return unanswered, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
-	return unanswered, ErrForwardNotStored
+	return StoredAck{}, ErrForwardNotStored
 }
 
 var ErrDuplicateWithoutSequence = errors.New("the stream acknowledged a duplicate with no sequence")

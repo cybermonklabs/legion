@@ -59,14 +59,12 @@ func pauseBeforeRetry(ctx context.Context) bool {
 	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, path, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
 	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
-	ack, err := wait()
-	reportOriginDropped(cfg, path, keep, item, ack)
-	return ack, err
+	return wait()
 }
 
 func forwardRefused(err error) bool {
@@ -500,6 +498,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	resolved := first
 	var inProcess error
 	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
+	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic, item)
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -533,6 +532,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
+			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
 			}
@@ -545,7 +545,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			send.attempts++
-			ack, err := d.delivery.forwardAndWait(ctx, originCopyRoute, subject, attempt, msgID, window, keep)
+			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
