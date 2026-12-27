@@ -169,6 +169,14 @@ const (
 
 type callerKey struct{}
 
+type responseMode uint8
+
+const (
+	responseReply responseMode = iota
+	responseAttachment
+	responseLongStream
+)
+
 type recorder struct {
 	http.ResponseWriter
 	route                 string
@@ -206,9 +214,11 @@ type recorder struct {
 	observer                                         *Observer
 	method                                           string
 	head                                             bool
-	streaming                                        bool
+	response                                         responseMode
 	lastWrite                                        time.Time
 	observed                                         bool
+	firstByte                                        time.Duration
+	firstByteSet                                     bool
 	source                                           sourceRead
 	logger                                           *slog.Logger
 	inboxDismissed, inboxGated, inboxQuoted          int
@@ -375,7 +385,13 @@ func (rec *recorder) WriteHeader(status int) {
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
 	if rec.observer != nil {
-		rec.streaming = streams(status, rec.Header())
+		rec.response = responseReply
+		if streams(status, rec.Header()) {
+			rec.response = responseAttachment
+			if lastsLong(status, rec.Header()) {
+				rec.response = responseLongStream
+			}
+		}
 	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
@@ -427,7 +443,7 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 			rec.startResponse(http.StatusOK)
 		}
 		source := body
-		if rec.observer != nil && rec.streaming && !rec.observed {
+		if rec.observer != nil && rec.response != responseReply && !rec.observed && !rec.firstByteSet {
 			rec.source = sourceRead{rec: rec, body: body}
 			source = &rec.source
 		}
@@ -502,30 +518,35 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		}
 	}
 	if err == nil && rec.observer != nil {
-		rec.streaming = true
+		rec.response = responseLongStream
 		rec.observeNow()
 	}
 	return conn, buffered, err
 }
 
 func (rec *recorder) sending() {
-	if rec.observer != nil && rec.streaming {
+	if rec.observer != nil && rec.response != responseReply {
 		rec.observeNow()
 	}
 }
 
 func (rec *recorder) sent() {
-	if rec.observer != nil && !rec.observed {
+	if rec.observer != nil && !rec.observed && !rec.firstByteSet {
 		rec.lastWrite = rec.clock.Now()
 	}
 }
 
 func (rec *recorder) observeNow() {
-	if rec.observed {
+	if rec.observed || rec.firstByteSet {
+		return
+	}
+	took := rec.clock.Now().Sub(rec.start)
+	if rec.response != responseLongStream {
+		rec.firstByte, rec.firstByteSet = took, true
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.route, rec.status, took)
 }
 
 type sourceRead struct {
@@ -1497,11 +1518,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if rec.observer != nil && !rec.observed {
-		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
+		took, observed := cmp.Or(rec.lastWrite, returned).Sub(rec.start), status
+		if rec.firstByteSet {
+			took = rec.firstByte
+		}
 		if aborted && !rec.closedByClient {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.route, observed, took)
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()

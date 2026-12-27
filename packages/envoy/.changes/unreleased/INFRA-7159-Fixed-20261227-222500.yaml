@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy_dispatch_http_request_duration_seconds` counts a file download whose handler fails after
+  its first byte (a store that fails mid-stream) as `5xx`, still timed to that first byte, where it
+  counted it as the `2xx` it had at that byte. A websocket's upgrade and an event stream are still
+  counted at their first byte, under the class they had then.
+time: 2026-12-27T22:25:00Z
+custom:
+    Issue: INFRA-7159
