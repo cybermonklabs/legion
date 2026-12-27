@@ -187,4 +187,41 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+sh_binary(
+    name = "pg_schema",
+    srcs = ["pg_schema.sh"],
+    data = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@postgresql//:pg_dump",
+    ],
+)
+
+_MIGRATEDB = "//packages/daemon/internal/testpg/cmd/migratedb"
+
+genrule(
+    name = "legion_schema",
+    srcs = [_MIGRATEDB],
+    outs = ["legion_schema.sql"],
+    cmd = " ".join([
+        "PG_SERVER=$(rlocationpath pg_server.sh)",
+        "POSTGRES=$(rlocationpath :bin_postgres)",
+        "LOCALE_CTYPE=$(rlocationpath :locale_ctype)",
+        "PG_DUMP=$(rlocationpath @postgresql//:pg_dump)",
+        "$(execpath :pg_schema) $(execpath %s) legion_migrated $@" % _MIGRATEDB,
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        ":pg_schema",
+        "@postgresql//:pg_dump",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 all_files()
