@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -323,10 +324,19 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 
 func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) intake.Result, record.PullRequest, intake.PullRequestReview) {
 	t.Helper()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+	return gateWaitOn(t, planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)})
+}
+
+// gateWaitOn is gateWait with input A as given, and each seed run on the fixture before M's head
+// and its approval are recorded.
+func gateWaitOn(t *testing.T, a planTask, seeds ...func(*attestationFixture)) (*attestationFixture, func(string, intake.Fact) intake.Result, record.PullRequest, intake.PullRequestReview) {
+	t.Helper()
+	f := newAttestationFixture(t, a,
 		planTask{id: "m", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-m", "rev-m"}, needs: []string{"a"},
 			state: record.TaskRunning, place: stepPlace(2)})
+	for _, seed := range seeds {
+		seed(f)
+	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "m", "head-m")
 	})
@@ -348,8 +358,19 @@ func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, int
 
 func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) record.PlanTask {
 	t.Helper()
+	return answerTheGateWith(t, f, pr, nil)
+}
+
+// answerTheGateWith answers M's read at its gate with a head holding A and each attestation head
+// the read compares beside A's.
+func answerTheGateWith(t *testing.T, f *attestationFixture, pr record.PullRequest, attested map[string]string) record.PlanTask {
+	t.Helper()
 	if read, queued := f.queuedRead("m"); queued && tasksOf(t, f.pool, f.engine, f.issue.Key)["m"].StepWait == record.StepWaitAttestation {
-		f.answerRead(read, pr.HeadSHA, map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:m": pr.HeadSHA})
+		sources := map[string]string{"a": "head-a"}
+		maps.Copy(sources, attested)
+		found := maps.Clone(sources)
+		found["head:m"] = pr.HeadSHA
+		f.answerRead(read, pr.HeadSHA, sources, found)
 	}
 	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 }
@@ -359,7 +380,7 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 	for _, variant := range []string{"held", "dismissed before the report", "dismissed at the gate"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
+			f, apply, pr, approval := gateWaitOn(t, testedInputA(), seedTestedInputAPass)
 			dismissal := approval
 			dismissal.State = "dismissed"
 			if variant == "dismissed before the report" {
@@ -372,7 +393,7 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 				}
 				apply("dismiss-3", dismissal)
 			}
-			m := answerTheGate(t, f, pr)
+			m := answerTheGateWith(t, f, pr, map[string]string{testedInputARead: "head-a"})
 			decision := joinWaitDecision(reviewerRowOf(t, f.pool, f.issue.Key, "m"))
 			t.Logf("end: M state %s, place %+v, wait %q; row decision %s", m.State, m.Place, m.StepWait, decision)
 			if variant == "held" {

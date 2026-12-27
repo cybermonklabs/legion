@@ -605,7 +605,7 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 	rig.started(waitRoot, changeGeneration, 1)
 	testPlace := stepPlace(2)
 	var needs []string
-	var inputs map[string]string
+	var inputs, sources map[string]string
 	if attests {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
@@ -613,6 +613,7 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 		assertAttestationRun(t, rig.pool, waitRoot, changeGeneration)
 		needs = []string{"input"}
 		inputs = map[string]string{"input": "head-input"}
+		sources = map[string]string{"input": "head-input", "attestation:input:input:2": "head-input"}
 	}
 	tasks := []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
@@ -621,8 +622,8 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 			needs: needs, state: record.TaskRunning, place: testPlace},
 	}
 	if attests {
-		tasks = append(tasks, planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
-			state: record.TaskDone, place: stepPlace(1)})
+		tasks = append(tasks, planTask{id: "input", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-3", "tester-3"},
+			state: record.TaskDone, place: stepPlace(2)})
 	}
 	seedTasks(t, rig.pool, waitRoot, changeGeneration, tasks...)
 	if attests {
@@ -631,7 +632,11 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 			if err := records.SetPassedHead(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge); err != nil {
 				return err
 			}
-			return records.SetJoinedHeads(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge, inputs)
+			if err := records.SetJoinedHeads(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge, inputs); err != nil {
+				return err
+			}
+			return records.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: changeGeneration, Task: "input", Attester: "input",
+				Position: 2, Entry: 1, SourceHead: "head-input", ReadHead: "head-input", Verdict: "pass", Report: "input-tested"})
 		})
 	}
 	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
@@ -671,7 +676,8 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 		if !queued {
 			t.Fatal("no ancestry read was queued for b's passed head")
 		}
-		f.answerRead(read, waitRootMerge, inputs, map[string]string{"input": "head-input", record.HeadReadKey("b"): waitRootMerge})
+		f.answerRead(read, waitRootMerge, sources, map[string]string{"input": "head-input", "attestation:input:input:2": "head-input",
+			record.HeadReadKey("b"): waitRootMerge})
 		assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
 		if got := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(got) != 2 {
 			t.Errorf("after b's ancestry read and attestation settle, got %d next-change notices, want 2 (opening the change and finishing its work)", len(got))
