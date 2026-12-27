@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +38,12 @@ const (
 	heldWalkPersonal heldWalkCredential = "personal token"
 	heldWalkBroker   heldWalkCredential = "broker token"
 )
+
+// heldWalkPresented is every credential naming a person that the walk presents on every route,
+// whether the route accepts it or not: a route answers a credential it does not accept only after
+// it has resolved it, so a held token on a browser-only route is told it is held before it is told
+// to sign in at a browser, as a revoked one is told it is revoked (callerCodes).
+var heldWalkPresented = []heldWalkCredential{heldWalkCookie, heldWalkPersonal, heldWalkBroker}
 
 // heldWalkCredentials is the credentials naming a person that a route of the auth cell admits,
 // as TestRoutesTableAuthCellsMatchHandlers holds each cell: all three on `any`, a personal token
@@ -54,41 +63,120 @@ func heldWalkCredentials(cell routeAuth) (credentials []heldWalkCredential, know
 	return nil, false
 }
 
+// heldWalkAccepted is the credentials a route of the auth cell accepts: those heldWalkCredentials
+// names for the cell, on a route that resolves its caller. A public row that names no scopes and no
+// authorities resolves none, so it accepts none. known is false for an auth cell
+// heldWalkCredentials does not name.
+func heldWalkAccepted(cell routeAuth, gated bool) (accepted map[heldWalkCredential]bool, known bool) {
+	credentials, known := heldWalkCredentials(cell)
+	accepted = map[heldWalkCredential]bool{}
+	if cell == authPublic && !gated {
+		return accepted, known
+	}
+	for _, credential := range credentials {
+		accepted[credential] = true
+	}
+	return accepted, known
+}
+
 // heldWalkCallers is how many callers the walk presents each credential as: a held person and a
 // person whose hold cannot be read.
 const heldWalkCallers = 2
 
-// heldWalkPairsOfTheRows counts the (route, caller) pairs the walk must probe from the route rows
-// themselves, not from the routes it walks: every row's /api/v2 route that the OpenAPI document
-// lists the caller codes on (openAPIOperationCodes: a row the decoder reads, whose auth is not
-// public or that names scopes or authorities), times the credentials its auth cell admits, times
-// the two callers.
-func heldWalkPairsOfTheRows(t *testing.T) (pairs, routes int) {
+// heldWalkPairsOfTheRows counts what the walk must probe from the route rows themselves, not from
+// the routes it walks: every row the /api/v2 decoder reads (each but those of INFRA-979, which the
+// OpenAPI document gives no x-refusal-codes), public rows included, times every credential the walk
+// presents, times the two callers. tokenPairs is the part of those pairs whose token the row
+// accepts (heldWalkAccepted), which the walk holds to an exact refusal.
+func heldWalkPairsOfTheRows(t *testing.T) (pairs, tokenPairs, routes int) {
 	t.Helper()
 	for _, row := range (&server{}).routeRows() {
-		gated := len(row.OAuthScopes) > 0 || len(row.Authorities) > 0
-		if row.OfINFRA979 || (row.Auth == authPublic && !gated) {
+		if row.OfINFRA979 {
 			continue
 		}
-		credentials, known := heldWalkCredentials(row.Auth)
+		accepted, known := heldWalkAccepted(row.Auth, len(row.OAuthScopes) > 0 || len(row.Authorities) > 0)
 		if !known {
 			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, row.Auth)
 		}
 		routes++
-		pairs += heldWalkCallers * len(credentials)
+		pairs += heldWalkCallers * len(heldWalkPresented)
+		for credential := range accepted {
+			if credential != heldWalkCookie {
+				tokenPairs += heldWalkCallers
+			}
+		}
 	}
-	return pairs, routes
+	return pairs, tokenPairs, routes
 }
 
 // heldWalkCaller is one person the walk presents, with each credential of theirs and the
-// refusal the OpenAPI document lists for them.
+// refusal a token of theirs gets on a route that accepts it. sixthEvent marks the person whose
+// row records the hold R3's sixth event records: another Google account signed in to the address
+// (held_since later than signed_in_at, held_earlier_sub set).
 type heldWalkCaller struct {
-	state    string
-	want     apicode.Code
-	cookie   *http.Cookie
-	personal string
-	broker   string
+	state      string
+	want       apicode.Code
+	sixthEvent bool
+	cookie     *http.Cookie
+	personal   string
+	tokenID    string
+	broker     string
 }
+
+// heldWalkGuardRequest is the request the walk sends on a route behind the credential-write guard
+// (beginPersonCredentialWrite) in place of the generic probe, so that a credential the route
+// accepts reaches the guard and not a refusal of the body or the path ahead of it: a name and a
+// scope for a mint, the caller's own token for a scope change, and a decision for a credential
+// request, which the guard checks before it asks the secrets broker anything.
+type heldWalkGuardRequest struct {
+	path func(caller heldWalkCaller) string
+	body string
+}
+
+// heldWalkGuardRoutes are the /api/v2 routes behind the credential-write guard: a personal
+// token's mint and scope change, and a machine login's approval or denial.
+var heldWalkGuardRoutes = map[string]heldWalkGuardRequest{
+	"POST /api/v2/me/agent-tokens": {
+		path: func(heldWalkCaller) string { return "/api/v2/me/agent-tokens" },
+		body: `{"name":"held walk","scopes":["person"]}`,
+	},
+	"PATCH /api/v2/me/agent-tokens/{id}": {
+		path: func(caller heldWalkCaller) string { return "/api/v2/me/agent-tokens/" + caller.tokenID },
+		body: `{"scopes":["person"]}`,
+	},
+	"PUT /api/v2/credential-requests/{id}/state": {
+		path: func(heldWalkCaller) string { return "/api/v2/credential-requests/rec1/state" },
+		body: `{"state":"approved"}`,
+	},
+}
+
+// heldWalkAnswer is what one presented credential of one caller got on one route.
+type heldWalkAnswer struct {
+	credential heldWalkCredential
+	accepted   bool
+	caller     string
+	status     int
+	code       string
+}
+
+func (a heldWalkAnswer) String() string {
+	how := "accepted"
+	if !a.accepted {
+		how = "presented, not accepted"
+	}
+	return fmt.Sprintf("%s (%s) of the person %s: %d %s", a.credential, how, a.caller, a.status, a.code)
+}
+
+func heldWalkAnswers(answers []heldWalkAnswer) string {
+	written := make([]string, len(answers))
+	for i, answer := range answers {
+		written[i] = answer.String()
+	}
+	return strings.Join(written, "; ")
+}
+
+// heldWalkDocumentCodes are the codes the walk holds the OpenAPI document to, in both directions.
+var heldWalkDocumentCodes = []apicode.Code{apicode.MembershipHeld, apicode.IdentityUnavailable}
 
 // unreadableHoldRead fails, once armed, every read of its person's people row that carries the
 // row's hold (held_since > signed_in_at), as a database that cannot answer fails it: a broker
@@ -138,19 +226,32 @@ var heldWalkNewRoutes = []string{
 	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 }
 
-// The OpenAPI document lists 401 MEMBERSHIP_HELD and 503 IDENTITY_UNAVAILABLE on every /api/v2
-// operation whose route is not public or names scopes or authorities (openAPIOperationCodes,
-// callerCodes). The walk takes each route of (&server{}).routes() whose operation lists both, and
-// presents every credential naming a person that the route's auth cell admits
-// (heldWalkCredentials) twice: for a held person, which must answer 401 MEMBERSHIP_HELD, and for a
-// person whose hold cannot be read, which must answer 503 IDENTITY_UNAVAILABLE.
+// The OpenAPI document lists 401 MEMBERSHIP_HELD and 503 IDENTITY_UNAVAILABLE among an /api/v2
+// operation's x-refusal-codes (openAPIOperationCodes, callerCodes). The walk holds that list to what
+// the server answers. It takes every /api/v2 route of (&server{}).routes() that the document gives
+// x-refusal-codes, public routes included, and presents every credential naming a person
+// (heldWalkPresented) twice: for a held person and for a person whose hold cannot be read.
+//
+// Two checks read the answers:
+//
+//   - A token the route accepts (heldWalkAccepted) is refused: 401 MEMBERSHIP_HELD for the held
+//     person and 503 IDENTITY_UNAVAILABLE for the other, on every route.
+//   - The document check, per operation and per code, in both directions: the document lists the
+//     code exactly where at least one presented credential, accepted or not, gets it. A code
+//     listed that no credential gets fails, and so does a code a credential gets that is not
+//     listed.
+//
+// A cookie session is not held (INFRA-4143): the held person's cookie is live while another
+// Google account's sign-in holds their tokens (R3's sixth event), and only the credential-write
+// guard refuses it, 401 MEMBERSHIP_HELD; the walk sends a request that reaches the guard on each of
+// its routes (heldWalkGuardRoutes) and holds the cookie to that refusal there.
 //
 // The server is a Google deployment's: the browser's sign-in is the signed session cookie
-// (identity.CookieIdentity with its Membership), and Standing holds people. The held person signed
-// in, and their row then recorded the hold another Google account's sign-in records
-// (held_earlier_sub), so their session is live while they are held. The other person's
-// confirmation is two hours old, Standing cannot answer for them, and every read of their row
-// that carries the hold fails (unreadableHoldRead).
+// (identity.CookieIdentity with its Membership), Standing holds people, and a secrets broker that
+// answers every relay is configured, so a decision on a credential request reaches the guard. The
+// held person signed in, and their row then recorded the hold another Google account's sign-in
+// records (held_earlier_sub). The other person's confirmation is two hours old, Standing cannot
+// answer for them, and every read of their row that carries the hold fails (unreadableHoldRead).
 //
 // The walk counts the pairs it probed and holds the count to the one the route rows give
 // (heldWalkPairsOfTheRows), so a walk that reaches fewer routes, or none, fails.
@@ -166,12 +267,19 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	membership := &identity.Membership{People: people, Sessions: sessions, Rule: identity.DomainRule{Domain: "example.com"}, Cache: cache}
 	broker := ciphertokentest.NewStubBroker(t)
+	secrets := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	testcleanup.Add(t, secrets.Close)
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
-		store:         database,
-		standing:      standingAnswers{},
-		identity:      identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
-		identityCache: cache,
-		brokerTokens:  stubBrokerTokens(t, broker),
+		store:           database,
+		standing:        standingAnswers{},
+		identity:        identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
+		identityCache:   cache,
+		brokerTokens:    stubBrokerTokens(t, broker),
+		agentSecretsURL: secrets.URL,
 	})
 	presenter := newBrokerCaller(t)
 	callerOf := func(person, state string, want apicode.Code) heldWalkCaller {
@@ -191,16 +299,26 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		answer := liveNamedToken(presenter.jkt)
 		answer.Person = person
 		broker.Says(token, answer)
-		return heldWalkCaller{
-			state: state, want: want, cookie: cookie, broker: token,
-			personal: personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove),
+		personal := personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
+		var tokenID string
+		if err := database.Pool.QueryRow(ctx, `select id::text from agent_tokens where owner = $1`, person).Scan(&tokenID); err != nil {
+			t.Fatalf("read the id of %s's personal token: %v", person, err)
 		}
+		return heldWalkCaller{state: state, want: want, cookie: cookie, broker: token, personal: personal, tokenID: tokenID}
 	}
+	sixthEvent := callerOf(held, "under the sixth event's hold", apicode.MembershipHeld)
+	sixthEvent.sixthEvent = true
 	callers := []heldWalkCaller{
-		callerOf(held, "who is held", apicode.MembershipHeld),
+		sixthEvent,
 		callerOf(unreadable, "whose hold cannot be read", apicode.IdentityUnavailable),
 	}
 	holdPerson(t, database, held, "g-earlier-account")
+	var heldAfterSignIn, earlierAccount bool
+	if err := database.Pool.QueryRow(ctx, `select coalesce(held_since > signed_in_at, false), coalesce(held_earlier_sub, '') <> ''
+		from people where email = $1`, held).Scan(&heldAfterSignIn, &earlierAccount); err != nil || !heldAfterSignIn || !earlierAccount {
+		t.Fatalf("the row of %s records held_since later than signed_in_at: %t, and held_earlier_sub: %t (%v); want both, the hold R3's sixth event records",
+			held, heldAfterSignIn, earlierAccount, err)
+	}
 	if _, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '2 hours' where email = $1`, unreadable); err != nil {
 		t.Fatalf("date the confirmation of %s two hours back: %v", unreadable, err)
 	}
@@ -213,6 +331,9 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		var body any
 		if route.Method != http.MethodGet && route.Body.Kind != bodyNone {
 			body = routeProbePayload(route)
+		}
+		if guard, guarded := heldWalkGuardRoutes[route.Method+" "+route.Pattern]; guarded {
+			path, body = guard.path(caller), json.RawMessage(guard.body)
 		}
 		var request *http.Request
 		switch credential {
@@ -239,9 +360,14 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	}
 
 	routes := (&server{}).routes()
-	var probed atomic.Int64
+	var probed, tokenProbed atomic.Int64
 	var mu sync.Mutex
-	answers := map[string][]string{}
+	answers := map[string][]heldWalkAnswer{}
+	logged := map[string]string{}
+	guardsWalked := map[string]bool{}
+	listedOn := map[string]int{}
+	producedByAccepted := map[string]int{}
+	producedOnlyPresented := map[string]int{}
 	walkedRoutes := 0
 	cells := map[string]int{}
 	t.Run("walk", func(t *testing.T) {
@@ -250,63 +376,127 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			listed := openAPIOperationCodes(route)
-			_, listsHeld := listed[apicode.MembershipHeld.Name()]
-			_, listsUnreadable := listed[apicode.IdentityUnavailable.Name()]
-			if listsHeld != listsUnreadable {
-				t.Errorf("%s lists %s: %t and %s: %t, want both or neither", name, apicode.MembershipHeld.Name(), listsHeld, apicode.IdentityUnavailable.Name(), listsUnreadable)
-			}
-			if !listsHeld || !listsUnreadable {
-				continue
-			}
-			credentials, known := heldWalkCredentials(route.Auth)
+			gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
+			accepted, known := heldWalkAccepted(route.Auth, gated)
 			if !known {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, route.Auth)
 				continue
 			}
+			listed := openAPIOperationCodes(route)
 			walkedRoutes++
 			cell := string(route.Auth)
-			if len(route.OAuthScopes) > 0 || len(route.Authorities) > 0 {
+			if gated {
 				cell += " (gated)"
 			}
 			cells[cell]++
+			_, guarded := heldWalkGuardRoutes[name]
+			if guarded {
+				guardsWalked[name] = true
+			}
+			switch {
+			case guarded:
+				logged[name] = "behind the credential-write guard, " + cell
+			case route.Auth == authBrowser || route.Auth == authSignIn || route.Auth == authPublic || name == "GET /api/v2/me":
+				logged[name] = cell
+			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				for _, credential := range credentials {
+				var seen []heldWalkAnswer
+				for _, credential := range heldWalkPresented {
 					for _, caller := range callers {
 						response := probe(t, route, credential, caller)
 						probed.Add(1)
-						code := refusalCode(response.Body.Bytes())
-						mu.Lock()
-						answers[name] = append(answers[name], fmt.Sprintf("%s %s: %d %s", credential, caller.state, response.Code, code))
-						mu.Unlock()
-						if response.Code != caller.want.Status() || code != caller.want.Name() {
-							t.Errorf("%s with the %s of the person %s answered %d %s, want %d %s",
-								name, credential, caller.state, response.Code, heldWalkBody(response), caller.want.Status(), caller.want.Name())
+						answer := heldWalkAnswer{
+							credential: credential, accepted: accepted[credential], caller: caller.state,
+							status: response.Code, code: refusalCode(response.Body.Bytes()),
+						}
+						seen = append(seen, answer)
+						switch {
+						case answer.accepted && credential != heldWalkCookie:
+							tokenProbed.Add(1)
+							if response.Code != caller.want.Status() || answer.code != caller.want.Name() {
+								t.Errorf("%s with the %s of the person %s answered %d %s, want %d %s",
+									name, credential, caller.state, response.Code, heldWalkBody(response), caller.want.Status(), caller.want.Name())
+							}
+						case guarded && credential == heldWalkCookie && caller.sixthEvent:
+							if response.Code != apicode.MembershipHeld.Status() || answer.code != apicode.MembershipHeld.Name() {
+								t.Errorf("%s with the cookie session of the person %s answered %d %s, want %d %s from the credential-write guard",
+									name, caller.state, response.Code, heldWalkBody(response), apicode.MembershipHeld.Status(), apicode.MembershipHeld.Name())
+							}
 						}
 					}
 				}
+				for _, code := range heldWalkDocumentCodes {
+					_, lists := listed[code.Name()]
+					var producers []heldWalkAnswer
+					byAccepted := false
+					for _, answer := range seen {
+						if answer.status == code.Status() && answer.code == code.Name() {
+							producers = append(producers, answer)
+							byAccepted = byAccepted || answer.accepted
+						}
+					}
+					switch {
+					case lists && len(producers) == 0:
+						t.Errorf("document check: %s lists %s, and no credential the walk presented got it (listed, never produced); the answers: %s",
+							name, code.Name(), heldWalkAnswers(seen))
+					case !lists && len(producers) > 0:
+						t.Errorf("document check: %s does not list %s, and %s got it (produced, not listed); the answers: %s",
+							name, code.Name(), heldWalkAnswers(producers), heldWalkAnswers(seen))
+					}
+					mu.Lock()
+					if lists {
+						listedOn[code.Name()]++
+					}
+					switch {
+					case byAccepted:
+						producedByAccepted[code.Name()]++
+					case len(producers) > 0:
+						producedOnlyPresented[code.Name()]++
+					}
+					mu.Unlock()
+				}
+				mu.Lock()
+				answers[name] = seen
+				mu.Unlock()
 			})
 		}
 	})
 
-	wantPairs, wantRoutes := heldWalkPairsOfTheRows(t)
+	wantPairs, wantTokenPairs, wantRoutes := heldWalkPairsOfTheRows(t)
 	byCell := make([]string, 0, len(cells))
 	for cell, count := range cells {
 		byCell = append(byCell, fmt.Sprintf("%s: %d", cell, count))
 	}
 	sort.Strings(byCell)
-	t.Logf("the walk probed %d (route, caller) pairs over %d routes (%s); the route rows give %d pairs over %d routes",
-		probed.Load(), walkedRoutes, strings.Join(byCell, ", "), wantPairs, wantRoutes)
+	t.Logf("the walk probed %d (route, caller) pairs over %d routes (%s), %d of them a token the route accepts; the route rows give %d pairs over %d routes, %d of them a token the route accepts",
+		probed.Load(), walkedRoutes, strings.Join(byCell, ", "), tokenProbed.Load(), wantPairs, wantRoutes, wantTokenPairs)
 	if probed.Load() == 0 {
 		t.Fatalf("count guard: the walk probed no (route, caller) pair, and the route rows give %d pairs over %d routes", wantPairs, wantRoutes)
 	}
-	if got := probed.Load(); got != int64(wantPairs) || walkedRoutes != wantRoutes {
-		t.Fatalf("count guard: the walk probed %d (route, caller) pairs over %d routes, and the route rows give %d pairs over %d routes",
-			got, walkedRoutes, wantPairs, wantRoutes)
+	if got := probed.Load(); got != int64(wantPairs) || walkedRoutes != wantRoutes || tokenProbed.Load() != int64(wantTokenPairs) {
+		t.Fatalf("count guard: the walk probed %d (route, caller) pairs over %d routes, %d of them an accepted token, and the route rows give %d pairs over %d routes, %d of them an accepted token",
+			got, walkedRoutes, tokenProbed.Load(), wantPairs, wantRoutes, wantTokenPairs)
+	}
+	for _, code := range heldWalkDocumentCodes {
+		t.Logf("document check, %s: listed on %d of %d operations; got by an accepted credential on %d, and only by a credential presented but not accepted on %d",
+			code.Name(), listedOn[code.Name()], walkedRoutes, producedByAccepted[code.Name()], producedOnlyPresented[code.Name()])
 	}
 	if unread.failed.Load() == 0 {
 		t.Errorf("no read of %s's hold failed: the walk never made a hold read fail", unreadable)
+	}
+	for name := range heldWalkGuardRoutes {
+		if !guardsWalked[name] {
+			t.Errorf("the walk did not walk %s, a route behind the credential-write guard", name)
+		}
+	}
+	names := make([]string, 0, len(logged))
+	for name := range logged {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		t.Logf("answers on %s (%s): %s", name, logged[name], heldWalkAnswers(answers[name]))
 	}
 	for _, name := range heldWalkNewRoutes {
 		got := answers[name]
@@ -314,6 +504,6 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			t.Errorf("the walk did not walk %s, which #13724 added", name)
 			continue
 		}
-		t.Logf("walked %s (added in #13724): %s", name, strings.Join(got, "; "))
+		t.Logf("walked %s (added in #13724): %s", name, heldWalkAnswers(got))
 	}
 }
