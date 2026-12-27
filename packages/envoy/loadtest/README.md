@@ -3550,8 +3550,8 @@ an unreadable, malformed or nonobject summary leaves validity unknown and stops 
   the objects each run created under ids of its own match.
 - *The base's recipients* are the sessions and roles of the event's `published_destinations` and
   `refused_destinations`: a subject's session as the store's catch-up pass reads one
-  (`store.SessionOfSubject`, the first of its forms that is `notifications.agent.` and one
-  literal session), or the first of its forms that is `notifications.role.`, a project and one
+  (`store.SessionOfSubject`, the one literal session of its agent subject in either form or of a
+  per-session form), or the first of its forms that is `notifications.role.`, a project and one
   literal role: an owner's subject, an `intent:` subject and a wildcard reach neither, so they are
   none. *The head's* are the addressees of its rows with `at_commit` true. A role reads as its
   project and name, whichever form it was written in.

@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -103,19 +101,20 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		if dest.intent != nil || dest.reason == "" {
 			continue
 		}
-		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
+		recorded := reachedAddressee(event.destinations, dest)
+		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
 		if dest.role == "" {
-			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
+			session, ok := sessionOfSubject(dest.subject)
 			if !ok {
 				continue
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
-			if !slices.Contains(event.destinations, dest.subject) {
+			if !recorded {
 				d.log().Warn("dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached",
 					"event_id", event.event.ID, "reason", row.Reason, "bytes", len(row.Addressee))
 			}
@@ -124,6 +123,20 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// reachedAddressee reports whether subjects hold dest's own subject or, where dest is a session,
+// another subject of that session (store.SessionOfSubject): the build that recorded a copy can
+// have sent it on another form than this one selects.
+func reachedAddressee(subjects []string, dest destination) bool {
+	if slices.Contains(subjects, dest.subject) {
+		return true
+	}
+	session, ok := sessionOfSubject(dest.subject)
+	return ok && slices.ContainsFunc(subjects, func(subject string) bool {
+		named, ok := store.SessionOfSubject(subject)
+		return ok && named == session
+	})
 }
 
 // unrecordedRole is a role's subject that a batch reached and its record leaves out of
