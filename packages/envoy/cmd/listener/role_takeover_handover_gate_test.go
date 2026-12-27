@@ -894,10 +894,13 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 			t.Errorf("the listener logged %q once a minute had passed; want a second line holding back one", lines)
 		}
 	})
-	t.Run("case: a claim naming the session it replaces stands, warns why, and hands nothing over", func(t *testing.T) {
-		warning, warned := gateWarning(rig.claimOn(t, token))
-		if !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
-			t.Errorf("the claim's warning is %q; want one naming %s and saying %q", warning, gateReplaced, knownBucketNotOpenRefusal)
+	t.Run("case: a claim naming the session it replaces is not written, and hands nothing over", func(t *testing.T) {
+		recorder, answer := rig.postClaim(t, token, gateClaimant, gateRole, gateReplaced)
+		if recorder.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+			t.Errorf("the claim answered %d %s; want 503 with code %s", recorder.Code, recorder.Body.String(), listenerwire.CodeRoleClaimNotWritten)
+		}
+		if holder := rig.holderOf(t, gateRole); holder != "" {
+			t.Errorf("role %s is held by %q after the refused claim; want no claim", gateRole, holder)
 		}
 		if n := rig.handoverRecords(t, gateRole, gateReplaced, gateClaimant); n != 0 {
 			t.Errorf("role %s holds %d handover records from %s to %s; want none", gateRole, n, gateReplaced, gateClaimant)
@@ -1009,11 +1012,16 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 			t.Fatalf("the registration over the deleted bucket answered %d %s; want 200 with the warning %q", recorder.Code, recorder.Body.String(), knownBucketNotOpenWarning)
 		}
 	})
-	t.Run("case: a claim naming the session it replaces stands, warns why, and hands nothing over", func(t *testing.T) {
-		warnings := rig.claimOn(t, token)
-		if warning, warned := gateWarning(warnings); !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
-			t.Errorf("the claim's warnings are %q; want one naming %s and saying %q", warnings, gateReplaced, knownBucketNotOpenRefusal)
+	t.Run("case: a claim naming the session it replaces is not written, and one naming none stands", func(t *testing.T) {
+		recorder, answer := rig.postClaim(t, token, gateClaimant, gateRole, gateReplaced)
+		if recorder.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+			t.Errorf("the claim answered %d %s; want 503 with code %s", recorder.Code, recorder.Body.String(), listenerwire.CodeRoleClaimNotWritten)
 		}
+		if holder := rig.holderOf(t, gateRole); holder != "" {
+			t.Errorf("role %s is held by %q after the refused claim; want no claim", gateRole, holder)
+		}
+		recorder, _ = rig.postClaim(t, token, gateClaimant, gateRole, "")
+		requireStatus(t, recorder, http.StatusOK, "the claim that names no replaced session")
 		if n := rig.handoverRecords(t, gateRole, gateReplaced, gateClaimant); n != 0 {
 			t.Errorf("role %s holds %d handover records from %s to %s; want none", gateRole, n, gateReplaced, gateClaimant)
 		}

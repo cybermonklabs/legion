@@ -184,6 +184,11 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
+	_, schema, err := s.enterAttemptWrite(r.Context(), tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {
@@ -208,7 +213,13 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	laterRelease, err := messagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)
+	attempts := messagePostAttempts.under(schema.witness)
+	laterRelease, err := attempts.laterReleasePending(r.Context(), tx, message.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	targets, err := messageAttemptTargets(r.Context(), tx, schema, message.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -222,7 +233,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
-		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, ""))
+		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, targets[attempt.Attempt], ""))
 	}
 	appended := make([]model.Event, 0, len(receipts)+1)
 	collect := func(event model.Event) { appended = append(appended, event) }
@@ -230,7 +241,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		if err := clear(b); err != nil {
 			return err
 		}
-		queueDeletedPostSettlement(b, message.ID, messagePostAttempts.read(pending))
+		queueDeletedPostSettlement(b, message.ID, attempts.read(pending))
 		graphstore.QueueNodes(b, messageNode)
 		for _, receipt := range receipts {
 			if err := s.deps.Events.QueueAppend(b, receipt, collect); err != nil {

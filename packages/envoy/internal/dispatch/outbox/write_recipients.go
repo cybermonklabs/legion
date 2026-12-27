@@ -70,7 +70,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			_, _ = selectEventDestinations(item, want)
 		}
 	}
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store, deps.Store.Pool, want)
 	if err != nil {
 		return nil, err
 	}

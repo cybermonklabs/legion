@@ -391,6 +391,15 @@
 // stream took it), duplicate (the stream held a message under its id already) or failed (no stream
 // confirmed a copy; the message's seq is then a gap a reader sees).
 //
+// envoy_dispatch_listener_floor_probes_admitted_total{hub} counts the listener floor probes that
+// the NATS hub admitted. A process that presents a service token to the hub probes at its start and
+// every 5 minutes, once release 1's migration has armed the database. A probe is one connection
+// whose name carries a listener protocol marker below the floor, closed as soon as it is admitted.
+// The auth service of a hub in which the floor is in force refuses it, so any increase means that
+// the hub also admits an old listener. hub is the host and port of the first server that NATS_URLS
+// names, without its credential. The series starts at 0 in each process that presents a service
+// token; no other process has it. A probe never changes readiness.
+//
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to
 // the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event

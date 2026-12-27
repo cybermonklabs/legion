@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -140,9 +141,18 @@ func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
 	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
 }
 
-func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
+func takenFrameKeyOf(candidate, msgID, role string) (string, bool) {
 	key, seq, ok := takenFrameOf(msgID, role)
-	if !ok || !takenFrameKeyIs(item.DedupeKey, key, seq) {
+	if !ok || takenFrameKeyIs(candidate, key, seq) {
+		return key, ok
+	}
+	key, marked := bus.CutCommentSend(key)
+	return key, marked && takenFrameKeyIs(candidate, key, seq)
+}
+
+func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
+	key, ok := takenFrameKeyOf(item.DedupeKey, msgID, role)
+	if !ok {
 		return item
 	}
 	original := item
@@ -196,11 +206,19 @@ type takeoverTries struct {
 	claimant string
 	role     string
 	replaced string
+	named    string
+	known    *session.KnownSessions
+	sent     bus.Sent
 }
 
 func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) error {
 	previous := read.HolderSessionID
 	t.replaced = ""
+	if t.named != "" {
+		if _, err := t.known.RecordReplacedWithin(ctx, t.claimant, t.named, t.sent); err != nil {
+			return fmt.Errorf("%w: %w", errReplacedUnrecorded, err)
+		}
+	}
 	if previous == "" || previous == t.claimant {
 		return nil
 	}
@@ -686,7 +704,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
-	msgID := takenFrameMsgID(key, role, seq)
+	msgID := takenFrameMsgID(bus.CommentSendBehind(item, key), role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	if keep.Since.IsZero() && item.KeptAt != nil {
 		keep.Since = time.UnixMilli(*item.KeptAt)
@@ -722,15 +740,15 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 	if !strings.HasPrefix(dedupeKey, withdrawnFrameKeyPrefix) {
 		return false
 	}
-	key, seq, ok := takenFrameOf(msgID, role)
-	return ok && takenFrameKeyIs(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), key, seq)
+	_, ok := takenFrameKeyOf(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), msgID, role)
+	return ok
 }
 
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	msgID := takenFrameMsgID(key, role, seq)
+	msgID := takenFrameMsgID(bus.CommentSendBehind(forwarded, key), role, seq)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {
 		faults.beforeWithdraw(role, seq)

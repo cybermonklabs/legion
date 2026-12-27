@@ -125,7 +125,9 @@ for a cluster that already exists. Without `existingCluster`, a first apply crea
 so no other program can have made the namespace yet. With `existingCluster` the cluster exists
 before the first apply, so another program may own the namespace from the start.
 `allowedNamespaces`, empty by default, each a DNS label, names the in-cluster namespaces the
-NetworkPolicy admits on port 8766.
+NetworkPolicy admits on port 8766. The namespace of another Envoy listener in this cluster that
+reports deliveries (`listenerAccounts`, below) is one of them. The component's own listener needs no
+entry: with `oidcAudience` the policy admits its pods by themselves.
 
 ### NATS workload identity
 
@@ -1012,9 +1014,34 @@ workload that can get a token for that audience under that issuer — while no s
 entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
 among them (an issue's create and status, a message), and that actor holds no scope, so the
 audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
+of a subject list, so with none listed it admits no token of them. Pick an audience that no other
+workload of the cluster but this component's listener (below) asks the
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
+
+With `oidcAudience` the component also wires its own listener to report deliveries to Dispatch.
+The listener's container gets `ENVOY_DISPATCH_URL`, the app's own Service at
+`http://<hostname>.<namespace>.svc.cluster.local:8766`, and `ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE`,
+`/var/run/secrets/dispatch/token`. That file is a projected token of the listener's ServiceAccount
+`<hostname>-listener` for `oidcAudience`, with `expirationSeconds: 3600`, in a volume of its own
+beside the NATS credential. The app gets that account in `DISPATCH_LISTENER_ACCOUNTS` under the
+listener's machine id, `<hostname>`, and the app's NetworkPolicy admits the listener's pods on port
+8766. Beside named `oidcIssuer` entries the entry ends with the name of the entry that holds this
+component's cluster. Where `oidcIssuer` does not hold this component's cluster, Dispatch would
+refuse the listener's token, so the component wires none of this. This component's listener then
+cannot report to that Dispatch, and no input changes that, since the component passes no variable
+through to it: it starts with a warning, and its `/healthz` says that it cannot report. To let it
+report, add this component's cluster to `oidcIssuer`.
+
+`listenerAccounts` lists the service accounts of the other listeners that report deliveries to this
+Dispatch. The component renders them in `DISPATCH_LISTENER_ACCOUNTS`, after its own listener's
+entry, in the order given. An entry is `<machine id>/<subject>` while `oidcIssuer` is unset or one
+issuer URL, and `<machine id>/<subject>=<issuer name>` beside named entries, such as
+`envoy-hub/system:serviceaccount:envoy:envoy-nats-listener=hub`. The machine id is the listener's
+own. The subject is the token's `sub`: a Kubernetes service account's subject, or a Google service
+account's numeric id, not its address. One account names one machine; a machine can have several
+accounts. Unset or empty adds no entry, and the list needs `oidcAudience`. An entry opens no
+network path: `allowedNamespaces` must name the namespace of a listener in this cluster.
 
 `sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
 and `POST /api/v2/session-moves/assign`. Each entry has the form
@@ -1173,7 +1200,13 @@ listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cl
 `oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
 (`azureFederationAudience`, or `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `oidcIssuer` that is neither one https issuer URL nor
+`oidcIssuer` with no `oidcAudience`, a `listenerAccounts` without `oidcAudience`, a
+`listenerAccounts` entry (named by its index, never its value) that is not of the form above, that
+holds whitespace, a control character or a comma, whose machine id is `.` or `..` or holds `%`,
+`?`, `#` or `=`, that names an issuer where `oidcIssuer` names none, none where it names some, or
+one it does not hold, or that repeats the account of another entry or of the component's own
+listener (with `oidcIssuer` set, that last refusal comes only once the cluster's issuer is known,
+after the network and the cluster register), an `oidcIssuer` that is neither one https issuer URL nor
 named entries of such URLs that Dispatch reads, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),

@@ -74,11 +74,18 @@ func clusteredHubListenerStartupProbe(port int) *corev1.ProbeArgs {
 func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	l := s.listener
 	natsCredential, mount, volume := clusteredHubListenerNATSCredential(l)
+	env := clusteredHubListenerEnv(l, natsCredential)
+	mounts := corev1.VolumeMountArray{mount}
+	volumes := corev1.VolumeArray{volume}
+	if l.dispatchURL != "" {
+		reportEnv, reportMount, reportVolume := listenerReportCredential(l.dispatchURL, l.dispatchAudience)
+		env, mounts, volumes = append(env, reportEnv...), append(mounts, reportMount), append(volumes, reportVolume)
+	}
 	container := corev1.ContainerArgs{
 		Name: pulumi.String("listener"), Image: pulumi.String(l.image),
-		Env:             clusteredHubListenerEnv(l, natsCredential),
+		Env:             env,
 		Resources:       resources(l.cpu, l.memory),
-		VolumeMounts:    corev1.VolumeMountArray{mount},
+		VolumeMounts:    mounts,
 		Lifecycle:       sleepPreStop(clusteredHubListenerPreStopSeconds),
 		StartupProbe:    clusteredHubListenerStartupProbe(core.DefaultListenerPort),
 		LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
@@ -92,7 +99,7 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubListenerGraceSeconds),
 		SecurityContext:               security,
 		Containers:                    corev1.ContainerArray{container},
-		Volumes:                       corev1.VolumeArray{volume},
+		Volumes:                       volumes,
 	}
 	if l.natsAudience == "" {
 		security.FsGroup = pulumi.Int(clusteredHubTailnetUID)

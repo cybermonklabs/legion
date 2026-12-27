@@ -67,6 +67,7 @@ type SessionEntry struct {
 	ConsumerStart    uint64           `json:"consumer_start,omitempty"`
 	Plugin           string           `json:"plugin,omitempty"`
 	PluginVersion    string           `json:"plugin_version,omitempty"`
+	HostRules        []string         `json:"host_rules,omitempty"`
 	ClientInstanceID string           `json:"client_instance_id,omitempty"`
 	Projects         []string         `json:"projects"`
 	BrokerToken      bool             `json:"broker_token,omitempty"`

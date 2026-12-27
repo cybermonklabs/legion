@@ -387,7 +387,21 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
+		stored, err := s.readSendSchema(ctx, s.deps.Store.Pool)
+		if err != nil {
+			return err
+		}
+		rows, err := s.deps.Store.Pool.Query(ctx, `
+			select named.target, named.session_id, named.state, named.number, named.delivery
+			from (
+				select d.attempt, d.session_id, d.state, d.delivery,
+				       `+model.MessageAttemptTargetSQL(stored.witness, "d")+` as target,
+				       `+model.MessageAttemptNumberSQL(stored.witness, "d")+` as number
+				from message_deliveries d where d.message_id = $1`+filter+`
+			) named
+			where named.target is not null
+			order by named.attempt
+		`, args...)
 		if err != nil {
 			return err
 		}

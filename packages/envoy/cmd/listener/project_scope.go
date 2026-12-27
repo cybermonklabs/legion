@@ -118,6 +118,10 @@ func (s *edgeScope) shows(entry session.SessionEntry) bool {
 	return s == nil || (entry.SessionID != "" && slices.ContainsFunc(entry.Projects, func(project string) bool { return slices.Contains(s.projects, project) }))
 }
 
+func (s *edgeScope) showsRecord(record session.KnownSession) bool {
+	return s == nil || (record.ScopeRecorded() && slices.ContainsFunc(record.ScopeProjects(), func(project string) bool { return slices.Contains(s.projects, project) }))
+}
+
 func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
 	if s == nil {
 		return true, nil
@@ -709,6 +713,14 @@ func validateEdgeMode(edgeProjects []string, environ []string) error {
 	if !broker.configured() {
 		return fmt.Errorf("%s is set and %s is not: an edge listener admits a broker token alone, so it needs %s, %s or %s, and %s",
 			config.EdgeProjectsEnvVar, EnvBrokerURL, EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL)
+	}
+	reports, err := resolveDeliveryReportConfig(func(name string) string { return env[name] })
+	if err != nil {
+		return fmt.Errorf("%s: %w", config.EdgeProjectsEnvVar, err)
+	}
+	if !reports.configured() {
+		return fmt.Errorf("%s is set and %s is not: an edge listener withholds frames that Dispatch reads as sent until it is told, so it needs %s, and %s or %s",
+			config.EdgeProjectsEnvVar, EnvDispatchURL, EnvDispatchURL, EnvDispatchAccountTokenFile, EnvDispatchGoogleAudience)
 	}
 	return nil
 }

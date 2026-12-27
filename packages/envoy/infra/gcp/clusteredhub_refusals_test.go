@@ -404,6 +404,8 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"tailnet.listener.oidcAccounts", "tailnet.listener.oidcAccounts[0]", "tailnet.listener.oidcAccounts", func(a *A, s string) {
 			listener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
+		{"tailnet.listener.dispatchUrl", "tailnet.listener.dispatchUrl", "tailnet.listener.dispatchUrl", func(a *A, s string) { listener(a).DispatchUrl = "https://" + strings.ToLower(s) + ".example.com" }},
+		{"tailnet.listener.dispatchAudience", "tailnet.listener.dispatchAudience", "tailnet.listener.dispatchAudience", func(a *A, s string) { listener(a).DispatchAudience = s }},
 		{"tailnet.listener.consumerNames", "tailnet.listener.consumerNames", "tailnet.listener.consumerNames", func(a *A, s string) { listener(a).ConsumerNames = "fresh-" + s }},
 		{"listener.image", "listener.image", "listener.image", func(a *A, s string) { ownListener(a).Image = "example.invalid/" + s + digest }},
 		{"listener.machineId", "listener.machineId", "listener.machineId", func(a *A, s string) { ownListener(a).MachineID = str(s) }},
@@ -425,6 +427,8 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"listener.oidcAccounts", "listener.oidcAccounts[0]", "listener.oidcAccounts", func(a *A, s string) {
 			ownListener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
+		{"listener.dispatchUrl", "listener.dispatchUrl", "listener.dispatchUrl", func(a *A, s string) { ownListener(a).DispatchUrl = "https://" + strings.ToLower(s) + ".example.com" }},
+		{"listener.dispatchAudience", "listener.dispatchAudience", "listener.dispatchAudience", func(a *A, s string) { ownListener(a).DispatchAudience = s }},
 		{"listener.consumerNames", "listener.consumerNames", "listener.consumerNames", func(a *A, s string) { ownListener(a).ConsumerNames = strings.ToLower(s) }},
 		{"authCallout.issuer", "authCallout.issuer", "authCallout.issuer", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.Issuer = s }},
 		{"authCallout.xkey", "authCallout.xkey", "authCallout.xkey", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.XKey = strings.ToLower(s) }},

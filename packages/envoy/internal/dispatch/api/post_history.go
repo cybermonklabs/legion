@@ -127,9 +127,11 @@ type pendingAttemptKey struct {
 }
 
 type postAttempts[A any] struct {
-	table, owner, target, laterRelease, matches string
-	key                                         func(A) pendingAttemptKey
-	args                                        func([]A) []any
+	table, owner, target, matches string
+	laterRelease                  func(w model.AttemptWitness, row string) string
+	witness                       model.AttemptWitness
+	key                           func(A) pendingAttemptKey
+	args                          func([]A) []any
 }
 
 var (
@@ -137,7 +139,7 @@ var (
 		table:        "comment_deliveries",
 		owner:        "comment_id",
 		target:       "d.target",
-		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
+		laterRelease: model.DeletedCommentAttemptLeftSQL,
 		matches: `exists (
 			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
 				as seen(target, attempt, delivery, session_id, resolve_error)
@@ -164,7 +166,7 @@ var (
 		table:        "message_deliveries",
 		owner:        "message_id",
 		target:       "''",
-		laterRelease: model.LaterReleaseMessageAttemptSQL("d"),
+		laterRelease: model.LaterReleaseMessageAttemptSQL,
 		matches: `exists (
 			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
 			where (seen.attempt, seen.delivery, seen.session_id)
@@ -185,10 +187,15 @@ var (
 	}
 )
 
+func (kind postAttempts[A]) under(w model.AttemptWitness) postAttempts[A] {
+	kind.witness = w
+	return kind
+}
+
 func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q queryer, id string) (func(A) bool, error) {
 	rows, err := q.Query(ctx, `
 		select `+kind.target+`, d.attempt from `+kind.table+` d
-		where d.`+kind.owner+` = $1 and d.state = 'pending' and `+kind.laterRelease, id)
+		where d.`+kind.owner+` = $1 and d.state = 'pending' and `+kind.laterRelease(kind.witness, "d"), id)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +216,7 @@ func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q queryer, 
 
 func (kind postAttempts[A]) read(pending []A) pendingAttemptsRead {
 	return pendingAttemptsRead{
-		table: kind.table, owner: kind.owner, laterRelease: kind.laterRelease, matches: kind.matches,
+		table: kind.table, owner: kind.owner, laterRelease: kind.laterRelease(kind.witness, "d"), matches: kind.matches,
 		args: kind.args(pending), pending: len(pending),
 	}
 }

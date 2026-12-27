@@ -4414,6 +4414,10 @@
                             "value": "example-dispatch-audience"
                           },
                           {
+                            "name": "DISPATCH_LISTENER_ACCOUNTS",
+                            "value": "example-dispatch/system:serviceaccount:example-dispatch:example-dispatch-listener"
+                          },
+                          {
                             "name": "DISPATCH_APP_CLIENT_ID",
                             "value": "Iv23example0000000000"
                           },
@@ -4857,6 +4861,14 @@
                           {
                             "name": "ENVOY_DISPATCH_PRINCIPAL",
                             "value": "system:serviceaccount:example-dispatch:example-dispatch"
+                          },
+                          {
+                            "name": "ENVOY_DISPATCH_URL",
+                            "value": "http://example-dispatch.example-dispatch.svc.cluster.local:8766"
+                          },
+                          {
+                            "name": "ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/dispatch/token"
                           }
                         ],
                         "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -4930,6 +4942,11 @@
                             "mountPath": "/var/run/secrets/envoy",
                             "name": "nats-seed",
                             "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/dispatch",
+                            "name": "dispatch-account-token",
+                            "readOnly": true
                           }
                         ]
                       }
@@ -4991,6 +5008,20 @@
                           }
                         },
                         "name": "nats-seed"
+                      },
+                      {
+                        "name": "dispatch-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-dispatch-audience",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
@@ -6426,6 +6457,22 @@
                         "podSelector": {
                           "matchLabels": {
                             "app": "example-dispatch-tailnet"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 8766
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "podSelector": {
+                          "matchLabels": {
+                            "app": "example-dispatch-listener"
                           }
                         }
                       }

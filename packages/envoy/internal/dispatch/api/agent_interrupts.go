@@ -323,19 +323,25 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
+	_, schema, err := s.enterAttemptWrite(ctx, tx)
+	if err != nil {
+		return nil, withdrawalCounts{}, err
+	}
 	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
+		select m.id::text, m.issue_key, d.target, d.attempt, d.withdrawn_at is not null
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
 		join messages m on m.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
-				and created_at <= $3
-			order by attempt desc limit 1
+			select d.attempt, d.withdrawn_at, `+model.MessageAttemptTargetSQL(schema.witness, "d")+` as target
+			from message_deliveries d
+			where d.message_id = m.id and d.session_id = $2
+				and d.created_at <= $3
+			order by d.attempt desc limit 1
 		) d
+		where d.target is not null
 		order by wanted.position
 	`, valid, sessionID, pressedAt)
 	if err != nil {
