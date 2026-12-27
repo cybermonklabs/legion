@@ -25,10 +25,11 @@ pkg_tar(
 harness_test(
     name = "debian_tar_test",
     size = "small",
-    srcs = ["debian-tar.test.sh"],
+    src = "debian-tar.test.sh",
     args = ["$(rootpath @bsd_tar_toolchains//:resolved_toolchain)"],
     data = [
         "debian-tar.sh",
         "@bsd_tar_toolchains//:resolved_toolchain",
     ],
+    deadline = 30,
 )
