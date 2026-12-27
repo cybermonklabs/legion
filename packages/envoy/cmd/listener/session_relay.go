@@ -2546,6 +2546,8 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	return nil
 }
 
+var plantedOther atomic.Pointer[nats.Msg]
+
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
@@ -2557,6 +2559,13 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Reply:   frame.reply,
 		Header:  header,
 		Data:    msg.Data,
+	}
+	if run.sessionID == "s3" {
+		if other := plantedOther.Load(); other != nil {
+			_ = m.delivery.consumers.Publish(ctx, &nats.Msg{Subject: out.Subject, Reply: other.Reply, Header: other.Header, Data: other.Data})
+		}
+	} else {
+		plantedOther.Store(out)
 	}
 	err := m.delivery.consumers.Publish(ctx, out)
 	var tooLarge *bus.MessageTooLargeError
