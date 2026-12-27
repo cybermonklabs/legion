@@ -25,10 +25,11 @@ type RetentionDecision struct {
 // DecideRetention decides one compaction step of project on a read of the role's lease, held or
 // vacant, at now, with copies, the leader-stored copies and markers of the project's role mailbox
 // subject, in sequence order, and records, one whole listing of the lease's generation's admission
-// keys, asked for after the lease read. Above the descriptor's Through, or the handled position
-// where the project has none, it takes only the oldest contiguous eligible prefix, and stops at the
-// first ineligible record even where a later copy has an older stored time. A data copy is eligible
-// once its expiry is committed (at or below the floor) and its deadline, an imported copy's by its
+// keys and of the role's copy records (RoleFilters), asked for after the lease read. Above the
+// descriptor's Through, or the handled position where the project has none, it takes only the oldest
+// contiguous eligible prefix, and stops at the first ineligible record even where a later copy has an
+// older stored time. A data copy is eligible once its expiry is committed (at or below the floor) and
+// its deadline, an imported copy's by its
 // anchor, is more than EvidenceWindow old; a marker once the copy it covers lies inside the
 // coverage; and a lost marker, which covers its own sequence, once its own stored time is as old as
 // a data copy's must be. None is eligible while a decision of the project needs it, the pending one
@@ -36,8 +37,10 @@ type RetentionDecision struct {
 // and the decision's own marker, by the rule of StoredAs. A descriptor over such a copy would tell a
 // later recovery that nothing is owed for it. An imported copy that no import committed has neither
 // a record nor a marker, and is eligible as any other data copy once a later copy's expiry took the
-// floor past it. One descriptor covers (From, Through]: From is the handled position at the first
-// install and stays when the descriptor widens, Through the last eligible sequence, and the range
+// floor past it. A copy with a record of its own is passed: it neither ends the prefix nor extends it,
+// and the descriptor that later covers its sequence decides nothing about it. One descriptor covers
+// (From, Through]: From is the handled position at the first install and stays when the descriptor
+// widens, Through the last eligible sequence, and the range
 // identity is the shared GapRangeDigest of the role mailbox subject, the stream identity, From and
 // Through. Neither the handled position nor the floor moves. A pending change or a receipt makes the
 // revision stale, and the caller decides again. So does a record that comes to owe a decision about
@@ -49,7 +52,11 @@ func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, recor
 	if err != nil {
 		return RetentionDecision{}, err
 	}
-	debts, err := retentionDebts(read, r, project, records)
+	recorded, err := ReadCopyRecords(r.Lease.Generation, r.Lease.Role, records)
+	if err != nil {
+		return RetentionDecision{}, err
+	}
+	debts, err := retentionDebts(read, r, project, records, recorded)
 	if err != nil {
 		return RetentionDecision{}, err
 	}
@@ -68,15 +75,23 @@ func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, recor
 		}
 		from, through = d.From, max(d.Through, state.Handled)
 	}
-	covered := through
+	covered, reached := through, through
 	for _, c := range copies {
 		if c.Subject != subject || c.Sequence <= covered {
 			continue
 		}
-		if c.StreamID != state.StreamID || !retentionEligible(state, debts, c, covered, now) {
+		own, err := recorded.Of(c)
+		if err != nil {
+			return RetentionDecision{}, err
+		}
+		if own != nil && c.StreamID == state.StreamID && !needed(debts, c) {
+			reached = c.Sequence
+			continue
+		}
+		if c.StreamID != state.StreamID || !retentionEligible(state, debts, c, reached, now) {
 			break
 		}
-		covered = c.Sequence
+		covered, reached = c.Sequence, c.Sequence
 	}
 	if covered == through {
 		return RetentionDecision{}, nil
@@ -113,7 +128,11 @@ func (d retentionDebt) needs(c MailboxCopy) bool {
 	return d.slot.Refusal.Sequence == c.Sequence && d.slot.Refusal.StreamID == storedStreamID(c)
 }
 
-func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listing) ([]retentionDebt, error) {
+func needed(debts []retentionDebt, c MailboxCopy) bool {
+	return slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.needs(c) })
+}
+
+func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listing, copies CopyRecords) ([]retentionDebt, error) {
 	if err := records.whole("adm." + generationToken(r.Lease.Generation) + ".*"); err != nil {
 		return nil, err
 	}
@@ -141,6 +160,12 @@ func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listin
 		case slotNames(state.Pending, *s):
 			pending = s
 		case s.Decision != nil && s.Decision.Owed:
+			switch own, err := copies.ofSend(*s, r.Lease.Generation, read.reflects()); {
+			case err != nil:
+				return nil, err
+			case own != nil:
+				continue
+			}
 			slot, err := owedSlot(*s, state.StreamID)
 			if err != nil {
 				return nil, err
@@ -155,7 +180,7 @@ func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listin
 }
 
 func retentionEligible(state ProjectState, debts []retentionDebt, c MailboxCopy, covered uint64, now time.Time) bool {
-	if slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.needs(c) }) {
+	if needed(debts, c) {
 		return false
 	}
 	old := now.Sub(copyDeadline(c)) > EvidenceWindow
@@ -184,15 +209,20 @@ func copyDeadline(c MailboxCopy) time.Time {
 // record of the subject that the current stream history stores, while no later one exists, and apart
 // from the copy, the original and the marker that a decision of the project still needs, the pending
 // one or one that records, listed whole after the lease as for DecideRetention, still owe, whatever
-// descriptor covers them. A descriptor of another stream history than the project's covers nothing
-// until it is rebased. The deletes need no fresh mailbox write, so a partial run resumes from the
-// descriptor and the debts alone.
+// descriptor covers them. Nor does it name a copy with a record of its own: only the copy's bytes say
+// whom an unread or pending one still owes, and a told one leaves by DecideToldCopy. A descriptor of
+// another stream history than the project's covers nothing until it is rebased. The deletes need no
+// fresh mailbox write, so a partial run resumes from the descriptor and the debts alone.
 func RetentionDeletes(read LeaseRead, project string, copies []MailboxCopy, records Listing) ([]uint64, error) {
 	r, err := read.activeRecord()
 	if err != nil {
 		return nil, err
 	}
-	debts, err := retentionDebts(read, r, project, records)
+	recorded, err := ReadCopyRecords(r.Lease.Generation, r.Lease.Role, records)
+	if err != nil {
+		return nil, err
+	}
+	debts, err := retentionDebts(read, r, project, records, recorded)
 	if err != nil {
 		return nil, err
 	}
@@ -213,8 +243,13 @@ func RetentionDeletes(read LeaseRead, project string, copies []MailboxCopy, reco
 	}
 	var deletes []uint64
 	for _, c := range copies {
-		if c.Subject == subject && c.StreamID == d.StreamID && d.Covers(c.Sequence) && c.Sequence != last &&
-			!slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.needs(c) }) {
+		if c.Subject != subject || c.StreamID != d.StreamID || !d.Covers(c.Sequence) || c.Sequence == last || needed(debts, c) {
+			continue
+		}
+		switch held, err := recorded.Of(c); {
+		case err != nil:
+			return nil, err
+		case held == nil:
 			deletes = append(deletes, c.Sequence)
 		}
 	}

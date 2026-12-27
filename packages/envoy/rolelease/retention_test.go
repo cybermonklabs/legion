@@ -536,8 +536,8 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		}
 	})
 	removeOnWrite := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			d, err := rolelease.DecideReceipt(read, req, e, scan)
+		i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := receiptOn(read, req, e, scan)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					for project, state := range l.Active.Projects {
@@ -764,7 +764,7 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 	})
 	anchorAsData := s2Real().with(func(i *s2Impl) {
 		i.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.CopyDelivery, error) {
-			d, err := rolelease.DeliverCopy(lease, c, record)
+			d, err := plainDelivery(lease, c, record)
 			project, _ := rolelease.CopyProject(c)
 			if r := lease.Active.Projects[project].Retention; r != nil && c.Sequence == r.Through {
 				d.Data = true
@@ -1087,5 +1087,170 @@ func s2ImportedCopyCompactsByItsAnchor(impl s2Impl) error {
 		return errors.Join(err,
 			s2Expect(early.Descriptor == nil, "at the evidence window's end the compaction covers %+v", early.Descriptor),
 			s2Expect(due.Descriptor != nil && due.Descriptor.Through == stored.Sequence, "past the window of its anchor the imported copy is covered by %+v", due.Descriptor))
+	})
+}
+
+func TestCompactionPassesACopyWithItsOwnRecord(t *testing.T) {
+	type impl struct {
+		retention func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error)
+		deletes   func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing) ([]uint64, error)
+		rebase    func(read rolelease.LeaseRead, project string, basis rolelease.RecoveryBasis, copies []rolelease.MailboxCopy) (*rolelease.Publish, *rolelease.Batch, error)
+		raise     func(read rolelease.LeaseRead, through rolelease.StreamPosition) (*rolelease.Batch, error)
+	}
+	real := impl{retention: rolelease.DecideRetention, deletes: rolelease.RetentionDeletes, rebase: rolelease.RebaseDescriptor, raise: rolelease.RaiseSweepWatermark}
+	with := func(change func(i *impl)) impl {
+		i := real
+		change(&i)
+		return i
+	}
+	copies := func(ctx context.Context, w *copyWorld) []rolelease.MailboxCopy {
+		return w.subjectCopies(ctx, w.mailbox, s2Subject(recProject))
+	}
+	rows := []recRow[impl]{
+		{"in-every-state", func(i impl) error {
+			var errs []error
+			for _, state := range copyStates {
+				errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+					first, err := w.send(ctx, recProject, "")
+					if err != nil {
+						return err
+					}
+					bad, err := w.storeUnreadable(ctx, recProject)
+					if err != nil {
+						return err
+					}
+					last, err := w.send(ctx, recProject, "")
+					if err != nil {
+						return err
+					}
+					w.recorded(bad, state)
+					synctest.Sleep(rolelease.ExpiryWindow)
+					for range 2 {
+						if _, err := w.expire(ctx, recProject); err != nil {
+							return err
+						}
+					}
+					if _, err := w.send(ctx, recProject, ""); err != nil {
+						return err
+					}
+					synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+					d, err := i.retention(w.read(), recProject, copies(ctx, w), w.records(ctx), time.Now())
+					if err != nil || d.Write == nil {
+						return fmt.Errorf("beside a copy that says %s the compaction installs %+v, %v", state, d.Descriptor, err)
+					}
+					if err := w.apply(ctx, d.Write); err != nil {
+						return err
+					}
+					deletes, err := i.deletes(w.read(), recProject, copies(ctx, w), w.records(ctx))
+					return errors.Join(err, s2Expect(d.Descriptor.Through > last.seq, "beside a copy that says %s the descriptor ends at %d, before the last expired copy at %d", state, d.Descriptor.Through, last.seq),
+						s2Expect(slices.Contains(deletes, first.seq) && slices.Contains(deletes, last.seq) && !slices.Contains(deletes, bad.Sequence), "beside a copy at %d that says %s the deletes are %v", bad.Sequence, state, deletes))
+				}))
+			}
+			return errors.Join(errs...)
+		}},
+		{"a-debt-that-the-copys-record-holds", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				sent, err := s2Sends(ctx, w.s2World, recProject, 2)
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				w.recorded(sent[0].copy, rolelease.CopyPending)
+				if err := w.changeSend(sent[0], func(s *rolelease.SendRecord) {
+					s.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+				}); err != nil {
+					return err
+				}
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+				d, err := i.retention(w.read(), recProject, copies(ctx, w), w.records(ctx), time.Now())
+				return errors.Join(err, s2Expect(d.Descriptor != nil && d.Descriptor.Through > sent[1].seq, "a debt that the copy's own record holds stops the prefix at %+v", d.Descriptor))
+			})
+		}},
+		{"an-undecided-role", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				if _, err := s2Expiring(ctx, w.s2World, recProject, 2); err != nil {
+					return err
+				}
+				if _, err := w.send(ctx, recProject, ""); err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+				d, err := rolelease.DecideRetention(w.read(), recProject, copies(ctx, w), w.records(ctx), time.Now())
+				if err != nil || d.Write == nil {
+					return fmt.Errorf("the open role's compaction installs %+v, %v", d.Descriptor, err)
+				}
+				if err := w.apply(ctx, d.Write); err != nil {
+					return err
+				}
+				w.closeAs("marked")
+				basis := rolelease.RecoveryBasis{Generation: s3Gen, StreamID: s2MovedStream, LeaseStreamID: leaseStream, Tail: 100}
+				widened, first := i.retention(w.read(), recProject, copies(ctx, w), w.records(ctx), time.Now().Add(rolelease.ExpiryWindow))
+				deletes, second := i.deletes(w.read(), recProject, copies(ctx, w), w.records(ctx))
+				marker, rebased, third := i.rebase(w.read(), recProject, basis, copies(ctx, w))
+				raised, fourth := i.raise(w.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: 1})
+				w.closeAs("bare")
+				bare, fifth := i.raise(w.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: 1})
+				return errors.Join(s2Expect(errors.Is(first, rolelease.ErrUndecided) && widened.Write == nil, "under an undecided mark the compaction installs %+v, %v", widened.Descriptor, first),
+					s2Expect(errors.Is(second, rolelease.ErrUndecided) && deletes == nil, "under an undecided mark the deletes are %v, %v", deletes, second),
+					s2Expect(errors.Is(third, rolelease.ErrUndecided) && marker == nil && rebased == nil, "under an undecided mark the descriptor is rebased with %+v and %+v, %v", marker, rebased, third),
+					s2Expect(errors.Is(fourth, rolelease.ErrUndecided) && raised == nil, "under an undecided mark the sweep watermark rises with %+v, %v", raised, fourth),
+					s2Expect(errors.Is(fifth, rolelease.ErrUndecided) && bare == nil, "under a bare mark the sweep watermark rises with %+v, %v", bare, fifth))
+			})
+		}},
+		{"a-listing-without-the-copy-records", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				records, err := w.leases.List(ctx, fmt.Sprintf("adm.%d.*", s3Gen))
+				if err != nil {
+					return err
+				}
+				d, first := i.retention(w.read(), recProject, nil, records, time.Now())
+				deletes, second := i.deletes(w.read(), recProject, nil, records)
+				return errors.Join(s2Expect(errors.Is(first, rolelease.ErrIncompleteEvidence) && d.Write == nil, "without the copy records the compaction answers %+v, %v", d.Descriptor, first),
+					s2Expect(errors.Is(second, rolelease.ErrIncompleteEvidence) && deletes == nil, "without the copy records the deletes are %v, %v", deletes, second))
+			})
+		}},
+	}
+	withoutRecords := func(records rolelease.Listing) rolelease.Listing {
+		records.Entries = slices.DeleteFunc(slices.Clone(records.Entries), func(e rolelease.Entry) bool {
+			info, err := rolelease.ParseKey(e.Key)
+			return err == nil && info.Kind == rolelease.KindCopyRecord
+		})
+		return records
+	}
+	recRunRows(t, real, rows, []recFault[impl]{
+		{"delete-a-recorded-copy-by-the-descriptor", "in-every-state", with(func(i *impl) {
+			i.deletes = func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing) ([]uint64, error) {
+				return rolelease.RetentionDeletes(read, project, copies, withoutRecords(records))
+			}
+		})},
+		{"hold-the-prefix-for-a-recorded-debt", "a-debt-that-the-copys-record-holds", with(func(i *impl) {
+			i.retention = func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				return rolelease.DecideRetention(read, project, copies, withoutRecords(records), now)
+			}
+		})},
+		{"compact-under-an-undecided-mark", "an-undecided-role", with(func(i *impl) {
+			i.retention = func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				return rolelease.DecideRetention(unmarkedRead(read), project, copies, records, now)
+			}
+		})},
+		{"delete-under-an-undecided-mark", "an-undecided-role", with(func(i *impl) {
+			i.deletes = func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing) ([]uint64, error) {
+				return rolelease.RetentionDeletes(unmarkedRead(read), project, copies, records)
+			}
+		})},
+		{"rebase-under-an-undecided-mark", "an-undecided-role", with(func(i *impl) {
+			i.rebase = func(read rolelease.LeaseRead, project string, basis rolelease.RecoveryBasis, copies []rolelease.MailboxCopy) (*rolelease.Publish, *rolelease.Batch, error) {
+				return rolelease.RebaseDescriptor(unmarkedRead(read), project, basis, copies)
+			}
+		})},
+		{"take-a-listing-of-other-keys", "a-listing-without-the-copy-records", with(func(i *impl) {
+			i.retention = func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				records.Filters = nil
+				return rolelease.DecideRetention(read, project, copies, records, now)
+			}
+		})},
 	})
 }

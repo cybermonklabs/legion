@@ -57,8 +57,9 @@ type InputOutcome string
 // checks, before any disposition. Handled, Expired and Refused are the dispositions that grant no
 // admission authority: the copy is at or below the handled position; the expiry floor, the
 // retention descriptor or a committed pending expiry covers it; a pending recipient refusal names
-// it. Unresolved refuses a binding that the leader-stored copy at its sequence does not carry,
-// and Conflict a binding whose attempt id the current owner holds with another binding.
+// it. Unresolved refuses a binding that the leader-stored copy at its sequence does not carry, or
+// that names a copy whose own record says unread, and Conflict a binding whose attempt id the
+// current owner holds with another binding.
 const (
 	InputAuthorized  InputOutcome = "authorized"
 	InputHandled     InputOutcome = "handled"
@@ -83,20 +84,22 @@ type InputClaimDecision struct {
 }
 
 // DecideInputClaim decides one input claim on a read of the role's lease, with stored, the
-// leader-stored copy at the binding's sequence (nil when the stream holds none), and record, that
-// copy's admission record (nil where stored is); a copy read without its record is Unresolved. It
-// first checks
-// the authority: the caller is the holder at the lease's pair, the binding names the lease's
-// role, and the current token sees the binding's project; a claim that fails one writes nothing
-// and leaves E, K and O as they were. It then classifies the sequence in order: handled, expired,
+// leader-stored copy at the binding's sequence (nil when the stream holds none), and record, the read
+// of that copy's admission key, no older than the lease (sendAsOf); a copy read without its record is
+// Unresolved. It first checks the authority: the caller is the holder at the lease's pair, the binding
+// names the lease's role, and the current token sees the binding's project; a claim that fails one writes
+// nothing and leaves E, K and O as they were. It then classifies the sequence in order: handled, expired,
 // refused, the sequence that a pending refusal names, its evidence marker's where a recovery
 // recorded one. A copy whose record holds an owed decision is expired or refused as that decision
 // says. Otherwise it resolves the binding against the exact stored copy; a binding whose
 // attempt id the current owner holds reuses that authorization when it is the complete current
 // binding and is refused otherwise. A new claim commits one compare-and-set that first keeps K at
 // least E when it replaces another owner, then raises E to the sequence and records the binding
-// as the owner. No time enters: a due but uncommitted expiry refuses nothing.
-func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy, record *SendRecord) (InputClaimDecision, error) {
+// as the owner. No time enters: a due but uncommitted expiry refuses nothing. copies are the own records of
+// the role's copies, listed no earlier than the lease. A copy with one gets no authority, and the project's
+// positions say nothing about it: it is expired once somebody can be told, and unresolved while no build
+// reads it.
+func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy, record LeaseRead, copies CopyRecords) (InputClaimDecision, error) {
 	if err := req.check(); err != nil {
 		return InputClaimDecision{}, err
 	}
@@ -121,6 +124,19 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 	case !req.Scope.Sees(b.Project):
 		return end(InputForbidden)
 	}
+	if err := copies.since(current.Generation, current.Role, r.Revision); err != nil {
+		return InputClaimDecision{}, err
+	}
+	send, err := record.sendAsOf(r.Revision)
+	if err != nil {
+		return InputClaimDecision{}, err
+	}
+	if own := copies.at(b.StreamID, b.Sequence); own != nil && (stored == nil || own.StoredAt.Equal(stored.StoredAt)) {
+		if own.State == CopyUnread {
+			return end(InputUnresolved)
+		}
+		return end(InputExpired)
+	}
 	state, held := a.Projects[b.Project]
 	s := b.Sequence
 	switch {
@@ -130,11 +146,11 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 		return end(InputExpired)
 	case state.Pending != nil && state.Pending.Refusal != nil && state.Pending.Refusal.movesTo() == s:
 		return end(InputRefused)
-	case stored != nil && record == nil:
+	case stored != nil && send == nil:
 		return end(InputUnresolved)
-	case record.owed(s) && record.Decision.Reason == NoticeRefused:
+	case send.owed(s) && send.Decision.Reason == NoticeRefused:
 		return end(InputRefused)
-	case record.owed(s):
+	case send.owed(s):
 		return end(InputExpired)
 	}
 	if stored == nil || stored.Sequence != s || stored.StreamID != b.StreamID || stored.PublicationID != b.PublicationID || held && state.StreamID != b.StreamID {
@@ -143,7 +159,7 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 	if project, ok := copyProjectOf(current.Role, *stored); !ok || project != b.Project {
 		return end(InputUnresolved)
 	}
-	if _, _, err := recordsCopy(*record, current.Role, b.Project, *stored); err != nil {
+	if _, _, err := recordsCopy(*send, current.Role, b.Project, *stored); err != nil {
 		return InputClaimDecision{}, err
 	}
 	owner := InputOwner{

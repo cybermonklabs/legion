@@ -78,6 +78,7 @@ func (r SendRecord) owesLoss() bool {
 
 func (o OwnerRead) situation(lease RoleRecord) (SendSituation, *StoredCopy) {
 	switch {
+	case lease.Lease.Undecided != nil:
 	case o.Send != nil && ImportRecordEffective(lease, *o.Send):
 		return o.Send.situation(o.Notice)
 	case o.Group != nil && o.Group.Outcome.Final == ImportLost:
@@ -119,8 +120,12 @@ func refusedSituation(answer SelectedAnswer) SendSituation {
 //
 // Both are read in the generation of lease alone. The join and every move put them there, and an
 // earlier generation can hold a version from before a loss or a purge. An answer that does not
-// reflect both the bound record and the lease is ErrReadBehind.
+// reflect both the bound record and the lease is ErrReadBehind. An undecided mark refuses the read with
+// ErrUndecided, and the send is answered unavailable.
 func ReadOwner(ctx context.Context, bucket Bucket, lease RoleRecord, key string, read Entry) (OwnerRead, error) {
+	if lease.Lease.Undecided != nil {
+		return OwnerRead{}, fmt.Errorf("%w: %s", ErrUndecided, lease.Key)
+	}
 	send, err := readSend(key, read)
 	if err != nil {
 		return OwnerRead{}, err
@@ -175,8 +180,11 @@ func ReadOwner(ctx context.Context, bucket Bucket, lease RoleRecord, key string,
 //
 // An index key of the copy names the owner. It is looked for in every generation, because a finished
 // owner is carried without one, and a record's id-hash is the same in each. The owner counts only
-// where its own copy is the group's target.
+// where its own copy is the group's target. An undecided mark refuses the read as it refuses ReadOwner.
 func ReadGroupOwner(ctx context.Context, bucket Bucket, lease RoleRecord, group ImportGroup) (OwnerRead, error) {
+	if lease.Lease.Undecided != nil {
+		return OwnerRead{}, fmt.Errorf("%w: %s", ErrUndecided, lease.Key)
+	}
 	if group.Outcome.Final != "" {
 		return OwnerRead{Group: &group}, nil
 	}
@@ -252,15 +260,23 @@ func (b SendBinding) owns(key string) bool {
 
 // AdmitJoined is the first step of a keep-again send that JoinKeepAgain bound to an import group, on
 // lookup as the join returned it, with the loss notice that its Owner asks for filled in. While the
-// owner of the group's copy gives no answer, the send answers unavailable and nothing is written.
-// Otherwise the one batch of RetryPersistAnswer creates the send's bound record with its first-answer
-// time, and writes the lease, the group and the owner again at the revisions read.
+// owner of the group's copy gives no answer, or an undecided mark closes the role, the send answers
+// unavailable and nothing is written. Otherwise the one batch of RetryPersistAnswer creates the send's
+// bound record with its first-answer time, and writes the lease, the group and the owner again at the
+// revisions read.
 //
 // Nothing has to hold the owner for the bound record. Whatever ends the owner in the serving
 // generation, its purge, a move or an import, writes its outcome into the group as the final state,
 // which answers from then on, and the group is never deleted. The send stores no copy, and neither its
 // record nor its answer changes the message's deadline or retention.
 func AdmitJoined(send CanonicalSend, lookup SendLookup, now time.Time) (RetryDecision, error) {
+	unavailable := func() (RetryDecision, error) {
+		a, err := DecideRoleSendAnswer(SendSituation{Condition: ConditionPending})
+		return RetryDecision{Step: RetryAnswer, Answer: a}, err
+	}
+	if lookup.open() != nil {
+		return unavailable()
+	}
 	lease, group, err := lookup.follows(send)
 	if err != nil {
 		return RetryDecision{}, err
@@ -275,8 +291,7 @@ func AdmitJoined(send CanonicalSend, lookup SendLookup, now time.Time) (RetryDec
 	owner := lookup.Owner
 	s, _ := owner.situation(lookup.Lease)
 	if s.Condition == ConditionPending || owner.Send != nil && (owner.Send.Role != send.Role || owner.Send.Project != send.Project) {
-		a, err := DecideRoleSendAnswer(SendSituation{Condition: ConditionPending})
-		return RetryDecision{Step: RetryAnswer, Answer: a}, err
+		return unavailable()
 	}
 	target, err := keyOf(KindImportGroup, group)
 	if err != nil {

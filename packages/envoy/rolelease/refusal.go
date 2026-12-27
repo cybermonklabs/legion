@@ -20,13 +20,14 @@ type RefusalRequest struct {
 // handled receipt's checks in the receipt's order: the holder and pair, the stored copy's or its
 // admission record's project and publication id against the token and the request, and a gone
 // copy's no-op answer, which installs nothing; each failed check answers as the receipt's does,
-// NotOwed included. A copy at or below the project's settled bound or inside its descriptor is
-// Settled with no write. A copy whose record holds an owed decision answers Retry, until a drain
-// finishes that decision. A copy that the project's input owner binds is InputClaimed, with no
-// write: the hold stays, and the refusal stays pending at its caller, which sends it again until
-// the host clears its claim. A non-empty pending slot answers Retry, and so does the stored-prefix
-// rule as it does for a receipt. Otherwise one compare-and-set on the revision read installs the
-// refusal as the project's pending decision with its copy's committed identity, its reason, a
+// NotOwed included, which a copy with a record of its own gets too. A copy at or below the project's
+// settled bound or inside its descriptor is Settled with no write. A copy whose record holds an owed
+// decision answers Retry, until a drain finishes that decision. A copy that the project's input owner
+// binds is InputClaimed, with no write: the hold stays, and the refusal stays pending at its caller,
+// which sends it again until the host clears its claim. A non-empty pending slot answers Retry, and so
+// does the stored-prefix rule as it does for a receipt. Otherwise one compare-and-set on the revision
+// read installs the refusal as the project's pending decision with its copy's committed identity, its
+// reason, a
 // random 128-bit nonce and the refusing holder's session and pair, answered RefusalInstalled. The
 // committed stream identity is the one stored with the copy, its Envoy-Mailbox-Stream-Id header,
 // never the stream's current identity, so a copy that survived a lossy recovery is named as it was
@@ -50,10 +51,10 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 		return settledAnswer(c.state, seq), nil
 	case evidence.Stored == nil:
 		return ReceiptDecision{Outcome: ReceiptRetry, Scan: scan}, nil
-	case evidence.Record == nil:
+	case c.send == nil:
 		return ReceiptDecision{}, fmt.Errorf("%w: the refusal of the copy at %d has no admission record", ErrInvalidRequest, seq)
 	}
-	record := evidence.Record
+	record := c.send
 	digest, idHash, err := recordsCopy(*record, c.r.Lease.Role, c.project, *evidence.Stored)
 	if err != nil {
 		return ReceiptDecision{}, err
@@ -69,8 +70,8 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 	case c.state.Pending != nil:
 		return ReceiptDecision{Outcome: ReceiptRetry, Help: HelpDrain, Scan: scan}, nil
 	}
-	if d := c.prefix(req.Receipt, evidence, scan); d != nil {
-		return *d, nil
+	if d, err := c.prefix(req.Receipt, evidence, scan); err != nil || d != nil {
+		return derefDecision(d), err
 	}
 	subject, err := roleMailbox(c.r.Lease.Role, c.project)
 	if err != nil {
@@ -259,7 +260,7 @@ func (r PendingRefusal) movesTo() uint64 {
 }
 
 func refusalCase(read LeaseRead, project string, refusal PendingRefusal) (RoleRecord, ProjectState, bool, error) {
-	r, err := read.activeRecord()
+	r, err := read.markedRecord()
 	if err != nil {
 		return RoleRecord{}, ProjectState{}, false, err
 	}

@@ -44,13 +44,50 @@ func (req ReceiptRequest) check() error {
 
 // CopyEvidence is what the stores hold of the copy that a receipt names: Stored, the
 // leader-stored copy at the named sequence, nil once the copy has left the stream, swept after
-// handled progress or deleted under coverage, and Record, its admission record. A receipt of a copy
-// above the project's settled bound needs both: the record shows whether the copy's admission is
-// complete and whether a decision on it is owed. Neither is set when neither the stream nor a record
-// holds the copy.
+// handled progress or deleted under coverage, and Record, the read of its admission key. A receipt of a
+// copy above the project's settled bound needs both: the record shows whether the copy's admission is
+// complete and whether a decision on it is owed. Neither holds anything when neither the stream nor a
+// record holds the copy, and the zero Record is one that nobody read. Copies are the own records of the
+// role's copies. Record and Copies reflect the lease's revision at least (sendAsOf).
 type CopyEvidence struct {
 	Stored *MailboxCopy
-	Record *SendRecord
+	Record LeaseRead
+	Copies CopyRecords
+}
+
+// sendAsOf returns the send's record that the read of its admission key holds, nil for a confirmed absence
+// and for the zero read. A read from before revision, the lease's that the decision writes on, is
+// ErrReadBehind, an absence too. Whatever decides a stored copy writes the lease as well (SendDecision), so
+// the lease's compare-and-set covers every decision after that revision and none that an older read missed.
+func (read LeaseRead) sendAsOf(revision uint64) (*SendRecord, error) {
+	if read.Key == "" {
+		return nil, nil
+	}
+	if _, err := keyOf(KindAdmission, read.Key); err != nil {
+		return nil, err
+	}
+	_, stands, err := read.held(read.Key)
+	switch {
+	case err != nil:
+		return nil, err
+	case !stands:
+		return nil, read.notBefore(revision)
+	}
+	if err := read.notBefore(revision); err != nil {
+		return nil, err
+	}
+	send, err := readSend(read.Key, read.Entry)
+	if err != nil {
+		return nil, err
+	}
+	return &send, nil
+}
+
+func (read LeaseRead) notBefore(revision uint64) error {
+	if read.reflects() < revision {
+		return fmt.Errorf("%w: %s was read up to %d, before the lease's revision %d", ErrReadBehind, read.Key, read.reflects(), revision)
+	}
+	return nil
 }
 
 // ReceiptOutcome is the outcome of a receipt or a recipient refusal in the core's own terms.
@@ -63,12 +100,12 @@ type ReceiptOutcome string
 // Retry writes nothing; OtherHolder and OtherPair refuse a caller that is not the holder at the
 // lease's pair. NotOwed refuses with the reason not_owed, writes nothing and names no position,
 // floor or pending state: a copy whose project the holder's current token does not see, a request
-// whose project or publication id is not the copy's, and a copy that neither the stream nor a
-// record holds and that the named project's progress does not pass. InputClaimed refuses with the
-// reason input_claimed a recipient refusal of a copy that the project's input owner binds: it
-// writes nothing, the hold stays, and the refusal stays pending at its caller, which sends it
-// again until the host clears its claim. RefusalInstalled is a recipient refusal's install,
-// answered retry until it completes.
+// whose project or publication id is not the copy's, a copy that neither the stream nor a
+// record holds and that the named project's progress does not pass, and a copy with a record of
+// its own, which nobody gets. InputClaimed refuses with the reason input_claimed a recipient
+// refusal of a copy that the project's input owner binds: it writes nothing, the hold stays, and
+// the refusal stays pending at its caller, which sends it again until the host clears its claim.
+// RefusalInstalled is a recipient refusal's install, answered retry until it completes.
 const (
 	ReceiptCommitted        ReceiptOutcome = "committed"
 	ReceiptSettled          ReceiptOutcome = "settled"
@@ -205,6 +242,20 @@ func (s PrefixScan) appliesTo(lease Lease, project string, state ProjectState, t
 		s.Floor == state.Floor && ptrEqual(s.Retention, state.Retention) && samePending(s.Pending, state.Pending) && s.Target == target
 }
 
+// resume returns the scan where it still applies, and a new one otherwise. A blocker that got a record of its
+// own since the scan stopped at it blocks nothing any more, and the project's state does not show that.
+func (s PrefixScan) resume(lease Lease, project string, state ProjectState, target uint64, copies CopyRecords) (PrefixScan, error) {
+	if s.appliesTo(lease, project, state, target) {
+		if s.Blocker == nil {
+			return s, nil
+		}
+		if own, err := copies.Of(*s.Blocker); err != nil || own == nil {
+			return s, err
+		}
+	}
+	return newPrefixScan(lease, project, state, target), nil
+}
+
 // Complete reports whether the scan inspected every copy below its target and found none that
 // blocks it.
 func (s PrefixScan) Complete() bool { return s.Blocker == nil && s.Next >= s.Target }
@@ -218,8 +269,9 @@ func (s PrefixScan) Complete() bool { return s.Blocker == nil && s.Next >= s.Tar
 // stopped: the copy is delivered to nobody, so nothing would ever decide it. bucket shows that by the
 // imported key of the copy's publication id, which holds no record that counts under lease
 // (FindAdmission), or a record of another copy. A copy whose import is committed and not complete
-// still blocks. lease is the read that the decision which returned scan took, and another one refuses
-// with ErrInvalidRequest. ErrReadBehind asks the caller for the same page again.
+// still blocks. A copy with a record of its own is passed too, whatever the record says and whether or not a
+// build reads the copy: its end is that record's. lease is the read that the decision which returned scan
+// took, and another one refuses with ErrInvalidRequest. ErrReadBehind asks the caller for the same page again.
 func ScanPrefix(ctx context.Context, bucket Bucket, lease RoleRecord, mailbox Mailbox, scan PrefixScan, limit int) (PrefixScan, error) {
 	if scan.Blocker != nil || scan.Next >= scan.Target {
 		return scan, nil
@@ -245,7 +297,7 @@ func ScanPrefix(ctx context.Context, bucket Bucket, lease RoleRecord, mailbox Ma
 		}
 		passes := c.StreamID == scan.StreamID
 		if passes && !isMarker(c) {
-			if passes, err = abandonedImport(ctx, bucket, lease, c); err != nil {
+			if passes, err = passedCopy(ctx, bucket, lease, c); err != nil {
 				return scan, err
 			}
 		}
@@ -260,6 +312,26 @@ func ScanPrefix(ctx context.Context, bucket Bucket, lease RoleRecord, mailbox Ma
 		scan.Next = scan.Target
 	}
 	return scan, nil
+}
+
+func passedCopy(ctx context.Context, bucket Bucket, lease RoleRecord, c MailboxCopy) (bool, error) {
+	key, err := FormatKey(KeyInfo{Kind: KindCopyRecord, Generation: lease.Lease.Generation, Role: lease.Lease.Role, Sequence: c.Sequence})
+	if err != nil {
+		return false, err
+	}
+	read, held, err := leaderRead(ctx, bucket, key)
+	if err != nil {
+		return false, err
+	}
+	if held {
+		record, err := DecodeCopyRecord(key, read.Value)
+		if err != nil || record.StreamID == c.StreamID && record.StoredAt.Equal(c.StoredAt) {
+			return err == nil, err
+		}
+	} else if err := reflects(read, lease.Revision); err != nil {
+		return false, err
+	}
+	return abandonedImport(ctx, bucket, lease, c)
 }
 
 func abandonedImport(ctx context.Context, bucket Bucket, lease RoleRecord, c MailboxCopy) (bool, error) {
@@ -281,6 +353,7 @@ type receiptCase struct {
 	publication string
 	stream      string
 	stored      string
+	send        *SendRecord
 }
 
 func settledAnswer(state ProjectState, seq uint64) ReceiptDecision {
@@ -315,32 +388,50 @@ func checkReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence) (re
 	case a.Pair != req.Pair:
 		return end(ReceiptOtherPair)
 	}
-	c := receiptCase{r: r}
+	if err := evidence.Copies.since(r.Lease.Generation, r.Lease.Role, r.Revision); err != nil {
+		return receiptCase{}, nil, err
+	}
+	send, err := evidence.Record.sendAsOf(r.Revision)
+	if err != nil {
+		return receiptCase{}, nil, err
+	}
+	c := receiptCase{r: r, send: send}
+	var own *CopyRecord
 	switch {
 	case evidence.Stored != nil:
 		project, ok := copyProjectOf(r.Lease.Role, *evidence.Stored)
 		if !ok || evidence.Stored.Sequence != req.Sequence {
 			return end(ReceiptNotOwed)
 		}
+		held, err := evidence.Copies.Of(*evidence.Stored)
+		if err != nil {
+			return receiptCase{}, nil, err
+		}
+		own = held.own()
 		c.project, c.publication, c.stream, c.stored = project, evidence.Stored.PublicationID, evidence.Stored.StreamID, storedStreamID(*evidence.Stored)
-	case evidence.Record != nil:
-		record := evidence.Record
-		if record.Role != r.Lease.Role || record.Copy == nil || record.Copy.Sequence != req.Sequence {
+	case send != nil:
+		if send.Role != r.Lease.Role || send.Copy == nil || send.Copy.Sequence != req.Sequence {
 			return end(ReceiptNotOwed)
 		}
-		c.project, c.publication, c.stream, c.stored = record.Project, record.PublicationID, record.Copy.StreamID, record.Copy.StreamID
+		if own, err = evidence.Copies.ofSend(*send, r.Lease.Generation, r.Revision); err != nil {
+			return receiptCase{}, nil, err
+		}
+		c.project, c.publication, c.stream, c.stored = send.Project, send.PublicationID, send.Copy.StreamID, send.Copy.StreamID
 	default:
 		if !req.Scope.Sees(req.Project) {
 			return end(ReceiptNotOwed)
 		}
 		state := a.Projects[req.Project]
+		if evidence.Copies.at(state.StreamID, req.Sequence) != nil {
+			return end(ReceiptNotOwed)
+		}
 		if req.Sequence <= state.SettledThrough() || state.Retention.Covers(req.Sequence) {
 			d := settledAnswer(state, req.Sequence)
 			return receiptCase{}, &d, nil
 		}
 		return end(ReceiptNotOwed)
 	}
-	if !req.Scope.Sees(c.project) || c.project != req.Project || c.publication != req.PublicationID {
+	if own != nil || !req.Scope.Sees(c.project) || c.project != req.Project || c.publication != req.PublicationID {
 		return end(ReceiptNotOwed)
 	}
 	state, held := a.Projects[c.project]
@@ -373,20 +464,20 @@ func recordsCopy(record SendRecord, role, project string, stored MailboxCopy) (d
 	return digest, idHash, nil
 }
 
-func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan PrefixScan) *ReceiptDecision {
-	if evidence.Record != nil && evidence.Record.State == SendAccepting {
-		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpComplete, Scan: scan}
+func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan PrefixScan) (*ReceiptDecision, error) {
+	if c.send != nil && c.send.State == SendAccepting {
+		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpComplete, Scan: scan}, nil
 	}
-	if !scan.appliesTo(c.r.Lease, c.project, c.state, req.Sequence) {
-		scan = newPrefixScan(c.r.Lease, c.project, c.state, req.Sequence)
-	}
+	scan, err := scan.resume(c.r.Lease, c.project, c.state, req.Sequence, evidence.Copies)
 	switch {
+	case err != nil:
+		return nil, err
 	case scan.Blocker != nil:
-		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpBlocker, Blocker: scan.Blocker, Scan: scan}
+		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpBlocker, Blocker: scan.Blocker, Scan: scan}, nil
 	case scan.Next < scan.Target:
-		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpScan, Scan: scan}
+		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpScan, Scan: scan}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // DecideReceipt decides one handled receipt on a read of the role's lease. It first checks that
@@ -394,10 +485,13 @@ func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan Pref
 // the position. It then takes the project and publication id from the leader-stored copy at the
 // named sequence, or from the copy's admission record once the copy has left the stream, never
 // from the request: a copy whose project the holder's current token does not see, and a request
-// that names another project or publication id, is NotOwed, before any no-op success. A copy that
-// neither holds is Settled only where the token sees the named project and its handled position,
-// floor or descriptor passes the sequence, and NotOwed otherwise. A stored copy read under another
-// stream identity than the project's waits (Retry); a record's copy keeps the identity stored with
+// that names another project or publication id, is NotOwed, before any no-op success. So is a copy
+// with a record of its own, in every state of that record and before any look at the project's
+// progress: nobody gets it as mail, and a success at its sequence would call an unhandled copy below
+// it handled. A copy that neither holds is Settled only where the token sees the named project and
+// its handled position, floor or descriptor passes the sequence, and NotOwed otherwise. A stored
+// copy read under another stream identity than the project's waits (Retry); a record's copy keeps the
+// identity stored with
 // it. A copy that a pending recipient refusal names, or that comes after one, waits until that
 // refusal's slot is clear, also once its position has moved (Retry), and so does a copy whose
 // record holds an owed decision, until a drain finishes it. A copy at or below the project's
@@ -421,17 +515,17 @@ func DecideReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence, sc
 	if seq <= c.state.SettledThrough() || c.state.Retention.Covers(seq) {
 		return settledAnswer(c.state, seq), nil
 	}
-	if evidence.Stored == nil || evidence.Record == nil {
+	if evidence.Stored == nil || c.send == nil {
 		return ReceiptDecision{Outcome: ReceiptRetry, Scan: scan}, nil
 	}
-	if _, _, err := recordsCopy(*evidence.Record, c.r.Lease.Role, c.project, *evidence.Stored); err != nil {
+	if _, _, err := recordsCopy(*c.send, c.r.Lease.Role, c.project, *evidence.Stored); err != nil {
 		return ReceiptDecision{}, err
 	}
-	if evidence.Record.owed(seq) {
+	if c.send.owed(seq) {
 		return ReceiptDecision{Outcome: ReceiptRetry, Help: HelpDrain, Scan: scan}, nil
 	}
-	if d := c.prefix(req, evidence, scan); d != nil {
-		return *d, nil
+	if d, err := c.prefix(req, evidence, scan); err != nil || d != nil {
+		return derefDecision(d), err
 	}
 	next := c.r.Lease.Active.clone()
 	state := c.state

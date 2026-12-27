@@ -489,8 +489,8 @@ func cutRacesAReceipt(ops leaseOps) error {
 		Session: "ses-a", ClientInstanceID: "proc-a", Pair: clPair(4), Scope: succScope(clProject), Project: clProject, PublicationID: c.PublicationID, Sequence: 44,
 	}
 	record := recordNaming(c, clProject)
-	evidence := rolelease.CopyEvidence{Stored: &c, Record: &record}
-	decided, err := rolelease.DecideReceipt(read, req, evidence, rolelease.PrefixScan{})
+	evidence := copyEvidence{Stored: &c, Record: &record}
+	decided, err := plainReceipt(read, req, evidence, rolelease.PrefixScan{})
 	if err != nil {
 		return err
 	}
@@ -498,7 +498,7 @@ func cutRacesAReceipt(ops leaseOps) error {
 	if err != nil {
 		return err
 	}
-	if decided, err = rolelease.DecideReceipt(read, req, evidence, scan); err != nil || decided.Write == nil {
+	if decided, err = plainReceipt(read, req, evidence, scan); err != nil || decided.Write == nil {
 		return fmt.Errorf("the receipt decided before the cut answers %q %v", decided.Outcome, err)
 	}
 	receipt := decided.Write
@@ -800,4 +800,37 @@ func nonClaimingPathAcrossAHolderChange(ops leaseOps) error {
 		return err
 	}
 	return handOverToACoordinator(r, shown)
+}
+
+func TestAnUndecidedRoleTakesNoRouteAndNoCut(t *testing.T) {
+	type impl struct {
+		route    func(read rolelease.LeaseRead, call rolelease.NoLeaseCall, firstUseMoves bool) (rolelease.SendRouteDecision, error)
+		cut      func(read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error)
+		boundary func(read rolelease.LeaseRead, req rolelease.BoundaryRequest) (rolelease.BoundaryDecision, error)
+	}
+	real := impl{route: rolelease.DecideSendRoute, cut: rolelease.DecideAdapterCut, boundary: rolelease.DecideLegacyBoundary}
+	rows := []recRow[impl]{{"marked-and-bare", func(i impl) error {
+		var errs []error
+		for _, form := range []string{"marked", "bare"} {
+			errs = append(errs, copyRun(func(_ context.Context, w *copyWorld) error {
+				w.change(func(a *rolelease.Active) { a.LegacyConservative = true })
+				pair := w.lease().Active.Pair
+				w.closeAs(form)
+				route, routeErr := i.route(w.read(), rolelease.NoLeaseCall{}, false)
+				cut, cutErr := i.cut(w.read(), cutTo(pair, rolelease.SideRoleService, 0, rolelease.SideListener, 50))
+				gate, gateErr := i.boundary(w.read(), rolelease.BoundaryRequest{ID: s3Hex(0x51), Step: rolelease.BoundaryCloseGate})
+				return errors.Join(routeErr, cutErr, gateErr, s2Expect(route.Route == rolelease.RouteUnavailable && route.NoLease == nil, "%s: a send takes the route %q", form, route.Route),
+					s2Expect(cut.Write == nil, "%s: the cut answers %q and writes", form, cut.Outcome), s2Expect(gate.Write == nil, "%s: the boundary answers %q and writes", form, gate.Outcome))
+			}))
+		}
+		return errors.Join(errs...)
+	}}}
+	recRunRows(t, real, rows, []recFault[impl]{
+		{"route-on-the-active-state-alone", "marked-and-bare", impl{cut: real.cut, boundary: real.boundary, route: func(read rolelease.LeaseRead, call rolelease.NoLeaseCall, firstUseMoves bool) (rolelease.SendRouteDecision, error) {
+			if r, err := read.Record(); err != nil || r.State == rolelease.RecordActive {
+				return rolelease.SendRouteDecision{Route: rolelease.RouteCanonical}, err
+			}
+			return rolelease.DecideSendRoute(read, call, firstUseMoves)
+		}}},
+	})
 }
