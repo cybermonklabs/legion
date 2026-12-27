@@ -14,10 +14,7 @@ import (
 func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
+	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 
 	const held = "notifications.role.held"
@@ -31,7 +28,7 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 		{name: "another queue group", queue: "held-queue", otherSubject: held, otherQueue: "other-queue"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
-			client, err := bus.Connect([]string{uri})
+			client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

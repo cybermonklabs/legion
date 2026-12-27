@@ -102,7 +102,7 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, hold := heldClient(t, WithReconnectWait(10*time.Millisecond))
+			client, hold := heldClient(t, WithReconnectWait(10*time.Millisecond), acknowledgementsUntilTheGiveUp(t))
 			held := hold.Hold(row.subject)
 			type answer struct {
 				ack StoredAck

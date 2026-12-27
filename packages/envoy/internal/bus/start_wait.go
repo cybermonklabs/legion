@@ -61,6 +61,9 @@ func waitClockOf(ctx context.Context) clock.Clock {
 const bucketAppliedInterval = 25 * time.Millisecond
 
 func pause(ctx context.Context, d time.Duration) error {
+	if taken := pauseTaken.Load(); taken != nil {
+		(*taken)(ctx)
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

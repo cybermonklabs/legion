@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -83,7 +84,7 @@ func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.Co
 	if !bounded {
 		return Answered(t, options...)
 	}
-	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeout(time.Until(end))}, options...)...)
+	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(end, bounded))}, options...)...)
 }
 
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
@@ -91,8 +92,8 @@ func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	if !bounded {
 		return options
 	}
-	left := time.Until(end)
-	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left)}, options...)
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]bus.ConnectOption{bus.WithStartHangGuardUntil(giveUp), bus.WithRequestWaitUntil(giveUp), bus.WithStartDeadline(giveUp)}, options...)
 }
 
 func AnsweredWait(t testing.TB) time.Duration {

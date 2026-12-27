@@ -119,8 +119,8 @@ func (h *watchHold) letGo() { h.let.Do(func() { close(h.release) }) }
 func watchHeldClient(t *testing.T, hold *watchHold) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), hold.option())
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), hold.option())...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 			hold := newWatchHold()
 			subject := contracts.LegacyAgentSubject("ses_first_watched")
 			client, proxy := watchHeldClient(t, hold)
-			arrived := jetStreamPlaceArrivals(t, subject)
+			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 			conn := client.Connection()
 			if follows := followsOf(conn); follows != 1 {
 				t.Fatalf("control: the client's install followed its connection %d times before its first watched request, want 1", follows)
@@ -229,7 +229,7 @@ func TestACallBoundedOnWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)
 			}
-			arrived := jetStreamPlaceArrivals(t, subject)
+			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 			conn := client.Connection()
 			ctx := testwait.Context(t)
 			answers := make(chan boundedOnAnswer, 1)
@@ -259,8 +259,8 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		proxy := testnats.StartProxy(t, hold.URL())
-		client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+		client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,14 +311,14 @@ type jetStreamPlaceAnswer struct {
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
-	return client, proxy, jetStreamPlaceArrivals(t, subject)
+	return client, proxy, jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 }
 
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answeredOnTheWallClock(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,9 +327,9 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	return client, proxy
 }
 
-func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
+func jetStreamPlaceArrivals(t *testing.T, uri, subject string) <-chan struct{} {
 	t.Helper()
-	observer := testnats.Connect(t, testnats.URL(t))
+	observer := testnats.Connect(t, uri)
 	arrived := make(chan struct{}, 1)
 	if _, err := observer.Subscribe(subject, func(*nats.Msg) {
 		select {

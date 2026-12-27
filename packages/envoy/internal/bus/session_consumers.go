@@ -115,6 +115,7 @@ type SessionConsumers struct {
 	maxAckPending              int
 	pullExpires, pullHeartbeat time.Duration
 	pullClock                  clock.Clock
+	detachClock                clock.Clock
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64

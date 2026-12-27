@@ -123,7 +123,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 
 func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

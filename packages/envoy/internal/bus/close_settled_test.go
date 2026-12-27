@@ -36,6 +36,9 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			connect: func(urls []string, options ...ConnectOption) (*Client, error) {
 				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
 			},
+			options: func(t *testing.T, options ...ConnectOption) []ConnectOption {
+				return append([]ConnectOption{startDeadline(t)}, options...)
+			},
 			want: errCheck,
 		},
 		{
@@ -132,7 +135,7 @@ func TestAFailedStartWhoseCloseOutlastsItsBoundWarnsOnItsClientsLogger(t *testin
 	name := "failed-start-" + t.Name()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	client, err := Connect([]string{testnats.URL(t)}, WithEnvironment(testnats.SeedOnly("")), WithName(name),
+	client, err := Connect([]string{testnats.URL(t)}, startDeadline(t), WithEnvironment(testnats.SeedOnly("")), WithName(name),
 		WithLogger(slog.New(&records)), WithClosedHook(func() { <-release }), WithCloseSettleBound(time.Millisecond),
 		WithStartCheck(func(*Client) error { return errCheck }))
 	if client != nil {

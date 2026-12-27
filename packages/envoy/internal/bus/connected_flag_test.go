@@ -75,7 +75,7 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 func downConnection(t *testing.T) *nats.Conn {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	nc, err := nats.Connect(uri, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour))
+	nc, err := nats.Connect(uri, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

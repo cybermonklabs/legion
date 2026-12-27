@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package main
 
 import (
@@ -18,102 +20,14 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-type sendHoldKey struct{}
-
-type sendHold struct {
-	clock *clocktest.Fake
-	sends atomic.Int32
-	ended func(n int32)
-}
-
-type heldSendClock struct{}
-
-func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	hold, _ := parent.Value(sendHoldKey{}).(*sendHold)
-	if hold == nil {
-		return clock.Real().WithTimeout(parent, timeout)
-	}
-	ctx, cancel := hold.clock.WithTimeout(parent, timeout)
-	n := hold.sends.Add(1)
-	return ctx, func() {
-		cancel()
-		if hold.ended != nil {
-			hold.ended(n)
-		}
-	}
-}
-
-type inProcessRig struct {
-	cluster *testnats.Cluster
-	js      natsgo.JetStreamContext
-	leader  int
-	watch   *natsgo.Conn
-	harness listenerDeliveryHarness
-	d       *listenerDeps
-	logs    *cmdtest.LockedBuffer
-	logger  *logging.Logger
-}
-
-func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
-	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
-	if err != nil {
-		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	js := cluster.JetStream(t)
-	leaderName := testnats.AwaitStreamCopies(t, js, bus.Stream, 3).Cluster.Leader
-	leader := cluster.Member(leaderName)
-	if leader < 0 {
-		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
-	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
-	if err != nil {
-		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
-	}
-	t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarness(t)
-	delivery := harness.config
-	delivery.forwardRole = startRoleForward(client, clock.Real())
-	logs := &cmdtest.LockedBuffer{}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("route log:\n%s", logs.String())
-		}
-	})
-	watch := testnats.Connect(t, cluster.Servers[leader].URL())
-	t.Cleanup(watch.Close)
-	return &inProcessRig{
-		cluster: cluster,
-		js:      js,
-		leader:  leader,
-		watch:   watch,
-		harness: harness,
-		d: holdRouteBounds(&listenerDeps{
-			client:      client,
-			registry:    harness.registry,
-			sessions:    harness.sessions,
-			delivery:    &delivery,
-			confirmed:   newConfirmedRecord(t),
-			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		}),
-		logs:   logs,
-		logger: logging.NewWithWriter("test", logs),
-	}
-}
 
 type inProcessPath struct {
 	name    string
@@ -159,38 +73,6 @@ func (rig *inProcessRig) requireLeader(t *testing.T) {
 	}
 }
 
-func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription {
-	t.Helper()
-	heard, err := rig.watch.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to %s on the leader: %v", subject, err)
-	}
-	t.Cleanup(func() { _ = heard.Unsubscribe() })
-	if err := rig.watch.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription: %v", err)
-	}
-	return heard
-}
-
-func awaitHanded(t *testing.T, heard *natsgo.Subscription, n int) []*natsgo.Msg {
-	t.Helper()
-	handed := make([]*natsgo.Msg, 0, n)
-	for i := range n {
-		msg := nextInProcessMessage(t, heard, fmt.Sprintf("the leader's publish %d of %d on %s", i+1, n, heard.Subject))
-		handed = append(handed, msg)
-	}
-	return handed
-}
-
-func nextInProcessMessage(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
-	t.Helper()
-	msg, err := sub.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("receive %s: %v", what, err)
-	}
-	return msg
-}
-
 func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptest.ResponseRecorder {
 	handler := publishHandler(rig.d, rig.logger)
 	if route == "/v1/messages/send" {
@@ -207,15 +89,6 @@ func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- rig.serve(ctx, route, body) }()
 	return answer
-}
-
-func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject string) uint64 {
-	t.Helper()
-	info, err := rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the stream's copies on %s: %v", subject, err)
-	}
-	return info.State.Subjects[subject]
 }
 
 func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
@@ -259,9 +132,10 @@ func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 	return attempts
 }
 
-func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's first publish at every member's store of it (testnats.Cluster.HoldStores).
+func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored(t *testing.T) {
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_target", "ses_in_process_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", target, err)
@@ -276,8 +150,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 			heard, before := rig.hear(t, path.subject), rig.copies(t, ctx, path.subject)
 			sender, key := "ses_in_process_"+id.New()[:8], id.New()
 			body := messageJSON(t, path.body(sender, key), nil)
-			thaw := rig.cluster.FreezeRoutes(t)
-			t.Cleanup(thaw)
+			release := rig.cluster.HoldStores(t, hooks, bus.Stream, path.subject)
 			answers := []<-chan *httptest.ResponseRecorder{
 				rig.attempt(t.Context(), path.route, body),
 				rig.attempt(t.Context(), path.route, body),
@@ -286,9 +159,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 			if first, second := handed[0].Header.Get(natsgo.MsgIdHdr), handed[1].Header.Get(natsgo.MsgIdHdr); first == "" || first != second {
 				t.Errorf("the leader was handed the two attempts under Nats-Msg-Id %q and %q, want one id on both", first, second)
 			}
-			thaw()
+			release()
 			for _, answer := range answers {
-				if answer := testwait.Receive(t, "the publish attempt to answer after thaw", answer); answer.Code != http.StatusOK {
+				if answer := testwait.Receive(t, "the publish attempt to answer after the release", answer); answer.Code != http.StatusOK {
 					t.Errorf("an attempt was answered %d %s; want 200: its earlier attempt was still in process, and is stored", answer.Code, strings.TrimSpace(answer.Body.String()))
 				}
 			}
@@ -305,9 +178,10 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 	}
 }
 
-func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier forward at every member's store of it (testnats.Cluster.HoldStores).
+func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	hooks := testnats.Hook(t)
 	const holder = "ses_in_process_next_holder"
 	role := "in-process-next-" + id.New()[:8]
 	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
@@ -341,8 +215,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	heard, before := rig.hear(t, path.subject), rig.copies(t, ctx, path.subject)
 	sender, key := "ses_in_process_next_"+id.New()[:8], id.New()
 	body := messageJSON(t, path.body(sender, key), nil)
-	thaw := rig.cluster.FreezeRoutes(t)
-	t.Cleanup(thaw)
+	release := rig.cluster.HoldStores(t, hooks, bus.Stream, path.subject)
 	earlier := rig.attempt(t.Context(), path.route, body)
 	awaitHanded(t, heard, 1)
 	resend := rig.attempt(t.Context(), path.route, body)
@@ -350,7 +223,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	clk.AwaitArmedAt(t, "the resend's first forward window", deadline)
 	clk.Set(deadline.Add(time.Nanosecond))
 	firstForward := testwait.Receive(t, "the resend's first forward to end", first)
-	thaw()
+	release()
 	for name, answer := range map[string]<-chan *httptest.ResponseRecorder{"the earlier send": earlier, "the resend": resend} {
 		if answer := testwait.Receive(t, name+" to answer", answer); answer.Code != http.StatusOK {
 			t.Errorf("%s was answered %d %s; want 200", name, answer.Code, strings.TrimSpace(answer.Body.String()))
@@ -372,9 +245,10 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 
 const inProcessBudget = time.Second
 
-func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
+func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_budget_target", "ses_in_process_budget_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", target, err)
@@ -389,6 +263,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 	const everyAnswered = "its every send answered"
 	const lastUnanswered = "its last send unanswered"
 	var rows []row
+	// The two rows of a path share its subject. Each row's release returns only once every member's
+	// store of its write has passed its hold (testnats.Cluster.HoldStores), so no store of one row
+	// reaches the hold the next row arms on that subject.
 	for _, path := range inProcessPaths(target) {
 		rows = append(rows, row{path, everyAnswered, "free"}, row{path, lastUnanswered, "charged"})
 	}
@@ -416,8 +293,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 				resendDeps.client = client
 				relay.arm(row.path.subject+" ", 2)
 			}
-			thaw := rig.cluster.FreezeRoutes(t)
-			t.Cleanup(thaw)
+			release := rig.cluster.HoldStores(t, hooks, bus.Stream, row.path.subject)
 
 			newAttemptClock := func(hold *sendHold) (context.Context, context.CancelFunc, func()) {
 				if row.path.role {
@@ -450,7 +326,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			resend := testwait.Receive(t, "the resend to answer while the earlier publish is in process", later)
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
-			thaw()
+			release()
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
@@ -477,43 +353,10 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 	}
 }
 
-func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
-	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
-	role := "taken-in-process-" + id.New()[:8]
-	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
-		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"taken-in-process-"+id.New())
-	const seq = 7
-	cfg := harness.config
-	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
-		ids = append(ids, msgID)
-		if len(ids) <= 2 {
-			return bus.StoredAck{}, inProcess
-		}
-		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
-	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
-		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
-	}
-	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
-	if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
-		t.Fatalf("the copy was published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
-	}
-	stored, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
-	if err != nil {
-		t.Fatalf("read the kept copy of role %s: %v", role, err)
-	}
-	var kept contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &kept); err != nil || kept.EventID != item.EventID {
-		t.Fatalf("the lane holds %s (%v), want event %s", stored.Data, err, item.EventID)
-	}
-}
-
-func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
+func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t *testing.T) {
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	hooks := testnats.Hook(t)
 	handoff := rig.stoppedAgentHandoff(t)
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
 	item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+id.New(), "agent")
@@ -533,13 +376,12 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
 	heard, before := rig.hear(t, subject), rig.copies(t, ctx, subject)
-	thaw := rig.cluster.FreezeRoutes(t)
-	t.Cleanup(thaw)
+	release := rig.cluster.HoldStores(t, hooks, bus.Stream, subject)
 	earlier := attempt()
 	awaitHanded(t, heard, 1)
 	resend := attempt()
 	awaitHanded(t, heard, 1)
-	thaw()
+	release()
 	if got := testwait.Receive(t, "the earlier hand-off to answer", earlier); got.err != nil || got.handed == nil || got.handed.ack.Duplicate {
 		t.Errorf("the earlier hand-off = %+v, %v; want it handed off, no duplicate", got.handed, got.err)
 	}
@@ -573,9 +415,10 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 		agents: newLegionAgentRegistry(agents), logger: rig.logger}
 }
 
-func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
+func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t *testing.T) {
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	hooks := testnats.Hook(t)
 	cfg := rig.harness.config
 	cfg.handoff = rig.stoppedAgentHandoff(t)
 	fake := clocktest.New(time.Unix(0, 0))
@@ -604,8 +447,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 
 	rig.requireLeader(t)
 	heard := rig.hear(t, subject)
-	thaw := rig.cluster.FreezeRoutes(t)
-	t.Cleanup(thaw)
+	release := rig.cluster.HoldStores(t, hooks, bus.Stream, subject)
 	earlier := make(chan error, 1)
 	go func() {
 		_, err := cfg.handoff.handOffToLegion(t.Context(), legionHandoffTarget{envelope: item, session: handoffAgent})
@@ -657,95 +499,6 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 		}
 	}
 
-	thaw()
-	_ = testwait.Receive(t, "the earlier hand-off to return after the thaw", earlier)
-}
-
-func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
-	t.Parallel()
-	rig := newInProcessRig(t, answeredClient(t)...)
-	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
-	lane := bus.ExceptionTopicPrefix + topic
-	for _, row := range []struct {
-		name     string
-		tooLarge bool
-	}{
-		{"raised by two listeners at once", false},
-		{"past the server's max payload", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			logs := &cmdtest.LockedBuffer{}
-			cfg := *rig.d.delivery
-			cfg.client = rig.d.client
-			cfg.logger = logging.NewWithWriter("test", logs)
-			item := listenerTestEnvelope(topic, "exception-in-process-"+id.New())
-			outcome := deliveryOutcome{sessionID: recipient, exceptionReason: reason, fanoutRefusal: true}
-			if row.tooLarge {
-				item.Payload = strings.Repeat("p", int(rig.d.client.Conn.MaxPayload()))
-				applyDeliveryOutcome(cfg, item, outcome)
-				var counted, refusals []string
-				for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
-					var record map[string]any
-					if json.Unmarshal([]byte(line), &record) != nil || record["topic"] != topic {
-						continue
-					}
-					if record["level"] == "ERROR" && record["msg"] == exceptionPublishFailedLine {
-						counted = append(counted, line)
-					}
-					if text, _ := record["error"].(string); strings.Contains(text, bus.ErrTooLarge.Error()) {
-						refusals = append(refusals, line)
-					}
-				}
-				if len(refusals) != 1 || len(counted) != 1 || counted[0] != refusals[0] {
-					t.Fatalf("an exception the server refused as too large logged %d lines naming %q and %d lines the publish-failure filter counts, want one line that is both:\n%s",
-						len(refusals), bus.ErrTooLarge, len(counted), logs.String())
-				}
-				return
-			}
-			marks := make([]int, len(rig.cluster.Servers))
-			for i, server := range rig.cluster.Servers {
-				marks[i] = len(server.Log())
-			}
-			t.Cleanup(func() {
-				if !t.Failed() {
-					return
-				}
-				for i, server := range rig.cluster.Servers {
-					t.Logf("member %s logged after the row began:\n%s", server.Name(), server.Log()[marks[i]:])
-				}
-			})
-			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
-				heldClient(t, bus.WithReplicas(3))...)
-			if err != nil {
-				t.Fatalf("connect the row's listener to the stream's leader: %v", err)
-			}
-			t.Cleanup(client.Close)
-			cfg.client = client
-			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-			defer cancel()
-			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
-			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
-			applied := make(chan struct{})
-			go func() {
-				defer close(applied)
-				applyDeliveryOutcome(cfg, item, outcome)
-			}()
-			if err := testwait.Receive(t, "the other listener's publish of the exception", other); err != nil {
-				t.Fatalf("the other listener's publish of the exception: %v; want it stored", err)
-			}
-			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			for _, msg := range awaitHanded(t, heard, 2) {
-				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
-				}
-			}
-			if got := rig.copies(t, ctx, lane) - before; got != 2 {
-				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
-			}
-			if text := strings.TrimSpace(logs.String()); text != "" {
-				t.Fatalf("the exception the stream stored logged lines, want none:\n%s", text)
-			}
-		})
-	}
+	release()
+	_ = testwait.Receive(t, "the earlier hand-off to return after the release", earlier)
 }

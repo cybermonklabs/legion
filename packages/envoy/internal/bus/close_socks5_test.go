@@ -58,12 +58,12 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	proxy := testsocks5.StartClosed(t, hostOf(t, uri))
 	urls := []string{withHost(t, uri, unresolvable)}
 	dialClock := clocktest.New(time.Now())
-	options := bus.Answered(t, bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock))
-	connect := func() (*bus.Client, error) {
-		return bus.Connect(urls, options...)
+	proxyOptions := []bus.ConnectOption{bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock)}
+	connect := func(options []bus.ConnectOption) func() (*bus.Client, error) {
+		return func() (*bus.Client, error) { return bus.Connect(urls, options...) }
 	}
 
-	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect)
+	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect(bus.AnsweredFailingDials(t, proxyOptions...)))
 	if failed != nil {
 		failed.Close()
 	}
@@ -75,7 +75,7 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	}
 
 	proxy.Open(t)
-	opened, err := bus.CallOnDialClock(t, dialClock, "connect through the opened proxy", connect)
+	opened, err := bus.CallOnDialClock(t, dialClock, "connect through the opened proxy", connect(bus.Answered(t, proxyOptions...)))
 	if err != nil {
 		t.Fatalf("connect through the opened proxy: %v", err)
 	}

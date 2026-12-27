@@ -36,7 +36,7 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	sends := testnats.StartUnansweredRelayOn(t, url, stateSubject)
 	proxy := testnats.StartProxy(t, sends.URL())
 	hold := testnats.StartReplyHold(t, proxy.URL())
-	client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{hold.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect through the relays: %v", err)
 	}

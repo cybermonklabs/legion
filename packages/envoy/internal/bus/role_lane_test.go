@@ -16,7 +16,7 @@ const roleLaneMachine = "example machine"
 
 func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	t.Helper()
-	publisher, err := bus.Dial("role-publisher", []string{uri}, os.LookupEnv)
+	publisher, err := bus.Dial("role-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+bus.RoleLaneQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject }, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject }, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 func TestClientCountsSlowConsumers(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

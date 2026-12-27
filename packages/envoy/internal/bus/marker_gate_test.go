@@ -191,7 +191,7 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 			t.Fatal(err)
 		}
 		hold := testnats.StartHandshakeHold(t, url)
-		consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+		consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,7 +283,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			}
 			conn := gated.Connection()
 			if tc.buffered {
-				conn, err = natsgo.Connect(proxy.URL(), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
+				conn, err = natsgo.Connect(proxy.URL(), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond), natsgo.Timeout(untilGiveUp(t)))
 				if err != nil {
 					t.Fatal(err)
 				}

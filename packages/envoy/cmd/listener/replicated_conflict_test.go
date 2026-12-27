@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package main
 
 import (
@@ -12,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
+func TestForcedOrderALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(nats.MaxWait(bus.RequestTimeout))
@@ -35,9 +38,8 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 		t.Fatalf("open the bucket: %v", err)
 	}
 	kv := bus.NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	revision := testnats.PutFixture(t, "the record", kv.WatchHandle(), "role", []byte("claim"))
-	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
+	race := cluster.RaceKeyValue(t, hooks, kv.Legacy(), 1)
 	_, lost := race.Update("role", []byte("another claim"), revision)
 	if race.Lost() != 1 {
 		t.Fatalf("%d writes lost the race, want 1", race.Lost())

@@ -251,6 +251,8 @@ _FORCED_ORDER_INTAKE_SOURCES = [
 _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
+    "./internal/session",
+    "./internal/store",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
@@ -258,6 +260,8 @@ _FORCED_ORDER_LINKED_SOURCES = [
     "//:go_work",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
+    "//packages/envoy/internal/session:all_files",
+    "//packages/envoy/internal/store:all_files",
     "//packages/envoy/internal/testnats:all_files",
 ]
 
@@ -313,6 +317,8 @@ go_module_seed(
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/session:session_test",
+        "//packages/envoy/internal/store:store_test",
     ],
 )
 
@@ -486,6 +492,8 @@ go_srcs(
     deps = [
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/session:session_test",
+        "//packages/envoy/internal/store:store_test",
     ],
 )
 

@@ -157,19 +157,6 @@ func memberName(i int) string { return fmt.Sprintf("n%d", i+1) }
 
 func (c *Cluster) Name(i int) string { return c.Servers[i].Name() }
 
-func (c *Cluster) FreezeRoutes(t testing.TB) func() {
-	t.Helper()
-	thaws := make([]func(), len(c.routes))
-	for i, route := range c.routes {
-		thaws[i] = route.freeze()
-	}
-	return func() {
-		for _, thaw := range thaws {
-			thaw()
-		}
-	}
-}
-
 func (c *Cluster) Member(name string) int {
 	for i := range c.Servers {
 		if c.Name(i) == name {

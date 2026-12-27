@@ -16,7 +16,7 @@ import (
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the missed report"); err != nil {
@@ -32,7 +32,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())))
 		conn := client.Connection()
 		testnats.OwnConnectTimeout(t, conn)
 		w := client.WindowUntil(nil).(*window)
@@ -88,7 +88,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a clean reconnect", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the clean reconnect"); err != nil {
@@ -112,7 +112,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, old, "control: the old window's first send to pin the connection before the drop"); err != nil {

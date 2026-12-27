@@ -13,7 +13,7 @@ import (
 
 func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

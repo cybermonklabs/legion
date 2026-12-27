@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -16,7 +17,8 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, Stream)
 

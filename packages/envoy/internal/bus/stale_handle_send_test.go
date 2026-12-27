@@ -35,11 +35,11 @@ func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var stage atomic.Pointer[func(resend bool)]
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, withBeforeStoredSend(func(resend bool) {
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, acknowledgementsUntilTheGiveUp(t), withBeforeStoredSend(func(resend bool) {
 				if run := stage.Load(); run != nil {
 					(*run)(resend)
 				}
-			}))
+			}))...)
 			if err != nil {
 				t.Fatalf("connect the client: %v", err)
 			}

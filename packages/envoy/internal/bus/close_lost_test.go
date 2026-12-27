@@ -47,7 +47,7 @@ func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) })
 func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), withLifeEndGate(hold.gate))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithReplicas(1), withLifeEndGate(hold.gate))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestACallBoundedOnThatAForceReconnectClearsBeforeItsWatchIsTakenIsLost(t *t
 		if err != nil {
 			t.Fatalf("open the bucket: %v", err)
 		}
-		arrived := jetStreamPlaceArrivals(t, subject)
+		arrived := jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 		conn := client.Connection()
 		ctx := testwait.Context(t)
 		hold.armed.Store(true)

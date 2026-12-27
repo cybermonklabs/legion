@@ -12,6 +12,8 @@ import (
 func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_close_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
@@ -27,6 +29,7 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 		flushed <- end
 	})
 	pull := pullSession(t, consumers, session)
+	requirePullGetsOnlyDeliveries(t, pull)
 
 	pull.mu.Lock()
 	defer pull.mu.Unlock()

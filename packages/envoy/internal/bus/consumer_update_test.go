@@ -14,7 +14,7 @@ import (
 
 func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{grant.URL})
+	client, err := Connect([]string{grant.URL}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}

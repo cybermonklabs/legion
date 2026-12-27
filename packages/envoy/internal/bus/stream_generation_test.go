@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -17,10 +18,7 @@ const generationKey = "dispatch.stream-generation"
 
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
-	conn, err := nats.Connect(url, nats.Timeout(5*time.Second))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -52,7 +50,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 		{"a client that names none", []ConnectOption{WithName("dispatch")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := ConnectOwningStream(urls, tc.options...)
+			client, err := ConnectOwningStream(urls, answered(t, tc.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -73,7 +71,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -131,7 +129,8 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 			if _, err := js.AddStream(&newer); err != nil {
 				t.Fatalf("the newer build creates the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri})
+			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := tc.connect([]string{uri}, answered(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -191,7 +190,8 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 			if _, err := js.AddStream(&current); err != nil {
 				t.Fatalf("create the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri}, WithStreamSubjectsRefresh(50*time.Millisecond))
+			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := tc.connect([]string{uri}, answered(t, WithStreamSubjectsRefresh(50*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -249,7 +249,7 @@ func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testin
 			}
 			srv.Stop(t)
 
-			client, err := tc.connect([]string{uri}, WithConnectInBackground(), WithStreamSubjectsRefresh(time.Hour))
+			client, err := tc.connect([]string{uri}, answered(t, WithConnectInBackground(), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect while the server is down: %v", err)
 			}

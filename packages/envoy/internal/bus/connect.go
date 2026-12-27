@@ -328,6 +328,24 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 
 const connectTimeout = 5 * time.Second
 
+func connectTimeoutLeft(timeout setWait) nats.Option {
+	return func(o *nats.Options) error { return nats.Timeout(timeout.left())(o) }
+}
+
+type handshakeLimitKey struct{}
+
+func withHandshakeLimit(ctx context.Context, timeout setWait) context.Context {
+	if timeout.end.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, handshakeLimitKey{}, timeout)
+}
+
+func handshakeLimitOf(ctx context.Context) setWait {
+	limit, _ := ctx.Value(handshakeLimitKey{}).(setWait)
+	return limit
+}
+
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second
@@ -356,7 +374,6 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
-		attemptDialer := dialer
 		if deadline, ok := ctx.Deadline(); ok {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
@@ -365,15 +382,14 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			if remaining < next.Timeout {
 				next.Timeout = remaining
 			}
-			if dialer != nil {
-				attemptDialer = dialer.bounded(remaining)
-			}
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
-		if attemptDialer != nil {
-			dial = attemptDialer.DialContext
+		if dialer != nil {
+			dial = dialer.within(next.Timeout).DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		severable := newSeverableDialer(dial)
+		severable.handshake = handshakeLimitOf(ctx)
+		next.CustomDialer = severable
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn

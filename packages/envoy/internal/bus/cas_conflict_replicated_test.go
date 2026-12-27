@@ -1,10 +1,8 @@
 package bus
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -132,103 +130,4 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if op := last.Header.Get("KV-Operation"); op != "DEL" {
 		t.Fatalf("the key's last record (revision %d) has KV-Operation %q, want DEL, a delete marker", last.Sequence, op)
 	}
-}
-
-func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
-	t.Parallel()
-	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
-		if IsCASConflict(err) {
-			t.Errorf("IsCASConflict(%v) = true, want false", err)
-		}
-	}
-}
-
-func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
-	if err != nil {
-		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
-	}
-	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
-	ctx := testwait.Context(t)
-	subject := KeptRoleCursorSubject("replicated-cursor")
-	data := []byte(`{"kept":1}`)
-	first := firstWrite(t, client, "the first cursor write", subject, data, func(ctx context.Context) (uint64, error) {
-		return client.PublishCursorAt(ctx, subject, data, 0)
-	}, ErrCursorMoved)
-
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
-	release()
-	if !errors.Is(err, replicatedConflict) {
-		t.Fatalf("the cursor write = %v, want the replicated stream's wrong last sequence, 10164", err)
-	}
-	if !errors.Is(err, ErrCursorMoved) {
-		t.Fatalf("the cursor write = %v, want an error wrapping ErrCursorMoved", err)
-	}
-}
-
-//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
-func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
-	if err != nil {
-		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
-	}
-	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
-	ctx := testwait.Context(t)
-	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
-	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
-	body, err := takeoverBody(subject, record)
-	if err != nil {
-		t.Fatalf("encode the first takeover record: %v", err)
-	}
-	first := firstWrite(t, client, "the first takeover record write", subject, body, func(ctx context.Context) (uint64, error) {
-		return client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject}, record)
-	}, ErrTakeoverRecordMoved)
-
-	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
-	record.Next = 2
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.WriteTakeoverRecordAt(ctx, read, record)
-	release()
-	if !errors.Is(err, replicatedConflict) {
-		t.Fatalf("the takeover record write = %v, want the replicated stream's wrong last sequence, 10164", err)
-	}
-	if !errors.Is(err, ErrTakeoverRecordMoved) {
-		t.Fatalf("the takeover record write = %v, want an error wrapping ErrTakeoverRecordMoved", err)
-	}
-}
-
-func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
-	t.Helper()
-	var sequence uint64
-	if err := testnats.AwaitWrite(t, what, func(ctx context.Context) error {
-		stored, err := write(ctx)
-		if !errors.Is(err, moved) {
-			sequence = stored
-			return err
-		}
-		for {
-			last, readErr := client.LastStoredMessage(ctx, subject)
-			if readErr == nil {
-				if !bytes.Equal(last.Data, data) {
-					return err
-				}
-				sequence = last.Sequence
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("%w: the send was refused as moved (%w), and no read-back of the subject answered: %w", ctx.Err(), err, readErr)
-			case <-time.After(testwait.Poll):
-			}
-		}
-	}); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return sequence
 }

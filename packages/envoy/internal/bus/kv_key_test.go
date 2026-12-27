@@ -17,7 +17,7 @@ import (
 
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -142,7 +142,7 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 
 func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 
 func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 
 func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -353,7 +353,7 @@ func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 
 func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

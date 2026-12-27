@@ -182,7 +182,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	}
 }
 
-func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
+func sessionConsumersOnStream(t *testing.T, consumerOptions ...ConnectOption) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -190,7 +190,7 @@ func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, consumerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -260,6 +260,47 @@ func pastTheDeadline(t *testing.T) time.Duration {
 		return 365 * 24 * time.Hour
 	}
 	return time.Until(deadline) + time.Hour
+}
+
+// pullsGetOnlyDeliveries has every pull consumers starts from then on draw nothing but deliveries
+// while the test binary runs. Its request waits at the server past the deadline (pullExpires,
+// twice pastTheDeadline), so no 408 ends it, and its idle heartbeat comes no sooner than the
+// deadline (pullHeartbeat, pastTheDeadline: nats-server refuses a heartbeat over half the expiry,
+// consumer.go:4159-4161 of v2.15.4), so no 100 comes either. It is for a row that counts what its
+// pull holds exactly: what receive queued (waitForQueued), which takes in every status but a
+// heartbeat, the 408 among them, or what nats.go holds for the inbox while receive is held
+// (Subscription.Pending), which counts a status as much as a delivery. nats.go shows an async
+// subscription's messages to nobody but its handler, so only a server that sends the inbox nothing
+// else makes either a count of deliveries. It suits only a row that asserts nothing a status
+// drives, such as a pull's stall (ErrSessionPullStalled), its next request after an expiry or a
+// waiting request the expiry retires: none of them comes while the test binary runs.
+func pullsGetOnlyDeliveries(t *testing.T, consumers *SessionConsumers) {
+	t.Helper()
+	consumers.pullHeartbeat = pastTheDeadline(t)
+	consumers.pullExpires = 2 * consumers.pullHeartbeat
+}
+
+// requirePullGetsOnlyDeliveries requires the request pull sent to wait at the server, and its idle
+// heartbeat to come, no sooner than the test binary's deadline (pullsGetOnlyDeliveries), for a row
+// whose count of what the pull holds would pass on a status as on a delivery: only then does the
+// server send the pull no status while the row runs. It reads the request as the pull sent it.
+// Under -timeout 0 no deadline is set, and it requires nothing.
+func requirePullGetsOnlyDeliveries(t *testing.T, pull *SessionPull) {
+	t.Helper()
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return
+	}
+	var request struct {
+		Expires   time.Duration `json:"expires"`
+		Heartbeat time.Duration `json:"idle_heartbeat"`
+	}
+	if err := json.Unmarshal(pull.request, &request); err != nil {
+		t.Fatalf("decode the pull's request %s: %v", pull.request, err)
+	}
+	if left := time.Until(deadline); request.Expires < left || request.Heartbeat < left {
+		t.Fatalf("the pull's request carries an expiry of %s and an idle heartbeat of %s, so the server can send it a status within the %s left to the test binary's deadline", request.Expires, request.Heartbeat, left)
+	}
 }
 
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
@@ -933,7 +974,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -941,7 +982,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -1038,7 +1079,7 @@ const inProgressRounds = 24
 
 func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_acked_everything"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1116,6 +1157,8 @@ func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID stri
 func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	ctx := testwait.Context(t)
 	const session = "ses_released"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1191,6 +1234,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
 	}
 	t.Cleanup(mine.Close)
+	pullsGetOnlyDeliveries(t, mine)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		pull, err = mine.Pull(ctx, session, fixedName(t, session))
@@ -1227,16 +1271,18 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_stuck"
 	agent := contracts.LegacyAgentSubject(session)
 	ctx := testwait.Context(t)
@@ -1304,6 +1350,8 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	flushes := &detachFlushes{}
 	consumers.SetFlushObserver(flushes.add)
 	drainBegun := make(chan struct{}, 1)
@@ -1372,6 +1420,8 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	first, cancelFirst := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}
@@ -2257,7 +2307,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 
 func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_deleted"
 	agent := contracts.LegacyAgentSubject(session)
@@ -2378,7 +2428,7 @@ func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, se
 func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
+		_, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		if deleted, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); deleted != (SessionConsumerDelete{}) || !answered || err != nil {
 			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want the zero answer, true, nil", deleted, answered, err)
@@ -2393,7 +2443,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fixed mode: answered delete from listed info", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
+		_, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		const sessionID = "ses_answered_delete"
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -2420,7 +2470,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fresh mode: current reply then no-call cleanups", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
+		_, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		const sessionID = "ses_fresh_answered_delete"
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -2453,7 +2503,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("concurrent replies belong to their own operation", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
+		_, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		const sessionID = "ses_concurrent_reply"
@@ -2511,7 +2561,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 
 func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_resume"
 	agent := contracts.LegacyAgentSubject(session)
@@ -2633,7 +2683,7 @@ func TestTheResumeLaneIsTheListenersOwn(t *testing.T) {
 
 func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_delete_listed"
 	agent := contracts.LegacyAgentSubject(session)
@@ -2704,7 +2754,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 
 func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_delete_missing"
 	agent := contracts.LegacyAgentSubject(session)

@@ -451,7 +451,7 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
-			client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{WithReplicas(1)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, answeredOnTheWallClock(t, append([]ConnectOption{WithReplicas(1)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -534,7 +534,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		t.Cleanup(hold.Restore)
-		client, err := ConnectOwningStream([]string{hold.URL()}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))
+		client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond), acknowledgementsUntilTheGiveUp(t))...)
 		if err != nil {
 			t.Fatalf("connect through the hold: %v", err)
 		}
@@ -548,7 +548,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 	envelope := offSubjectEnvelope
 	envelope.DedupeKey = "dispatch.event.stored_read_loss"
 	publishCtx := func(t *testing.T) context.Context {
-		return context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour)
+		return readsUntilTheGiveUp(t, testwait.Context(t))
 	}
 	lostRead := func(t *testing.T, client *Client, publisher readLossPublisher) {
 		t.Helper()
