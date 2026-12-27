@@ -54,7 +54,7 @@ export const schedules: readonly Schedule[] = [
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
 ];
 const relayCases = ["startup", "conformance", "handled", "outage", "upgrade", "lost-record", "follows", "origin", "stop", "expiry", "receipt-time", "event-restore", "all"];
-const podCases = ["conformance", "handled", "lost-record", "follows", "rollback", "receipt-time", "all"];
+const podCases = ["conformance", "handled", "upgrade", "lost-record", "follows", "rollback", "receipt-time", "all"];
 
 export class Refusal extends Error {}
 
