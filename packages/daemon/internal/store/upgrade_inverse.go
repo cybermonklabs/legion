@@ -55,25 +55,6 @@ func newStoreDowngrade(project, target string) StoreDowngrade {
 		Findings: []UpgradeFinding{}}
 }
 
-var sCompatAdded = []int{
-	20261223231252, 20261224023049, 20261224031636, 20261224031757, 20261224031758, 20261224034600,
-	20261224053600, 20261224055525, 20261224064840, 20261224080503, 20261224110445, 20261224115612,
-	20261224115613, 20261224115614, 20261224171038, 20261224173145, 20261224173806, 20261224210017,
-	20261225032803, 20261225041905, 20261225051501, 20261225052556, 20261225065108, 20261225095322,
-	20261225111443, 20261225162633, 20261225183748, 20261225205550, 20261225210611, 20261225235258,
-	20261225235259, 20261225235300, 20261225235301, 20261225235302, 20261225235303, 20261225235304,
-	20261225235305, 20261225235306, 20261225235355, 20261225235356, 20261226061849, 20261226075643,
-	20261226171259, 20261227053450,
-}
-
-func compatVersions() map[int]bool {
-	set := make(map[int]bool, len(sOldVersions)+len(sCompatAdded))
-	for _, version := range slices.Concat(sOldVersions, sCompatAdded) {
-		set[version] = true
-	}
-	return set
-}
-
 const (
 	compatLacksCondition     = "the compatibility image does not embed this version"
 	compatNoCutoverCondition = "no converted or native cutover row stands, so the compatibility image refuses the store at its boot"
@@ -81,9 +62,12 @@ const (
 )
 
 // CheckDowngradeToCompat reads, in the one REPEATABLE READ READ ONLY transaction q is, whether the
-// compatibility image serves this store as it is: every version the store records is one that
-// image embeds, and a converted or native cutover row stands with the admission contract that
-// image sets. It writes nothing.
+// compatibility image serves this store as it is: every version the store records is one this
+// build embeds, a converted or native cutover row stands with the admission contract that image
+// sets, and no fenced start of project is owed. The compatibility image is built from slice 4's
+// pinned head, whose migrations this build embeds unchanged, and a later image may add to them
+// only migrations whose records that image can ignore, so the versions it serves are the ones
+// this build embeds. It writes nothing.
 func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, project string) StoreDowngrade {
 	result := newStoreDowngrade(project, DowngradeToCompat)
 	applied, recorded, err := appliedVersions(ctx, q)
@@ -93,9 +77,16 @@ func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, projec
 	case !recorded:
 		return StoreDowngradeFailure(project, DowngradeToCompat, PrecheckErrorSchema)
 	}
-	compat := compatVersions()
+	all, err := migrations.All()
+	if err != nil {
+		return StoreDowngradeFailure(project, DowngradeToCompat, PrecheckErrorQuery)
+	}
+	embedded := make(map[int64]bool, len(all))
+	for _, migration := range all {
+		embedded[int64(migration.Version)] = true
+	}
 	for _, version := range sortedVersions(applied) {
-		if compat[int(version)] {
+		if embedded[version] {
 			continue
 		}
 		result.Lacking = append(result.Lacking, version)
@@ -110,6 +101,13 @@ func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, projec
 		result.Findings = append(result.Findings, UpgradeFinding{Migration: migrations.UpgradeRepair, Condition: compatNoCutoverCondition, Rows: 0, Issues: []string{}})
 	case contract != pg.LeaderAdmissionContract:
 		result.Findings = append(result.Findings, UpgradeFinding{Migration: migrations.UpgradeRepair, Condition: compatContractCondition, Rows: 1, Issues: []string{}})
+	}
+	fenced, err := conditionFinding(ctx, q, fencedStartOfProjectCondition(), project)
+	if err != nil {
+		return StoreDowngradeFailure(project, DowngradeToCompat, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
+	}
+	if fenced != nil {
+		result.Findings = append(result.Findings, *fenced)
 	}
 	result.Status = UpgradeClean
 	if len(result.Findings) > 0 {
@@ -247,6 +245,39 @@ type inverseCondition struct {
 	sql       string
 }
 
+const fencedStartClass = "fenced start"
+
+func fencedStartCondition() inverseCondition {
+	return inverseCondition{
+		condition: "a " + fencedStartClass + " is still owed in this database: a queued supervise start whose payload holds roundFence, which the target release's outbox decoder refuses as an unknown field",
+		relations: []string{"outbox"},
+		sql: `select count(*), coalesce(array_agg(distinct issue order by issue), '{}') from outbox
+			where kind = 'supervise' and payload->>'op' = 'start' and payload ? 'roundFence'`,
+	}
+}
+
+func fencedStartOfProjectCondition() inverseCondition {
+	condition := fencedStartCondition()
+	condition.condition = "a " + fencedStartClass + " of the project is still owed: a queued supervise start whose payload holds roundFence, which the target release's outbox decoder refuses as an unknown field"
+	condition.sql += ` and project = $1`
+	return condition
+}
+
+func conditionFinding(ctx context.Context, q UpgradePrecheckReader, condition inverseCondition, args ...any) (*UpgradeFinding, error) {
+	present, err := relationsPresent(ctx, q, condition.relations)
+	if err != nil || !present {
+		return nil, err
+	}
+	rows, issues, err := countCondition(ctx, q, condition.sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read whether %s: %w", condition.condition, err)
+	}
+	if rows == 0 {
+		return nil, nil
+	}
+	return &UpgradeFinding{Migration: condition.migration, Condition: condition.condition, Rows: rows, Issues: issues}, nil
+}
+
 func inverseConditions() []inverseCondition {
 	return []inverseCondition{
 		{
@@ -256,6 +287,7 @@ func inverseConditions() []inverseCondition {
 			sql:       `select count(*), '{}'::text[] from project_pauses where ended_at is null and holds_controller`,
 		},
 		{
+			migration: 20261226022227,
 			condition: "owed work needs a plugin contract above " + strconv.Itoa(inverseOldContract) + ", the newest 6ca8f1c4 knows",
 			relations: []string{"outbox", "pending_task_deliveries", "claims"},
 			sql: `with floored as (
@@ -265,8 +297,18 @@ func inverseConditions() []inverseCondition {
 					union all
 					select c.issue from pending_task_deliveries d join claims c on c.token = d.claim_token
 					where jsonb_typeof(d.plugin_contract_floor->'minimum') = 'number'
-						and (d.plugin_contract_floor->>'minimum')::numeric > ` + strconv.Itoa(inverseOldContract) + `)
+						and (d.plugin_contract_floor->>'minimum')::numeric > ` + strconv.Itoa(inverseOldContract) + `
+					union all
+					select c.issue from claims c where jsonb_typeof(c.start_obligation->'minPluginContract') = 'number'
+						and (c.start_obligation->>'minPluginContract')::numeric > ` + strconv.Itoa(inverseOldContract) + `)
 				select count(*), coalesce(array_agg(distinct issue order by issue) filter (where issue <> ''), '{}') from floored`,
+		},
+		{
+			migration: migrations.UpgradeRepair,
+			condition: "a standing claim hold names a start it owes, and 6ca8f1c4 keeps no hold that holds that start back",
+			relations: []string{"claim_holds"},
+			sql: `select count(*), coalesce(array_agg(distinct issue order by issue) filter (where issue <> ''), '{}')
+				from claim_holds where consumed_at is null and owed_start_row is not null`,
 		},
 		{
 			migration: 20261224115613,
@@ -407,20 +449,13 @@ func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) 
 	case UpgradeUnknown, CheckUninitialized:
 		check.code = census.check.Code()
 	}
-	for _, condition := range inverseConditions() {
-		present, err := relationsPresent(ctx, q, condition.relations)
+	for _, condition := range append(inverseConditions(), fencedStartCondition()) {
+		found, err := conditionFinding(ctx, q, condition)
 		if err != nil {
 			return check, err
 		}
-		if !present {
-			continue
-		}
-		rows, issues, err := countCondition(ctx, q, condition.sql)
-		if err != nil {
-			return check, fmt.Errorf("read whether %s: %w", condition.condition, err)
-		}
-		if rows > 0 {
-			check.refused = append(check.refused, UpgradeFinding{Migration: condition.migration, Condition: condition.condition, Rows: rows, Issues: issues})
+		if found != nil {
+			check.refused = append(check.refused, *found)
 		}
 	}
 	return check, nil
@@ -866,6 +901,12 @@ func restoreRepositoryRecords(ctx context.Context, tx *pg.MigrationTx, conversio
 }
 
 func restorePauseRecords(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
+	if _, err := tx.Exec(ctx, `update project_pause_stops s set launch_owed = (k.row_image->>'launch_owed')::boolean
+		from upgrade_captured_rows k, project_pauses p
+		where k.conversion_id = $1::uuid and k.relation = 'project_pause_stops' and k.row_key = s.id::text
+			and p.id = s.pause_id and p.ended_at is null and s.ended_as = 'stopped'`, conversion); err != nil {
+		return fmt.Errorf("put back what each open pause's stop owed: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `insert into project_pause_pod_holds
 		select r.* from upgrade_captured_rows k cross join lateral jsonb_populate_record(null::project_pause_pod_holds, k.row_image) r
 		where k.conversion_id = $1::uuid and k.relation = 'project_pause_pod_holds' and r.ended_at is null

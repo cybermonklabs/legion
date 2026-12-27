@@ -2,16 +2,23 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -140,7 +147,7 @@ var representableSeed = []string{
 	`select setval('outbox_write_mark_seq', 120)`,
 	`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, write_mark) values
 		(1001, 'supervise', 'LEGION-602', '{"op":"start","tree":"LEGION-602","role":"tester","generation":1}', 0, now(), '', 90),
-		(1002, 'supervise', 'LEGION-602', '{"op":"start","tree":"LEGION-602","role":"tester","generation":1}', 0, now(), '', 110),
+		(1002, 'supervise', 'LEGION-602', '{"op":"start","tree":"LEGION-602","role":"reviewer","generation":1}', 0, now(), '', 110),
 		(1101, 'supervise', 'LEGION-607',
 			'{"op":"start","tree":"LEGION-607","role":"tester","generation":1,"wakeKind":"backstop","wakeDetail":"idle"}',
 			2, '2026-12-26T10:00:00Z', 'tried', 111),
@@ -579,6 +586,9 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 		{name: "a start that needs a newer plugin", project: "INVREFFLOOR", condition: "plugin contract above 411",
 			seed: []string{`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'LEGION-208',
 				'{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"minPluginContract":412}', 0, now(), '')`}},
+		{name: "a claim's start work that needs a newer plugin", project: "INVREFSTARTFLOOR", condition: "plugin contract above 411",
+			seed: []string{`update claims set start_obligation = start_obligation || '{"minPluginContract": 412}'
+				where token = 'legion-legion-legion-208-tester'`}},
 		{name: "verifying over a task that is no longer the sink", project: "INVREFSINK", condition: "no longer its plan's sink",
 			seed: []string{verifyingPlan,
 				`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -610,7 +620,7 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			st, dsn := convertedOldStore(t, row.project, killedProjectIssue)
+			st, dsn := convertedOldStore(t, row.project, killedProjectIssue, killedProjectClaim)
 			execAll(t, st, row.seed...)
 			if row.hold != "" {
 				takeHeld(t, st, row.hold, holderOptions())
@@ -636,6 +646,333 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 			}
 			if logicalDump(t, dsn, "--data-only") != data {
 				t.Error("a logical dump changed across the refused downgrade, want it the same")
+			}
+		})
+	}
+}
+
+type unchangedStore struct{ data, schema, epochs, versions string }
+
+func storeAsItStands(t *testing.T, st *Store, dsn string) unchangedStore {
+	t.Helper()
+	return unchangedStore{
+		data: logicalDump(t, dsn, "--data-only"), schema: logicalDump(t, dsn, "--schema-only"),
+		epochs:   strings.Join(rowsAsText(t, st, "select project || ' ' || epoch from leader order by project"), ","),
+		versions: strings.Join(schemaVersionRows(t, st), ","),
+	}
+}
+
+func refusedNaming(t *testing.T, result StoreDowngrade, condition string) {
+	t.Helper()
+	if result.Status != UpgradeRefused || !slices.ContainsFunc(findingConditions(result), func(named string) bool {
+		return strings.Contains(named, condition)
+	}) {
+		t.Fatalf("the downgrade = %+v, want refused naming %q", result, condition)
+	}
+}
+
+const heldClaimsStart = `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+	(2001, 'supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '')`
+
+const consumeHoldAsClaimsResumeDoes = `update claim_holds set consumed_at = now(), consumed_by = 'operator',
+	consumed_by_session = 'operator-session', consumption_id = 'resume-1'
+	where token = 'legion-legion-legion-208-tester' and consumed_at is null`
+
+// A standing hold that names the start it owes refuses the downgrade before any write, naming the
+// hold: the dumps, the epochs and the version rows read the same. Once an authorized resume
+// consumes the hold, with the write slice 4's consumption makes, the same store downgrades and
+// leaves the claim's start queued for 6ca8f1c4 to run.
+func TestAStandingHoldThatOwesAStartRefusesTheDowngradeUntilAResumeConsumesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		consume bool
+	}{
+		{name: "the hold stands"},
+		{name: "a resume consumed the hold", consume: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const project = "INVOWED"
+			st, dsn := convertedOldStore(t, project, killedProjectIssue, killedProjectClaim, heldClaimsStart)
+			if got := oneRow(t, st, `select owed_start_row::text from claim_holds where token = 'legion-legion-legion-208-tester'`); got != "2001" {
+				t.Fatalf("the conversion's hold owes start %s, want 2001", got)
+			}
+			if row.consume {
+				execAll(t, st, consumeHoldAsClaimsResumeDoes)
+			}
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, project)
+
+			if row.consume {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade after the resume = %+v, want %s", result, Downgraded)
+				}
+				if got := oneRow(t, st, `select c.state || ' ' || (select count(*) from outbox o where o.id = 2001)::text
+					from claims c where c.token = 'legion-legion-legion-208-tester'`); got != "queued 1" {
+					t.Errorf("the resumed claim reads %q, want queued with its start 2001 still queued", got)
+				}
+				return
+			}
+			refusedNaming(t, result, "a standing claim hold names a start it owes")
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
+			}
+		})
+	}
+}
+
+const otherProjectIssue = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	values ('OTHER-5', 'OTHER-5', 'other', 'another project''s issue', 'implementing', 1, 'in_progress', 'Z', 1)`
+
+const fencedStartOf = `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+	(3001, '%s', '%s', '{"op":"start","tree":"%s","role":"tester","generation":1%s}', 0, now(), '')`
+
+func fencedRow(kind, issue, fence string) string {
+	return fmt.Sprintf(fencedStartOf, kind, issue, issue, fence)
+}
+
+// No code at this base writes roundFence (git grep -i roundFence at 9ab4637b5ae finds none): the
+// guard reads the key alone, so these rows carry it with a placeholder value. A fenced start still
+// owed anywhere in the database refuses the downgrade to 6ca8f1c4, which takes the whole database
+// back, naming the class, with the dumps, the epochs and the version rows the same; a fenced start
+// of the project refuses the check before the compatibility image, whose decoder knows no
+// roundFence either. Once the start ran and its lease finished it, as record's finishLease
+// deletes a delivered row, both proceed. A start without roundFence and a row of another kind
+// refuse nothing.
+func TestAFencedStartStillOwedRefusesTheDowngrade(t *testing.T) {
+	t.Parallel()
+	const fence = `,"roundFence":{"round":3}`
+	for _, row := range []struct {
+		name                  string
+		seed                  []string
+		refused, compatRefuse bool
+	}{
+		{name: "a fenced start of the project", seed: []string{fencedRow("supervise", "LEGION-208", fence)}, refused: true, compatRefuse: true},
+		{name: "a fenced start of another resident project", seed: []string{otherProjectIssue, fencedRow("supervise", "OTHER-5", fence)},
+			refused: true},
+		{name: "the fenced start ran and its lease finished it", seed: []string{fencedRow("supervise", "LEGION-208", fence),
+			`update outbox set lease_token = 'lease-3001', lease_until = now() + interval '1 minute' where id = 3001`,
+			`delete from outbox where id = 3001 and lease_token = 'lease-3001'`}},
+		{name: "a start without roundFence", seed: []string{fencedRow("supervise", "LEGION-208", "")}},
+		{name: "a row of another kind", seed: []string{fencedRow("notice", "LEGION-208", fence)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const project = "LEGION"
+			st, dsn := convertedOldStore(t, project, killedProjectIssue)
+			execAll(t, st, row.seed...)
+			before := storeAsItStands(t, st, dsn)
+			var compat StoreDowngrade
+			if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+				func(ctx context.Context, tx pgx.Tx) error {
+					compat = CheckDowngradeToCompat(ctx, tx, project)
+					return nil
+				}); err != nil {
+				t.Fatalf("the read-only transaction: %v", err)
+			}
+
+			result := downgradeOf(t, st, project)
+
+			if row.compatRefuse {
+				refusedNaming(t, compat, fencedStartClass)
+			} else if compat.Status != UpgradeClean {
+				t.Errorf("with %s the compat check = %+v, want clean", row.name, compat)
+			}
+			if !row.refused {
+				if result.Status != Downgraded {
+					t.Fatalf("with %s the downgrade = %+v, want %s", row.name, result, Downgraded)
+				}
+				return
+			}
+			refusedNaming(t, result, fencedStartClass)
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
+			}
+		})
+	}
+}
+
+const (
+	checkStartCapture       = "testdata/check-start-capture.json"
+	checkStartCaptureSHA256 = "28b31602ca2f7081fbb2f1a5bd701ceaac686a59e7b0fc0f699c6f1777e6cd92"
+)
+
+type capturedCheckStarts struct {
+	Armed, Marked json.RawMessage
+	Issue         string
+}
+
+func readCheckStartCapture(t *testing.T) capturedCheckStarts {
+	t.Helper()
+	raw, err := os.ReadFile(checkStartCapture)
+	if err != nil {
+		t.Fatalf("read %s: %v", checkStartCapture, err)
+	}
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != checkStartCaptureSHA256 {
+		t.Fatalf("%s hashes to %x, want %s, the bytes the real start path captured", checkStartCapture, sum, checkStartCaptureSHA256)
+	}
+	var capture capturedCheckStarts
+	if err := json.Unmarshal(raw, &capture); err != nil || len(capture.Armed) == 0 || len(capture.Marked) == 0 || capture.Issue == "" {
+		t.Fatalf("%s holds no armed and marked start of an issue (%v)", checkStartCapture, err)
+	}
+	return capture
+}
+
+// The two fenced starts a check start writes through the real enqueue, claim-row and
+// start-round path, before its mark and after it, each refuse the downgrade to 6ca8f1c4 while
+// queued, for the project they belong to and for another project of the same database, naming
+// the class, with the dumps, the epochs and the version rows the same. Once the ordinary finish
+// retires the row, as record's finishLease deletes it, the downgrade proceeds.
+func TestTheCapturedFencedStartsRefuseTheDowngradeUntilTheirFinish(t *testing.T) {
+	t.Parallel()
+	capture := readCheckStartCapture(t)
+	project := strings.SplitN(capture.Issue, "-", 2)[0]
+	issue := `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('` + capture.Issue + `', '` + capture.Issue + `', '` + strings.ToLower(project) + `', 'a protected merge', 'implementing', 8, 'in_progress', 'A', 1)`
+	for _, payload := range []struct {
+		name string
+		body json.RawMessage
+	}{{"armed", capture.Armed}, {"marked", capture.Marked}} {
+		for _, row := range []struct {
+			name, project string
+			finished      bool
+		}{
+			{name: "its own project", project: project},
+			{name: "another project", project: "LEGION"},
+			{name: "after its finish", project: project, finished: true},
+		} {
+			t.Run(payload.name+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				st, dsn := convertedOldStore(t, row.project, issue)
+				execAll(t, st, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
+					values (4001, 'supervise', '`+capture.Issue+`', '`+strings.ReplaceAll(string(payload.body), "'", "''")+`', 0, now(), '')`)
+				if row.finished {
+					execAll(t, st, `update outbox set lease_token = 'lease-4001', lease_until = now() + interval '1 minute' where id = 4001`,
+						`delete from outbox where id = 4001 and lease_token = 'lease-4001'`)
+				}
+				before := storeAsItStands(t, st, dsn)
+
+				result := downgradeOf(t, st, row.project)
+
+				if row.finished {
+					if result.Status != Downgraded {
+						t.Fatalf("the downgrade after the finish = %+v, want %s", result, Downgraded)
+					}
+					return
+				}
+				refusedNaming(t, result, fencedStartClass)
+				if after := storeAsItStands(t, st, dsn); after != before {
+					t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
+				}
+			})
+		}
+	}
+}
+
+// A COMMIT of the downgrade whose reply is lost is settled by reading the cutover row: when the
+// server committed, the downgrade reports it once and runs nothing again; when it did not, the
+// downgrade runs again from its check and commits once.
+func TestALostDowngradeCommitReplyReversesOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		cut           testdb.Cut
+		attempts      int32
+	}{
+		{name: "the server committed", project: "INVLOSTAFTER", cut: testdb.CutAfterCommit, attempts: 1},
+		{name: "the server did not commit", project: "INVLOSTBEFORE", cut: testdb.CutBeforeCommit, attempts: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			st, dsn := convertedOldStore(t, row.project, killedProjectIssue, killedProjectClaim)
+			proxied, fault := testdb.CommitFaults(t, dsn)
+			through, err := Open(ctx, proxied)
+			if err != nil {
+				t.Fatalf("open the store through the fault proxy: %v", err)
+			}
+			t.Cleanup(through.Close)
+			var attempts atomic.Int32
+			onConversionStage(t, row.project, func(_ context.Context, _ *upgradeConversion, stage string) {
+				if stage == "inverse:attempt" {
+					attempts.Add(1)
+				}
+			})
+			fired := fault.Cut("update upgrade_cutover set state = 'reversed'", row.cut)
+
+			result := DowngradeTo6ca8f1c4(ctx, through.PG(), row.project)
+
+			testdb.Met(t, fired)
+			if result.Status != Downgraded {
+				t.Fatalf("the downgrade over a lost COMMIT reply = %+v, want %s", result, Downgraded)
+			}
+			if got := attempts.Load(); got != row.attempts {
+				t.Errorf("the downgrade ran its transaction %d times, want %d", got, row.attempts)
+			}
+			if got := oneRow(t, st, `select string_agg(state, ',') from upgrade_cutover`); got != "reversed" {
+				t.Errorf("the cutover rows read %s, want the one conversion reversed once", got)
+			}
+			if got := oneRow(t, st, `select state || ' ' || suspended_by from claims where token = 'legion-legion-legion-208-tester'`); got != "suspended operator" {
+				t.Errorf("the held claim reads %q, want it suspended by the operator again", got)
+			}
+		})
+	}
+}
+
+var pausedWorkerSeed = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-603', 'LEGION-603', 'legion', 'a paused worker', 'implementing', 1, 'in_progress', 'C', 1)`,
+	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
+		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, suspended_by, stopped_at)
+		values ('legion-legion-legion-603-tester', 'legion', 'LEGION-603', 'LEGION-603', 'tester', 1, 7, 'ses-p', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'released', '2026-12-20T13:00:00Z')`,
+	`insert into project_pauses (project, began_at, by_kind, by_session, reason)
+		values ('LEGION', '2026-12-20T08:00:00Z', 'operator', '', 'the operator paused it before the upgrade')`,
+	`insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
+		select id, 'LEGION', 'legion-legion-legion-603-tester', 'LEGION-603', 'tester', '2026-12-20T13:00:00Z',
+			'2026-12-20T13:00:00Z', 'stopped', false from project_pauses`,
+}
+
+const pauseStopCapture = `insert into upgrade_captured_rows (conversion_id, version, statement, relation, row_key, row_image)
+	select c.conversion_id, 20261227053450, 'repair:pause-stops', 'project_pause_stops', s.id::text,
+		jsonb_set(to_jsonb(s), '{launch_owed}', 'false'::jsonb)
+	from upgrade_cutover c, project_pause_stops s on conflict do nothing`
+
+// The conversion owes an open pause the launch of each worker it stopped; the downgrade puts back
+// what each such stop owed before, from the capture the conversion keeps of it, so a stop of a
+// worker that held no task owes 6ca8f1c4 no launch again. Its control is the same store with that
+// capture gone, where the stop keeps the conversion's value.
+func TestTheDowngradeTo6ca8f1c4PutsBackWhatAnOpenPausesStopOwed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		captured bool
+		want     string
+	}{
+		{name: "the conversion captured the stop", captured: true, want: "false"},
+		{name: "control: no capture of the stop", want: "true"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const project = "LEGION"
+			st, _ := convertedOldStore(t, project, pausedWorkerSeed...)
+			if got := oneRow(t, st, `select launch_owed::text from project_pause_stops`); got != "true" {
+				t.Fatalf("the converted stop owes %s, want true: the conversion owes the pause the stopped worker's launch", got)
+			}
+			if row.captured {
+				execAll(t, st, pauseStopCapture)
+			} else {
+				execAll(t, st, `delete from upgrade_captured_rows where relation = 'project_pause_stops'`)
+			}
+
+			if result := downgradeOf(t, st, project); result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+
+			if got := oneRow(t, st, `select launch_owed::text from project_pause_stops`); got != row.want {
+				t.Errorf("after the downgrade the stop owes %s, want %s", got, row.want)
 			}
 		})
 	}

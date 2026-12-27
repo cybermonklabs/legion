@@ -117,3 +117,44 @@ Standard output is one JSON object and a line feed, and standard error is empty:
 - `error`: `null`, or the same codes `precheck` prints for a store it could not read.
 
 A malformed invocation exits 1 with one fixed usage text on standard error, as `precheck` does.
+
+## Going back after the upgrade
+
+`legion store downgrade` checks whether a release before this one can serve the store, and takes a store that this release converted from `6ca8f1c4` back to what `6ca8f1c4` reads.
+Run the `legion` of this release, while no daemon of the project, and no daemon of another project on the same database, runs, and before the target image starts:
+
+```sh
+legion store downgrade --postgres-dsn-file <file> --project <PROJECT> --to compat
+legion store downgrade --postgres-dsn-file <file> --project <PROJECT> --to 6ca8f1c4
+```
+
+It takes the same `--postgres-dsn-file`, `--project` and `--through-local-proxy` flags as `precheck`, and `--to`, which must be `compat` or `6ca8f1c4`.
+It connects within 5 seconds and ends within 15 minutes.
+
+- `--to compat` reads the store in one `REPEATABLE READ READ ONLY` transaction, in a session that cannot write, and writes nothing.
+  It is `clean` when the compatibility image embeds every version the store records, a `converted` or `native` cutover row stands with the admission contract that image sets, and no fenced start of the project is queued.
+  Otherwise it is `refused`, and `lacking` lists each recorded version the image does not embed.
+  A fenced start is a queued supervise start whose payload holds `roundFence`; the compatibility image decodes no such member.
+
+- `--to 6ca8f1c4` writes, so the DSN must name a login that may write this database.
+  A `REPEATABLE READ READ ONLY` transaction first checks the store and writes nothing when it refuses.
+  It refuses where no `converted` cutover row stands, where a lossy migration was applied with nothing captured, where the project's daemon or another project's daemon holds its key, and where the store holds what `6ca8f1c4` cannot keep:
+  an open pause that holds the controller; owed work whose plugin contract is above 411, the newest `6ca8f1c4` knows; an issue in verifying over a task that is no longer its plan's sink; a carried change whose gate has not opened, with a task waiting on a need that passed; task work the task engine wrote (an import sent to Dispatch, a report, custody or a task launch); a standing claim hold that names a start it owes; a fenced start of any project in the database, since the downgrade takes the whole database back; an effect that may have been sent and is not reconciled; and pending admission slot reservations.
+  It is `unknown` where the store records a version this release does not embed, or one with no way back.
+  Then one transaction takes the conversion's locks, checks again, runs the way back of each version the store records beyond `6ca8f1c4`'s, newest first, puts back each stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, retires the repair, moves every project's leader epoch on and commits: all of it or none of it.
+  It leaves recorded each version whose schema `6ca8f1c4` reads as it is, and keeps `upgrade_cutover`, the capture tables and `writer_retirements` as an archive `6ca8f1c4` does not read.
+  A later upgrade finds the cutover row `reversed` and converts the store again.
+
+End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing hold ends with `legion claims resume`, a fenced start ends when it runs, and task work the engine wrote stays with this release.
+
+Standard output is one JSON object and a line feed, and standard error is empty:
+
+- `status`: `clean` (`--to compat`), `downgraded` (`--to 6ca8f1c4`), `refused` or `unknown`; exit 0, 0, 2 and 3.
+- `project` and `target`: as the command line names them.
+- `reversed`: the versions whose schema the downgrade took back, in the order it ran them, the repair migration last.
+- `standing`: the versions it left recorded.
+- `lacking`: for `--to compat`, the recorded versions the compatibility image does not embed.
+- `findings`: one `{migration, condition, rows, issues}` for each condition that refused or left the store unknown; a finding of a project's daemon lists the `projects`.
+- `error`: `null`, or the same codes `precheck` prints for a store it could not read.
+
+A malformed invocation, an unknown `--to` included, exits 1 with one fixed usage text on standard error, as `precheck` does.

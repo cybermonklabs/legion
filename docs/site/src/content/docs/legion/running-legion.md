@@ -2158,6 +2158,16 @@ Closing the terminal leaves the project without one, and the daemon logs
    `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade")
    has the file the commands take, each key they print and each code.
 
+   To go back after an upgrade that converted a `6ca8f1c4` store, stop every daemon on the
+   database and run the new release's `legion store downgrade --postgres-dsn-file <file> --project
+   <PROJECT> --to compat` or `--to 6ca8f1c4` before the target image starts. `--to compat` reads
+   only, and is clean when the compatibility image serves the store as it is. `--to 6ca8f1c4`
+   refuses before any write where the store holds what `6ca8f1c4` cannot keep, such as an open
+   pause that holds the controller, a standing claim hold that owes a start or task work the task
+   engine wrote, and otherwise takes the store back in one transaction. Both print one JSON object
+   and exit 0 done, 2 refused, 3 unknown. The same repository page's section "Going back after the
+   upgrade" says what each refusal means and how to end it.
+
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back. The counts may be lower for issues already in

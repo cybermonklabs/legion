@@ -115,12 +115,14 @@ func newStoreDowngradeCommand(stdout io.Writer, settings storeSettings) *cobra.C
 		Short: "check that a release before this one serves a project's store, and take it back to 6ca8f1c4: one JSON line, exit 0 done, 2 refused, 3 unknown",
 		Long: "Run it while no daemon of the project, and no daemon of another project on the same database, runs, before the target image starts.\n\n" +
 			"--to compat reads the store, in one REPEATABLE READ READ ONLY transaction, and writes nothing: it is clean when the compatibility image " +
-			"embeds every version the store records and a converted or native cutover row stands with the admission contract that image sets, " +
+			"embeds every version the store records, a converted or native cutover row stands with the admission contract that image sets, " +
+			"and no fenced start of the project (a queued supervise start whose payload holds roundFence) is owed, " +
 			"and refused, naming each version the image does not embed, otherwise.\n\n" +
 			"--to 6ca8f1c4 takes a store a conversion converted from 6ca8f1c4 back to what 6ca8f1c4 reads. " +
 			"A REPEATABLE READ READ ONLY transaction first refuses, writing nothing, where a recorded version has no way back, where the conversion's capture is gone, " +
 			"or where the store holds what 6ca8f1c4 cannot keep: an open pause that holds the controller, owed work that needs a newer plugin, " +
-			"a verifying or carried plan that release reads otherwise, task work the task engine wrote, an effect not reconciled, or pending admission slot reservations. " +
+			"a verifying or carried plan that release reads otherwise, task work the task engine wrote, a standing claim hold that names a start it owes, " +
+			"a fenced start anywhere in the database, an effect not reconciled, or pending admission slot reservations. " +
 			"One transaction then takes the conversion's locks, checks again, runs each recorded version's way back newest first, " +
 			"puts back each stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, " +
 			"retires the repair, moves every project's leader epoch on and commits: all of it or none of it. " +
