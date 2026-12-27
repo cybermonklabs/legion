@@ -58,7 +58,8 @@ M = {
          (O+'prior_sends_test.go', '\tfake.AwaitArmedAt(t, "the wait before the next take", retryAt)\n\twaitFor(t, "the turn\'s hold released", func() bool {\n', '\tscene.waitForMarks(t, written)\n\twaitFor(t, "the turn\'s hold released", func() bool {\n\t\tif len(written) > 0 {\n\t\t\treturn true\n\t\t}\n')],
  'c27': [(BA, 'send.answer = sender.PublishAsync(routed)', 'send.answer = sender.PublishStoredAsync(routed.Topic, routed, "own-"+routed.Topic+"-"+routed.SourceEventID)')],
  'c28': [(PU, 'and token_write = $21 and', 'and $21::uuid is not null and'), (BR, 'and token_write = $8 and', 'and $8::uuid is not null and'), (BR, 'and token_write = $3)', 'and $3::uuid is not null)')],
- 'c29': [('cmd/dispatch/startup_message_bus.go', '\treturn bus.SharedInbox(), 1\n', '\treturn bus.SharedInbox(), laneWindow\n'), (RP, '\tw.sharedInbox = rp.shared\n', '\tw.sharedInbox = false\n')],
+ 'c29': [('cmd/dispatch/startup_message_bus.go', '\treturn bus.SharedInbox(), 1\n', '\treturn bus.SharedInbox(), laneWindow\n'), (RP, '\tw.sharedInbox = rp.shared\n', '\tw.sharedInbox = false\n'),
+         ('cmd/dispatch/outbox_machine_id_test.go', '\t\t\t\tt.Fatalf("/healthz %s = %s, want %s"', '\t\t\t\tt.Errorf("/healthz %s = %s, want %s"'), ('cmd/dispatch/outbox_machine_id_test.go', '\t\t\tif shared {\n\t\t\t\trequireNoBatchUnderASharedInbox(t, path)\n', '\t\t\tif false && shared {\n\t\t\t\trequireNoBatchUnderASharedInbox(t, path)\n')],
  # the tester's own
  'x05': [(PU, '\tchains := planChains(events)\n', '\tchains := planChains(events)\n\tfor _, c := range chains {\n\t\tdeps.prior.sending(c.sends...)\n\t}\n')],
  'x06': [(BR, 'and expires_at > now()\n\t\t) as mine', 'and expires_at > clock_timestamp()\n\t\t) as mine')],

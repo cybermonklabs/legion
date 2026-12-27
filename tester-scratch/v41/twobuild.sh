@@ -15,7 +15,7 @@ run() { # label goflags
   echo "$1 at $H exit=$c secs=$((SECONDS-s)) $(jq -r 'select(.Test!=null and (.Action=="pass" or .Action=="fail" or .Action=="skip"))|.Action+":"+.Test' $R/$1-$H.json | tr '\n' ' ') $(bash scripts/database-skips.sh --report $R/$1-$H.json -run="^$T1\$" --package github.com/sjawhar/envoy/cmd/dispatch 2>&1 | tail -1)"
   jq -r 'select(.Action=="output")|.Output' $R/$1-$H.json | grep -E '_test\.go:[0-9]+:|panic: test timed' | grep -v 'cloned from' | cut -c1-300 | head -6; head -c 400 $R/$1-$H.stderr; }
 run roll ""
-rm -rf $N/mut27; python3 $N/mk41.py $F/packages/envoy $N/mut27 >/dev/null; python3 - $N/mut27/c27 $F/packages/envoy <<'PY'
+rm -rf $N/mut27; python3 $N/mk43.py $F/packages/envoy $N/mut27 >/dev/null; python3 - $N/mut27/c27 $F/packages/envoy <<'PY'
 import json,sys
 d,c=sys.argv[1:]; json.dump({'Replace':{c+'/'+x:d+'/'+x for x in json.load(open(d+'/files.json'))['files']}},open(d+'/overlay.json','w'))
 PY

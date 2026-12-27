@@ -1,0 +1,76 @@
+written 42
+controls 41 v43 numbers covered True
+NOT FOUND []
+== c20
+exit 1
+--- FAIL: TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore (4.62s)
+    prior_sends_test.go:210: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+--- FAIL: TestEveryEventCommittedBeforeATakeGoesAlone (0.00s)
+    --- FAIL: TestEveryEventCommittedBeforeATakeGoesAlone/a_holder_that_released_its_hold (5.10s)
+        prior_sends_test.go:174: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+    --- FAIL: TestEveryEventCommittedBeforeATakeGoesAlone/the_same_process,_whose_row_still_names_it (5.11s)
+        prior_sends_test.go:174: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+== c20b
+exit 1
+--- FAIL: TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore (1.68s)
+    prior_sends_test.go:210: event 6, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	2.745s
+== c21
+exit 1
+--- FAIL: TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile (1.59s)
+    prior_sends_test.go:263: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	3.065s
+== c22
+exit 1
+--- FAIL: TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan (2.02s)
+    prior_sends_test.go:313: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	3.539s
+== c23
+exit 1
+--- FAIL: TestAnEventWhoseSinglePublishWentUnansweredGoesAlone (1.21s)
+    prior_sends_test.go:340: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	1.945s
+== c24
+exit 1
+--- FAIL: TestAPausedHolderReadsNothingOnceItsHoldIsAnothers (1.68s)
+    prior_sends_test.go:289: the paused holder sent 1 batches and 0 single publishes beside its successor
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	3.081s
+== c26
+exit 1
+--- FAIL: TestATakeThatCannotReadThePriorSendsSendsNothing (0.92s)
+    prior_sends_test.go:653: the turn whose read failed sent 1 batches and 0 single publishes in 4 scans, want none
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	1.605s
+== c29
+exit 1
+--- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID (1.00s)
+    --- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID/without_the_machine_id (0.02s)
+        outbox_machine_id_test.go:116: a batch asked of a shared inbox = {Sent:3 Stored:3 Err:<nil> Gate:3}, want it refused with nothing sent
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	1.812s
+== x04
+exit 1
+--- FAIL: TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass (9.14s)
+    prior_sends_test.go:359: the pass whose first send was lost made 1 batches and 0 single publishes, want that one publish alone
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	10.163s
+== x05
+exit 1
+--- FAIL: TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass (1.97s)
+    prior_sends_test.go:365: batches [], want one covered batch of the 20 events no process had sent
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	3.093s
+== x06
+exit 1
+--- FAIL: TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane (1.83s)
+    prior_sends_test.go:413: the stalled read left the lane unread, and its scan ended {fenced:false natsLost:false failed:false}
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	3.120s
+== x07
+exit 1
+--- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID (2.04s)
+    --- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID/without_the_machine_id (0.55s)
+        outbox_machine_id_test.go:148: the lane went in batches map[], a run handed to the bus as a batch true; want each publish alone
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	2.609s
+== x08
+exit 1
+--- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID (4.14s)
+    --- FAIL: TestDispatchSendsInOrderWithAndWithoutItsMachineID/without_the_machine_id (0.31s)
+        outbox_machine_id_test.go:116: a batch asked of a shared inbox = {Sent:3 Stored:3 Err:<nil> Gate:3}, want it refused with nothing sent
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	5.324s
+NEWCTL DONE

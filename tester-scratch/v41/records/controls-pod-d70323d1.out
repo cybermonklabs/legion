@@ -1,0 +1,25 @@
+written 42
+controls 41 v43 numbers covered True
+NOT FOUND []
+== c24
+exit 1
+--- FAIL: TestAPausedHolderReadsNothingOnceItsHoldIsAnothers (0.00s)
+    --- FAIL: TestAPausedHolderReadsNothingOnceItsHoldIsAnothers/a_holder_that_sends_fast_batches (3.79s)
+        prior_sends_test.go:299: the paused holder sent 1 batches and 0 single publishes beside its successor
+    --- FAIL: TestAPausedHolderReadsNothingOnceItsHoldIsAnothers/a_holder_that_sends_one_publish_at_a_time (3.88s)
+        prior_sends_test.go:299: the paused holder sent 0 batches and 40 single publishes beside its successor
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	6.189s
+== c29
+exit 1
+--- FAIL: TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID (4.80s)
+    --- FAIL: TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID/without_the_machine_id (1.10s)
+        outbox_machine_id_test.go:126: /healthz without the machine id = {"ok":true,"db":true,"nats":null,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":false,"missing_streams":null,"files":null,"signin":null,"service_to
+        outbox_machine_id_test.go:161: the lane went in batches map[dbxzozj3VyiF1Eo570huxd:40], a run handed to the bus as a batch true; want each publish alone
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	5.903s
+== x07
+exit 1
+--- FAIL: TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID (3.47s)
+    --- FAIL: TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID/without_the_machine_id (0.03s)
+        outbox_machine_id_test.go:126: /healthz without the machine id = {"ok":true,"db":true,"nats":null,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":false,"missing_streams":null,"files":null,"signin":null,"service_to
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	4.171s
+NEWCTL DONE
