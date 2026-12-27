@@ -430,7 +430,7 @@ var carryTranslations = map[SiteKey]Translation{
 		"reads, answer the same", Code: "7e5db08fc59f5c4b"},
 	{Function: "api.checkWordsMemo.recordedCheckText", Form: "api.storedCheckVersionTree", Ordinal: 1}: {Reason: "the judge and write reach the same " +
 		"fallback for a result's recorded text: an unreadableCheckVersion supplies no tree and no recovered evidence; any other read error is returned " +
-		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
+		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest", Code: "3c5ae69c18d5b037"},
 	{Function: "api.checkTextsOfTree", Form: "pmdoc.RenderWithBlockOffsets", Ordinal: 1}: {Reason: "a render that fails supplies no recovered " +
 		"check texts; the judge and write both keep no evidence from it, and recordedCheckText accepts recovered text only where its digest equals the recorded digest", Code: "281fcd910566a5b1"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 2}: {Reason: "for a listed project the caller cannot " +

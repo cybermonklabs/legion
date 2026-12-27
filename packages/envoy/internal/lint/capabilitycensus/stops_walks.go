@@ -437,7 +437,7 @@ var unreadDeletes = map[string]UnreadDelete{
 		"message_block_refs or ask_block_refs), which planItemBlocks gives the indexing",
 		Code: map[string]string{
 			"refs.ItemIndexing.queueBlockRefs": "7708703f4afaf46f",
-			"refs.ItemKind.tables":             "2a3019e2d8f7b363",
+			"refs.ItemKind.tables":             "30e3f613ae5d6ac1",
 			"refs.planItemBlocks":              "8850e51e3a58a6bf",
 		}},
 	"refs.OwedQueue.settleOwedStatement": {Reason: "its table is an owed queue's (OwedQueue.table, unexported), which only the queues package refs " +
@@ -545,7 +545,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
 		Leaves: []string{documentRoleAliasLeaf}},
-	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f4f9de2cbb2010f4",
+	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "fd8d55aefd3df02d",
 		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
 			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
 			"asks.NodeStateOf's state, documentIssueAsksQuery's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
@@ -589,7 +589,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"the local commentVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 			"the local specVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 		}},
-	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "b8999586b381d515",
+	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "51f029052f25a3af",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
 			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +
 			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql, " +

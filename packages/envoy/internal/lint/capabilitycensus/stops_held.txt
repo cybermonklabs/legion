@@ -2922,7 +2922,6 @@ unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.re
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.token call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	2
 unread call github.com/google/go-github/v93/github.Client.NewRequest	githubapp.Client.newRESTRequest call github.com/google/go-github/v93/github.Client.NewRequest (*http.Request, error)	2
 unread call github.com/jackc/pgx/v5.Rows.Scan	api.scanCommentSideTables call github.com/jackc/pgx/v5.Rows.Scan error	5
-unread call github.com/jackc/pgx/v5.Rows.Scan	delivery.MergedHeadCI call github.com/jackc/pgx/v5.Rows.Scan error	2
 unread call github.com/jackc/pgx/v5.Rows.Scan	refs.loadReasoningNodes call github.com/jackc/pgx/v5.Rows.Scan error	1
 unread call github.com/jackc/pgx/v5/pgxpool.NewWithConfig	store.Pool.openPoolLocked call github.com/jackc/pgx/v5/pgxpool.NewWithConfig error	12
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.mergedSinceRead call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
@@ -2949,6 +2948,7 @@ unread call github.com/yuin/goldmark/ast.Walk	pmdoc.browserListSpacing call gith
 unread call github.com/yuin/goldmark/ast.Walk	pmdoc.refuseBlocks call github.com/yuin/goldmark/ast.Walk error	21
 unread call internal/dispatch/api.committer.Commit	api.commitUnderBound call internal/dispatch/api.committer.Commit error	1
 unread call internal/dispatch/cichecks.Querier.Query	cichecks.ReadHeads call internal/dispatch/cichecks.Querier.Query (pgx.Rows, error)	4
+unread call internal/dispatch/delivery.dbWriter.Exec	delivery.RequestCIWholeReads call internal/dispatch/delivery.dbWriter.Exec (pgconn.CommandTag, error)	2
 unread call internal/dispatch/graphstore.attributeShape.decode	graphstore.decodeNodeAttributes call internal/dispatch/graphstore.attributeShape.decode (graphstore.Attributes, error)	2
 unread call internal/dispatch/refs.Execer.Exec	refs.ForgetDocument call internal/dispatch/refs.Execer.Exec (pgconn.CommandTag, error)	1
 unread call internal/dispatch/store.OwnerLocker.Query	store.lockOwnersAt call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	34
