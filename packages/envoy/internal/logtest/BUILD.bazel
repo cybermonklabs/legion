@@ -1,12 +1,40 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "logtest",
     srcs = [
         "buffer.go",
+        "cloudline.go",
         "logtest.go",
+        "serverlines.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/logtest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/dispatchlog",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "logtest_test",
+    size = "small",
+    srcs = [
+        "cloudline_test.go",
+        "serverlines_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [":logtest"],
+)
+
+exports_files(
+    [
+        "testdata/json.stderr",
+        "testdata/slog-json.stderr",
+        "testdata/text.stderr",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/dispatchlog:__pkg__",
+    ],
 )

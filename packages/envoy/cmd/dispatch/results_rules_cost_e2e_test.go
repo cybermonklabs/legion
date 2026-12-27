@@ -360,7 +360,7 @@ func (b *costBuild) restart(t *testing.T) {
 		}
 		read := slices.Contains(calls, costRateReading[0]) && slices.Contains(calls, costRateReading[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReading, call) })
-		skipped := s.process.logged(`msg="dispatch duty: leased pass skipped"`, "lease=architecture-import")
+		skipped := s.process.logged(logLine("dispatch duty: leased pass skipped", "lease", "architecture-import"))
 		return strings.Join(calls, ", "), read && (skipped || imported)
 	})
 }

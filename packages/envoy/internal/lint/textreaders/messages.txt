@@ -1,0 +1,54 @@
+# The messages of the Dispatch server's text lines, by which a raw read of them is known: each line
+# is a message, or the start a family of messages shares, a tab, and its writers, each a file or a
+# directory within packages/envoy. The server's own packages start every message they write with
+# "dispatch"; each other line is a message of a package the server links, from a census of the
+# message argument of every log call in the files that `go list -deps ./cmd/dispatch` builds. The
+# daemon's own lines are none of these, so a read of one of them reads Dispatch.
+dispatch	cmd/dispatch internal/dispatch
+agentloop:	agentloop/run.go agentloop/tools.go agentloop/transport.go
+going:	going/answerer.go going/answer_steps.go
+github_rate_	githubrate/githubrate.go
+github_quota_	githubrate/quota.go
+github_call_untagged	githubrate/untagged.go
+envoy nats	internal/bus/close_settled.go internal/bus/connect.go internal/bus/keeper.go internal/bus/kv.go internal/bus/nats.go internal/bus/no_stream.go internal/bus/recovery.go internal/bus/retention_durable.go internal/bus/start_wait.go internal/bus/stream.go
+envoy role lane:	internal/bus/role_lane.go
+bus:	internal/bus/session_consumers.go
+ClickHouse's durable	internal/bus/clickhouse_durable.go
+created ClickHouse's durable	internal/bus/clickhouse_durable.go
+session consumer	internal/bus/session_consumers.go internal/bus/session_fresh.go internal/bus/session_pull.go
+session resume floor	internal/bus/session_resume.go
+cipherclient:	internal/cipherclient/accountsession.go
+retrying after HTTP 503 POLICY_STALE	internal/cipherclient/policy_retry.go
+this machine's sign-in was refused	internal/cipherclient/signinauthority.go
+ciphertoken:	internal/ciphertoken/brokertoken.go
+cistore	internal/cistore/cistore.go internal/cistore/loop.go
+checks	internal/cistore/loop.go internal/cistore/read_requests.go internal/cistore/verify.go internal/cistore/verify_held.go
+ci record	internal/cistore/write.go
+merge bot run marked	internal/cistore/cistore.go
+ci reconcile	internal/dispatch/cireconcile
+ci verify	internal/dispatch/cireconcile/verify.go
+ci: left out the verdict App's own legion-verdict run	internal/dispatch/cireconcile/heads.go
+hold lost:	internal/dispatch/duty/hold.go
+renew hold failed	internal/dispatch/duty/hold.go
+identity:	internal/dispatch/identity/cache.go
+legion intake:	internal/dispatch/legion/intake.go internal/dispatch/legion/whole_read.go
+merge bot runner events:	internal/dispatch/mergebot/consumer.go internal/dispatch/mergebot/mergebotstore/runner_events.go
+merge window:	internal/dispatch/mergewindow/conflicts/gitrepo.go internal/dispatch/mergewindow/conflicts/worker.go
+pmdoc:	internal/dispatch/pmdoc/display.go internal/dispatch/pmdoc/readback.go internal/dispatch/pmdoc/task_form_comments.go
+webhook redeliver	internal/dispatch/redeliver/index.go internal/dispatch/redeliver/listing.go internal/dispatch/redeliver/state.go internal/dispatch/redeliver/sweep.go
+webhook delivery	internal/dispatch/redeliver/sweep.go
+chunks of a record are left to the store's collection	internal/kvchunk/kvchunk.go
+merge state	internal/mergestate/bucket.go internal/mergestate/listener.go internal/mergestate/reader.go
+oidc:	internal/oidc/discovery.go
+pgmigrate:	internal/pgmigrate/identity.go internal/pgmigrate/lock.go internal/pgmigrate/nontransactional.go
+session registry	internal/session/delete.go internal/session/registry.go
+session reaper	internal/session/reaper.go
+the known-session	internal/session/known.go internal/session/known_chunks.go internal/session/known_open.go
+known session store	internal/session/known_cache.go
+registry	internal/store/interest_cache.go internal/store/interest_chunks.go internal/store/interest_writes.go internal/store/role_claim.go
+reaper	internal/store/reaper.go
+role claim	internal/store/reaper.go internal/store/roles.go
+role reaper	internal/store/reaper.go
+role registry	internal/store/role_release.go
+restored role claims	internal/store/roles.go
+the role claim scan runs again	internal/store/roles.go

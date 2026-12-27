@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "textreaders",
+    srcs = [
+        "captured.go",
+        "census.go",
+        "fold.go",
+        "messages.go",
+        "passless.go",
+        "patterns.go",
+        "stale.go",
+        "tagsets.go",
+        "textreaders.go",
+    ],
+    embedsrcs = ["messages.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/textreaders",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "textreaders_test",
+    size = "small",
+    srcs = [
+        "passless_test.go",
+        "textreaders_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["//bazel/go:go_build_tags.py"],  # keep
+    embed = [":textreaders"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

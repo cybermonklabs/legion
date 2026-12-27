@@ -110,6 +110,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 `packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
 `LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
 its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+The helper resolves NATS from `scripts/package.json`, its dependency's workspace, so an isolated
+install needs no root-level NATS link.
 Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
 generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
 The stand-in verifies each App JWT against the key's public half and each installation token
@@ -2079,9 +2081,11 @@ where no model can be called, and production's embedder does not answer a develo
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
   then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
-  with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run; the n-th such search of a question takes read
+  and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` naming the corpus's frozen answers. It passes the
+  same path as `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read,
+  since `--binary` can name any build. A run's first
+  search with the question's words takes production's answer, held for that read's `took_ms`, and
+  the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is
   the local keyword search. The server's environment is `PATH`, `TMPDIR` where it is set, the
   harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
@@ -2106,7 +2110,10 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
+  `--binary` and `--server` can name any build, `ask` reads the log in either form, through
+  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, as this tree's server writes it, or
+  one JSON object of `logging.NewCloudHandler`.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1

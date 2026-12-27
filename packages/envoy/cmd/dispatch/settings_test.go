@@ -600,7 +600,16 @@ func errorCode(response *httptest.ResponseRecorder) string {
 }
 
 func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	env := bootEnvironment(values)
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		return err
+	}
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return err
+	}
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(env.lookup), credential)
 	if err == nil {
 		client.Close()
 	}
@@ -804,7 +813,7 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
 	}
-	if !strings.Contains(output, `msg="dispatch: load signing key"`) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
+	if !process.logged(logLine("dispatch: load signing key")) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
 		t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
 	}
 	if strings.Contains(output, "panic") {
