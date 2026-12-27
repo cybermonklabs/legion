@@ -841,6 +841,97 @@ func TestAHolderCommitsNoWriteOnceARepeatFreedItsKeyAndAnotherClaimedIt(t *testi
 	}
 }
 
+func TestAHolderThatEndsLeavesTheKeyOfAClaimStillRunning(t *testing.T) {
+	t.Parallel()
+	for _, end := range []struct {
+		name      string
+		status    int
+		committed []int32
+	}{
+		{name: "with an answer a key keeps", status: http.StatusUnprocessableEntity},
+		{name: "with an answer a key does not keep", status: http.StatusServiceUnavailable},
+		{name: "with an answer a key does not keep, and the running claim committed a part", status: http.StatusServiceUnavailable, committed: []int32{3}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			t.Parallel()
+			firstHolds, lastHolds := make(chan struct{}), make(chan struct{})
+			endFirst, endFirstOnce := heldUntilReleased(t)
+			endLast, endLastOnce := heldUntilReleased(t)
+			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+				switch run {
+				case 1:
+					close(firstHolds)
+					<-endFirst
+					WriteJSON(w, end.status, errorBody{Error: "the first request's answer"})
+				case 2:
+					WriteJSON(w, http.StatusServiceUnavailable, errorBody{Error: "the takeover's answer"})
+				default:
+					var err error
+					if len(end.committed) != 0 {
+						err = write(r.Context(), nil)
+					}
+					if err == nil {
+						err = write(r.Context(), func() {
+							close(lastHolds)
+							<-endLast
+						})
+					}
+					if err != nil {
+						(&server{}).writeHandlerError(w, r, err)
+						return
+					}
+					answerRun(run, w, r)
+				}
+			})
+			rig.server.requestKeyRenewal = pastTheRun
+			send := func() <-chan *httptest.ResponseRecorder {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- rig.send(t, "a", nil, "alice", "claimed-again") }()
+				return answered
+			}
+			first := send()
+			testwait.Receive(t, "the first request to hold its key", firstHolds)
+			firstClaim := requestKeyClaimOf(t, rig.database, "alice", "claimed-again")
+			if _, err := rig.database.Pool.Exec(context.Background(),
+				`update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
+				t.Fatalf("lapse the lease: %v", err)
+			}
+			if takeover := rig.send(t, "a", nil, "alice", "claimed-again"); takeover.Code != http.StatusServiceUnavailable || rig.rows(t) != 0 {
+				t.Fatalf("the takeover: status=%d and %d key rows, want 503 and its key freed", takeover.Code, rig.rows(t))
+			}
+			last := send()
+			testwait.Receive(t, "the last claim to hold its write", lastHolds)
+			if claim := requestKeyClaimOf(t, rig.database, "alice", "claimed-again"); claim.attempt != firstClaim.attempt || claim.holder == firstClaim.holder {
+				t.Fatalf("the last claim is attempt %d of holder %d and the first was attempt %d of holder %d, want one attempt number and two holders",
+					claim.attempt, claim.holder, firstClaim.attempt, firstClaim.holder)
+			}
+			endFirstOnce()
+			if answer := awaitResponse(t, first); answer.Code != end.status {
+				t.Fatalf("the first request's answer: status=%d body=%s, want its own %d", answer.Code, answer.Body.String(), end.status)
+			}
+			var running int
+			if err := rig.database.Pool.QueryRow(context.Background(),
+				`select count(*) from request_keys where status is null and leased_at is not null`).Scan(&running); err != nil {
+				t.Fatalf("read the last claim's key: %v", err)
+			}
+			if running != 1 {
+				t.Errorf("the first request ended and left %d running claims, want the last claim's", running)
+			}
+			endLastOnce()
+			answer := awaitResponse(t, last)
+			if answer.Code != http.StatusCreated || !strings.Contains(answer.Body.String(), `"run":3`) {
+				t.Errorf("the last claim's answer: status=%d body=%s, want run 3", answer.Code, answer.Body.String())
+			}
+			if again := rig.send(t, "a", nil, "alice", "claimed-again"); !replayed(again) || again.Body.String() != answer.Body.String() {
+				t.Errorf("a repeat of the last claim: replayed=%v status=%d body=%s, want its answer %s", replayed(again), again.Code, again.Body.String(), answer.Body.String())
+			}
+			if writes, want := rig.writes(t), append(end.committed, 3); !slices.Equal(writes, want) {
+				t.Errorf("the rig's writes = %v, want the last claim's alone, %v", writes, want)
+			}
+		})
+	}
+}
+
 func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	t.Parallel()
 	answeredSignal := make(chan struct{})

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -247,5 +248,103 @@ func requireRequestKeyRow(t *testing.T, database *store.Store, before, when stri
 	t.Helper()
 	if row := requestKeyRow(t, database); row != before {
 		t.Errorf("%s: the key holds %q, want %q, as before the call", when, row, before)
+	}
+}
+
+func TestAClaimReachesNoRowOfAnotherHolderAtItsAttempt(t *testing.T) {
+	t.Parallel()
+	inTransaction := func(call func(ctx context.Context, tx pgx.Tx) error) func(*testing.T, *server, requestKeyClaim) bool {
+		return func(t *testing.T, served *server, claim requestKeyClaim) bool {
+			t.Helper()
+			ctx := context.WithValue(t.Context(), requestKeyClaimKey{}, claim)
+			tx, err := served.begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if err := call(ctx, tx); errors.Is(err, errRequestKeyTakenOver) {
+				return false
+			} else if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			return true
+		}
+	}
+	for _, statement := range []struct {
+		name, row string
+		reaches   func(t *testing.T, served *server, claim requestKeyClaim) bool
+	}{
+		{
+			name: "lease renewal",
+			row:  `leased_at = now() - interval '1 second'`,
+			reaches: func(_ *testing.T, served *server, claim requestKeyClaim) bool {
+				return served.renewRequestKey(claim)
+			},
+		},
+		{
+			name: "recovery point",
+			row:  `leased_at = now()`,
+			reaches: inTransaction(func(ctx context.Context, tx pgx.Tx) error {
+				return recoveryHandle[definitionRecovery]{}.bind(ctx, tx, definitionRecovery{DefinitionID: "a"})
+			}),
+		},
+		{
+			name: "step of a status change",
+			row:  `leased_at = now()`,
+			reaches: inTransaction(func(ctx context.Context, tx pgx.Tx) error {
+				claim, _ := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+				batch := store.NewWriteBatch(ctx)
+				var events []int64
+				if err := queueStatusChangeStep(recoveryHandle[statusChangeRecovery]{}, &batch,
+					&issueWriteCallStep{named: "TEST-1", claim: &claim}, []statusChangeEntry{{}}, nil, 0, false, nil, &events); err != nil {
+					return err
+				}
+				return batch.Send(ctx, tx)
+			}),
+		},
+		{
+			name: "end of a status change",
+			row:  `leased_at = now(), recovery = '{}'`,
+			reaches: inTransaction(func(ctx context.Context, tx pgx.Tx) error {
+				return markStatusChangeFinished(recoveryHandle[statusChangeRecovery]{}, ctx, tx, model.Issue{Key: "TEST-1"})
+			}),
+		},
+		{
+			name: "read of the recovery point",
+			row:  `leased_at = now(), recovery = '{"definition_id": "a"}'`,
+			reaches: func(t *testing.T, served *server, claim requestKeyClaim) bool {
+				raw, err := readRequestKeyRecovery(t.Context(), served.deps.Store.Pool, claim)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("read the recovery point: %v", err)
+				}
+				return len(raw) != 0
+			},
+		},
+	} {
+		t.Run(statement.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			served := directServer(Deps{Store: database})
+			if _, err := database.Pool.Exec(t.Context(), keyedBookkeepingSeed, keyedBookkeepingKey); err != nil {
+				t.Fatalf("seed the key: %v", err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update request_keys set `+statement.row); err != nil {
+				t.Fatalf("set up the holder's row: %v", err)
+			}
+			holder := requestKeyClaimOf(t, database, "alice", keyedBookkeepingKey)
+			other := holder
+			other.holder--
+			before := requestKeyRow(t, database)
+			if statement.reaches(t, served, other) {
+				t.Errorf("a claim of attempt %d reached the row of another holder at the same attempt", other.attempt)
+			}
+			requireRequestKeyRow(t, database, before, "after the other claim's call")
+			if !statement.reaches(t, served, holder) {
+				t.Error("the row's own holder did not reach it")
+			}
+		})
 	}
 }
