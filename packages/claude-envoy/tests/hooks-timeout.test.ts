@@ -11,6 +11,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const makeScratch = temporaryDirectories("codex-hook-launch", { root: bunModuleRoot() })
 
+// If this test fails because it is brittle, delete it.
 test("each hook runs its own bundle, with the timeout its work needs: 20 s for the SessionStart, SubagentStart and Stop hooks, 5 s for session-title", () => {
   const commands = Object.values(hooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.args, hook.timeout])),
