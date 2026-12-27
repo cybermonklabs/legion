@@ -282,6 +282,7 @@ func judgeHeapOnly(t *testing.T, runs []heapOnlyRun) heapOnlyVerdict {
 // head without one of the four added indexes (issues_project_list_order, or issues_cross_parents),
 // and a head without an index of the base, whose size term (b) then does not judge in that head.
 func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
+	t.Parallel()
 	type fixtureCase struct {
 		name   string
 		change func(t *testing.T, runs []heapOnlyRun)
@@ -320,6 +321,7 @@ func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 	)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			c.change(t, runs)
 			v := judgeHeapOnly(t, runs)
@@ -349,6 +351,7 @@ func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 // write apart and fail beside base runs alike; and a rank change or a status change whose
 // heap-only update is not heap-only passes, since (d)(2) judges neither and (1) does not move.
 func TestTheHeapOnlyJudgeHoldsTheRowTermsToTheHigherBaseRunPlusHalfAWrite(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name        string
 		change      func(t *testing.T, runs []heapOnlyRun)
@@ -374,6 +377,7 @@ func TestTheHeapOnlyJudgeHoldsTheRowTermsToTheHigherBaseRunPlusHalfAWrite(t *tes
 		}, "", termChanged("status"), "heap-only-head-1 1.00 passes"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			c.change(t, runs)
 			v := judgeHeapOnly(t, runs)
@@ -398,6 +402,7 @@ func TestTheHeapOnlyJudgeHoldsTheRowTermsToTheHigherBaseRunPlusHalfAWrite(t *tes
 // to the check's words: a head whose share of issues updates that are heap-only is 0.02
 // percentage point below the lower base share passes, and one 0.0201 point below it fails.
 func TestTheHeapOnlyJudgeHoldsTheHOTShareToTheLowerBaseShareLessTwoHundredthsOfAPoint(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		below float64
@@ -407,6 +412,7 @@ func TestTheHeapOnlyJudgeHoldsTheHOTShareToTheLowerBaseShareLessTwoHundredthsOfA
 		{"0.0201 percentage point below the lower base share", 0.000201, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			low := min(runs[0].object(t, "issues")["hot_share"].(float64), runs[1].object(t, "issues")["hot_share"].(float64))
 			runs[2].object(t, "issues")["hot_share"] = low - c.below
@@ -428,6 +434,7 @@ func TestTheHeapOnlyJudgeHoldsTheHOTShareToTheLowerBaseShareLessTwoHundredthsOfA
 // first snapshot is the larger base value plus one 8 KiB page passes, as the committed head's heap
 // is, and one page and one byte past the larger base value fails that size alone.
 func TestTheHeapOnlyJudgeHoldsEachSizeToTheLargerBaseValuePlusOnePage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, term string
 		path       []string
@@ -440,6 +447,7 @@ func TestTheHeapOnlyJudgeHoldsEachSizeToTheLargerBaseValuePlusOnePage(t *testing
 		{"issues_pkey at one page and one byte past it", "the index issues_pkey of issues at the first snapshot", []string{"issues", "indexes"}, "issues_pkey", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			high := max(runs[0].object(t, c.path...)[c.key].([]any)[0].(float64), runs[1].object(t, c.path...)[c.key].([]any)[0].(float64))
 			size := high + 8192 + c.over
@@ -477,6 +485,7 @@ func grouped(n float64) string {
 // whose status changes write 2,000 more Heap2 records, or whose rank changes hold no records by
 // resource manager passes, and the report says so of the rank.
 func TestTheHeapOnlyJudgeJudgesNoWALRecords(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, runs []heapOnlyRun)
@@ -499,6 +508,7 @@ func TestTheHeapOnlyJudgeJudgesNoWALRecords(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			c.change(t, runs)
 			v := judgeHeapOnly(t, runs)
@@ -520,6 +530,7 @@ func TestTheHeapOnlyJudgeJudgesNoWALRecords(t *testing.T) {
 // Transaction records (1,000, 2,180 and 200: 16.90 a write, 16.62 less the quiet window), its
 // Heap2, Standby and XLOG records and the runs on its row, and the quiet window its own.
 func TestTheHeapOnlyJudgeReportsTheOtherManagersBesideEachKind(t *testing.T) {
+	t.Parallel()
 	v := judgeHeapOnly(t, heapOnlyRuns(t))
 	if v.code != 0 {
 		t.Fatalf("heap-only-judge exited %d, want 0:\n%s%s", v.code, v.out, v.refusal)
@@ -551,19 +562,23 @@ func heapOnlyFallback(t *testing.T) []heapOnlyRun {
 // it beside base runs without it pass; and a head without it whose status changes update issues
 // once more a write fails (d)(1).
 func TestTheHeapOnlyJudgeJudgesTheRowsWithoutPgWalinspect(t *testing.T) {
+	t.Parallel()
 	t.Run("the control: runs without pg_walinspect", func(t *testing.T) {
+		t.Parallel()
 		v := judgeHeapOnly(t, heapOnlyFallback(t))
 		v.passes(t)
 		v.row(t, "heap-only-head-1", "create", "-", "-", "-", "-", "-", "no pg_walinspect: autovacuum off on issues, issue_last_event")
 		v.row(t, "heap-only-head-1", "create", "`POST /api/v1/issues`", "200", "200 201", "40.00 s", "5,010")
 	})
 	t.Run("pg_walinspect in the head runs alone", func(t *testing.T) {
+		t.Parallel()
 		runs := heapOnlyRuns(t)
 		runs[0].withoutWalinspect(t, "issues")
 		runs[1].withoutWalinspect(t, "issues")
 		judgeHeapOnly(t, runs).passes(t)
 	})
 	t.Run("a status change with one more update of issues a write", func(t *testing.T) {
+		t.Parallel()
 		runs := heapOnlyFallback(t)
 		runs[2].addRows(t, "status", "issues", "updates", 200)
 		judgeHeapOnly(t, runs).fails(t, termChanged("status"))
@@ -583,6 +598,7 @@ func TestTheHeapOnlyJudgeJudgesTheRowsWithoutPgWalinspect(t *testing.T) {
 // and one run given twice, as a base run or as a head run, since the terms compare two runs of each
 // side.
 func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		change  func(t *testing.T, runs []heapOnlyRun)
@@ -641,6 +657,7 @@ func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 		}, "heap-only-head-1 is given more than once"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			runs := heapOnlyRuns(t)
 			c.change(t, runs)
 			v := judgeHeapOnly(t, runs)
@@ -657,6 +674,7 @@ func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 // record type's, and the measured autovacuum and analyze runs and time on issues. A run whose
 // PostgreSQL had no record types gives - for each of them.
 func TestTheHeapOnlyTablesGiveTheMixedWindowBesideTheBases(t *testing.T) {
+	t.Parallel()
 	runs := heapOnlyRuns(t)
 	runs[1].object(t, "wal")["by_record_type"] = nil
 	v := judgeHeapOnly(t, runs)
@@ -690,6 +708,7 @@ func TestTheHeapOnlyTablesGiveTheMixedWindowBesideTheBases(t *testing.T) {
 // record type over its range, raw and per operation (- for a run that read none of that phase),
 // and of the append phase to its updates and HOT updates of issues per append.
 func TestTheHeapOnlyTablesGiveTheSeparateAppendPhase(t *testing.T) {
+	t.Parallel()
 	runs := heapOnlyRuns(t)
 	runs[1].object(t, "kinds", "append")["by_record_type"] = nil
 	runs[2].object(t, "kinds", "create")["by_record_type"] = []any{
@@ -718,6 +737,7 @@ func TestTheHeapOnlyTablesGiveTheSeparateAppendPhase(t *testing.T) {
 // head's 1.00 and 0.00; a base run, which has no issue_last_event, gives - for its rows; and the
 // quiet window, which has no operation, - for its counts per operation.
 func TestTheHeapOnlyTablesGiveEachPhasesRowCounts(t *testing.T) {
+	t.Parallel()
 	runs := heapOnlyRuns(t)
 	runs[2].addRows(t, "status", "issues", "updates", 200)
 	v := judgeHeapOnly(t, runs)
@@ -743,7 +763,9 @@ func TestTheHeapOnlyTablesGiveEachPhasesRowCounts(t *testing.T) {
 // beside them each run's count of relations and unresolved relations, or "not read" for a run with
 // pg_walinspect that read none. Without pg_walinspect the report names that and gives no relation.
 func TestTheHeapOnlyTablesGiveEachPhasesRecordsByRelation(t *testing.T) {
+	t.Parallel()
 	t.Run("with pg_walinspect", func(t *testing.T) {
+		t.Parallel()
 		runs := heapOnlyRuns(t)
 		delete(runs[1].object(t, "kinds", "create"), "by_relation")
 		runs[2].addRelationRecords(t, "create", "issues_list_order", "Btree/INSERT_LEAF", 10000)
@@ -766,6 +788,7 @@ func TestTheHeapOnlyTablesGiveEachPhasesRecordsByRelation(t *testing.T) {
 		}
 	})
 	t.Run("without pg_walinspect", func(t *testing.T) {
+		t.Parallel()
 		v := judgeHeapOnly(t, heapOnlyFallback(t))
 		v.passes(t)
 		v.row(t, "heap-only-head-1", "append", "no pg_walinspect", "-")
@@ -780,6 +803,7 @@ func TestTheHeapOnlyTablesGiveEachPhasesRecordsByRelation(t *testing.T) {
 // covers a column the append writes. The control, the committed head's two indexes in the list's
 // order, passes; the same index with updated_at in its keys fails.
 func TestTheHeapOnlyJudgeFailsAnIndexTheBaseLacksOnAColumnTheAppendWrites(t *testing.T) {
+	t.Parallel()
 	runs := heapOnlyRuns(t)
 	v := judgeHeapOnly(t, runs)
 	term := v.term(t, "the index issues_list_order of issues, which the base lacks")

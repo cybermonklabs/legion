@@ -2563,6 +2563,7 @@ load_step
 // reads are not all in the log. A read whose median is over 235 ms is named apart, and one at 235 ms
 // is not.
 func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
+	t.Parallel()
 	source, err := os.ReadFile(heapOnlyScript)
 	if err != nil {
 		t.Fatal(err)
@@ -2581,6 +2582,7 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			work := t.TempDir()
 			script := definitions + `
 set +e
