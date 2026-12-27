@@ -1,0 +1,39 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_scope.go b/packages/envoy/internal/dispatch/refs/block_scope.go
+index 3f889cfa523..26cf81a4942 100644
+--- a/packages/envoy/internal/dispatch/refs/block_scope.go
++++ b/packages/envoy/internal/dispatch/refs/block_scope.go
+@@ -17,6 +17,7 @@ import (
+ type blockScope struct {
+ 	alone     bool
+ 	placement bool
++	target    bool
+ 	documents []string
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..18771086477 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -517,6 +517,13 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
+ 		}
+ 	}
+ 	registry := query.blocks.registry()
++	if query.Direction == "out" {
++		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
++			scope := blockScopeOf(ids)
++			scope.target = true
++			return loadBlockNodesIn(ctx, q, who, ids, scope, nil, nodes)
++		}})
++	}
+ 	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", allScopes, lookups, registry)
+ 	if err != nil {
+ 		return nil, err
+@@ -1756,7 +1763,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 		owned = "\n\t\t\t\tand " + owned
+ 	}
+ 	first := "a.standing desc"
+-	if scope.alone {
++	if scope.alone != scope.target {
+ 		first = "a.standing"
+ 	}
+ 	address := "d.node_id"

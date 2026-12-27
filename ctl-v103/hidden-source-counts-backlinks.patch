@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/refs/closure.go b/packages/envoy/internal/dispatch/refs/closure.go
+index eee9d56c959..c310dd8c992 100644
+--- a/packages/envoy/internal/dispatch/refs/closure.go
++++ b/packages/envoy/internal/dispatch/refs/closure.go
+@@ -391,6 +391,13 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
+ 			}
+ 		}
+ 	}
++	every, err := readLinkRows(ctx, tagged, linksInQuery(), closureArgs(issueKey, model.ServerReader))
++	if err != nil {
++		return References{}, err
++	}
++	for _, row := range every {
++		lookups = append(lookups, edgeRow{otherKind: row.kind, otherID: row.id})
++	}
+ 	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
+ 	if err != nil {
+ 		return References{}, err

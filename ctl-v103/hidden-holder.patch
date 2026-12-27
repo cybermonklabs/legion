@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..5bdf160a3a0 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1764,7 +1764,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 		address = shownBlockAddress("d", "$2", viewer)
+ 	}
+ 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
+-	admitted := unhiddenKind(BlockNodeKind, blockStoreAddress("d"), "$2")
++	admitted := `true`
+ 	if reader == nil && !scope.placement {
+ 		admitted += ` and ` + visible
+ 	}

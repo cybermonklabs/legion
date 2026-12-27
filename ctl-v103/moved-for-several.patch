@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..e38f71cada6 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1755,10 +1755,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 	if owned != "" {
+ 		owned = "\n\t\t\t\tand " + owned
+ 	}
+-	first := "a.standing desc"
+-	if scope.alone {
+-		first = "a.standing"
+-	}
++	first := "a.standing"
+ 	address := "d.node_id"
+ 	if reader != nil {
+ 		address = shownBlockAddress("d", "$2", viewer)

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..f524c73ff74 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1790,7 +1790,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
+ 		`+storedJoin+`
+ 		where `+held+` and `+admitted+`
+-		order by `+first+`, d.created_at, d.artifact_id, d.block_id`, args...)
++		order by `+first+`, d.artifact_id, d.created_at, d.block_id`, args...)
+ 	if err != nil {
+ 		return fmt.Errorf("load block nodes: %w", err)
+ 	}

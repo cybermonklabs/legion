@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..d51a40c7671 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -510,6 +510,13 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
+ 		return nil, err
+ 	}
+ 	lookups := rows
++	if query.viewer == nil && query.heldFor == nil {
++		every, err := readEdgeRows(ctx, q, model.ServerReader, query)
++		if err != nil {
++			return nil, err
++		}
++		lookups = append(slices.Clone(rows), every...)
++	}
+ 	atKind := blockKindAt(query.Kind)
+ 	for _, row := range rows {
+ 		if row.atBlock != nil {
