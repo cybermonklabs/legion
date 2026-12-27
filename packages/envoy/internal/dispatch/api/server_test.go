@@ -1786,23 +1786,26 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 
-	for _, target := range []string{
-		"/api/v1/projects",
-		"/api/v1/issues",
-		"/api/v1/issues/resolve?ref=" + issue.Key,
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/issues/" + issue.Key + "/artifacts",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v1/issues/" + issue.Key + "/comments",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID,
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1",
+	for _, read := range []struct {
+		name   string
+		target string
+	}{
+		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		t.Run(read.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
