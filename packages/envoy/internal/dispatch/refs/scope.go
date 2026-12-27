@@ -57,7 +57,7 @@ func AskScopeJoin(ask, spec string) string {
 }
 
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+	return join + ` artifacts ` + spec + ` on ` + spec + `.issue_key = ` + holder + `.issue_key and ` + spec + `.is_primary`
 }
 
 func issueSpecID(issueKey string) string {

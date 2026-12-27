@@ -5,33 +5,58 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulation) error {
+func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop *deliveryPopulation, earlier *[]delivery.DeliveryPullRequest) error {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || viewer.All {
 		return nil
 	}
+	populations := [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting}
+	if earlier != nil {
+		populations = append(populations, *earlier)
+	}
 	var issues, sessions []string
-	for _, rows := range [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting} {
+	var pulls []delivery.PullRequestKey
+	seen := map[delivery.PullRequestKey]bool{}
+	for _, rows := range populations {
 		for _, row := range rows {
+			pull := delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}
+			if !seen[pull] {
+				seen[pull] = true
+				pulls = append(pulls, pull)
+			}
 			if row.IssueKey != nil {
 				issues = append(issues, *row.IssueKey)
 			}
 			sessions = append(sessions, row.Sessions...)
 		}
 	}
-	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issues)
+	var denied map[delivery.PullRequestKey]bool
+	if !viewer.EveryProject {
+		uses, err := s.readPullRequestItemUses(ctx, q, viewer, pulls)
+		if err != nil {
+			return err
+		}
+		denied = make(map[delivery.PullRequestKey]bool, len(pulls))
+		for i, pull := range pulls {
+			denied[pull] = uses[i].Hidden || uses[i].UnobservedKind
+		}
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, issues)
 	if err != nil {
 		return err
 	}
-	visibleSessions, err := s.projectVisibleSessions(ctx, sessions, viewer)
+	visibleSessions, err := projectVisibleSessionsOn(ctx, q, sessions, viewer)
 	if err != nil {
 		return err
 	}
 	project := func(rows []delivery.DeliveryPullRequest) []delivery.DeliveryPullRequest {
-		rows = slices.DeleteFunc(rows, func(row delivery.DeliveryPullRequest) bool {
-			return row.IssueKey != nil && hidden[*row.IssueKey]
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row delivery.DeliveryPullRequest) bool {
+			return denied[delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}] || row.IssueKey != nil && hidden[*row.IssueKey]
 		})
 		for i := range rows {
 			if len(rows[i].Sessions) > 0 && !visibleSessions[rows[i].Sessions[0]] {
@@ -47,61 +72,49 @@ func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulatio
 		return rows
 	}
 	pop.prs, pop.waiting = project(pop.prs), project(pop.waiting)
+	if earlier != nil {
+		*earlier = project(*earlier)
+	}
 	return nil
 }
 
 func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
-	if !viewerHidesRows(ctx) {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
 		return checks, nil
 	}
-	var numbers []int32
+	ctx, tx, viewer, err := s.beginItemRead(ctx)
+	if err != nil {
+		return delivery.RunsWithJobs{}, err
+	}
+	defer tx.Rollback(ctx)
+	return s.projectDeliveryCheckRunsOn(ctx, tx, viewer, repo, checks)
+}
+
+func (s *server) projectDeliveryCheckRunsOn(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
+	if viewer.All || viewer.EveryProject {
+		return checks, nil
+	}
+	var pulls []delivery.PullRequestKey
+	seen := map[int]bool{}
 	for _, run := range checks.Runs {
-		if run.PRNumber != nil {
-			numbers = append(numbers, int32(*run.PRNumber))
+		if run.PRNumber != nil && !seen[*run.PRNumber] {
+			seen[*run.PRNumber] = true
+			pulls = append(pulls, delivery.PullRequestKey{Repo: repo, Number: *run.PRNumber})
 		}
 	}
-	if len(numbers) == 0 {
+	if len(pulls) == 0 {
 		return checks, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select number, issue_key from pull_request_heads
-		where lower(repo) = lower($1) and number = any($2::int[]) and issue_key is not null`, repo, numbers)
+	uses, err := s.readPullRequestItemUses(ctx, q, viewer, pulls)
 	if err != nil {
 		return delivery.RunsWithJobs{}, err
 	}
-	defer rows.Close()
-	type attribution struct {
-		number int
-		issue  string
-	}
-	var attributions []attribution
-	var keys []string
-	for rows.Next() {
-		var linked attribution
-		if err := rows.Scan(&linked.number, &linked.issue); err != nil {
-			return delivery.RunsWithJobs{}, err
-		}
-		attributions = append(attributions, linked)
-		keys = append(keys, linked.issue)
-	}
-	if err := rows.Err(); err != nil {
-		return delivery.RunsWithJobs{}, err
-	}
-	rows.Close()
-	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
-	if err != nil {
-		return delivery.RunsWithJobs{}, err
-	}
-	if len(hidden) == 0 {
-		return checks, nil
-	}
-	hiddenNumbers := make(map[int]bool, len(hidden))
-	for _, linked := range attributions {
-		if hidden[linked.issue] {
-			hiddenNumbers[linked.number] = true
-		}
+	denied := make(map[int]bool, len(pulls))
+	for i, pull := range pulls {
+		denied[pull.Number] = uses[i].Hidden || uses[i].UnobservedKind
 	}
 	checks.Runs, checks.Jobs = runsWhere(checks.Runs, checks.Jobs, func(run delivery.DeliveryRun) bool {
-		return run.PRNumber == nil || !hiddenNumbers[*run.PRNumber]
+		return run.PRNumber == nil || !denied[*run.PRNumber]
 	})
 	return checks, nil
 }

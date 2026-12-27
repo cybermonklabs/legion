@@ -1748,10 +1748,11 @@ func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, num
 		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
+	stored, err := readStoredCredit(ctx, tx, gadgetsRepo, number)
 	if err != nil {
 		t.Fatalf("read the spelling #%d is written under: %v", number, err)
 	}
+	surviving = stored.repo
 	dropped = spellings[0]
 	if surviving == dropped {
 		dropped = spellings[1]
@@ -2616,12 +2617,12 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 	counter := &storetest.StatementCounter{}
 	traced := storetest.Traced(t, pool, counter, nil)
 	for _, row := range []struct {
-		commits [2]string
+		commits SharedCommits
 		repo    string
 		number  int
 	}{
-		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
-		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+		{commits: SharedCommits{From: formerH0, To: formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: SharedCommits{From: formerH1, To: formerH2}, repo: deliveryRepo, number: 71},
 	} {
 		before := counter.Count()
 		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
@@ -2633,7 +2634,7 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 		}
 	}
 	before := counter.Count()
-	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &SharedCommits{From: formerH0, To: formerH3})
 	if err != nil || len(heads) != 0 {
 		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
 	}
@@ -2656,7 +2657,7 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 			t.Parallel()
 			counter := &storetest.StatementCounter{}
 			traced := storetest.Traced(t, pool, counter, nil)
-			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &SharedCommits{From: formerH0, To: formerH1})
 			if err == nil || heads != nil {
 				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
 			}

@@ -131,7 +131,7 @@ func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(p
 }
 
 func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees func(project string) bool) bool {
-	changed := redactEventReferences(payload, sees)
+	changed := false
 	var body string
 	if json.Unmarshal(payload["body"], &body) == nil {
 		if projected, redacted := RedactDispatchStatusComment(body, sees); redacted {

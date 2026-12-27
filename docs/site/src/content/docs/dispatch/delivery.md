@@ -33,8 +33,8 @@ job shows there first.
 ## The delivery views
 
 The live socket ([below](#the-live-socket)) answers three views computed from that record:
-`timeline`, `measures` and `pipeline`. No page opens them, and no other route answers them. Any
-signed-in person or agent token may subscribe.
+`timeline`, `measures` and `pipeline`. No page opens them, and no other route answers them.
+Signed-in people and agent tokens may subscribe unless they act for a restricted member.
 
 `timeline` and `measures` take a window, a preset of 7, 14, 28 or 84 days that rolls or a `from` and
 `to` at most 84 days apart, and a `query` of URL parameters: `q` for the words of a title or a pull
@@ -136,7 +136,7 @@ Dispatch answers a delivery view with:
   `stale` source list - sent right after a subscription's first answer when Dispatch
   holds one, so a socket opened or resumed after the verdict changed still gets it, and to every
   subscriber whenever it changes;
-- `error`, with the code `INVALID_QUERY`, `DELIVERY_NOT_CONFIGURED` or `INVALID_FRAME`; and
+- `error`, with the code `RESTRICTED_MEMBER`, `INVALID_QUERY`, `DELIVERY_NOT_CONFIGURED` or `INVALID_FRAME`; and
 - `heartbeat`, every 15 seconds. While nothing the view shows changes, the heartbeat is the only
   frame sent.
 

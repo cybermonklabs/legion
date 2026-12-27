@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance, store.OwnerReadsRepositoryReferences},
 		Method:     http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,

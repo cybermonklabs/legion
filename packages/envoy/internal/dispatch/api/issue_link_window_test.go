@@ -166,57 +166,70 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	const repo = mergewindowtest.Repo
-	ctx := t.Context()
-	held, release := make(chan struct{}), make(chan struct{})
-	resume := sync.OnceFunc(func() { close(release) })
-	defer resume()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		mergeWindowRepos: []string{repo},
-		afterIssueLoad: func(context.Context, string) {
-			close(held)
-			<-release
-		},
-	})
-	from := createTestIssue(t, handler, "FROM", "Old attribution")
-	to := createTestIssue(t, handler, "MOVE", "New attribution")
-	pool := database.Pool
-	broker := events.NewBroker()
-	head := delivery.PullRequestHead{
-		Repo: repo, Number: 401, HeadSHA: "head-401", HeadRef: "work", BaseRef: "main", State: "open",
-		IssueKey: &from, AttributionComplete: true, AttributionReason: "the head branch work",
-	}
-	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_link_reads (repo, number, generation, due_at)
-		values ($1, 401, nextval('pull_request_link_read_generations'), 'infinity')`, repo); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name   string
+		stored bool
+	}{
+		{name: "a stored head", stored: true},
+		{name: "no stored head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const repo = mergewindowtest.Repo
+			ctx := t.Context()
+			held, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			handler, database, _ := newTestServer(t, testServerOptions{
+				mergeWindowRepos: []string{repo},
+				afterIssueLoad: func(context.Context, string) {
+					close(held)
+					<-release
+				},
+			})
+			from := createTestIssue(t, handler, "FROM", "Old attribution")
+			to := createTestIssue(t, handler, "MOVE", "New attribution")
+			pool := database.Pool
+			broker := events.NewBroker()
+			head := delivery.PullRequestHead{
+				Repo: repo, Number: 401, HeadSHA: "head-401", HeadRef: "work", BaseRef: "main", State: "open",
+				IssueKey: &from, AttributionComplete: true, AttributionReason: "the head branch work",
+			}
+			if tc.stored {
+				if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_link_reads (repo, number, generation, due_at)
+				values ($1, 401, nextval('pull_request_link_read_generations'), 'infinity')`, repo); err != nil {
+				t.Fatal(err)
+			}
 
-	patched := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		patched <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
-			"external_links": []map[string]string{{"url": "https://github.com/" + repo + "/pull/401"}},
-		}, "alice")
-	}()
-	testwait.Receive(t, "PATCH to take the destination issue's owner lock", held)
-	moved := make(chan error, 1)
-	head.IssueKey = &to
-	go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
-	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
-		t.Fatalf("head write answered before waiting on PATCH: %v", err)
-	}
-	resume()
-	if err := testwait.Receive(t, "the head write", moved); err != nil {
-		t.Errorf("move head attribution: %v", err)
-	}
-	if response := testwait.Receive(t, "the issue PATCH", patched); response.Code != http.StatusOK {
-		t.Fatalf("PATCH status=%d body=%s", response.Code, response.Body.String())
-	}
-	var issue string
-	if err := pool.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = 401`, repo).Scan(&issue); err != nil || issue != to {
-		t.Fatalf("head credits %q, error %v; want %q", issue, err, to)
+			patched := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				patched <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/" + repo + "/pull/401"}},
+				}, "alice")
+			}()
+			testwait.Receive(t, "PATCH to take the destination issue's owner lock", held)
+			moved := make(chan error, 1)
+			head.IssueKey = &to
+			go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
+			if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
+				t.Fatalf("head write answered before waiting on PATCH: %v", err)
+			}
+			resume()
+			if err := testwait.Receive(t, "the head write", moved); err != nil {
+				t.Errorf("move head attribution: %v", err)
+			}
+			if response := testwait.Receive(t, "the issue PATCH", patched); response.Code != http.StatusOK {
+				t.Fatalf("PATCH status=%d body=%s", response.Code, response.Body.String())
+			}
+			var issue string
+			if err := pool.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = 401`, repo).Scan(&issue); err != nil || issue != to {
+				t.Fatalf("head credits %q, error %v; want %q", issue, err, to)
+			}
+		})
 	}
 }
 

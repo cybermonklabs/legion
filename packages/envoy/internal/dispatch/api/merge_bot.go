@@ -198,6 +198,12 @@ func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mer
 	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
 }
 
+// mergeBotSeesUnplaced is whether the viewer reads a record whose project cannot be told. Such a record can be
+// about any project, so only a viewer of every project reads it.
+func mergeBotSeesUnplaced(viewer model.Viewer) bool {
+	return viewer.All || viewer.EveryProject
+}
+
 func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 	if viewer.All {
 		return true
@@ -206,7 +212,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 		return slices.Contains(viewer.Sees, rank.Project)
 	}
 	if rank.IssueKey != "" || !rank.Known {
-		return viewer.Open && !viewer.AnyPrivate
+		return mergeBotSeesUnplaced(viewer)
 	}
 	return true
 }
@@ -222,5 +228,5 @@ func mergeBotGroupSeesNumber(group mergebot.Group, viewer model.Viewer, number i
 			return mergeBotSees(viewer, left.Rank)
 		}
 	}
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return mergeBotSeesUnplaced(viewer)
 }

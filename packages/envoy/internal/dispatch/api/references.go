@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -55,7 +56,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	values := r.URL.Query()
+	values, undecodable := url.ParseQuery(r.URL.RawQuery)
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
+		return
+	}
 	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -133,7 +139,11 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes, err := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
@@ -176,7 +186,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -217,7 +227,11 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes, err := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
@@ -279,10 +293,10 @@ type graphFootnotes struct {
 	excerpts  map[int]blockTreeSource
 }
 
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents footnoteDocuments
 	var keys []int
@@ -310,9 +324,11 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		}
 	}
 	if texts != nil {
-		var placed map[int]string
-		footnotes.excerpts, placed = calledFootnotes(ctx, s, keys, texts, 0, &documents)
-		footnotes.node = footnotes.excerpts[graphNodeText]
+		called, placed, err := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
+		footnotes.excerpts, footnotes.node = called, called[graphNodeText]
 		delete(footnotes.excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.node = prefix
@@ -320,14 +336,17 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := drawnText{block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinned, placed, err := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.warnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
@@ -664,10 +683,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
@@ -1055,6 +1074,12 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
+		if viewerHidesRows(ctx) {
+			list.edges, err = s.visibleApprovalFollowerEdges(ctx, tx, query, list.edges)
+			if err != nil {
+				return err
+			}
+		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1245,4 +1270,51 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 		model.StateFileTokens(artifact.Kind, artifact.Versions)
 	}
 	return artifacts, nil
+}
+
+func (s *server) visibleApprovalFollowerEdges(ctx context.Context, q queryer, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
+	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Kind == "followed_by" }) {
+		return edges, nil
+	}
+	type membership struct{ ask, session string }
+	hidden := make(map[membership]bool)
+	ids := make(map[string]bool)
+	for _, edge := range edges {
+		if edge.Kind != "followed_by" {
+			continue
+		}
+		id := query.ID
+		if query.Direction == "in" {
+			id = edge.Node.ID
+		}
+		ids[id] = true
+	}
+	for id := range ids {
+		ask, err := s.loadAsk(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		if ask.Kind != "approval" {
+			continue
+		}
+		followers, err := asks.Followers(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, follower := range followers {
+			if hiddenApprovalFollower(follower, approvalAskSource(ask), referenceSeen(ctx)) {
+				hidden[membership{id, follower.SessionID}] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(edges, func(edge refs.Edge) bool {
+		if edge.Kind != "followed_by" {
+			return false
+		}
+		key := membership{query.ID, edge.Node.ID}
+		if query.Direction == "in" {
+			key = membership{edge.Node.ID, query.ID}
+		}
+		return hidden[key]
+	}), nil
 }

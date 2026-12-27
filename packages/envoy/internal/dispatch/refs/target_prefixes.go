@@ -104,7 +104,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			  and (item.issue_key is null or exists (select 1 from issues issue where issue.key = item.issue_key))
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+		return access.OwnedRowClause(`item.project_key`, `item.parties`, bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
@@ -226,7 +226,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			select d.block_id, d.excerpt
 			from document_blocks d
 			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
-			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
+			args.andVisible(who, "block", `a.ref_key || '#' || d.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 			order by d.block_id limit ` + prefixLimit + `
 		) d
 		order by p.n, d.block_id`

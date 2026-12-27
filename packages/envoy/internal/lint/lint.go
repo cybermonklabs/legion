@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
-	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
+	"github.com/sjawhar/envoy/internal/lint/flusherror"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
@@ -73,7 +73,6 @@ func Analyzers() []*analysis.Analyzer {
 		boardreadpath.Analyzer,
 		changekindarms.Analyzer,
 		changekinds.Analyzer,
-		changelocktakers.Analyzer,
 		cirecordwriters.Analyzer,
 		copylockorder.Analyzer,
 		copyrule.Analyzer,
@@ -86,6 +85,7 @@ func Analyzers() []*analysis.Analyzer {
 		eventtypes.Analyzer,
 		expectsreply.Analyzer,
 		fixtureimports.Analyzer,
+		flusherror.Analyzer,
 		formgate.Analyzer,
 		goingauthorrule.Analyzer,
 		headcuts.Analyzer,

@@ -77,6 +77,11 @@ Then:
   The grant reaches that one setting, and `ensure` also grants it to a server already running without it, with no restart.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
+- The DSN's role, `legion_test`, is granted `SET` on the parameters `log_statement_stats` and `log_planner_stats`, so a test may have Postgres report each statement it plans, for that test's transaction alone.
+  The graph protection plan-reuse test counts those reports to check that repeated writes reuse their plans.
+  The grants reach only those two settings, and `ensure` restores them on a running server without a restart.
+  The image build's toolchain step sets both as the DSN's login, so a script without either grant fails the build.
+
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
   Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.
   Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.
@@ -122,11 +127,11 @@ Then:
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
   The server's `postgresql.conf.sample` also preloads `pg_textsearch` for harnesses that run their own `initdb`.
-  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (`testpg.Image`, `packages/envoy/internal/testpg/testpg.go`, and `//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
+  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (`//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
   apt.postgresql.org's trixie suite installs pgvector's newest release and drops older versions from its index, so the image installs the package file of 0.8.7 from apt-archive.postgresql.org, which keeps every version, checked against the SHA-256 the Dockerfile pins (`ARG PGVECTOR_SHA256`).
 
 - The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.
-  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
+  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch`.
 
 - **A disk of its own.**
   `runtime.kubernetes.test_postgres_disk` takes a size, a Kubernetes quantity of at least `4Gi` such as `20Gi`, and is off when absent.

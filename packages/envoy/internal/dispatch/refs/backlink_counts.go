@@ -248,10 +248,10 @@ type backlinkTarget struct {
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
 // bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
-// the planner starts from; its test of the address is written over the blocks table's own node
-// id, the same value, which leaves the arm's other relation keyed on the join alone.
+// an item's blocks is keyed on the item's id and reaches the block by its node id, the two
+// columns the blocks table is indexed on, so the pair is one lookup each way whichever end the
+// planner starts from; its test of the address is written over the blocks table's own node id,
+// the same value, which leaves the arm's other relation keyed on the join alone.
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
 	if t.blocks == "" {
 		return toID, "", toID + t.addressed(), toID
@@ -284,9 +284,16 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 // and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
 // under the same item. keyed also tests the block itself, since a reader of the item can be refused
 // the copy the graph holds of one of its blocks.
+//
+// keyed compares the item's id as a uuid: a row policy keeps a cast of the column from its index,
+// because the cast is no leakproof function.
 func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
-	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null and ` +
+	item := `part.` + t.item
+	asked := store.CanonicalUUID(`$1`)
+	if !t.one {
+		asked = `any(array(select ` + store.CanonicalUUID(`asked.id`) + ` from unnest($1) asked (id)))`
+	}
+	return item + `::text`, item + ` = ` + asked + ` and part.position is not null and ` +
 		VisibleKind(t.kind, `part.node_id`, backlinkSeen)
 }
 
@@ -826,12 +833,22 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (r.kind = any($4))`
 	}
-	counted, join, keyed, _ := target.read(`r.to_id`)
 	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from.
+	// from. An arm over an item's blocks reads the links to one block at a time, and `offset 0`
+	// keeps that read out of the join order: a planner free to choose it can read every link to a
+	// block of the kind and reach the item's blocks last.
 	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
-			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
+		links := func(selected, toIDIs string) string {
+			return `select ` + selected + ` from ` + relation + `
+			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and ` + rest + exclude
+		}
+		if target.blocks == "" {
+			return links(`r.to_id`, target.addressed()) + ` and ` + source
+		}
+		return target.readOnce(func(toIDIs string) string {
+			return links(`r.from_node`, toIDIs) + `
+			offset 0`
+		}, source)
 	}
 	arms := []string{
 		heldMentionsArm(target, exclude),

@@ -331,7 +331,13 @@ func TestRelationshipExternalReadsRequireTheirActualBackend(t *testing.T) {
 					t.Fatal("the actual successful backend operation produced no proof")
 				}
 				observation.requireDeclaredForCall(t, route, reads, login, false, proof)
-				if err := observation.declaredForCallError(route, reads, login, false, nil); err == nil {
+				observation.mu.Lock()
+				sentSQL := len(observation.states) != 0
+				observation.mu.Unlock()
+				if gated := strings.HasSuffix(route.Pattern, "/forward-merge"); sentSQL != gated {
+					t.Fatalf("the read sent SQL: %t, want %t: only the forward-merge read asks which projects name the repository", sentSQL, gated)
+				}
+				if err := observation.declaredForCallError(route, reads, login, false, nil); !sentSQL && err == nil {
 					t.Fatal("empty SQL without its backend evidence was accepted")
 				}
 				if err := (&relationshipSQLObservation{}).declaredForCallError(route, reads, login, false, proof); err == nil {

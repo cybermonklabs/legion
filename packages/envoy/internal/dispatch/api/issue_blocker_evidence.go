@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,7 +73,11 @@ var issueBlockerReopens = `
 	order by seq`
 
 func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastSeq int, createdAt time.Time) (*issueBlockerEvidence, error) {
-	pool := s.deps.Store.Pool
+	ctx, pool, viewer, err := s.beginItemRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Rollback(ctx)
 	rows, err := pool.Query(ctx, issueBlockerReopens, key, lastSeq)
 	if err != nil {
 		return nil, err
@@ -158,10 +164,27 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	if err != nil {
 		return nil, err
 	}
-	pulls := make([]issueBlockerPull, len(requests))
-	for i, pull := range requests {
-		pulls[i] = issueBlockerPull(pull)
+	candidates := slices.Clone(requests)
+	for _, merge := range merges {
+		candidates = append(candidates, delivery.PullRequestKey{Repo: merge.Repo, Number: merge.Number})
 	}
+	uses, err := s.readPullRequestItemUses(ctx, pool, viewer, candidates)
+	if err != nil {
+		return nil, err
+	}
+	denied := make(map[delivery.PullRequestKey]bool, len(candidates))
+	for i, candidate := range candidates {
+		denied[delivery.PullRequestKey{Repo: refs.RepoKey(candidate.Repo), Number: candidate.Number}] = uses[i].Hidden || uses[i].UnobservedKind
+	}
+	pulls := make([]issueBlockerPull, 0, len(requests))
+	for _, pull := range requests {
+		if !denied[delivery.PullRequestKey{Repo: refs.RepoKey(pull.Repo), Number: pull.Number}] {
+			pulls = append(pulls, issueBlockerPull(pull))
+		}
+	}
+	merges = slices.DeleteFunc(merges, func(merge issueBlockerMerge) bool {
+		return denied[delivery.PullRequestKey{Repo: refs.RepoKey(merge.Repo), Number: merge.Number}]
+	})
 
 	rows, err = pool.Query(ctx, `
 		select issue_key, created_at from issue_links

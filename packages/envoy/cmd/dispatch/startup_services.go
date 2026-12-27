@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -132,6 +133,7 @@ func (startup *startupState) configureRuntime() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
+	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
@@ -161,8 +163,9 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		GitHubFacts:    githubfacts.Store{DB: startup.requests.Pool},
 	}
+	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -182,7 +185,7 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
-		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, startup.requests.Pool)
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {
@@ -213,6 +216,7 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
+	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
@@ -279,6 +283,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled

@@ -1,9 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"iter"
+	"maps"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,7 +174,8 @@ type shapedAsk struct {
 	model.NamedDocument
 }
 
-func (a *shapedAsk) shape(reader *displayTreeReader) {
+func (a *shapedAsk) shape(ctx context.Context, reader *displayTreeReader) {
+	a.Ask = visibleApprovalAsk(ctx, a.Ask)
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
@@ -236,20 +241,20 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(trees, func(reader *displayTreeReader) { read.shape(ctx, reader) })
 	return read
 }
 
-func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
+func shapedAsks(ctx context.Context, asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 	if asks == nil {
 		return nil
 	}
 	reads := make([]shapedAsk, len(asks))
 	for index := range asks {
 		reads[index].Ask = asks[index]
-		reads[index].shape(reader)
+		reads[index].shape(ctx, reader)
 	}
 	return reads
 }
@@ -467,33 +472,41 @@ func shapeHandoffBody(reader *displayTreeReader, body string, trees *map[string]
 	if reader == nil {
 		return
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
-		registerHandoffText(reader, trees, "", body)
-		return
-	}
-	for name, value := range fields {
-		pointer := "/" + handoffPointerToken.Replace(name)
-		if name == handoffProofField && len(value) > 0 && value[0] == '[' {
-			var entries []json.RawMessage
-			if json.Unmarshal(value, &entries) == nil {
-				for index, entry := range entries {
-					registerHandoffString(reader, trees, pointer+"/"+strconv.Itoa(index), entry)
-				}
-			}
-			continue
-		}
-		registerHandoffString(reader, trees, pointer, value)
+	for pointer, text := range handoffTexts(body) {
+		registerHandoffText(reader, trees, pointer, text)
 	}
 }
 
-func registerHandoffString(reader *displayTreeReader, trees *map[string]displaymodel.DisplayTree, pointer string, value json.RawMessage) {
-	if len(value) == 0 || value[0] != '"' {
-		return
-	}
-	var text string
-	if json.Unmarshal(value, &text) == nil {
-		registerHandoffText(reader, trees, pointer, text)
+func handoffTexts(body string) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
+			yield("", body)
+			return
+		}
+		yieldString := func(pointer string, value json.RawMessage) bool {
+			if len(value) == 0 || value[0] != '"' {
+				return true
+			}
+			var text string
+			return json.Unmarshal(value, &text) != nil || yield(pointer, text)
+		}
+		for _, name := range slices.Sorted(maps.Keys(fields)) {
+			value := fields[name]
+			pointer := "/" + handoffPointerToken.Replace(name)
+			if name == handoffProofField && len(value) > 0 && value[0] == '[' {
+				var entries []json.RawMessage
+				if json.Unmarshal(value, &entries) == nil {
+					for index, entry := range entries {
+						if !yieldString(pointer+"/"+strconv.Itoa(index), entry) {
+							return
+						}
+					}
+				}
+			} else if !yieldString(pointer, value) {
+				return
+			}
+		}
 	}
 }
 

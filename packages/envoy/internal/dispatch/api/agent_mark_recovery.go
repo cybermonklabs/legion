@@ -64,9 +64,14 @@ type agentMarkDependency struct {
 	Protection json.RawMessage `json:"protection"`
 }
 
+type agentMarkRefusalBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+
 type agentMarkInputRefusal struct {
-	ValidatedAt string    `json:"validated_at"`
-	Body        errorBody `json:"body"`
+	ValidatedAt string               `json:"validated_at"`
+	Body        agentMarkRefusalBody `json:"body"`
 }
 
 func ownAgentMarkRoute(r *http.Request) bool {
@@ -144,22 +149,26 @@ func agentMarkPoint(r *http.Request, claim requestKeyClaim, person string) agent
 	}
 }
 
-func bindAgentMarkRecovery(ctx context.Context, tx pgx.Tx, point agentMarkRecovery) error {
-	var matches bool
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select true from request_keys
+func lockAgentMarkRecoveryKey(ctx context.Context, tx pgx.Tx, point agentMarkRecovery) error {
+	return store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(owner pgx.Tx) error {
+		tag, err := store.ExecLockWaitTag(ctx, owner, `select 1 from request_keys
 			where login=$1 and idempotency_key=$2 and attempt=$3 and request_digest=$4
 			  and method=$5 and path=$6 and source_relation=$7 and source_id=$8
 			  and status is null and recovery is null for update`,
-			point.Login, point.Key, point.Attempt, point.Digest, point.Method, point.Path, agentMarkRecoverySource, point.ID).Scan(&matches)
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+			point.Login, point.Key, point.Attempt, point.Digest, point.Method, point.Path, agentMarkRecoverySource, point.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
 			return errRequestKeyTakenOver
 		}
+		return nil
+	})
+}
+
+func bindAgentMarkRecovery(ctx context.Context, tx pgx.Tx, point agentMarkRecovery) error {
+	if err := lockAgentMarkRecoveryKey(ctx, tx, point); err != nil {
 		return err
-	}
-	if !matches {
-		return errRequestKeyTakenOver
 	}
 	return bindRequestKeyRecovery(ctx, tx, point)
 }
@@ -296,7 +305,7 @@ func (s *server) keepAgentMarkInputRefusal(r *http.Request, at time.Time, verdic
 		return errors.New("the agent mark's person is unresolved")
 	}
 	point := agentMarkPoint(r, claim, person)
-	point.Refusal = &agentMarkInputRefusal{ValidatedAt: timestampValue(at), Body: errorBody{Code: code, Error: failure.message}}
+	point.Refusal = &agentMarkInputRefusal{ValidatedAt: timestampValue(at), Body: agentMarkRefusalBody{Code: code, Error: failure.message}}
 	if claim.agentMarkRefusal == nil {
 		return errors.New("the agent mark's refusal settlement is unavailable")
 	}
@@ -311,7 +320,7 @@ func (s *server) settleAgentMarkInputRefusal(ctx context.Context, claim requestK
 	if status != http.StatusBadRequest || point.Refusal == nil {
 		return errors.New("the agent mark's refusal changed before settlement")
 	}
-	var saved errorBody
+	var saved agentMarkRefusalBody
 	if !agentMarkDecodeExact(response, &saved) || saved != point.Refusal.Body {
 		return errors.New("the agent mark's refusal changed before settlement")
 	}
@@ -541,8 +550,8 @@ func agentMarkRefusalVisible(r *http.Request, held heldRequestKey, refusal *agen
 		return false
 	}
 	name, status := refusalPair(r, failure.code)
-	want := errorBody{Code: name, Error: failure.message}
-	var saved errorBody
+	want := agentMarkRefusalBody{Code: name, Error: failure.message}
+	var saved agentMarkRefusalBody
 	return status == *held.status && refusal.Body == want && agentMarkDecodeExact(held.response, &saved) && saved == want
 }
 
@@ -579,6 +588,6 @@ func (s *server) agentMarkLegacyInputVisible(r *http.Request, held heldRequestKe
 		return false, false, nil
 	}
 	name, _ := refusalPair(r, failure.code)
-	refusal.Body = errorBody{Code: name, Error: failure.message}
+	refusal.Body = agentMarkRefusalBody{Code: name, Error: failure.message}
 	return true, agentMarkRefusalVisible(r, held, refusal), nil
 }

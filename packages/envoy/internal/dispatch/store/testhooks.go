@@ -59,6 +59,9 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open); err != nil {
 		return RequestViewerStateForTest{}, fmt.Errorf("store: read the request viewer state: %w", err)
 	}
+	if sees := state.Viewer.Sees; len(sees) != 0 && sees[0] == EveryProjectTarget {
+		state.Viewer.EveryProject, state.Viewer.Sees = true, sees[1:]
+	}
 	return state, nil
 }
 
@@ -82,4 +85,14 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 		return nil
 	}
 	return p.pool.AcquireAllIdle(ctx)
+}
+
+// SendRequestStatementForTest sends sql on q from a file that is no test's, as a server's caller does.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }

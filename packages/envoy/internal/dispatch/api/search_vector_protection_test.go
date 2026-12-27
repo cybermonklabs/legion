@@ -169,25 +169,19 @@ func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{vectorProtectionQuery: queryVector()}}
 	f := newAccessFixture(t, testServerOptions{embedder: embedder})
-	f.project(t, "VECHOME")
+	homeIssue := f.project(t, "VECHOME")
 	f.project(t, "VECSOURCE")
-	moved := createdIssue(t, "the issue whose quoted words are copied", f.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "VECSOURCE", "title": "A second survey", "spec": "Field notes.", "force": true,
-	}, accessOwner)).Key
-	source := createIssueMessage(t, f.handler, moved, map[string]any{"body": "The violet instrument is ready."}, accessOwner)
-	reply := createIssueMessage(t, f.handler, moved, map[string]any{
-		"body": "The copied passage is acknowledged.", "in_reply_to": source.ID, "in_reply_to_block": "b1", "quote": "violet",
-	}, accessOwner)
+	source := createIssueMessage(t, f.handler, homeIssue, map[string]any{"body": "The violet instrument is ready."}, accessOwner)
+	reply := createSearchCopiedTargetMessage(t, f, homeIssue, "VECSOURCE", "The violet instrument passage was not delivered.")
 	embedWindowsAs(t, f.database, embedder, "message_block", "message/"+source.ID, angledVector(0.5, 2))
-	embedWindowsAs(t, f.database, embedder, "message_block", "message/"+reply.ID, angledVector(0.95, 3))
+	embedWindowsAs(t, f.database, embedder, "message_block", "message/"+reply, angledVector(0.95, 3))
 	processAllPending(t, f.database, embedder)
-	seedExec(t, f.database, "move the issue without rewriting its copied quotation", `update issues set project_key = 'VECHOME' where key = $1`, moved)
 	var home string
 	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply.ID).Scan(&home, &targets); err != nil || home != "VECHOME" || !slices.Equal(targets, []string{"VECSOURCE"}) {
-		t.Fatalf("copied reply home %q, targets %v: %v; want VECHOME and VECSOURCE", home, targets, err)
+	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil || home != "VECHOME" || !slices.Equal(targets, []string{"VECHOME", "VECSOURCE"}) {
+		t.Fatalf("copied summary home %q, targets %v: %v; want VECHOME and [VECHOME VECSOURCE]", home, targets, err)
 	}
-	crowdOneItemsWindows(t, f.database, embedder, "message", "message/"+reply.ID, "VECHOME", searchWindowCandidates+1, angledVector(0.95, 3))
+	crowdOneItemsWindows(t, f.database, embedder, "message", "message/"+reply, "VECHOME", searchWindowCandidates+1, angledVector(0.95, 3))
 	f.makePrivate(t, "VECHOME")
 	f.makePrivate(t, "VECSOURCE")
 	const homeOnly, sourceOnly, both = "vector-home@example.com", "vector-source@example.com", "vector-both@example.com"
@@ -204,7 +198,7 @@ func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	})
 	drainThenAnalyze(t, t.Context(), f.database, "analyze")
 	requests := storetest.Request(t, f.database)
-	ids := []string{source.ID, reply.ID}
+	ids := []string{source.ID, reply}
 	slices.Sort(ids)
 	for _, tc := range []struct {
 		name   string
@@ -229,9 +223,9 @@ func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	}{
 		{homeOnly, []string{"message/" + source.ID}},
 		{sourceOnly, nil},
-		{both, []string{"message/" + reply.ID}},
+		{both, []string{"message/" + reply}},
 		{accessFull, nil},
-		{accessOwner, []string{"message/" + reply.ID}},
+		{accessOwner, []string{"message/" + reply}},
 	} {
 		t.Run(fmt.Sprintf("mounted search as %s", tc.login), func(t *testing.T) { requireVectorProtectionSearch(t, f, tc.login, tc.want) })
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -83,17 +82,17 @@ type apiErrorBody struct {
 
 func createSessionGroup(t *testing.T, database *store.Store, name string, sessions ...string) delivery.SessionGroup {
 	t.Helper()
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the write of group %q: %v", name, err)
-	}
-	defer tx.Rollback(t.Context())
-	group, err := delivery.CreateSessionGroup(t.Context(), tx, name, sessions, model.Actor{Kind: "user", ID: "alice"})
-	if err != nil {
-		t.Fatalf("create group %q %v: %v", name, sessions, err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit group %q: %v", name, err)
+	group := delivery.SessionGroup{Name: name, Sessions: sessions}
+	if err := database.Pool.QueryRow(t.Context(), `
+		with created as (
+			insert into delivery_session_groups (name, created_by, updated_by)
+			values ($1, '{"kind":"user","id":"alice"}', '{"kind":"user","id":"alice"}') returning id
+		), members as (
+			insert into delivery_session_group_members (session_id, group_id)
+			select named.session_id, created.id from created cross join unnest($2::text[]) named(session_id)
+		)
+		select id::text from created`, name, sessions).Scan(&group.ID); err != nil {
+		t.Fatalf("seed group %q %v: %v", name, sessions, err)
 	}
 	return group
 }

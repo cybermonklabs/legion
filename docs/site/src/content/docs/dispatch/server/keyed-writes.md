@@ -91,6 +91,7 @@ Each item below names a status and code, then its meaning.
 
   When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
+  They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
@@ -100,6 +101,9 @@ Each item below names a status and code, then its meaning.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
   The replay checks leave the key and the original write unchanged.
+  Before replaying a successful deploy write, Dispatch checks that the caller can still see the saved deploy and its associated runs and shipped pull requests, answering `404 NOT_FOUND` when hidden without changing the key or the stored deploy.
+  Before replaying a successful issue-scoped graph write, Dispatch checks current protection for the saved primary node and its endpoints, answering `404 NOT_FOUND` when any endpoint has become hidden while continuing to replay a visible node whose state moved to gone.
+  A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`
@@ -154,7 +158,8 @@ A repeat of a write that committed can answer from its recovery point; if the ke
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
-A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
+A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice`, `ask_waiting_on` and `people`, and only when that answer was a 2xx.
+A session's comment keeps `joined_thread`, the thread the write made it follow, in its recovery point, so its replay names that thread even where the first answer was lost.
 Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.

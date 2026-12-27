@@ -28,8 +28,6 @@ func init() {
 		}
 	}
 	liveMigrationRegistry = liveRowSecurityRegistry(RowSecurityClasses)
-	sessionMemberMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
-	activateSessionMemberRowSecurity(RowSecurityClasses)
 	deliveryMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	activateDeliveryRowSecurity(RowSecurityClasses)
 	repositoryMappingMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)

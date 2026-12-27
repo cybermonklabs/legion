@@ -81,41 +81,60 @@ func TestGoingRunGrantKeepsItsPersonalTokensProjectScope(t *testing.T) {
 }
 
 func TestGoingRunGrantValidationReadsOnlyItsDeclaredServerReference(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	run := startCommandBarRun(t, handler, "alice")
-	requests := storetest.Request(t, database)
-	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	ctx = store.WithOwnerRules(ctx, "PUT /going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
-	tx, err := requests.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, start := range []struct {
+		name string
+		run  func(t *testing.T, handler http.Handler, database *store.Store) string
+	}{
+		{"a run started at a browser", func(t *testing.T, handler http.Handler, _ *store.Store) string {
+			return startCommandBarRun(t, handler, "alice")
+		}},
+		{"a run started with a personal token", func(t *testing.T, handler http.Handler, database *store.Store) string {
+			token := personalTokenHolding(t, database, model.ScopePerson)
+			created := agentRequest(t, handler, http.MethodPost, commandBarRuns, goingRunInput{Words: "What changed?"}, token)
+			requireTaken(t, "start a run with a personal token", created, http.StatusCreated)
+			return decodeBody[struct{ ID string }](t, created).ID
+		}},
+	} {
+		t.Run(start.name, func(t *testing.T) {
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+			run := start.run(t, handler, database)
+			seedExec(t, database, "deny requests every personal token", `alter table agent_tokens enable row level security`)
+			requests := storetest.Request(t, database)
+			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+			ctx = store.WithOwnerRules(ctx, "PUT /going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
+			tx, err := requests.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			assertRequestRole := func() {
+				t.Helper()
+				var role string
+				var grants, tokens int
+				if err := tx.QueryRow(ctx, `select current_user::text,
+					(select count(*) from going_run_grants where run_id=$1::uuid),
+					(select count(*) from agent_tokens)`, run).Scan(&role, &grants, &tokens); err != nil {
+					t.Fatal(err)
+				}
+				if role != store.RequestRole || grants != 0 || tokens != 0 {
+					t.Fatalf("ordinary grant read = role %q, %d grants, %d tokens; want dispatch_app and no server references", role, grants, tokens)
+				}
+			}
+			assertRequestRole()
+			caller, err := served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Minute), true)
+			if err != nil || caller.actor.Kind != "user" || caller.actor.ID != "alice" ||
+				caller.actor.Act == nil || caller.actor.Act.Run != run {
+				t.Fatalf("declared grant validation = %+v, %v; want Alice acting for her run", caller.actor, err)
+			}
+			assertRequestRole()
+			undeclared := store.WithOwnerRules(ctx, "GET /going-runs/{id}", nil)
+			if _, err := served.goingGrantCallerOn(undeclared, tx, run, time.Now().Add(time.Minute), true); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+				t.Fatalf("undeclared grant validation = %v; want the owner-rule refusal", err)
+			}
+			if _, err := served.goingGrantCallerOn(ctx, tx, "00000000-0000-4000-8000-000000000000", time.Now().Add(time.Minute), true); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("missing grant validation = %v; want no admitted run", err)
+			}
+			assertRequestRole()
+		})
 	}
-	defer tx.Rollback(ctx)
-	assertRequestRole := func() {
-		t.Helper()
-		var role string
-		var grants int
-		if err := tx.QueryRow(ctx, `select current_user::text,
-			(select count(*) from going_run_grants where run_id=$1::uuid)`, run).Scan(&role, &grants); err != nil {
-			t.Fatal(err)
-		}
-		if role != store.RequestRole || grants != 0 {
-			t.Fatalf("ordinary grant read = role %q, %d rows; want dispatch_app and no server references", role, grants)
-		}
-	}
-	assertRequestRole()
-	caller, err := served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Minute), true)
-	if err != nil || caller.actor.Kind != "user" || caller.actor.ID != "alice" ||
-		caller.actor.Act == nil || caller.actor.Act.Run != run {
-		t.Fatalf("declared grant validation = %+v, %v; want Alice acting for her run", caller.actor, err)
-	}
-	assertRequestRole()
-	undeclared := store.WithOwnerRules(ctx, "GET /going-runs/{id}", nil)
-	if _, err := served.goingGrantCallerOn(undeclared, tx, run, time.Now().Add(time.Minute), true); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-		t.Fatalf("undeclared grant validation = %v; want the owner-rule refusal", err)
-	}
-	if _, err := served.goingGrantCallerOn(ctx, tx, "00000000-0000-4000-8000-000000000000", time.Now().Add(time.Minute), true); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("missing grant validation = %v; want no admitted run", err)
-	}
-	assertRequestRole()
 }

@@ -3,14 +3,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -278,5 +282,299 @@ func TestARequestCarriesTheProjectsOfOneCaller(t *testing.T) {
 	served.writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/", nil), err)
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("the refused read answers %d %s, want 500", response.Code, strings.TrimSpace(response.Body.String()))
+	}
+}
+
+func TestApprovalAskEventsConcealPrivateRequesterOnLiveAndReplay(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	issue := rig.issue(t, brokerTestProject, "Readable live approval", map[string]any{"spec": "# Spec\n\nReadable live approval source."})
+	hiddenIssue := rig.issue(t, privateTestProject, "Private live requester", nil)
+	const outsider = "live-approval-reader@example.com"
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	rig.makePrivate(t)
+	requireTaken(t, "deny the live reader the requester's issue",
+		dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+hiddenIssue, nil, outsider), http.StatusNotFound)
+	const token = "private-live-approval"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Session, answer.Projects = "private-live-requester", []string{privateTestProject}
+	rig.broker.Says(token, answer)
+	owner := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue, nil))
+	listener := httptest.NewServer(rig.handler)
+	defer listener.Close()
+	dial := func(login string) *socketClient {
+		t.Helper()
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+"/ws/live?web_build=approval-projection",
+			asUser(login)).servedBy(rig.database).read()
+	}
+	inside, outside := dial(brokerTestPerson), dial(outsider)
+	after := eventHead(t, rig.database)
+	subscribeEvents(t, inside, "events", nil)
+	subscribeEvents(t, outside, "events", nil)
+	requested := rig.send(t, token, http.MethodPost, "/api/v1/artifacts/"+owner.PrimaryArtifactID+"/approval-requests", map[string]any{})
+	requireTaken(t, "open the readable live approval request", requested, http.StatusCreated)
+	ask := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, requested).Ask
+	read := func(client *socketClient, authorized bool) {
+		t.Helper()
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if event.Type != "ask.opened" || event.IssueKey == nil || *event.IssueKey != issue {
+				continue
+			}
+			var got struct {
+				model.Event
+				Payload model.Ask `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload.ID != ask.ID {
+				continue
+			}
+			want := ask.Author
+			if !authorized {
+				want = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+			if got.Payload.Kind != "approval" || got.Payload.Question != ask.Question ||
+				!reflect.DeepEqual(got.Payload.Author, want) || !reflect.DeepEqual(got.Actor, want) {
+				t.Fatalf("live approval identity or attribution changed: %s", frame.Event)
+			}
+			if !authorized && strings.Contains(string(frame.Event), answer.Session) {
+				t.Fatalf("live approval disclosed private requester: %s", frame.Event)
+			}
+			return
+		}
+	}
+	read(inside, true)
+	read(outside, false)
+	const renewer = "private-live-approval-renewer"
+	renewing := liveNamedToken(rig.caller.jkt)
+	renewing.Session, renewing.Projects = "private-live-renewing-session", []string{privateTestProject}
+	rig.broker.Says(renewer, renewing)
+	renewed := rig.send(t, renewer, http.MethodPost, "/api/v1/artifacts/"+owner.PrimaryArtifactID+"/approval-requests", map[string]any{})
+	requireTaken(t, "renew the readable live approval", renewed, http.StatusOK)
+	readFollower := func(client *socketClient, authorized bool) {
+		t.Helper()
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if event.Type != "ask.follower_added" || event.IssueKey == nil || *event.IssueKey != issue {
+				continue
+			}
+			var got struct {
+				model.Event
+				Payload struct {
+					AskID     string      `json:"ask_id"`
+					SessionID string      `json:"session_id"`
+					By        model.Actor `json:"by"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload.AskID != ask.ID {
+				continue
+			}
+			if authorized {
+				if got.Actor.ID != renewing.Session || got.Payload.By.ID != renewing.Session || got.Payload.SessionID != renewing.Session {
+					t.Fatalf("authorized renewal lost its recorded follower: %s", frame.Event)
+				}
+			} else if got.Actor.Kind != "system" || got.Payload.By.Kind != "system" || got.Payload.SessionID != "" ||
+				strings.Contains(string(frame.Event), renewing.Session) || strings.Contains(string(frame.Event), privateTestProject) {
+				t.Fatalf("live renewal disclosed its hidden actor: %s", frame.Event)
+			}
+			return
+		}
+	}
+	readFollower(inside, true)
+	readFollower(outside, false)
+	requireTaken(t, "return the live approval to its agent", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"ask_id": ask.ID, "body": "Please confirm the rollout."}), http.StatusCreated)
+	const handbackToken = "private-live-handback-token"
+	handback := liveNamedToken(rig.caller.jkt)
+	handback.Session, handback.Projects = "private-live-handback-session", []string{privateTestProject}
+	rig.broker.Says(handbackToken, handback)
+	handedBack := rig.send(t, handbackToken, http.MethodPost, "/api/v1/artifacts/"+owner.PrimaryArtifactID+"/approval-requests", map[string]any{})
+	requireTaken(t, "hand the live approval back", handedBack, http.StatusCreated)
+	readHandback := func(client *socketClient, authorized bool) {
+		t.Helper()
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if event.Type != "ask.handed_back" || event.IssueKey == nil || *event.IssueKey != issue {
+				continue
+			}
+			var got struct {
+				model.Event
+				Payload model.Ask `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload.ID != ask.ID {
+				continue
+			}
+			if authorized {
+				if got.Actor.ID != handback.Session || got.Payload.Author.ID != ask.Author.ID {
+					t.Fatalf("authorized handback attribution changed: %s", frame.Event)
+				}
+			} else if got.Actor.Kind != "system" || got.Payload.Author.Kind != "system" ||
+				strings.Contains(string(frame.Event), privateTestProject) || strings.Contains(string(frame.Event), handback.Session) {
+				t.Fatalf("handback disclosed its renewing actor: %s", frame.Event)
+			}
+			return
+		}
+	}
+	readHandback(inside, true)
+	readHandback(outside, false)
+	for _, login := range []string{brokerTestPerson, outsider} {
+		client := dial(login)
+		if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+			t.Fatalf("approval replay did not complete: %+v", start)
+		}
+		read(client, login == brokerTestPerson)
+		readFollower(client, login == brokerTestPerson)
+		readHandback(client, login == brokerTestPerson)
+	}
+	var stored model.Actor
+	if err := rig.database.Pool.QueryRow(t.Context(), `select author from asks where id = $1::text::uuid`, ask.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored, ask.Author) {
+		t.Fatalf("live projection mutated stored approval author: %+v want=%+v", stored, ask.Author)
+	}
+}
+
+func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) {
+	t.Parallel()
+	private := model.Actor{Kind: "session", ID: "private-follower", Project: new("PRIV"), Owner: new("private-owner")}
+	unplaced := model.Actor{Kind: "session", ID: "unplaced-follower"}
+	user := model.Actor{Kind: "user", ID: "person", Act: &model.ActorAct{Session: "legion-daemon:PRIV"}}
+	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
+		t.Run(eventType, func(t *testing.T) {
+			for _, askKind := range []string{"", "question", "approval"} {
+				t.Run("kind="+askKind, func(t *testing.T) {
+					for _, row := range []struct {
+						name                    string
+						actor, by               model.Actor
+						target                  string
+						hideActor, hideBy, omit bool
+					}{
+						{"recorded self", private, private, private.ID, true, true, true},
+						{"different follower", private, private, "other-follower", true, true, false},
+						{"daemon actor", model.Actor{Kind: "session", ID: "legion-daemon:PRIV"},
+							model.Actor{Kind: "session", ID: "legion-daemon:PRIV"}, "legion-daemon:PRIV", true, true, true},
+						{"user adding daemon", user, user, "legion-daemon:PRIV", false, false, true},
+						{"unplaced session", unplaced, unplaced, unplaced.ID, false, false, false},
+						{"user acting session", user, user, "other-follower", false, false, false},
+						{"event actor alone", private, user, private.ID, true, false, false},
+						{"by alone", user, private, private.ID, false, true, true},
+					} {
+						t.Run(row.name, func(t *testing.T) {
+							payload := map[string]any{
+								"ask_id": "readable-ask", "session_id": row.target, "by": row.by, "detail": "Readable detail",
+								"author": private, "edited_by": private, "ask_sessions": []string{"unclassified-recipient"},
+							}
+							if askKind != "" {
+								payload["kind"] = askKind
+							}
+							raw, err := json.Marshal(payload)
+							if err != nil {
+								t.Fatal(err)
+							}
+							for _, authorized := range []bool{false, true} {
+								event := model.Event{ID: 41, IssueKey: new("PUB-1"), Project: "PUB", Seq: 7,
+									Type: eventType, Actor: row.actor, Notify: true, Payload: json.RawMessage(raw)}
+								before, err := json.Marshal(event)
+								if err != nil {
+									t.Fatal(err)
+								}
+								viewer := model.Viewer{Sees: []string{"PUB"}, AnyPrivate: true}
+								if authorized {
+									viewer.Sees = append(viewer.Sees, "PRIV")
+								}
+								changed, err := projectEventRelationships(&event, eventReader{everyRow: viewerSeesEveryRow(viewer), viewer: viewer})
+								if err != nil {
+									t.Fatal(err)
+								}
+								if changed == authorized {
+									t.Fatalf("changed=%t for a reader authorized=%t", changed, authorized)
+								}
+								var wantPayload map[string]json.RawMessage
+								if err := json.Unmarshal(raw, &wantPayload); err != nil {
+									t.Fatal(err)
+								}
+								wantActor := row.actor
+								hidden := json.RawMessage(`{"kind":"system","id":"dispatch"}`)
+								if !authorized {
+									wantPayload["author"], wantPayload["edited_by"] = hidden, hidden
+								}
+								if !authorized && row.hideActor {
+									wantActor = model.Actor{Kind: "system", ID: "dispatch"}
+								}
+								if !authorized && row.hideBy {
+									wantPayload["by"] = hidden
+								}
+								if !authorized && row.omit {
+									delete(wantPayload, "session_id")
+								}
+								expected, err := json.Marshal(wantPayload)
+								if err != nil {
+									t.Fatal(err)
+								}
+								if !reflect.DeepEqual(event.Actor, wantActor) || string(event.Payload.(json.RawMessage)) != string(expected) ||
+									event.ID != 41 || event.Seq != 7 || event.Type != eventType || event.Project != "PUB" ||
+									event.IssueKey == nil || *event.IssueKey != "PUB-1" || !event.Notify {
+									t.Fatalf("follower event attribution, identity or readable content changed: %+v", event)
+								}
+								if authorized {
+									after, err := json.Marshal(event)
+									if err != nil {
+										t.Fatal(err)
+									}
+									if string(after) != string(before) {
+										t.Fatalf("authorized follower event changed: %s", after)
+									}
+								}
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestApprovalFollowerProjectionUsesTheActiveIntervalActor(t *testing.T) {
+	t.Parallel()
+	ask := model.Ask{Kind: "approval", IssueKey: new("PUB-1"), Author: model.Actor{Kind: "user", ID: "requester"}}
+	hidden := model.Actor{Kind: "session", ID: "renewing-session", Project: new("PRIV")}
+	ctx := withHeldViewer(t.Context(), model.Viewer{Sees: []string{"PUB"}, AnyPrivate: true})
+	for _, row := range []struct {
+		name    string
+		by      model.Actor
+		visible bool
+	}{
+		{"private renewal", hidden, false},
+		{"human readdition", model.Actor{Kind: "user", ID: "person"}, true},
+		{"source renewal", model.Actor{Kind: "session", ID: hidden.ID, Project: new("PUB")}, true},
+		{"unknown provenance", model.Actor{}, true},
+		{"another private actor", model.Actor{Kind: "session", ID: "different-session", Project: new("PRIV")}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			followers := []model.AskFollower{{SessionID: hidden.ID, FollowedBy: row.by}}
+			got := visibleApprovalFollowers(ctx, ask, followers)
+			if (len(got) == 1) != row.visible {
+				t.Fatalf("follower visibility=%t want=%t: %+v", len(got) == 1, row.visible, got)
+			}
+			ordinary := ask
+			ordinary.Kind = "question"
+			if len(visibleApprovalFollowers(ctx, ordinary, followers)) != 1 {
+				t.Fatal("ordinary follower was projected")
+			}
+			if len(followers) != 1 || followers[0].FollowedBy != row.by {
+				t.Fatal("projection changed source provenance")
+			}
+		})
 	}
 }

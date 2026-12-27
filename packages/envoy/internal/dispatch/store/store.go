@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	ranking                        atomic.Pointer[SearchRanking]
 }
 
 func (s *Store) clk() clock.Clock {
@@ -456,6 +458,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+			return nil, err
+		}
+		migrations = withoutTextsearchCreation(migrations)
+	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
@@ -766,6 +775,10 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
 		return ran, err
 	}
+	if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, table, attempt)
+		return ran, err
+	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, err
 }
@@ -809,6 +822,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if migration.Name == issueRowSecurityMigration {
 			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
+		}
+		if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+			if _, err := tx.Exec(ctx, "lock table only "+pgx.Identifier{"public", table}.Sanitize()+" in access exclusive mode nowait"); err != nil {
 				return executeError{err}
 			}
 		}

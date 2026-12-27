@@ -4,7 +4,7 @@ import "context"
 
 type Pending interface {
 	PendingIssue(key string) bool
-	PendingArtifact(refKey string) (id, ref string, ok bool)
+	PendingArtifact(refKey string) (id, ref, project string, ok bool)
 	PendingMarkdown(artifactID string) (string, bool)
 	PendingBlockAsks(artifactID string) []PendingBlockAsk
 	PendingAsk(id string) (PendingBlockAsk, bool)
@@ -15,6 +15,7 @@ type PendingBlockAsk struct {
 	ID         string
 	IssueKey   *string
 	ArtifactID *string
+	Project    *string
 }
 
 type pendingContextKey struct{}

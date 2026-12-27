@@ -388,11 +388,14 @@ func TestAStatementUnderAViewerCostsOneRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := tx.Exec(viewed, `select 1`); err != nil {
+			t.Error(err)
+		}
 		if err := tx.Commit(viewed); err != nil {
 			t.Error(err)
 		}
-	}); got != 2 {
-		t.Errorf("a begin and a commit made %d round trips, want 2", got)
+	}); got != 3 {
+		t.Errorf("a begin, a statement and a commit made %d round trips, want 3", got)
 	}
 	prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
 	if err != nil {

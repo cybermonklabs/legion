@@ -6,7 +6,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //bazel/go:go_name_lists_test                            # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
@@ -19,6 +19,21 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+
+The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
+It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
+When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
+The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
+Cleanup refuses uncertain ownership or a live owned process.
+The command exits with the first eligible failure it observes: a signal, the work's exit, a terminal setup failure or a cleanup failure.
+A stored initialization or registration refusal becomes eligible when the lifetime adopts it after work has completed.
+Settlement covers the command's own session.
+Cleanup stops the inventory's own server.
+Callers must keep detached readers and nested servers' files outside the scratch being retired.
+Server registration has a five-second acceptance and Git-command deadline.
+The registry validates one registration at a time, and waiting for another validation counts against that deadline.
+A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
+
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
@@ -48,6 +63,27 @@ To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI 
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
 Without a base, the test checks against the seed alone unless the configuration requires a base.
 
+Dispatch tests that use `storetest` compare each server statement sent as `dispatch_app` with the owner's index searches when the test process ends.
+The check keeps batch members and transaction statements, excludes owner-role work, and fails the process when a required search is lost or cannot be proved.
+A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text, place and arguments are judged.
+A production function called from a test counts as a server sender from its production source file, including when a `_test.go` `Queryer` or `Tx` wrapper forwards its `Exec`, `Query`, `QueryRow` or `SendBatch` call.
+A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
+Schema-constrained one-row tables are reported separately; other protected tables must have enough seeded rows to distinguish a lookup from a whole read.
+The sixteen controls calibrate plans and closed-table detection, not the bodies of owner-run functions.
+The summary line names the PostgreSQL version, and a result counts only on the version that `bazel/postgres/extensions.bzl` pins.
+PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)); 18.6 keeps it, so a run there misses the loss.
+Each security-definer function of schema `public` executable by `dispatch_app` that is not a trigger and reaches a protected table is proved once by its listed calls in `storetest` (`TestEveryRequestOwnerFunctionFindsItsRowsByIndex`), with at least 100 seeded rows per non-singleton reached table and sequential scans disabled.
+At process end, a listed owner-run function still fails on any whole read or execution error, defers only `found no row`, `also reads the table itself` and dynamic SQL to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
+A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
+A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
+A whole read that `indexExceptions` names by its table and its function, with a reason and the bound of the table's size, is no fault at process end or in the catalogue proof.
+The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
+
+Set `TEST_INDEX_EVIDENCE_DIR` to retain each process-end judgement in `process.json` and each explicit `LostIndexes` judgement in `test-<n>.json`, under a unique process directory.
+The directory has mode `0700` and its files `0600`, because the evidence includes captured function arguments beside SQL, routes, plans, row counts, settings, scan counters and faults.
+An evidence directory, encoding or write failure fails the check.
+Without the variable, the check writes no evidence file.
+
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
@@ -57,6 +93,8 @@ The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data`.
 A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
 A target that requires dependencies to resolve inside the copy extracts the same archive there.
+Bun build inputs can be read-only, and a staged copy can keep those permissions.
+A fixture can derive a changed file by creating it in the build's own staging directory instead of reopening a staged input.
 
 When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes the frozen install on Linux, it locks the checkout directory itself, so publishers sharing a checkout take turns without a lock file or write access to the checkout's parent.
 The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.

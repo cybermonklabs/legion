@@ -52,6 +52,10 @@ Counts, retry decisions and caller refusals are unchanged.
 The GitHub proxy, `GET /api/github/rest/`, answers GitHub's failures itself (`proxyREST` in `internal/dispatch/githubapi/proxy.go`).
 Its WARN lines name the GitHub path, and beside it GitHub's status, the limit or the GitHub call's error as text where the failure has one.
 When the installation lookup reports no installation for the repository, or a suspended one, the proxy answers `404 GITHUB_APP_NOT_INSTALLED`, whose error says when the installation is suspended, and writes no WARN or ERROR line.
+Before the installation lookup or a cached answer, the proxy checks the projects that name the requested repository.
+A repository named only by projects hidden from the caller receives the same `404 GITHUB_APP_NOT_INSTALLED`, without a GitHub request or a shared absent-installation cache entry.
+The check runs again after blocking reads and before publication.
+A failed repository-reference lookup answers `500 INTERNAL_ERROR` and writes `dispatch: GitHub proxy could not read which projects name a repository`.
 A server with no App key answers `503 GITHUB_TOKEN_UNAVAILABLE` and writes `dispatch: GitHub proxy has no App key`.
 A token mint that fails for a reason other than a rate limit answers `502 GITHUB_UPSTREAM` and writes `dispatch: GitHub proxy could not mint an installation token`.
 A rate limit met at the installation lookup or the token mint answers `503 GITHUB_RATE_LIMITED` with `Retry-After` and writes `dispatch: GitHub proxy answered a rate limit`, since the proxy looks for no kept answer before it holds a token.

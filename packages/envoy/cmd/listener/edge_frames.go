@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -118,7 +119,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		if _, _, err := exactFrameField(data, "role"); err != nil {
 			return frameKeyWithheld(err)
 		}
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
+		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
 				return verdict
 			}
@@ -150,17 +151,17 @@ func exactFrameTopic(data []byte) (string, bool, error) {
 	return exactFrameField(data, "topic")
 }
 
-func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
-	topic, _ := fieldText("topic", frame.topic)
-	if mark, _ := fieldText("role", frame.mark); mark != "" {
+func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
+	topic, _ := roleframe.FieldText("topic", frame.Topic)
+	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
 		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
 			return frameDrops(withheldProjectNotHeld), true
 		}
 	}
-	if _, lane := roleOfLaneTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
+	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
 		return frameDrops(withheldProjectNotHeld), false
 	}
-	if roleOfProjects(frame.role, projects) {
+	if roleOfProjects(frame.Role, projects) {
 		return framePasses(), true
 	}
 	return frameDrops(withheldProjectNotHeld), true
@@ -183,11 +184,11 @@ var errAmbiguousFrameKey = errors.New("a frame names the field under more than o
 var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
 
 func frameIsJSON(data []byte) bool {
-	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
+	return json.Valid(roleframe.TrimBOM(data))
 }
 
 func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
+	return exactJSONString(roleframe.TrimBOM(data), key)
 }
 
 func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
@@ -221,10 +222,11 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
+	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
+	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
-	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchProjectableFrame{event: event, delivery: delivery}
-		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	case held(project) && (child == "" || held(child)):
+		projected := frame.project(data, held, nil)
 		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -236,40 +238,64 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	case err != nil:
 		return frameKeyWithheld(err), true
 	case direct && ownFrameAgentSubject(sessionID, projects, subject):
-		return frameDrops(withheldProjectNotHeld), false
+		projected := frame.project(data, held, nil)
+		return projected, projected.action != framePass
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
 }
 
+var followerEventTypes = []string{"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"}
+
 type dispatchProjectableFrame struct {
 	event    map[string]json.RawMessage
 	delivery json.RawMessage
+	session  string
 }
 
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnplaced func() bool) frameVerdict {
 	if frame.event == nil {
 		return framePasses()
 	}
-	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
-	if !projection.Needed() {
-		return framePasses()
+	kind, source := jsonText(frame.event["type"]), jsonText(frame.event["project"])
+	actorHidden, err := frame.hideActor(source, sees)
+	if err != nil {
+		return frameKeyWithheld(err)
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
-	if payload == nil {
-		return framePasses()
+	followerEvent := slices.Contains(followerEventTypes, kind)
+	var originalFollower json.RawMessage
+	if followerEvent {
+		originalFollower = payload["session_id"]
 	}
-	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	originalBody, originalSessions := payload["body"], payload["ask_sessions"]
+	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(payload, source, sees, seesUnplaced, nil)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	if projected == nil {
+	followersChanged, err := frame.keepOwnFollower(payload, originalFollower, originalSessions, seesUnplaced)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if followersChanged {
+		projected, err = json.Marshal(payload)
+		if err != nil {
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	if projected != nil {
+		frame.event["payload"] = projected
+	}
+	redacted, payloadActorHidden, err := contracts.RedactDispatchActors(frame.event["payload"], source, sees)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if !actorHidden && projected == nil && !payloadActorHidden {
 		return framePasses()
 	}
-	frame.event["payload"] = projected
+	frame.event["payload"] = redacted
 	event, err := json.Marshal(frame.event)
 	if err == nil && frame.delivery != nil {
 		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
@@ -277,7 +303,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -285,13 +311,16 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
-	if body := payload["body"]; !bytes.Equal(body, originalBody) {
+	if actorHidden {
+		delete(envelope, "source_session")
+	}
+	followerHidden := followerEvent && !bytes.Equal(payload["session_id"], originalFollower)
+	if body := payload["body"]; followerHidden || !bytes.Equal(body, originalBody) {
 		owner := jsonText(frame.event["issue_key"])
 		if slug := jsonText(payload["artifact_slug"]); slug != "" {
-			owner = jsonText(frame.event["project"]) + "/" + slug
+			owner = source + "/" + slug
 		}
-		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
-		envelope["payload_summary"], _ = json.Marshal(summary)
+		envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, jsonText(body)))
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
@@ -299,6 +328,57 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	}
 	raw := json.RawMessage(encoded)
 	return frameVerdict{action: framePass, projected: &raw}
+}
+
+func (frame dispatchProjectableFrame) hideActor(source string, sees func(string) bool) (bool, error) {
+	fields, err := exactJSONObject(frame.event["actor"])
+	if err != nil {
+		return false, err
+	}
+	if _, err := exactJSONObject(fields["act"]); err != nil {
+		return false, err
+	}
+	actor, hidden, err := contracts.RedactDispatchActors(frame.event["actor"], source, sees)
+	if err != nil || !hidden {
+		return false, err
+	}
+	frame.event["actor"] = actor
+	return true, nil
+}
+
+func (frame dispatchProjectableFrame) keepOwnFollower(payload map[string]json.RawMessage, follower, sessions json.RawMessage, seesUnplaced func() bool) (bool, error) {
+	hidesUnplaced := func() bool { return seesUnplaced == nil || !seesUnplaced() }
+	changed := false
+	if follower != nil {
+		_, shown := payload["session_id"]
+		own := jsonText(follower) == frame.session
+		if own && !shown {
+			payload["session_id"] = follower
+			changed = true
+		} else if !own && shown && hidesUnplaced() {
+			delete(payload, "session_id")
+			changed = true
+		}
+	}
+	if sessions == nil {
+		return changed, nil
+	}
+	var followers []string
+	if err := json.Unmarshal(sessions, &followers); err != nil {
+		return false, err
+	}
+	own := slices.DeleteFunc(followers, func(id string) bool { return id != frame.session })
+	if len(own) != len(followers) {
+		if !hidesUnplaced() {
+			return changed, nil
+		}
+		sessions, _ = json.Marshal(own)
+	}
+	if bytes.Equal(payload["ask_sessions"], sessions) {
+		return changed, nil
+	}
+	payload["ask_sessions"] = sessions
+	return true, nil
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
@@ -380,8 +460,8 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -446,8 +526,8 @@ func exactJSONString(doc []byte, key string) (string, bool, error) {
 func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return

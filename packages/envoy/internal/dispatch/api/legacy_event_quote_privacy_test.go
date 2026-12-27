@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -170,19 +171,44 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 	}
 	projected := legacy
 	projected.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	changed, err := projectEventRelationships(&projected, viewer, authoritative)
+	changed, err := projectEventRelationships(&projected, eventReader{viewer: viewer, seesUnknownReplySource: authoritative})
 	if err != nil || !changed {
 		t.Fatalf("authoritative legacy projection changed=%t: %v", changed, err)
 	}
 	assertQuote(projected.Payload.(json.RawMessage), false)
 	control := legacy
 	control.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	changed, err = projectEventRelationships(&control, viewer, func() bool { return filteredComplete })
+	changed, err = projectEventRelationships(&control, eventReader{viewer: viewer, seesUnknownReplySource: func() bool { return filteredComplete }})
 	if err != nil || changed {
 		t.Fatalf("filtered-global-fact removal control changed=%t: %v", changed, err)
 	}
 	assertQuote(control.Payload.(json.RawMessage), true)
 	if after := storedPayload(); !bytes.Equal(after, before) {
 		t.Fatalf("event projection changed stored payload: before %s; after %s", before, after)
+	}
+}
+
+func TestUnknownReplySourceRefusesALimitedViewerWhoSeesEveryProject(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	fixture := accessFixture{handler: handler, database: database, deps: deps}
+	for _, person := range []string{accessOwner, accessFull} {
+		seedMember(t, database, deps, person, "full", "")
+	}
+	fixture.project(t, "REPLY")
+	for _, open := range []bool{false, true} {
+		viewer := model.Viewer{Person: accessFull, Open: open, Sees: []string{"REPLY"}}
+		unknown := served.eventSeesUnknownReplySource(t.Context(), viewer)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(`{"body":"Readable reply","reply_block":{"node":"comment/source#b1","block_id":"b1","text":"Other person's words"}}`), &fields); err != nil {
+			t.Fatal(err)
+		}
+		projected, err := contracts.ProjectableDispatchEvent("comment.created").Apply(fields, "REPLY", func(string) bool { return true }, unknown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if open && projected != nil || !open && (projected == nil || strings.Contains(string(projected), "Other person's words")) {
+			t.Fatalf("open=%t reply projection=%s", open, projected)
+		}
 	}
 }

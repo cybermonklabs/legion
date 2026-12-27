@@ -16,11 +16,17 @@ func IssuePriorityReadTerms(ctx context.Context, subjects, resolved string) stri
 // IssuePriorityReadTermsOn resolves numeric priorities over an existing issue chain while
 // retaining values whose inheritance passes through an ancestor the caller cannot read.
 func IssuePriorityReadTermsOn(ctx context.Context, chain string) string {
-	const walk = "priority_resolved_read"
+	return IssuePriorityReadTermsOnto(ctx, chain, "priority_resolved")
+}
+
+// IssuePriorityReadTermsOnto is IssuePriorityReadTermsOn under the term name resolved, for a statement that resolves
+// the priorities of two chains.
+func IssuePriorityReadTermsOnto(ctx context.Context, chain, resolved string) string {
+	walk := resolved + "_read"
 	return walk + `_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from ` + chain + ` c where c.priority_open
-	), ` + issuePriorityAnswer(walk) + ", " + retainedPriorityTerms(ctx, walk, "priority_resolved")
+	), ` + issuePriorityAnswer(walk) + ", " + retainedPriorityTerms(ctx, walk, resolved)
 }
 
 func retainedPriorityTerms(ctx context.Context, walk, resolved string) string {

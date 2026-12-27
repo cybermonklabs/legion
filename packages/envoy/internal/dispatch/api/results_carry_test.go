@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +120,27 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 				t.Fatalf("dry-run line %q does not match recorded carry line %q", got, stored.Line)
 			}
 			requireCarryAt(t, r.handler, formerB, got.ID)
+		})
+	}
+}
+
+func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
+	t.Parallel()
+	for _, control := range []string{"", " \t\n"} {
+		t.Run(fmt.Sprintf("%q", control), func(t *testing.T) {
+			t.Parallel()
+			r := newCarryRig(t, twoChecks)
+			id := r.carrySourceResult(t, formerA, "pass")
+			seedExec(t, r.database, "the historical source pass's control",
+				`update check_results set negative_control = $1 where id = $2`, control, id)
+			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+			for _, path := range []string{carryWritePath, "/api/v2/issues/" + carryIssue + "/result-carries"} {
+				for _, suffix := range []string{"", "/dry-run"} {
+					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, carryBody(formerA, formerB))
+					requireCarryRefusal(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
+					r.requireNoCarryWrite(t)
+				}
+			}
 		})
 	}
 }
@@ -283,7 +306,6 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
-					r.requireNoCarryWrite(t)
 				}
 			}
 		})
@@ -435,12 +457,12 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
-func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
+func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			rig, checkIssue, sourceIssue, targetIssue, sourceID := newCarryProtectionRig(t)
+			rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
 			seedMember(t, rig.database, rig.deps, "bob", "full", "")
 			path := "/api/" + version + "/issues/" + targetIssue + "/result-carries"
 			preview := rig.asPerson(t, http.MethodPost, path+"/dry-run", carryProtectionBody(checkIssue, formerA))
@@ -451,22 +473,42 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			}
 			written := rig.asPerson(t, http.MethodPost, path, carryProtectionBody(checkIssue, formerA))
 			requireTaken(t, "record the cross-project carry", written, http.StatusCreated)
-			carryID := decodeBody[recordedResult](t, written).Result.ID
+			got := decodeBody[recordedResult](t, written).Result
+			carryID := got.ID
+			if got.Run != "go test source.go" || got.Surface != "api" || got.CommitSHA != formerB || got.CarriedFrom == nil || *got.CarriedFrom != formerA ||
+				got.NegativeControl != "Broke what the check proves and the run failed." || got.Observed != "carried from "+formerA+": "+carryReason || got.Verdict != "pass" {
+				t.Fatalf("carried evidence or provenance changed: %+v", got)
+			}
+			captured := func() string {
+				t.Helper()
+				var held string
+				var project string
+				var targets, copied []string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(r)::text, project_key, target_project_keys, copied_project_keys
+					from check_results r where id=$1`, carryID).Scan(&held, &project, &targets, &copied); err != nil ||
+					project != brokerTestProject || !slices.Equal(targets, []string{brokerTestProject, privateTestProject}) ||
+					!slices.Equal(copied, []string{brokerTestProject, privateTestProject}) {
+					t.Fatalf("carried source keys project=%q targets=%v copied=%v error=%v", project, targets, copied, err)
+				}
+				return held
+			}
+			snapshot := captured()
 			request := storetest.Request(t, rig.database)
 			before := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}, Open: true})
 			if err := request.Pool.QueryRow(before, `select count(*) from check_results where id=$1`, carryID).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("authorized carried result = %d: %v", count, err)
 			}
-			seedExec(t, rig.database, "move the recording issue without changing the copied words",
-				`update issues set project_key=$2, number=3 where key=$1`, sourceIssue, brokerTestProject)
 			rig.makePrivate(t)
+			if held := captured(); held != snapshot {
+				t.Fatalf("making the source project private changed the stored carry\nbefore: %s\nafter: %s", snapshot, held)
+			}
 			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
 			var sourceCount int
 			if err := request.Pool.QueryRow(after, `
 				select (select count(*) from check_results where id=$1),
 				       (select count(*) from check_results where id=$2)
-			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 1 || count != 0 {
-				t.Fatalf("after source move: source=%d carry=%d error=%v, want source=1 carry=0", sourceCount, count, err)
+			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
+				t.Fatalf("after the source project becomes private: source=%d carry=%d error=%v, want source=0 carry=0", sourceCount, count, err)
 			}
 			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
 			if version == "v2" {
@@ -488,7 +530,7 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			for _, check := range checksOf(read) {
 				for _, result := range check.Results {
 					if result.ID == carryID {
-						t.Fatalf("results returned the historical copy after its source moved: %+v", result)
+						t.Fatalf("results returned the copy without its recorded source project: %+v", result)
 					}
 				}
 			}

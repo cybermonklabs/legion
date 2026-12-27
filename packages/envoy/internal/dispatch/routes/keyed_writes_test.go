@@ -20,7 +20,7 @@ var browserWrites = map[string]string{
 	"POST /auth/github/complete": "the GitHub link completion refuses a machine credential and takes its flow's pending row once, so a repeat of the same POST finds it taken and links nothing",
 	"POST /api/csp-reports":      "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
 	"POST /api/v2/rum/forward":   "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
-	githubapi.Prefix:             "the GitHub proxy answers every method but GET 405 and writes nothing",
+	githubapi.Prefix:             "the GitHub proxy answers every method but GET 405; GET may idempotently queue a provider-observed pull request for a read of its words",
 	"/":                          "the dashboard's files are read and never written",
 }
 

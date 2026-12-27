@@ -49,10 +49,22 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Denied', '{"kind":"user","id":"alice"}', '00000003')`,
-		`update issues set project_key = 'PRIV' where key = 'PUB-1'`,
+		// issues_key_has_project_prefix judges the row before the policy does, so the key moves too.
+		`update issues set key = 'PRIV-3', project_key = 'PRIV', number = 3 where key = 'PUB-1'`,
 	} {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)
+		}
+		tx, err := request.Begin(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(member, statement)
+		if refusedByPolicy(err) {
+			t.Errorf("control, the policy refused %s to a viewer that sees both projects: %v", statement, err)
+		}
+		if err := tx.Rollback(member); err != nil {
+			t.Fatal(err)
 		}
 	}
 	policyIssueKeys(t, ctx, system.Pool, []string{"PRIV-1", "PUB-1"})

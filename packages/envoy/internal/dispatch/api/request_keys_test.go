@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1084,36 +1085,116 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 
 func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 	t.Parallel()
-	checks := newCheckRunsFake()
-	standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
-	handler, database, served := standIn.process(t, nil)
-	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
-	closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
-	closeCheckStoredMerge(t, database, issue)
-	closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
-	standIn.fake.answers(openPullAt(91, issue))
-	forgetCommitPullReads(t, served)
-	const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
-	if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
-		t.Fatalf("the new head was already stored before the close")
-	}
+	for _, unavailable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("GitHub unavailable %t", unavailable), func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
+				t.Fatalf("the new head was already stored before the close")
+			}
 
-	close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-	const key = "retry-close-after-discovery"
-	checks.failWith(http.StatusBadGateway)
-	closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
-	closeCheckStatus(t, database, issue, "triage", false)
-	if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
-		t.Fatalf("refused close stored %d discovered heads, want one", got)
-	}
+			close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+			const key = "retry-close-after-discovery"
+			passed := completedRun(91, ciCheckRun, "success")
+			if unavailable {
+				checks.failWith(http.StatusBadGateway)
+			} else {
+				checks.set(headCommit, passed)
+			}
+			closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
+				t.Fatalf("refused close stored %d discovered heads, want one", got)
+			}
+			if !unavailable {
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+					t.Fatalf("refused close asked for a whole read of %q, want %s", asked, headCommit)
+				}
+			}
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+				t.Fatalf("discovery marked %d close keys committed, want none", got)
+			}
+			if !unavailable {
+				seedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, closeCheckRepo)
+				preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
+				closeCheckRefusal(t, preview, http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != "" {
+					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
+				}
+			}
 
-	checks.failWith(0)
-	checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
-	requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
-	closeCheckStatus(t, database, issue, "done", true)
-	requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
-	if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
-		t.Errorf("the successful close marked %d keys committed, want one", got)
+			checks.failWith(0)
+			checks.set(headCommit, passed)
+			deliverListenerCIRuns(t, standIn.records, closeCheckRepo, 91, headCommit, []map[string]any{passed})
+			requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
+				t.Errorf("the successful close marked %d keys committed, want one", got)
+			}
+		})
+	}
+}
+
+func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"results", "close preflight", "keyed close"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Keep the refresh after an answer error").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			seedExec(t, database, "an earlier result stamp", `
+				update check_results set check_version = check_version - 1, check_sha256 = repeat('0', 64)
+				where issue_key = $1 and check_block_id = 'manual'
+			`, issue)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
+			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
+			served.deps.Store = storetest.TracedStore(t, database, fault)
+			ctx := t.Context()
+			switch route {
+			case "results":
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, nil, nil)
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
+					t.Fatalf("results read returned %v, want the original block-text query error", err)
+				}
+			case "close preflight":
+				read, err := served.readCloseChecks(ctx, issue, nil)
+				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
+					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
+					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)
+				}
+			case "keyed close":
+				const key = "close-after-answer-error"
+				close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+				closeCheckRefusal(t, close(key), http.StatusInternalServerError, "INTERNAL")
+				if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+					t.Fatalf("the failed close marked %d action keys committed, want none", got)
+				}
+			}
+			if fault.failed.Load() == 0 {
+				t.Fatal("the read never reached the failing check-word query")
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+				t.Errorf("the answer error left a whole-read request for %q, want %s", asked, headCommit)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
 	}
 }
 
@@ -1544,6 +1625,197 @@ func TestAKeyedMetadataWriteKeepsAnAdministratorsNarrowProjectAuthority(t *testi
 			}
 			if claims != 0 {
 				t.Fatalf("the missing metadata target claimed %d keys", claims)
+			}
+		})
+	}
+}
+
+func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			served := rig.served
+			const pattern = "/test/stored-refusal/writes"
+			var (
+				runs         atomic.Int32
+				allowRefusal atomic.Bool
+				refusalCalls atomic.Int32
+				successCalls atomic.Int32
+				seenStatus   atomic.Int32
+				seenBody     atomic.Value
+				answerStatus atomic.Int32
+			)
+			allowRefusal.Store(true)
+			answerStatus.Store(http.StatusConflict)
+			check := func(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+				if status == http.StatusCreated {
+					successCalls.Add(1)
+					return true
+				}
+				refusalCalls.Add(1)
+				seenStatus.Store(int32(status))
+				seenBody.Store(string(body))
+				if allowRefusal.Load() {
+					return true
+				}
+				WriteJSON(w, http.StatusConflict, errorBody{Code: "CONFLICT", Error: "conflict without hidden details"})
+				return false
+			}
+			var route apiRoute
+			if version == "v1" {
+				route = v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern},
+					map[string]keyedRoute{http.MethodPost + " " + pattern: {authorizeStoredAnswer: check}})
+			} else {
+				route = apiRoute{
+					routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, AuthorizeStoredAnswer: check},
+					Version:  apiV2,
+				}
+			}
+			limit, tooLarge := routeBody(http.MethodPost, pattern)
+			route.BodyLimit = routeBodyLimit{limit, tooLarge}
+			mux := http.NewServeMux()
+			mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
+				run := runs.Add(1)
+				var input struct {
+					Items []refusalItem `json:"items"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Errorf("decode the test route's body: %v", err)
+				}
+				if input.Items != nil {
+					for _, item := range input.Items {
+						noteRefusalItem(r.Context(), item)
+					}
+					body := fmt.Sprintf(`{"code":"CONFLICT","error":"quotes hidden-item-text run=%d","quoted":["hidden-item-text"]}`, run)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+					w.Header().Set("Retry-After", "7")
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, body)
+					return
+				}
+				if status := int(answerStatus.Load()); status == http.StatusConflict {
+					WriteJSON(w, status, errorBody{Code: "CONFLICT", Error: fmt.Sprintf("hidden-commit-abc123 run=%d", run)})
+					return
+				}
+				WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
+			})))
+
+			first := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if first.Code != http.StatusConflict || replayed(first) || runs.Load() != 1 || refusalCalls.Load() != 0 {
+				t.Fatalf("initial refusal: status=%d replayed=%t runs=%d hook=%d body=%s",
+					first.Code, replayed(first), runs.Load(), refusalCalls.Load(), first.Body)
+			}
+			allowed := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if allowed.Code != http.StatusConflict || !replayed(allowed) || !bytes.Equal(allowed.Body.Bytes(), first.Body.Bytes()) ||
+				runs.Load() != 1 || refusalCalls.Load() != 1 || successCalls.Load() != 0 ||
+				seenStatus.Load() != http.StatusConflict || seenBody.Load() != first.Body.String() {
+				t.Fatalf("allowed refusal repeat: status=%d replayed=%t runs=%d refusalCalls=%d successCalls=%d seenStatus=%d body=%s",
+					allowed.Code, replayed(allowed), runs.Load(), refusalCalls.Load(), successCalls.Load(), seenStatus.Load(), allowed.Body)
+			}
+			allowRefusal.Store(false)
+			denied := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if denied.Code != http.StatusConflict || replayed(denied) || runs.Load() != 1 || refusalCalls.Load() != 2 ||
+				strings.Contains(denied.Body.String(), "hidden-commit-abc123") ||
+				!strings.Contains(denied.Body.String(), "conflict without hidden details") {
+				t.Fatalf("denied refusal repeat: status=%d replayed=%t runs=%d refusalCalls=%d body=%s",
+					denied.Code, replayed(denied), runs.Load(), refusalCalls.Load(), denied.Body)
+			}
+			answerStatus.Store(http.StatusCreated)
+			created := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 2}, "alice", "success-key")
+			if created.Code != http.StatusCreated || runs.Load() != 2 {
+				t.Fatalf("initial success: status=%d runs=%d body=%s", created.Code, runs.Load(), created.Body)
+			}
+			replayedOK := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 2}, "alice", "success-key")
+			if replayedOK.Code != http.StatusCreated || !replayed(replayedOK) || runs.Load() != 2 ||
+				successCalls.Load() != 1 || refusalCalls.Load() != 2 {
+				t.Fatalf("success repeat: status=%d replayed=%t runs=%d successCalls=%d refusalCalls=%d body=%s",
+					replayedOK.Code, replayed(replayedOK), runs.Load(), successCalls.Load(), refusalCalls.Load(), replayedOK.Body)
+			}
+
+			allowRefusal.Store(true)
+			const hiddenSession, deletedSession = "noted-hidden-session", "noted-deleted-session"
+			seedBroadcastSession(t, rig, hiddenSession, privateTestProject)
+			seedBroadcastSession(t, rig, deletedSession, brokerTestProject)
+			readable := refusalItem{Table: "issues", ID: rig.issue(t, brokerTestProject, "Stays readable", nil)}
+			hidden := refusalItem{Table: "issues", ID: rig.issue(t, privateTestProject, "Becomes hidden", nil)}
+			rows := []struct {
+				name  string
+				items []refusalItem
+				kept  bool
+			}{
+				{"no_item", []refusalItem{}, true},
+				{"a_readable_item", []refusalItem{readable}, true},
+				{"a_readable_project", []refusalItem{{Table: "projects", ID: brokerTestProject}}, true},
+				{"a_hidden_item_beside_a_readable_one", []refusalItem{readable, hidden}, false},
+				{"a_hidden_session", []refusalItem{{Table: "agent_sessions", ID: hiddenSession}}, false},
+				{"a_deleted_item", []refusalItem{{Table: "agent_sessions", ID: deletedSession}}, false},
+				{"an_item_of_an_unknown_table", []refusalItem{{Table: "a_table_of_another_build", Kind: "issue", ID: readable.ID}}, false},
+				{"an_item_of_no_table", []refusalItem{{ID: readable.ID}}, false},
+				{"an_item_of_no_id", []refusalItem{{Table: "issues"}}, false},
+			}
+			send := func(index int) *httptest.ResponseRecorder {
+				return keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"items": rows[index].items}, "bob", fmt.Sprintf("noted-%d", index))
+			}
+			refused := make([]*httptest.ResponseRecorder, len(rows))
+			for index, row := range rows {
+				refused[index] = send(index)
+				if refused[index].Code != http.StatusConflict || replayed(refused[index]) {
+					t.Fatalf("%s: the first write answered %d %s", row.name, refused[index].Code, refused[index].Body)
+				}
+			}
+			ran := runs.Load()
+			requireSame := func(t *testing.T, when string, index int) {
+				t.Helper()
+				again := send(index)
+				if again.Code != http.StatusConflict || !replayed(again) || !bytes.Equal(again.Body.Bytes(), refused[index].Body.Bytes()) ||
+					again.Header().Get("Content-Length") != refused[index].Header().Get("Content-Length") {
+					t.Errorf("%s, the repeat answered %d %v %s, want the first answer %s", when, again.Code, again.Header(), again.Body, refused[index].Body)
+				}
+				for name := range again.Header() {
+					if strings.HasPrefix(name, storedSuccessorValue) {
+						t.Errorf("the repeat carries the stored value %q", name)
+					}
+				}
+			}
+			seedExec(t, rig.database, "delete a noted session", `delete from agent_sessions where id = $1`, deletedSession)
+			for index, row := range rows {
+				t.Run("nothing_private/"+row.name, func(t *testing.T) { requireSame(t, "while nothing is private", index) })
+			}
+			rig.makePrivate(t)
+			for index, row := range rows {
+				t.Run("private/"+row.name, func(t *testing.T) {
+					if row.kept {
+						requireSame(t, "while every noted item is readable", index)
+						return
+					}
+					again := send(index)
+					want := withheldAnswer("CONFLICT")
+					if again.Code != http.StatusConflict || !replayed(again) || again.Body.String() != want {
+						t.Errorf("the repeat answered %d, replayed=%t, %s; want 409 %s", again.Code, replayed(again), again.Body, want)
+					}
+					if length := again.Header().Get("Content-Length"); length != "" || again.Header().Get("Retry-After") != "7" {
+						t.Errorf("the repeat has the headers %v, want the first answer's without its length", again.Header())
+					}
+				})
+			}
+			if runs.Load() != ran {
+				t.Errorf("the repeats ran the write %d times, want none", runs.Load()-ran)
+			}
+			var stored http.Header
+			if err := rig.database.Pool.QueryRow(t.Context(), `select headers from request_keys where idempotency_key = 'noted-3'`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if len(stored[storedRefusalItems]) != 1 {
+				t.Errorf("the refusal's items are not stored: %v", stored)
+			}
+			takeSuccessorValues(stored)
+			for name := range stored {
+				if strings.HasPrefix(name, storedSuccessorValue) {
+					t.Errorf("an older build would send the stored value %q", name)
+				}
 			}
 		})
 	}

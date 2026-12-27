@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -239,7 +240,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "review", "merge_group":
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
+		return false, in.applyGitHubAuthority(ctx, envelope)
 	default:
 		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
@@ -474,6 +475,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if isDeadlock(err) {
+		notStored = true
+		in.logDeadlockHandBack(msg, err, envelope.SourceEventID)
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
 		return
@@ -549,6 +555,51 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 		return
 	}
 	in.tuning.log.Warn("dispatch delivery: a GitHub authority event was not applied; handing the envelope back",
+		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
+		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+}
+
+const sqlStateDeadlockDetected = "40P01"
+
+func isDeadlock(err error) bool {
+	return hasSQLState(err, sqlStateDeadlockDetected)
+}
+
+func hasSQLState(err error, code string) bool {
+	if err == nil {
+		return false
+	}
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr != nil && pgErr.Code == code
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok {
+		var pgErr *pgconn.PgError
+		if as.As(&pgErr) && pgErr != nil && pgErr.Code == code {
+			return true
+		}
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasSQLState(wrapped.Unwrap(), code)
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if hasSQLState(child, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (in *Intake) logDeadlockHandBack(msg *natsgo.Msg, err error, guid string) {
+	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	if delivered > in.tuning.headWriteMaxDeliveries {
+		in.tuning.log.Error("dispatch delivery: an event hit a PostgreSQL deadlock past the head-write delivery cap; handing the envelope back, still holding an in-flight slot",
+			"subject", msg.Subject, "delivery_guid", guid, "deliveries", delivered,
+			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+		return
+	}
+	in.tuning.log.Warn("dispatch delivery: an event hit a PostgreSQL deadlock; handing the envelope back",
 		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 }
@@ -832,12 +883,13 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 
 // proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
 // the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
-// no merged head, and any other list is at's only when it came in one page whose last commit is
-// at's commit. A list of several pages may join pages GitHub answered at different heads, and a
-// list that names no last commit, one of no commits included, names no head: GitHub answers the
-// commits of the head the pull request stands at when it reads them, which a head or base move
-// can change under the read. Where the list proves nothing, the head's own commits are read
-// through GitHub's comparison of the base and the head (readAt), which names both.
+// no merged head, and any other list is at's only when all its commits came from the first page
+// and its last commit is at's commit. Nonempty later pages may join commits GitHub answered at
+// different heads; empty continuation probes cannot. A list that names no last commit, one of
+// no commits included, names no head: GitHub answers the commits of the head the pull request
+// stands at when it reads them, which a head or base move can change under the read. Where the
+// list proves nothing, the head's own commits are read through GitHub's comparison of the base
+// and the head (readAt), which names both.
 //
 // The list names no base either. The reconcile's refresh and the results read-through take the
 // base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
@@ -848,7 +900,7 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // attributed from a pair no read named.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
-		list.Pages == 1 && list.Last == at.sha
+		list.FirstPageOnly && list.Last == at.sha
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):

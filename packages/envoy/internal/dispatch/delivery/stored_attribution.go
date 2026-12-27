@@ -64,6 +64,8 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
 			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
+		batch.Queue("mark unchanged stored rows checked", markStoredRowsChecked,
+			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
@@ -442,8 +444,8 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 		case writeFollow:
 			issue = j.followed
 		}
-		write := j.write != writeNothing
-		if write && !sameText(j.issue, issue) {
+		write := j.write != writeNothing && !sameText(j.issue, issue)
+		if write {
 			writes.changed++
 		}
 		writes.repos, writes.numbers = append(writes.repos, j.repo), append(writes.numbers, j.number)
@@ -455,11 +457,15 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 
 const writeStoredRows = `
 	update delivery_pull_requests pr
-	set issue_key = case when given.write then given.issue else pr.issue_key end,
-		updated_at = case when given.write and pr.issue_key is distinct from given.issue then now() else pr.updated_at end,
-		attribution_checked_at = now()
+	set issue_key = given.issue, updated_at = now(), attribution_checked_at = now()
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
-	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+	where given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+
+const markStoredRowsChecked = `
+	update delivery_pull_requests pr
+	set attribution_checked_at = now()
+	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
+	where not given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -533,9 +539,13 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return store.ExecLockWait(ctx, tx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(key)
 		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
 			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
+		repos, numbers); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, refs.PullRequestWritersMark, repos, numbers)
+	return err
 }

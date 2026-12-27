@@ -660,11 +660,11 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		t.Fatalf("resolve changed targets: %v", err)
 	}
 	want := model.ReferenceChanges{Targets: []model.ChangedReference{
-		{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
-		{Kind: "issue", ID: "CORE-1"},
-		{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec"},
-		{Kind: "artifact", ID: shotID, Ref: "dispatch://agent/session-1/artifact/shot-png"},
-		{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit"},
+		{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook", Project: new("CORE")},
+		{Kind: "issue", ID: "CORE-1", Project: new("CORE")},
+		{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec", Project: new("CORE")},
+		{Kind: "artifact", ID: shotID, Ref: "dispatch://agent/session-1/artifact/shot-png", Project: new("")},
+		{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit", Project: new("CORE")},
 	}}
 	if !reflect.DeepEqual(changes, want) {
 		t.Fatalf("changed targets = %#v, want %#v", changes, want)
@@ -691,8 +691,8 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 	}
 	wantPastCap := model.ReferenceChanges{
 		Targets: []model.ChangedReference{
-			{Kind: "issue", ID: "CORE-1"},
-			{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit"},
+			{Kind: "issue", ID: "CORE-1", Project: new("CORE")},
+			{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit", Project: new("CORE")},
 		},
 		TruncatedKinds: []string{"artifact"},
 	}
@@ -723,8 +723,8 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	insertItemWithID(t, tx, ItemMessage, messageID, "CORE-1")
 
 	issueKey := "CORE-1"
-	issue := model.ChangedReference{Kind: "issue", ID: issueKey}
-	ask := model.ChangedReference{Kind: "ask", ID: askID, IssueKey: &issueKey}
+	issue := model.ChangedReference{Kind: "issue", ID: issueKey, Project: new("CORE")}
+	ask := model.ChangedReference{Kind: "ask", ID: askID, IssueKey: &issueKey, Project: new("CORE")}
 	blockOf := func(kind ItemKind, id string) Target {
 		return Target{Kind: kind.BlockKind(), ID: itemBlockNodeID(kind, id, "b1")}
 	}
@@ -734,10 +734,10 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		want   []model.ChangedReference
 	}{
 		{"a document of the issue", Target{Kind: "artifact", ID: specKey}, []model.ChangedReference{
-			{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec"}, issue,
+			{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec", Project: new("CORE")}, issue,
 		}},
 		{"a block of that document", Target{Kind: "block", ID: specKey + "#b1"}, []model.ChangedReference{
-			{Kind: "block", ID: specKey + "#b1", ArtifactID: &specID, Ref: BlockRef("dispatch://CORE-1/spec", "b1")}, issue,
+			{Kind: "block", ID: specKey + "#b1", ArtifactID: &specID, Ref: BlockRef("dispatch://CORE-1/spec", "b1"), Project: new("CORE")}, issue,
 		}},
 		{"an ask of the issue", Target{Kind: "ask", ID: askID}, []model.ChangedReference{ask, issue}},
 		{"a part of that ask", blockOf(ItemAsk, askID), []model.ChangedReference{ask, issue}},
@@ -746,7 +746,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		{"a message of the issue", Target{Kind: "message", ID: messageID}, []model.ChangedReference{issue}},
 		{"a block of that message", blockOf(ItemMessage, messageID), []model.ChangedReference{issue}},
 		{"a document of a project, which no issue holds", Target{Kind: "artifact", ID: runbookKey}, []model.ChangedReference{
-			{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
+			{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook", Project: new("CORE")},
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -851,5 +851,35 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 		Targets: []model.ChangedReference{ask}, TruncatedKinds: []string{"issue"},
 	}) {
 		t.Fatalf("%d issues over two parts merged = %#v, want the issue kind truncated and the ask named", CountedChangeLimit+1, pastCap)
+	}
+}
+
+func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplaced(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	document, _ := createReferenceArtifact(t, tx, "", "CORE", "questions")
+	visible, reserved := uuid.NewString(), uuid.NewString()
+	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question, reader_person)
+		values ($1::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Public?', null),
+		       ($2::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Reserved?', 'alice')`, visible, reserved, document); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: visible}, {Kind: "ask", ID: reserved}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.ChangedReference{
+		{Kind: "ask", ID: visible, ArtifactID: &document, Project: new("CORE")},
+		{Kind: "ask", ID: reserved, ArtifactID: &document, Project: new("")},
+	}
+	if !reflect.DeepEqual(changes.Targets, want) {
+		t.Fatalf("document ask changes = %#v, want %#v", changes.Targets, want)
 	}
 }

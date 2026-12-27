@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
@@ -85,9 +88,20 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 				t.Fatalf("the parent-only token did not receive the comment: %+v", limited)
 			}
 			data := limited.data(original)
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(data, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Payload model.CommentEventPayload }
+			if err := json.Unmarshal([]byte(envelope.Payload), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Payload.ReferencesChanged) != 1 || got.Payload.ReferencesChanged[0].ID != "ALPHA-2" {
+				t.Fatalf("references_changed must keep the visible issue only: %+v", got.Payload.ReferencesChanged)
+			}
 			if author.Kind != "system" {
-				if !bytes.Equal(data, original) {
-					t.Fatal("the person's identical comment changed")
+				if got.Payload.Body != body {
+					t.Fatalf("the person's identical comment body changed: got %q, want %q", got.Payload.Body, body)
 				}
 			} else if bytes.Contains(data, []byte(hidden)) || bytes.Contains(data, []byte("triage")) ||
 				!bytes.Contains(data, []byte("ALPHA-2 moved from")) {
@@ -154,5 +168,147 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	if strings.Contains(shown.PayloadSummary, hidden) || strings.Contains(shown.Payload, hidden) ||
 		!strings.Contains(shown.PayloadSummary, "an issue is open") {
 		t.Errorf("limited reader's projected event and summary: %+v", shown)
+	}
+}
+
+func TestFramesNameNoSessionTheirReaderMayNotKnow(t *testing.T) {
+	t.Parallel()
+	const hiddenSession, body = "ses_hidden", "Readable words."
+	hidden := model.Actor{Kind: "session", ID: hiddenSession, Project: new("PRIV")}
+	system := model.Actor{Kind: "system", ID: "dispatch"}
+	own := contracts.LegacyAgentSubject(payloadSession)
+	rig := newPrivateRig(t)
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
+		MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type reader func(subject string, data []byte) frameVerdict
+	edge := func(projects ...string) reader {
+		return func(subject string, data []byte) frameVerdict {
+			return edgeFrameVerdict(nil, payloadSession, projects, subject, data)
+		}
+	}
+	shared := func(private ...string) reader {
+		listing := newPrivateProjects(nil, nil)
+		listing.view.Store(&privateProjectsView{projects: private, readAt: listing.now(), known: true})
+		relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
+		return func(subject string, data []byte) frameVerdict {
+			return relays.privateWithholds(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
+		}
+	}
+	limited := map[string]reader{"edge": edge("ALPHA"), "shared": shared("PRIV")}
+	published := func(kind string, actor model.Actor, payload map[string]any) (string, []byte) {
+		t.Helper()
+		event := issueEvent("ALPHA", kind, payload)
+		event.Actor = actor
+		item, _, err := outbox.Envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.Topic = contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", kind)
+		return item.Topic, marshalListenerEnvelope(t, item)
+	}
+	direct := func(target string) []byte {
+		payload := message("", body, "session:"+target)
+		payload.Author = hidden
+		event := apiEvent("", "message.created", payload)
+		event.Actor = hidden
+		return sent(t, event, map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")
+	}
+	type payload struct {
+		Author      *model.Actor `json:"author"`
+		By          *model.Actor `json:"by"`
+		Body        string       `json:"body"`
+		SessionID   string       `json:"session_id"`
+		AskSessions []string     `json:"ask_sessions"`
+	}
+	type shownEvent struct {
+		Actor   model.Actor `json:"actor"`
+		Payload payload     `json:"payload"`
+	}
+	for _, row := range []struct {
+		name    string
+		frame   func() (string, []byte)
+		want    shownEvent
+		summary string
+		whole   bool
+	}{
+		{"a comment of a hidden session", func() (string, []byte) {
+			return published("comment.created", hidden, map[string]any{"id": commentID, "author": hidden, "body": body})
+		}, shownEvent{system, payload{Author: &system, Body: body}}, "ALPHA-1 comment created: " + body, true},
+		{"the reader's own follow by a hidden session", func() (string, []byte) {
+			return published("ask.follower_added", hidden, map[string]any{"ask_id": "ask", "session_id": payloadSession, "by": hidden})
+		}, shownEvent{system, payload{By: &system, SessionID: payloadSession}}, "ALPHA-1 ask follower_added: " + payloadSession, true},
+		{"a hidden session's own follow of an ask", func() (string, []byte) {
+			return published("ask.follower_added", hidden, map[string]any{"ask_id": "ask", "session_id": hiddenSession, "by": hidden})
+		}, shownEvent{system, payload{By: &system}}, "ALPHA-1 ask follower_added", false},
+		{"a hidden session's own follow of a thread", func() (string, []byte) {
+			return published("thread.follower_added", hidden, map[string]any{"comment_id": commentID, "session_id": hiddenSession, "by": hidden})
+		}, shownEvent{system, payload{By: &system}}, "ALPHA-1 thread follower_added", false},
+		{"a reply on the reader's own ask", func() (string, []byte) {
+			return published("comment.created", payloadPerson, map[string]any{"id": commentID, "author": payloadPerson, "body": body,
+				"ask_sessions": []string{payloadSession, hiddenSession}})
+		}, shownEvent{payloadPerson, payload{Author: &payloadPerson, Body: body, AskSessions: []string{payloadSession}}}, "ALPHA-1 comment created: " + body, false},
+		{"a reply on another session's ask", func() (string, []byte) {
+			return published("comment.created", payloadPerson, map[string]any{"id": commentID, "author": payloadPerson, "body": body,
+				"ask_sessions": []string{hiddenSession}})
+		}, shownEvent{payloadPerson, payload{Author: &payloadPerson, Body: body, AskSessions: []string{}}}, "ALPHA-1 comment created: " + body, false},
+		{"a hidden session's direct message", func() (string, []byte) {
+			return own, direct(payloadSession)
+		}, shownEvent{system, payload{Author: &system, Body: body}}, "approved, go ahead", true},
+	} {
+		subject, data := row.frame()
+		if !bytes.Contains(data, []byte(hiddenSession)) {
+			t.Fatalf("%s: the stored frame names no hidden session: %s", row.name, data)
+		}
+		for name, read := range limited {
+			t.Run(row.name+"/"+name, func(t *testing.T) {
+				verdict := read(subject, data)
+				if verdict.action != framePass {
+					t.Fatalf("the readable frame is withheld: %+v", verdict)
+				}
+				if shown := verdict.data(data); bytes.Contains(shown, []byte(hiddenSession)) || bytes.Contains(shown, []byte("PRIV")) {
+					t.Errorf("the frame names the hidden session: %s", shown)
+				}
+				var envelope contracts.Envelope
+				if err := json.Unmarshal(verdict.data(data), &envelope); err != nil {
+					t.Fatal(err)
+				}
+				var got shownEvent
+				var targeted struct {
+					Event json.RawMessage `json:"event"`
+				}
+				event := json.RawMessage(envelope.Payload)
+				if err := json.Unmarshal(event, &targeted); err != nil {
+					t.Fatal(err)
+				}
+				if targeted.Event != nil {
+					event = targeted.Event
+				}
+				if err := json.Unmarshal(event, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, row.want) || envelope.PayloadSummary != row.summary {
+					t.Errorf("the frame shows %s with summary %q, want %+v with %q", event, envelope.PayloadSummary, row.want, row.summary)
+				}
+			})
+		}
+		whole := map[string]reader{"an all-public deployment": shared()}
+		if row.whole {
+			whole["an edge token of both projects"] = edge("ALPHA", "PRIV")
+		}
+		for name, read := range whole {
+			t.Run(row.name+"/"+name, func(t *testing.T) {
+				if verdict := read(subject, data); verdict.action != framePass || !bytes.Equal(verdict.data(data), data) {
+					t.Errorf("a reader of every project gets %+v %s, want the stored bytes", verdict, verdict.data(data))
+				}
+			})
+		}
+	}
+	for name, read := range limited {
+		if verdict := read(own, direct("ses_other")); verdict.action != frameDrop {
+			t.Errorf("%s: a direct message to another session is not withheld: %+v", name, verdict)
+		}
 	}
 }

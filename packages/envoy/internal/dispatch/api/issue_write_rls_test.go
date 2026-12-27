@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -684,6 +685,86 @@ func TestIssueWriterVisibilityDoesNotChangeStoredInheritance(t *testing.T) {
 						})
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "ADVSAVE")
+	seedMember(t, f.database, f.deps, accessRestricted, "restricted", "ADVSAVE")
+	goals := []string{"goal-above", "goal-first", "goal-second"}
+	for _, goal := range goals {
+		createTestPriority(t, f.handler, map[string]any{"id": goal, "title": "Title of " + goal}, accessOwner)
+	}
+	create := func(t *testing.T, title string, fields map[string]any) string {
+		t.Helper()
+		fields["project"], fields["title"], fields["force"] = "ADVSAVE", title, true
+		return createdIssue(t, "file "+title, f.send(t, http.MethodPost, "/api/v1/issues", fields, accessOwner)).Key
+	}
+	parent := create(t, "Work above", map[string]any{"advances": goals[:1]})
+	standing := func(t *testing.T, q store.Queryer, issue string) []string {
+		t.Helper()
+		var held []string
+		if err := q.QueryRow(t.Context(), `select coalesce(array_agg(to_id order by to_id) filter (where asserted), '{}') from (
+			select distinct on (to_id) to_id, asserted from priority_tuples
+			where from_kind = 'issue' and from_id = $1 and kind = 'advances' order by to_id, seq desc) newest`, issue).Scan(&held); err != nil {
+			t.Fatalf("read the priorities that %s states: %v", issue, err)
+		}
+		return held
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:]})
+			path := "/api/" + version + "/issues/" + issue
+			read := func(t *testing.T, login string) model.Issue {
+				t.Helper()
+				response := f.send(t, http.MethodGet, path, nil, login)
+				requireTaken(t, "read the issue as "+login, response, http.StatusOK)
+				return decodeBody[model.Issue](t, response)
+			}
+			before := read(t, accessRestricted)
+			if len(before.Advances) != 0 {
+				t.Fatalf("the limited member reads the priorities %v, want none", advanceEntries(before.Advances))
+			}
+			renamed := "Renamed on " + version
+			saved := f.send(t, http.MethodPatch, path, map[string]any{
+				"title": renamed, "advances": ownAdvances(before.Advances), "advances_revision": before.AdvancesRevision,
+			}, accessRestricted)
+			requireTaken(t, "save the issue as the limited member read it", saved, http.StatusOK)
+			events := f.send(t, http.MethodGet, path+"/events", nil, accessRestricted)
+			requireTaken(t, "read the save's event as the limited member", events, http.StatusOK)
+			for what, body := range map[string]string{"the save's answer": saved.Body.String(), "the issue's events": events.Body.String()} {
+				if !strings.Contains(body, renamed) {
+					t.Errorf("%s lacks the save itself: %s", what, body)
+				}
+				for _, goal := range goals {
+					if strings.Contains(body, goal) {
+						t.Errorf("%s shows the limited member the priority %s: %s", what, goal, body)
+					}
+				}
+			}
+			after := read(t, accessOwner)
+			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own"}; !slices.Equal(got, want) {
+				t.Errorf("after the limited member's save the issue advances %v, want %v", got, want)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
+				t.Errorf("after the limited member's save the issue states %v, want %v", got, goals[1:])
+			}
+
+			tx, err := f.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if err := writeIssueAdvances(t.Context(), tx, issue, ownAdvances(after.Advances), ownAdvances(before.Advances),
+				model.BrowserActor(accessRestricted), time.Now().UTC()); err != nil {
+				t.Fatalf("control, write the same save against the stored list: %v", err)
+			}
+			if got := standing(t, tx, issue); len(got) != 0 {
+				t.Errorf("control, a save that retracts by the stored list leaves %v, want nothing", got)
 			}
 		})
 	}

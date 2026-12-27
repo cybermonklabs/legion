@@ -117,9 +117,14 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.IssueStreamBound, err = issueStreamBound(env)
+	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
-	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot.MeaningVectorsFillPacing = fillPacing(env, problems, api.DefaultMeaningVectorsPacing,
+		"DISPATCH_MEANING_FILL_DUTY", "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
+	boot.KeyFillPacing = fillPacing(env, problems, api.DefaultKeyFillPacing,
+		"DISPATCH_KEY_FILL_DUTY", "DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND")
 	return boot
 }
 
@@ -294,6 +299,18 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	return value, nil
 }
 
+func issueStreamBound(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
+	}
+	return value, nil
+}
+
 func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
 	lookup := env.lookup
 	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
@@ -376,20 +393,19 @@ func listenAddress(env settingValues) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
-	pacing := api.DefaultMeaningVectorsPacing
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
+func fillPacing(env settingValues, problems *settingProblems, pacing api.FillPacing, dutySetting, rateSetting string) api.FillPacing {
+	if raw := strings.TrimSpace(env.get(dutySetting)); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
-			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
+		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {
+			problems.invalid(dutySetting, fmt.Errorf("%s=%q (expected a number from 0.001 to 1, such as 0.25)", dutySetting, raw))
 		} else {
 			pacing.Duty = duty
 		}
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
+	if raw := strings.TrimSpace(env.get(rateSetting)); raw != "" {
 		rate, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || rate <= 0 {
-			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
+			problems.invalid(rateSetting, fmt.Errorf("%s=%q (expected a positive whole number of bytes, such as 2097152)", rateSetting, raw))
 		} else {
 			pacing.WALBytesPerSecond = rate
 		}

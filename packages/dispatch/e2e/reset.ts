@@ -85,6 +85,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -148,6 +150,7 @@ const tables = [
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
+  "github_repository_observations",
   "github_repository_visibility",
   "github_reader_proofs",
   "github_snippet_files",
@@ -317,6 +320,8 @@ const kept: Readonly<Record<string, string>> = {
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
+  github_repository_identity_cursor:
+    "the repository identity resolver's migration-seeded singleton: deleting it would stop every later leased name page",
   ci_reconcile_passes:
     "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
@@ -329,10 +334,14 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
+  key_fill_control:
+    "the key fill's one row (migration 20261227022148), whether an operator has paused it, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:

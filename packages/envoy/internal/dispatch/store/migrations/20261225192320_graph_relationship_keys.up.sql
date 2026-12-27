@@ -1,42 +1,13 @@
 -- Relationship rows store the ownership of their source and the project protection of each endpoint.
+set local lock_timeout = '500ms';
 
-alter table public.graph_nodes
-  add column subject_project text,
-  add column owner text,
-  add column subject_parties text[],
-  add column target_project_keys text[],
-  add column copied_project_keys text[];
-alter table public.graph_tuples
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[],
-  add column copied_project_keys text[];
-alter table public.refs
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[];
-alter table public.block_refs
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_key text;
-alter table public.ask_block_refs
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_key text;
-alter table public.comment_block_refs
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_key text;
-alter table public.message_block_refs
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_key text;
+
+
+
+
+
+
+
 alter table public.workflow_nodes
   add column project_key text,
   add column owner text,

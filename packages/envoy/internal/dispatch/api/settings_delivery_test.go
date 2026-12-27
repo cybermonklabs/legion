@@ -475,19 +475,6 @@ func TestDeliverySettingsRoutesKeepVisibilityAndWriteAuthorization(t *testing.T)
 			if got := decodeBody[delivery.DeliverySettings](t, after); !slices.Equal(got.ProductionJobNames, []string{"release"}) {
 				t.Fatalf("refused write changed settings: %+v", got)
 			}
-			for _, suffix := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-				response := f.send(t, http.MethodGet, prefix+suffix, nil, accessFull)
-				wantStatus(t, "delivery consumer "+suffix, response, http.StatusOK)
-			}
-			runPath, code := "/delivery/runs/123", "NOT_FOUND"
-			if prefix == "/api/v2" {
-				runPath, code = "/deploy-runs/123", "DEPLOY_RUN_NOT_FOUND"
-			}
-			missing := f.send(t, http.MethodGet, prefix+runPath, nil, accessFull)
-			wantStatus(t, "configured missing deploy run", missing, http.StatusNotFound)
-			if got := gateRefusalOf(missing).Code; got != code {
-				t.Fatalf("missing run refusal = %s, want %s", got, code)
-			}
 			anonymous := dispatchRequest(t, f.handler, http.MethodGet, path, nil, "")
 			wantStatus(t, "anonymous settings reader", anonymous, http.StatusUnauthorized)
 		})

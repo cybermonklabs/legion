@@ -90,6 +90,9 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// followsThread is whether this copy of a comment event goes to a session because it follows
+	// the comment's thread, which the copy says (followerFrame).
+	followsThread bool
 }
 
 const ownerTopicKey = "owner"
@@ -676,6 +679,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
 		}
+		if send.dest.followsThread {
+			routed.Payload = followerFrame(routed.Payload)
+		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
@@ -941,6 +947,7 @@ const standInPayloadFieldBytes = 256
 //     the command that answers the ask and whose turn it is (packages/envoy-client's
 //     ownsRepliedAsk). It grows by one session id with each of the ask's owners, not with the
 //     reply's body, and seven 36-character ids are already past standInPayloadFieldBytes.
+//   - approval_followers keeps the recorded actors needed to project the ask_sessions identities.
 //   - project_key and artifact_slug, on a comment on a project document, address that document:
 //     a reply command posts into it (packages/envoy-client's dispatchCommentReplyWith), and a
 //     reader on its own topic, which names no document, learns it from these alone. They grow
@@ -953,7 +960,7 @@ const standInPayloadFieldBytes = 256
 //     route with each party the text names, not with the answer's text, and eight session routes
 //     are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
-	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
+	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true, "approval_followers": true,
 }
 
 // standInEnvelope is item with the event's payload left out: the same topic, event id and
@@ -986,4 +993,11 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+// followerFrame is an event's frame as the copy sent to a follower of its comment's thread carries
+// it: the frame, a JSON object with at least one member (envelope, standInEnvelope), and
+// follows_thread, from which the recipient's card says why it got the comment.
+func followerFrame(frame string) string {
+	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
 }

@@ -18,6 +18,7 @@ import {
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
+import { ChangedReferenceSchema } from "./dispatch-api-refs";
 
 const SOURCE = import.meta.dir;
 
@@ -277,4 +278,16 @@ test("an approval request accepts a carried version, null and older approvals", 
         .success
     ).toBe(false);
   }
+});
+
+test("changed references preserve known placement and older unknown placement", () => {
+  for (const placement of [{ project: "CORE" }, { project: "" }, { project: null }, {}]) {
+    for (const kind of ["issue", "ask", "artifact", "block"] as const) {
+      const item = { kind, id: "item", ...placement };
+      expect(ChangedReferenceSchema.parse(item)).toEqual(item);
+    }
+  }
+  expect(
+    ChangedReferenceSchema.safeParse({ kind: "artifact", id: "file", project: [] }).success
+  ).toBe(false);
 });

@@ -131,6 +131,18 @@ func (r ItemRepair) Queue(b *store.WriteBatch) {
 	if !r.owed {
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := r.indexing.AppendSourceLocks(&inputs); err != nil {
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	if r.mentions {
+		if err := r.refs.AppendSourceLocks(&inputs); err != nil {
+			b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+			return
+		}
+	}
+	store.QueueGraphSourceLocks(b, store.OwnerWritesTextReferences, inputs)
 	r.indexing.Queue(b)
 	if r.mentions {
 		r.refs.Queue(b)
@@ -265,6 +277,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
+	kind = tables.kind
 	replies, _ := repliesFrom(kind).tables()
 	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
 			left join lateral (

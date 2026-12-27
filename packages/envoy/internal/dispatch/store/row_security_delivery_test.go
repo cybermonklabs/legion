@@ -18,11 +18,6 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		render func() (string, error)
 	}{
 		{
-			name:   "session-member",
-			path:   "migrations/20261226062633_delivery_session_member_row_security.up.sql",
-			render: func() (string, error) { return RowSecuritySessionMemberSQL(sessionMemberMigrationRegistry) },
-		},
-		{
 			name:   "delivery-operational",
 			path:   "migrations/20261226065701_delivery_operational_row_security.up.sql",
 			render: func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
@@ -42,9 +37,7 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(held) != rendered {
-				t.Fatalf("the fixed %s migration differs from the canonical renderer", stage.name)
-			}
+			requireStageMigration(t, stage.path, string(held), rendered)
 		})
 	}
 }
@@ -62,7 +55,6 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 		{"content", RowSecurityContentSQL},
 		{"graph", RowSecurityGraphSQL},
 		{"live", RowSecurityLiveSQL},
-		{"session-member", func() (string, error) { return RowSecuritySessionMemberSQL(sessionMemberMigrationRegistry) }},
 		{"delivery", func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) }},
 		{"repository-mapping", func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) }},
 	}
@@ -141,9 +133,10 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 	t.Parallel()
 	database := openTestStore(t)
 	names := []string{
-		"delivery_changes_pending", "delivery_session_groups", "delivery_settings", "merge_bot_judgements",
-		"merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_staging_prefixes",
-		"merge_bot_tree_claims", "merge_window_passes", "merge_window_queues", "pull_request_deploys", "pull_request_texts",
+		"delivery_changes_pending", "delivery_session_group_members", "delivery_session_groups", "delivery_settings",
+		"merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims",
+		"merge_bot_staging_prefixes", "merge_bot_tree_claims", "merge_window_passes", "merge_window_queues",
+		"pull_request_deploys", "pull_request_texts",
 	}
 	relationshipSeed(t, database, names)
 	for _, name := range names {

@@ -18,6 +18,7 @@ import (
 
 type Store struct {
 	pool   *store.Pool
+	q      store.Queryer
 	broker *events.Broker
 }
 
@@ -25,13 +26,34 @@ var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
 
-func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+func New(pool *store.Pool) *Store { return &Store{pool: pool, q: pool, broker: events.NewBroker()} }
+
+// Reader is the merge bot's read-only record of a repository.
+type Reader interface {
+	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
+	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error)
+	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
+	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error)
+	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
+	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
+	DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error)
+	DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error)
+	DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error)
+	DayEndedStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error)
+	DayEndedStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error)
+	DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error)
+}
+
+// NewReader returns a Reader that sends every statement to q, so on a transaction each read is of
+// that transaction's snapshot, under its role and viewer.
+func NewReader(q store.Queryer) Reader { return &Store{q: q} }
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	return &Store{pool: s.pool, q: s.q, broker: broker}
 }
 
 const GroupRecordedEventType = "merge_bot.group_recorded"
@@ -287,7 +309,7 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 }
 
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+	rows, err := s.q.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
 			and not exists (
 				select 1 from jsonb_array_elements(left_out) as omitted(value)
@@ -307,7 +329,7 @@ func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, 
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+	rows, err := s.q.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
 	if err != nil {
 		return nil, err
@@ -376,13 +398,13 @@ func collectOutcomes(rows pgx.Rows, err error) ([]mergebot.Outcome, error) {
 }
 
 func (s *Store) OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error) {
-	return collectOutcomes(s.pool.Query(ctx, outcomeSelect+` where repo = $1 and ended_at >= $2 and ended_at < $3
+	return collectOutcomes(s.q.Query(ctx, outcomeSelect+` where repo = $1 and ended_at >= $2 and ended_at < $3
 		order by ended_at, number, head`, repo, from, to))
 }
 
 func (s *Store) DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select read_at, groups from merge_bot_queue_reads
+	rows, err := s.q.Query(ctx, `select read_at, groups from merge_bot_queue_reads
 		where repo = $1 and read_at >= $2 and read_at < $3 order by read_at`, repo, start, end)
 	return collectQueueReads(repo, rows, err)
 }

@@ -98,6 +98,21 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
+// seesEveryProject reports whether the viewer sees every project that exists. viewerSeesEveryRow answers
+// another question: it is false for everybody while any project is private.
+func seesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
+	if viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
+	var every bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&every)
+	}); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return every, nil
+}
+
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
 	return held && !viewerSeesEveryRow(viewer)
@@ -525,6 +540,9 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = requestWithViewer(r, reader.actor)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
+		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
+			return r, model.Viewer{}, false, socketCheckRefusal(ended)
+		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil
