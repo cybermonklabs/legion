@@ -303,6 +303,15 @@ func (list *artifactList) bySlugOrStanding(slug string) {
 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
 }
 
+func (list *artifactList) byReference(reference string, unlinked bool) {
+	list.standing()
+	placeholder := list.argument(reference)
+	list.where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
+	if unlinked {
+		list.where("session_id is null")
+	}
+}
+
 func (list *artifactList) live() {
 	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
@@ -428,21 +437,14 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
-		if query.Reference != nil {
-			list.where("session_id is null")
-		}
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	if query.Reference == nil {
+	if query.Reference != nil {
+		list.byReference(*query.Reference, query.Issue.None)
+	}
+	if query.Reference == nil || query.Slug != "" {
 		list.bySlugOrStanding(query.Slug)
-	} else {
-		list.standing()
-		placeholder := list.argument(*query.Reference)
-		list.where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
-		if query.Slug != "" {
-			list.bySlugOrStanding(query.Slug)
-		}
 	}
 	if !query.IncludeDeleted {
 		list.live()

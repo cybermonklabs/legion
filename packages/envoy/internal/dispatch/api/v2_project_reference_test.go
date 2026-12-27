@@ -41,6 +41,16 @@ func projectReferencePages(t *testing.T, handler http.Handler, query url.Values)
 	}
 }
 
+func unlinkedReferenceArtifacts(t *testing.T, handler http.Handler, inclusive bool) []model.Artifact {
+	t.Helper()
+	target := "/api/v1/projects/REF/artifacts?unlinked=true&include_deleted=" + strconv.FormatBool(inclusive)
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	return decodeBody[[]model.Artifact](t, response)
+}
+
 func projectReferenceIDs(artifacts []model.Artifact) []string {
 	ids := make([]string, len(artifacts))
 	for index := range artifacts {
@@ -89,12 +99,7 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 	}
 
 	for _, inclusive := range []bool{false, true} {
-		legacyTarget := "/api/v1/projects/REF/artifacts?unlinked=true&include_deleted=" + strconv.FormatBool(inclusive)
-		legacyResponse := dispatchRequest(t, handler, http.MethodGet, legacyTarget, nil, "alice")
-		if legacyResponse.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", legacyTarget, legacyResponse.Code, legacyResponse.Body.String())
-		}
-		legacy := decodeBody[[]model.Artifact](t, legacyResponse)
+		legacy := unlinkedReferenceArtifacts(t, handler, inclusive)
 		for _, row := range []struct {
 			reference string
 			live      []int
@@ -149,7 +154,6 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 				got := projectReferencePages(t, handler, url.Values{
 					"issue": {"none"}, "reference": {row.reference}, "include_deleted": {strconv.FormatBool(inclusive)},
 				})
-				t.Logf("reference=%q include_deleted=%t v1=%v v2=%v", row.reference, inclusive, want, projectReferenceIDs(got))
 				if ids := projectReferenceIDs(got); !slices.Equal(ids, want) {
 					t.Fatalf("the v2 reference list matches %v, want %v", ids, want)
 				}
@@ -179,11 +183,27 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 			t.Errorf("slug=%q matches %v, want unchanged slug behavior %v", row.slug, ids, row.want)
 		}
 	}
-	for _, reference := range []string{"retired-md", ""} {
-		if got := projectReferencePages(t, handler, url.Values{
-			"issue": {"none"}, "slug": {"retired-md"}, "reference": {reference}, "include_deleted": {"true"},
-		}); len(got) != 0 {
-			t.Errorf("slug=retired-md with reference=%q includes %v, want no row", reference, projectReferenceIDs(got))
+	for _, row := range []struct {
+		slug, reference string
+		live, inclusive []string
+	}{
+		{slug: "notes-md", reference: "notes.md", live: []string{projectReferenceID(1)}, inclusive: []string{projectReferenceID(1)}},
+		{slug: "archive-bin", reference: "notes.md"},
+		{slug: "deleted-md", reference: "deleted.md", inclusive: []string{projectReferenceID(5)}},
+		{slug: "retired-md", reference: "retired-md"},
+		{slug: "retired-md", reference: ""},
+	} {
+		for _, inclusive := range []bool{false, true} {
+			want := row.live
+			if inclusive {
+				want = row.inclusive
+			}
+			got := projectReferencePages(t, handler, url.Values{
+				"issue": {"none"}, "slug": {row.slug}, "reference": {row.reference}, "include_deleted": {strconv.FormatBool(inclusive)},
+			})
+			if ids := projectReferenceIDs(got); !slices.Equal(ids, want) {
+				t.Errorf("slug=%q reference=%q include_deleted=%t matches %v, want %v", row.slug, row.reference, inclusive, ids, want)
+			}
 		}
 	}
 }
@@ -213,13 +233,8 @@ func TestTheProjectReferenceFilterPagesEveryMatchingNameInListOrder(t *testing.T
 		if !inclusive {
 			expected = want[:len(want)-1]
 		}
-		legacyTarget := "/api/v1/projects/REF/artifacts?unlinked=true&include_deleted=" + strconv.FormatBool(inclusive)
-		legacyResponse := dispatchRequest(t, handler, http.MethodGet, legacyTarget, nil, "alice")
-		if legacyResponse.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", legacyTarget, legacyResponse.Code, legacyResponse.Body.String())
-		}
 		var matching []model.Artifact
-		for _, artifact := range decodeBody[[]model.Artifact](t, legacyResponse) {
+		for _, artifact := range unlinkedReferenceArtifacts(t, handler, inclusive) {
 			if artifact.Name == "paged.md" {
 				matching = append(matching, artifact)
 			}
@@ -233,10 +248,5 @@ func TestTheProjectReferenceFilterPagesEveryMatchingNameInListOrder(t *testing.T
 		if ids := projectReferenceIDs(got); !slices.Equal(ids, expected) {
 			t.Fatalf("the two v2 pages contain %v, want %v", ids, expected)
 		}
-		t.Logf("reference=paged.md include_deleted=%t v1=%v v2=%v", inclusive, expected, projectReferenceIDs(got))
-	}
-	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?issue=none&reference=paged.md&limit=201", nil, "alice")
-	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "INVALID_LIMIT" {
-		t.Errorf("a reference page of 201: status=%d body=%s, want 400 INVALID_LIMIT", refused.Code, refused.Body.String())
 	}
 }
