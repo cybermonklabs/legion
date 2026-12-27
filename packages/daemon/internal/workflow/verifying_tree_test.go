@@ -124,6 +124,13 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if stored := rig.stored(waitRoot); len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
+		t.Fatalf("the stored wait's open children after the move to icebox = %+v, want the filed child, which icebox keeps open", stored.OpenChildren)
+	}
+
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "done"}}, passing("c-after", waitRootMerge)))
+
 	closedOnChecks(t, rig, waitRoot)
 }
 
