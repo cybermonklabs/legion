@@ -75,15 +75,18 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // document its own index where its text writes a `#id` (docs' reindexScope), and no document and
 // no item owed a block index. That is what the server does on its own tick: a test that marked
 // them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
-// rather than for a clock.
+// rather than for a clock. Work that becomes owed after a pass began is left to the next pass, so
+// each poll that still finds work owed wakes one more pass rather than waiting out
+// docs.BlockIndexReconcileInterval.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
 	}()
 	defer func() {
 		stop()
@@ -100,8 +103,14 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}
-		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
-			scopes == 0 && documents == 0 && items == 0
+		drained := scopes == 0 && documents == 0 && items == 0
+		if !drained {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items), drained
 	})
 }
 

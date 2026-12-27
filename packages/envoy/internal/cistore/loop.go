@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -211,7 +213,7 @@ func (r scheduleReason) String() string {
 }
 
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted {
+	if st.SettledEmitted && !st.owesCensus {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
@@ -220,7 +222,7 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		}
 		return reasonRetry, st.VerifyRetryAt
 	}
-	if !st.ready {
+	if !st.ready || st.SettledEmitted {
 		if at := heldLineAt(st); now < at {
 			return reasonNotReady, at
 		}
@@ -292,6 +294,11 @@ func (q *deadlineQueue) set(key string, at int64) {
 	heap.Push(q, queueEntry{at: at, key: key})
 }
 
+func (q *deadlineQueue) dueBefore(key string, at int64) bool {
+	i, queued := q.index[key]
+	return queued && q.entries[i].at < at
+}
+
 func (q *deadlineQueue) remove(key string) {
 	if i, ok := q.index[key]; ok {
 		heap.Remove(q, i)
@@ -338,7 +345,11 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 
 func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
-	keys, reset := z.store.takeChanges()
+	keys, reset, loaded := z.store.takeChanges()
+	if !loaded {
+		defer z.mu.Unlock()
+		return len(z.held), now, true
+	}
 	if reset {
 		z.queue = deadlineQueue{index: map[string]int{}}
 		z.held = map[string]struct{}{}
@@ -353,13 +364,22 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		}
 	}
 	var batch []string
+	review := map[string]cachedRecord{}
+	reviews := func(key string) {
+		if row, cached := z.store.cached(key); cached {
+			review[key] = row
+		}
+	}
 	for key := range keys {
 		if _, attempt := z.fileLocked(key, now); attempt {
 			batch = append(batch, key)
 		}
+		reviews(key)
 	}
 	for z.queue.Len() > 0 && z.queue.entries[0].at <= now {
-		batch = append(batch, heap.Pop(&z.queue).(queueEntry).key)
+		key := heap.Pop(&z.queue).(queueEntry).key
+		batch = append(batch, key)
+		reviews(key)
 	}
 	z.mu.Unlock()
 
@@ -367,6 +387,14 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	for _, key := range waits {
 		if wait, waiting := z.waitOf(key); waiting {
 			z.checkVerify(ctx, pub, logger, key, wait, now)
+		}
+	}
+
+	var unread []string
+	for _, key := range slices.Sorted(maps.Keys(review)) {
+		if err := z.store.reviewHead(key, review[key]); err != nil {
+			unread = append(unread, key)
+			logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", review[key].SHA))
 		}
 	}
 
@@ -378,12 +406,36 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		if !attempt {
 			continue
 		}
-		z.settle(ctx, pub, logger, key, st, now)
+		waits, owesCount, err := z.store.headWaits(key, st)
+		if err != nil {
+			logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", st.SHA))
+		} else if !waits {
+			z.settle(ctx, pub, logger, key, st, now)
+		}
 		z.mu.Lock()
 		delete(z.held, key)
-		z.queue.set(key, now)
+		switch at := heldLineAt(st); {
+		case !waits:
+			z.queue.set(key, now)
+		case now < at:
+			z.queue.set(key, at)
+		default:
+			z.oweHeldLocked(key, st)
+			z.queue.set(key, now+heldAfter.Milliseconds())
+			st.owesCount = owesCount && st.webhook
+			if st.owesCensus || st.owesCount {
+				z.oweReadLocked(key, st, now)
+			}
+		}
 		z.mu.Unlock()
 	}
+	z.mu.Lock()
+	for _, key := range unread {
+		if at := now + readAskRetry.Milliseconds(); !z.queue.dueBefore(key, at) {
+			z.queue.set(key, at)
+		}
+	}
+	z.mu.Unlock()
 
 	z.logOwed(logger)
 	z.askOwedReads(ctx, logger, now)
@@ -420,7 +472,9 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	case verdictWait:
 		z.queue.set(key, at)
 	case verdictStuck:
-		z.oweHeldLocked(key, st)
+		if !st.SettledEmitted {
+			z.oweHeldLocked(key, st)
+		}
 		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
@@ -454,6 +508,9 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 	for _, line := range owed {
 		st, err := z.store.storedAt(line.key, line.row.Revision)
 		if err == nil {
+			if report, shared, err := z.store.headReport(line.key, st); err == nil && shared {
+				st = report.state
+			}
 			logHeld(logger, line, st, z.store.verdictApp)
 			continue
 		}
@@ -484,13 +541,11 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
-	for name, check := range st.Checks {
-		switch classify(check) {
+	runs := observedRuns(st, currentRuns(st))
+	for _, check := range runs {
+		switch classify(check.Check) {
 		case catRunning, catQueued:
-			if check.Name != "" {
-				name = check.Name
-			}
-			running = append(running, name+":"+check.Status)
+			running = append(running, check.Name+":"+check.Status)
 		}
 	}
 	sort.Strings(running)
@@ -518,7 +573,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
-	gaps := suiteGaps(st, verdictApp)
+	gaps := membershipGaps(st, verdictApp)
 	held := make([]string, len(gaps))
 	for i, gap := range gaps {
 		held[i] = gap.suite + " " + string(gap.reason)
@@ -530,7 +585,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
 		slog.Any("held", held),
-		slog.Bool("no_run_id", !hasCheckRunID(st)),
+		slog.Bool("no_run_id", !hasCheckRunID(runs)),
 	)...)
 }
 
@@ -602,7 +657,24 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
+	report, shared, err := store.headReport(key, state)
+	if err != nil {
+		logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", sha))
+		return publishUnread
+	}
+	sized, sum := state, SummaryOf(state)
+	state.Others, state.SettledDigest, state.SettledUnheld = report.others, "", report.unheld
+	if shared {
+		if report.waits {
+			return publishUnread
+		}
+		sum.reportRuns(report.state, report.view)
+		state.RunsWhole = report.runsWhole
+		if report.digest != reportAlone(state).digest {
+			state.SettledDigest = report.digest
+		}
+	}
+	env, err := envelopeOf(state, sum, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -614,14 +686,18 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
-	if err := pub.Publish(env); err != nil {
+	err = publicationBound(key, env, state)
+	if err == nil {
+		err = pub.Publish(env)
+	}
+	if err != nil {
 		if errors.Is(err, bus.ErrRefused) {
 			logger.Error("checks settlement refused",
 				slog.String("error", err.Error()),
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if err := store.markOverflowed(key); err != nil {
+			if err := store.markOverflowed(key, sized); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
@@ -664,7 +740,10 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+	return envelopeOf(state, SummaryOf(state), issuedAt)
+}
+
+func envelopeOf(state State, sum Summary, issuedAt int64) (contracts.Envelope, error) {
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
@@ -690,13 +769,28 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 }
 
 func settledPayloadSummary(sum Summary) string {
-	summary := fmt.Sprintf(
-		"checks settled on %s#%s @ %s: %d passed, %d failed, %d cancelled, %d skipped",
-		sum.Repo, sum.Number, sha7(sum.SHA), sum.Passed.Count, sum.Failed.Count,
-		sum.Cancelled.Count, sum.Skipped.Count,
-	)
-	if sum.Failed.Count > 0 {
-		summary += "; failing: " + strings.Join(sum.Failed.Checks, ", ")
+	summary := fmt.Sprintf("checks settled on %s#%s @ %s: ", sum.Repo, sum.Number, sha7(sum.SHA))
+	counts := countsOf(sum.CheckRunDetails)
+	if counts == nil {
+		summary += "check-run result unknown"
+	} else {
+		failing := map[string][]string{}
+		for _, detail := range sum.CheckRunDetails {
+			if detail.Group == catFailed.name() {
+				failing[detail.Disposition] = append(failing[detail.Disposition], detail.Name)
+			}
+		}
+		if counts.Unresolved > 0 {
+			summary += fmt.Sprintf("incomplete, %d unresolved", counts.Unresolved)
+			if names := failing[dispositionUnresolved]; len(names) > 0 {
+				summary += " (observed failing: " + strings.Join(names, ", ") + ")"
+			}
+			summary += "; "
+		}
+		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
+		if names := failing[dispositionCurrent]; len(names) > 0 {
+			summary += "; failing: " + strings.Join(names, ", ")
+		}
 	}
 	if len(sum.Statuses) > 0 {
 		var failing []string

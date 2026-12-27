@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  CI notices report distinct same-named check runs with their own outcomes and
+  workflow identities. Run details survive persistence and
+  replay separately from the existing check-ordering policy. Missing or unreadable
+  details report unknown instead of all passed, and malformed supplied counts no
+  longer hide readable failures. Previously delivered failures remain in complete
+  run counts when a notice omits their repeated details.
+  Review-stuck notices also qualify legacy observations as an unknown complete
+  run-level result when detailed evidence is absent or stale.
+  A notice with an unresolved run says the result is incomplete before its runs
+  and counts.
+  A settlement that leaves out a run the daemon holds for the head keeps its own
+  runs as reported, and the held run stays beside them as unresolved until a
+  settlement lists its id or names it as superseded. A failure that came with no run id
+  is kept by name and qualifies each later readable report of the head.
+  A settlement without readable details still reads as unknown, and the runs it does
+  not account for come back as unresolved with the next readable one.
+  Historical session fixtures copy their completed event and output-chunk history
+  in bounded batches before the driver starts, preserving checkpoint coverage and
+  released session metadata without per-event database round trips.
+  The daemon tests' in-memory claim store leaves a claim's step to its own writer, as
+  the database does, and the running-task fixture gives its waiting task the
+  implementer that a plan needs.

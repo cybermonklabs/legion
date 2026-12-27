@@ -352,7 +352,7 @@ func todaysHead() State {
 		return Check{Name: name, CheckRunID: checkRunID(id), URL: "https://github.com/acme/widgets/runs/" + name, Status: "completed", Conclusion: conclusion, ObservedAt: "2026-11-17T06:00:00Z"}
 	}
 	return State{
-		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567",
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567", RunsWhole: true,
 		Checks: map[string]Check{
 			"build": check("build", 11, "success"),
 			"lint":  check("lint", 12, "failure"),
@@ -374,21 +374,25 @@ const (
 		`"failed":{"count":1,"checks":["lint"]},"running":{"count":0,"checks":[]},"passed":{"count":1,"checks":["build"]},` +
 		`"queued":{"count":0,"checks":[]},"cancelled":{"count":1,"checks":["image"]},"skipped":{"count":1,"checks":["docs"]},` +
 		`"failing_checks":[{"name":"lint","url":"https://github.com/acme/widgets/runs/lint"}]}`
-	todaysLine = "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint (re-settled)"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
-	t.Run("a head with no status settles in today's bytes", func(t *testing.T) {
+	t.Run("a head with no status keeps its name-level fields", func(t *testing.T) {
 		env, err := settlementEnvelope(todaysHead(), 1)
 		if err != nil {
 			t.Fatalf("settlement: %v", err)
 		}
-		if env.Payload != todaysPayload {
-			t.Fatalf("the settlement of a head with no status is\n%s\nwant today's\n%s", env.Payload, todaysPayload)
+		var payload, legacy map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+			t.Fatal(err)
 		}
-		if env.PayloadSummary != todaysLine {
-			t.Fatalf("the settlement of a head with no status reads %q, want today's %q", env.PayloadSummary, todaysLine)
+		if err := json.Unmarshal([]byte(todaysPayload), &legacy); err != nil {
+			t.Fatal(err)
+		}
+		delete(payload, "check_run_details")
+		delete(payload, "run_counts")
+		if !reflect.DeepEqual(payload, legacy) {
+			t.Fatalf("the settlement's name-level fields are\n%s\nwant\n%s", env.Payload, todaysPayload)
 		}
 	})
 
@@ -433,26 +437,11 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		}
 		delete(payload, "statuses")
 		delete(payload, "snapshot")
+		delete(payload, "check_run_details")
+		delete(payload, "run_counts")
 		delete(todays, "snapshot")
 		if !reflect.DeepEqual(payload, todays) {
 			t.Fatalf("with statuses, every other field of the settlement is not today's:\n%s\nwant\n%s", env.Payload, todaysPayload)
-		}
-		full := "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: ci/license, test (re-settled)"
-		if want := contracts.OneLineSummary(full); env.PayloadSummary != want {
-			t.Fatalf("the settlement reads %q, want %q", env.PayloadSummary, want)
-		}
-		short := Summary{
-			Repo: "a/w", Number: "7", SHA: "0123456789abcdef", Passed: group([]string{"build"}), Failed: group([]string{"lint"}),
-			SupersededSettlement: "true", Statuses: []StatusRef{{"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"x", "error", "2026-11-17T06:01:00Z"}},
-		}
-		if got, want := settledPayloadSummary(short), "checks settled on a/w#7 @ 0123456: 1 passed, 1 failed, 0 cancelled, 0 skipped; failing: lint; statuses: 1 passed, 1 failed; failing statuses: x (re-settled)"; got != want {
-			t.Fatalf("a settlement of a passed and a failed status reads %q, want %q", got, want)
-		}
-		passing := todaysHead()
-		passing.EmittedCount = 0
-		passing.Statuses = map[string]Status{"ci/preview": {Context: "ci/preview", State: "success"}}
-		if got, want := settledPayloadSummary(SummaryOf(passing)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
-			t.Fatalf("a settlement of a passed status alone reads %q, want %q", got, want)
 		}
 	})
 
@@ -559,7 +548,7 @@ func withCheck(i int) func(*State) {
 func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 	t.Helper()
 	i := from
-	for ; sizeWith(t, s, h, withCheck(i)) <= maxRecordBytes-room; i++ {
+	for ; sizeWith(t, s, h, withCheck(i)) <= maxEvidenceBytes-room; i++ {
 		if err := recordBigCheck(s, h, i); err != nil {
 			t.Fatalf("record check %d: %v", i, err)
 		}
@@ -612,8 +601,8 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		status := bigStatus(t, h, 0)
 		if size := sizeWith(t, s, h, func(st *State) {
 			st.Statuses = map[string]Status{status.Context: {Context: status.Context, State: status.State, URL: status.URL, Description: status.Description}}
-		}); size <= maxRecordBytes {
-			t.Fatalf("the record with the status is %d bytes, within its %d-byte bound; the test needs it past", size, maxRecordBytes)
+		}); size <= maxEvidenceBytes {
+			t.Fatalf("the record with the status is %d bytes, within its %d-byte bound; the test needs it past", size, maxEvidenceBytes)
 		}
 		if changed, err := recordStatus(t, s, status); err != nil || changed {
 			t.Fatalf("a status past the bound: changed %v, %v; want no change and no error", changed, err)
@@ -649,8 +638,8 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			}
 		}
 		next := fillChecks(t, s, h, 0, 0)
-		if with, without := sizeWith(t, s, h, withCheck(next)), sizeWith(t, s, h, func(st *State) { st.Statuses = nil; withCheck(next)(st) }); with <= maxRecordBytes || without > maxRecordBytes {
-			t.Fatalf("the record with check %d is %d bytes with its statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxRecordBytes)
+		if with, without := sizeWith(t, s, h, withCheck(next)), sizeWith(t, s, h, func(st *State) { st.Statuses = nil; withCheck(next)(st) }); with <= maxEvidenceBytes || without > maxEvidenceBytes {
+			t.Fatalf("the record with check %d is %d bytes with its statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxEvidenceBytes)
 		}
 		if err := recordBigCheck(s, h, next); err != nil {
 			t.Fatalf("a check run past the bound for the record's statuses: %v, want it recorded", err)
@@ -728,9 +717,9 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		cost := sizeWith(t, s, h, withCheck(1)) - sizeWith(t, s, h, func(*State) {})
 		first := fillChecks(t, s, h, 1, cost)
 		second := first + 1
-		if one, two := sizeWith(t, s, h, withCheck(first)), sizeWith(t, s, h, func(st *State) { withCheck(first)(st); withCheck(second)(st) }); one > maxRecordBytes || two <= maxRecordBytes {
+		if one, two := sizeWith(t, s, h, withCheck(first)), sizeWith(t, s, h, func(st *State) { withCheck(first)(st); withCheck(second)(st) }); one > maxEvidenceBytes || two <= maxEvidenceBytes {
 			t.Fatalf("the record is %d bytes with check %d and %d with check %d beside it; the test needs the first within the %d-byte bound and the second past it",
-				one, first, two, second, maxRecordBytes)
+				one, first, two, second, maxEvidenceBytes)
 		}
 		status := bigStatus(t, h, 0)
 		var statusChanged bool

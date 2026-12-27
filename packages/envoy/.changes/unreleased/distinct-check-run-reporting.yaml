@@ -1,0 +1,33 @@
+kind: Fixed
+body: |-
+  Check settlements retain distinct current same-named runs, report run-level
+  counts and failed-run links, and wait for hidden running jobs and incomplete
+  newest attempts. Workflow replacement requires complete groups and strictly
+  later recorded starts; copied partial-rerun jobs remain visible. Legacy
+  name-level fields and required-check decisions keep their existing policy.
+  A record whose run list an earlier writer left incomplete settles with each
+  surviving run unresolved and says the result is incomplete before any count.
+  Webhook-owned heads request a full listing through the held-head backoff,
+  including after publication and when a case alias is incomplete, and settle
+  again once it restores the list. Recovery keeps canonical hashes and unchanged
+  legacy verification.
+  A commit recorded under two spellings of its repository's name reports the runs of
+  both records and waits for a run that either still runs, unless that record has
+  overflowed. When one of them expires, a run that only it held keeps that part, and
+  stays reported as unresolved with its result.
+  Settlements name the runs that others replaced in superseded_run_ids. A head whose
+  completed suite has no run count from GitHub waits for one, held as "suite's run
+  count unknown". A webhook-owned head asks for it through the held-head backoff
+  where the suite has a recorded attempt, and the reconciler's listing now records
+  that count. A record keeps the name-level hash of its verified
+  settlement, so the listener and Dispatch deploy in either order.
+  The NATS auth-callout expiry test declares its pinned container image, so it
+  runs on the isolated test Docker instead of pulling an undeclared image.
+  Workflow-event folding preserves the workflow name for every listed pull request,
+  and count-filter checks receive their existing design-module dependency.
+  The block-index drain helper of the API checks wakes the next pass while work is
+  owed, instead of waiting for the 30-second tick.
+  An API check names the type of each value that a search binds.
+  A record's evidence is bounded at 383 KiB, apart from its claim, verification and
+  stop marks, so that no write leaves the record past 384 KiB. A head whose record
+  an earlier build left between the two stops at its next claim, review or evidence.

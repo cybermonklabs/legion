@@ -10,6 +10,10 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 | Field | What it carries |
 | --- | --- |
 | `check_runs` | The attempt set: the latest GitHub check-run ID per check name, sorted by name. Each entry is `{name, id, conclusion, app_id}`. |
+| `check_run_details` | Every distinct run the listener reports, same-named runs included. See [Report distinct runs](#report-distinct-runs). |
+| `run_counts` | The current runs of `check_run_details` counted by group, and the unresolved ones apart. |
+| `superseded_run_ids` | The recorded runs that others replaced. Omitted if there are none. |
+| `failing_checks` | The name and URL of each current failed run. |
 | `generation` | The listener record's state version. |
 | `snapshot` | The record's hash. |
 | `concluded_runs` | For each check whose `check_runs` run concluded `skipped`, the newest older run with that name that concluded otherwise, as `{name, id, conclusion, group}`. Omitted if there are none. `group` is the group that older run would be in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run. |
@@ -17,7 +21,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 | `statuses` | Each commit status the record holds, as `{context, state, created_at}`. The listener records `success`, `failure` and `error` deliveries from the configured GitHub App webhook (`ENVOY_MERGE_WINDOW_APP_ID`) on every record it holds for that commit. It ignores `pending` deliveries and deliveries from other webhooks. |
 
 - **Show the conclusion.** `conclusion` is GitHub's own word (`success`, `skipped`, `neutral`, `timed_out`, or any other word GitHub uses, including a new one).
-  Show that word. Order and decide by run IDs and status groups.
+  Show that word. Order settlements and decide check policy by run IDs and status groups. Tell a worker the result from the distinct runs.
   The `skipped` group contains `skipped` and `neutral` runs; neither proves a pass.
   Read the word to tell them apart: a `skipped` run ran nothing on the commit, while a `neutral` run ran and proved nothing.
 - **Read App identity.** `app_id` is the ID of the GitHub App that posted the run.
@@ -27,7 +31,42 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
   Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
   Keep the highest ID for each name and App across every settlement, even one stale by the attempt set.
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
-  A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs`.
+  A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs` and `check_run_details`, and the run-level result is then unknown.
+  Where the listener's own run list is incomplete, the other runs are listed as unresolved instead and `failing_checks` is empty.
+
+## Report distinct runs
+
+`check_runs` and the status groups hold one run per name, so a failure can hide behind a same-named success.
+Read `check_run_details` before you choose the words or counts of a notice.
+
+1. **Read each entry by its `id`.** Each entry has `name`, `id`, `status`, `group` and `disposition` (`current` or `unresolved`).
+   Use that entry's own `conclusion` and `group`, never those of another run with its name. `conclusion` is absent when the record holds none.
+   The other fields identify the run where they are recorded: `app_id`, `check_suite_id`, `url`, `workflow`, `workflow_path`, `workflow_run_id`, `workflow_event` and `run_attempt`.
+   To name the workflow, use `workflow`, then `workflow_path`, then the App and suite IDs.
+2. **Count from the entries.** Count `current` runs by `group` and `unresolved` runs apart. Do not trust `run_counts` over readable entries, and keep the entries if `run_counts` is absent or unreadable.
+3. **Say what the entries prove.**
+
+   | `check_run_details` | Result |
+   | --- | --- |
+   | Absent, null, empty or unreadable | Unknown, even if every status group is green. |
+   | Any `unresolved` entry | Incomplete. Say so before any count. No current failure is not a pass. |
+   | Only `current` entries, all `passed` | All passed. |
+   | Any other readable list | The counts, with failed and cancelled runs first. A `skipped` or `neutral` run is no pass. |
+
+4. **Keep a held run until the settlement accounts for it.** The listener's record of a commit expires a week after its last write, and a new one lists only later runs.
+   A run you hold for the commit is accounted for if `check_run_details` lists its ID or `superseded_run_ids` names it.
+   Report any other held run beside the settlement's runs as unresolved.
+   Do not work out a replacement from names, attempts, workflow files, higher IDs, `check_runs` or `superseded_settlement`. The listener decides it from facts the settlement does not carry.
+   Keep a failed or cancelled check that has no run ID by its name, and call each later result of that commit incomplete.
+5. **Store the report apart from the fence below.** Store its head, `generation`, `snapshot`, entries, replaced IDs and whether it is unknown.
+   A newer accepted settlement without readable entries makes the result unknown: show neither the older entries nor an all-passed claim.
+   Keep the held runs aside for the next readable settlement. Never use one head's report for another head.
+   If a newer `generation` changes only name-level fields, store it and send no notice.
+
+An entry is `unresolved` when the record cannot show whether another run replaced it.
+The listener publishes a rerun only after GitHub's run count for its suite is met, copied jobs included.
+Across workflow runs, one replaces another only with the same workflow file and event, when every replacing run started later than every replaced one and none was skipped.
+Earlier listeners send none of these fields, and earlier readers ignore them.
 
 ## Order settlements of one commit
 

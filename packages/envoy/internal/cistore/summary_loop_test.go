@@ -2,9 +2,11 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,7 +51,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 				"build": {Name: "build", CheckRunID: 700, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 			},
 			Suites: map[string]Suite{
-				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
+				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", LatestRuns: countedNoRuns},
 			},
 			LastEventAt: last,
 			Generation:  3,
@@ -698,5 +700,123 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	}
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the pass over the recreated bucket published %d settlements, want none", got)
+	}
+}
+
+func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T) {
+	r, fake := newHeldRigOnFake(t)
+	h := head{"example-org", "example-repo", "64", "5e1d000000000000000000000000000000000064"}
+	r.record(h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z"))
+	complete := cachedAsStored(t, r.store, h)
+	r.pass(complete.LastEventAt + heldDebounce.Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	complete = getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if !complete.SettledEmitted || !complete.RunsWhole || r.pub.count() != 1 {
+		t.Fatalf("initial marked head did not settle with a complete census: %+v", complete)
+	}
+	put := func(alias head, whole, overflow bool) {
+		t.Helper()
+		state := complete
+		state.Owner, state.Repo, state.Number = alias.owner, alias.repo, alias.number
+		state.Webhook, state.WebhookAt = false, 0
+		state.RunsWhole, state.Overflowed = whole, overflow
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), alias.key(), raw); err != nil {
+			t.Fatal(err)
+		}
+		awaitRowAtStored(t, r.store, alias)
+	}
+	none := func(why string) {
+		t.Helper()
+		writer := &Writer{store: r.store}
+		if reads, err := writer.ReadRequests(t.Context()); err != nil || len(reads) != 0 {
+			t.Fatalf("%s: incomplete aliases generated unexpected read requests: %+v, %v", why, reads, err)
+		}
+	}
+	answer := func(why string) {
+		t.Helper()
+		writer := &Writer{store: r.store}
+		reads, err := writer.ReadRequests(t.Context())
+		if err != nil || len(reads) != 1 || reads[0].Head != complete.head() {
+			t.Fatalf("%s: want one read owned by the marked head, got %+v, %v", why, reads, err)
+		}
+		if err := writer.DoneReading(t.Context(), reads[0].Head, reads[0].Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherPull := head{"Example-Org", "Example-Repo", "65", h.sha}
+	overflowed := head{"eXample-org", "example-repo", h.number, h.sha}
+	first := head{"Example-Org", "Example-Repo", h.number, h.sha}
+	last := head{"EXAMPLE-ORG", "EXAMPLE-REPO", h.number, h.sha}
+	put(otherPull, false, false)
+	put(overflowed, false, true)
+	bound := complete.LastEventAt + heldBound.Milliseconds()
+	fake.Set(time.UnixMilli(bound))
+	r.pass(bound)
+	r.pass(bound + heldDebounce.Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	none("another pull request and an overflowed alias")
+	incomplete := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !incomplete.SettledEmitted || incomplete.Generation == complete.Generation || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 1}) {
+		t.Fatalf("beside an alias that stopped taking runs the head's settlement counts %+v, want its run unresolved; record %+v", sum.RunCounts, incomplete)
+	}
+	put(first, false, false)
+	put(last, false, false)
+	bound = incomplete.LastEventAt + heldBound.Milliseconds()
+	r.pass(bound)
+	answer("inserting incomplete unmarked aliases beside an idle marked head")
+	put(first, true, false)
+	r.pass(bound + (5 * time.Minute).Milliseconds())
+	none("partial alias recovery before the read backoff")
+	again := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	again.WebhookAt++
+	raw, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (10 * time.Minute).Milliseconds())
+	none("a metadata-only write before the unchanged read backoff")
+	r.pass(bound + (20 * time.Minute).Milliseconds() - 1)
+	none("one millisecond before the remaining alias's next read")
+	r.pass(bound + (20 * time.Minute).Milliseconds())
+	answer("the remaining alias at the original twenty-minute backoff")
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), last.key()); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheStateMissing(t, r.store, last.owner, last.repo, last.number, last.sha)
+	published := r.pub.count()
+	r.pass(bound + (21 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (100 * time.Minute).Milliseconds())
+	answer("the marked head, whose own list lacks what the removed alias may have held")
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), overflowed.key()); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheStateMissing(t, r.store, overflowed.owner, overflowed.repo, overflowed.number, overflowed.sha)
+	r.pass(bound + (101 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	if got := r.pub.count(); got != published {
+		t.Fatalf("the loss of its other records published %d more settlements, want none: the head is as incomplete as it said", got-published)
+	}
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), complete.head(), HeadListing{Runs: []contracts.CIObservation{h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z")}}); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	fake.Set(time.UnixMilli(bound + (103 * time.Minute).Milliseconds()))
+	r.pass(bound + (103 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (104 * time.Minute).Milliseconds())
+	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if after.Generation <= incomplete.Generation || after.Hash() != complete.Hash() || !after.SettledEmitted ||
+		!reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("GitHub's whole listing settled the head as %+v after %d more settlements: before %+v, after %+v", sum.RunCounts, r.pub.count()-published, incomplete, after)
 	}
 }

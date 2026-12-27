@@ -2478,6 +2478,119 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  test("preserves contradictory same-named check runs through generic TOON rendering", () => {
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          event_id: "github-same-name-checks",
+          source: "github",
+          source_event_id: "github.checks.43",
+          topic: "notifications.github.example-org.example-repo.pr.43.checks",
+          payload_summary: "Checks settled.",
+          payload: JSON.stringify({
+            kind: "checks",
+            repo: "example-org/example-repo",
+            number: "43",
+            sha: "3333333333333333333333333333333333333333",
+            check_runs: [{ name: "test", id: 102 }],
+            check_run_details: [
+              {
+                name: "test",
+                id: 101,
+                status: "completed",
+                conclusion: "failure",
+                group: "failed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "501",
+                workflow: "experiment-tests",
+                workflow_path: ".github/workflows/experiment-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "701",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/101",
+              },
+              {
+                name: "test",
+                id: 102,
+                status: "completed",
+                conclusion: "success",
+                group: "passed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "502",
+                workflow: "grade-tests",
+                workflow_path: ".github/workflows/grade-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "702",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/102",
+              },
+            ],
+            run_counts: {
+              passed: 1,
+              failed: 1,
+              cancelled: 0,
+              skipped: 0,
+              queued: 0,
+              running: 0,
+              unresolved: 0,
+            },
+          }),
+        })
+      ),
+      reader
+    );
+
+    const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
+    expect(rendered.skip).toBe(false);
+    expect(rendered.payloadShownAsText).toBeUndefined();
+    expect(card.envoy.message.check_runs).toEqual([{ name: "test", id: 102 }]);
+    expect(card.envoy.message.check_run_details).toEqual([
+      {
+        name: "test",
+        id: 101,
+        status: "completed",
+        conclusion: "failure",
+        group: "failed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "501",
+        workflow: "experiment-tests",
+        workflow_path: ".github/workflows/experiment-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "701",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/101",
+      },
+      {
+        name: "test",
+        id: 102,
+        status: "completed",
+        conclusion: "success",
+        group: "passed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "502",
+        workflow: "grade-tests",
+        workflow_path: ".github/workflows/grade-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "702",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/102",
+      },
+    ]);
+    expect(card.envoy.message.run_counts).toEqual({
+      passed: 1,
+      failed: 1,
+      cancelled: 0,
+      skipped: 0,
+      queued: 0,
+      running: 0,
+      unresolved: 0,
+    });
+  });
+
   describe("a payload the card cannot lay out", () => {
     const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
     const deeper = objectChainPastTheEncoder;
