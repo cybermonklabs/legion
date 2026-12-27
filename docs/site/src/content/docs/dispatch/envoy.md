@@ -478,7 +478,7 @@ It is a request, not the end of the subscription:
 
 A person asks it for any session, at a browser or with a credential that holds the `person` scope.
 A session asks it for itself alone, with a credential that proves the session.
-A credential that proves no session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
+A credential that neither holds that scope nor proves a session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
 The session's subscription then ends in the agent's own program, or a person unsubscribes the agent on the page.
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.

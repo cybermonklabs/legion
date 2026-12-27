@@ -541,8 +541,8 @@ Each entry lists the direct context-key or credential-verifier reads its functio
 The follower rule refuses a session the path does not name whether or not its caller sees the ask the path names, and whether or not the ask exists, so its refusal says nothing of which asks exist.
 A credential that proves a session is compared with the path independently of the body's actor, so naming the path's session in the body cannot authorize another session or replay its kept answer.
 The subscription-remover rule, of the four routes that unsubscribe a session from an issue or a project document, admits a person at a browser, a credential that holds `person`, and a credential that proves the session the path names.
-A credential that proves no session gets `403 OAUTH_SCOPE_REQUIRED`, whether `actor` names a session or none, and the answer says how the subscription can end in its place.
-A credential that proves another session gets the same code, or `403 ACTOR_SESSION_MISMATCH` where `actor` names the path's session.
+Any other credential that proves no session gets `403 OAUTH_SCOPE_REQUIRED`, whether `actor` names a session or none, and the answer says how the subscription can end in its place.
+One that proves another session gets the same code, or `403 ACTOR_SESSION_MISMATCH` where `actor` names the path's session.
 The named-session rule, of a session's open unsubscribe requests and of the report of one, admits the session the path names, also where a credential that proves no session only names it.
 It answers `403 SESSION_SCOPE` to another session and to a person at a browser.
 `GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
