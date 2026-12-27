@@ -98,7 +98,6 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 }
 
 func (s *server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
-	conflict.claim.Actor = namedActor(ctx, conflict.claim.Actor)
 	session := issueClaimSession(&conflict.claim)
 	if session == "" || conflict.liveTitle == "" {
 		return conflict, nil
