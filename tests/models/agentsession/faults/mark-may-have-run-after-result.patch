@@ -1,0 +1,14 @@
+# mark-may-have-run-after-result: a driver marks may-have-run every call its Reconcile answered
+# missing, also one whose result reached the log and whose record the executor then deleted:
+# refutes OneResultPerCall.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -216,7 +216,7 @@
+   action markMayHaveRun(d: str): bool = all {
+     drvPhase.get(d) == "reconciled",
+     fenceOk(drvEpoch.get(d)),
+-    val marked = drvMissing.get(d).filter(c => not(finished(c)))
++    val marked = drvMissing.get(d)
+     all {
+       results' = CALLS.mapBy(c => if (marked.contains(c)) results.get(c) + 1 else results.get(c)),
+       statuses' = CALLS.mapBy(c => if (marked.contains(c)) statuses.get(c).union(Set("may_have_run")) else statuses.get(c)),

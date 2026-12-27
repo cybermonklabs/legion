@@ -484,6 +484,7 @@ filegroup(
         "src/dispatch-proxy-command.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/shell-quote.ts",
     ],
     visibility = ["//docs/site:__pkg__"],
 )
@@ -510,14 +511,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-bun_build(
+alias(
     name = "dispatch_js",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    out_dir = "dist-cli",
-    script = "build:dispatch-cli",
+    actual = ":dispatch_cli_bundle",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
@@ -533,7 +529,10 @@ bun_build(
         "bundle",
     ],
     out_dir = "bundle",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(
@@ -559,6 +558,6 @@ filegroup(
     visibility = ["//visibility:private"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")
