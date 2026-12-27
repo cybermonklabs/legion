@@ -418,8 +418,12 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			t.Run(string(kind), func(t *testing.T) {
 				t.Parallel()
 				client, pool := runStatusRowOfKind(t, kind)
-				if len(client.markedWrites) != 0 || len(client.afters) != 0 {
-					t.Fatalf("a %q row made marked writes %+v and read the events after %v, want neither", kind, client.markedWrites, client.afters)
+				var afters []int64
+				if kind == record.PersonHandoverStatusRow {
+					afters = []int64{0}
+				}
+				if len(client.markedWrites) != 0 || !slices.Equal(client.afters, afters) {
+					t.Fatalf("a %q row made marked writes %+v and read the events after %v, want no marked write and the events after %v", kind, client.markedWrites, client.afters, afters)
 				}
 				var kept int
 				if err := pool.QueryRow(context.Background(), "select count(*) from status_write_ids").Scan(&kept); err != nil {

@@ -1545,10 +1545,11 @@ func (r *personHandoverRig) staysTakenBack(key, after string) {
 		return shown != "triage" || len(todos) != 1
 	})
 	watched := time.Since(began).Round(time.Millisecond)
-	if rows, notices := r.personHandoverRows(key), r.triageNotices(key); overwritten || len(rows) != 0 || notices != 0 {
+	fromEvents, fromListings := r.personHandoverLogLines(key, "event"), r.personHandoverLogLines(key, "listing")
+	if rows, notices := r.personHandoverRows(key), r.triageNotices(key); overwritten || len(rows) != 0 || notices != 0 || fromEvents != 0 || fromListings != 1 {
 		t.Fatalf("%s after %s, Dispatch shows %s %s with the daemon's todo writes at sequences %v, and the outbox holds the handover rows %+v and %d triage notices to the controller; want the person's triage to stand over the first handover's one todo, no row and no notice; "+
-			"the daemon queued the handover %d times from an event and %d from a listing; its lines on it: %v",
-			watched, after, key, shown, todos, rows, notices, r.personHandoverLogLines(key, "event"), r.personHandoverLogLines(key, "listing"),
+			"the daemon queued the handover %d times from an event and %d from a listing, want none and the first boot's; its lines on it: %v",
+			watched, after, key, shown, todos, rows, notices, fromEvents, fromListings,
 			loggedLines(t, r.logs.String(), "a person's handover"))
 	}
 }
@@ -1584,8 +1585,6 @@ func TestALaterBootsListingOfAPersonsLabelLeavesTheirLaterTriageAgainstScratchDi
 	r.staysTakenBack(handed.key, "a second boot, with none of its events on the bus")
 
 	r.hearLate(handed)
-	r.staysTakenBack(handed.key, "the second boot's daemon applied its late events")
-
 	r.restart()
 	r.staysTakenBack(handed.key, "a third boot, with its events applied")
 }

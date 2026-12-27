@@ -205,6 +205,76 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 }
 
+func TestAHeldListingWritesNoTodoOverAPersonWhoTookTheIssueBackMeanwhile(t *testing.T) {
+	t.Parallel()
+	const key, target = "LEGION-755", 5
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "LEGION", log)
+	person, daemon := dispatch.Actor{Kind: "user", ID: "a-person"}, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}
+	board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 1}, statusApplied: true}
+	moved := func(actor dispatch.Actor, status string) {
+		board.issue.Status, board.issue.LastSeq = status, int64(len(board.eventLog)+1)
+		board.eventLog = append(board.eventLog, issueEvent(key, board.issue.LastSeq, "issue.updated", actor, map[string]any{"key": key, "status": status, "labels": []string{"legion"}}))
+	}
+	runner := &outbox{pool: pool, records: records, log: log, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runHandover := func(queuedBy string) {
+		t.Helper()
+		row := record.OutboxRow{Issue: key, Kind: record.OutboxKindDispatchStatus}
+		if err := pool.QueryRow(ctx, "select id, payload, created_at from outbox where issue = $1 and kind = $2", key, string(row.Kind)).Scan(&row.ID, &row.Payload, &row.CreatedAt); err != nil {
+			t.Fatalf("read the handover of %s that %s queues: %v", key, queuedBy, err)
+		}
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run the handover of %s that %s queued: %v", key, queuedBy, err)
+		}
+		if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row.ID); err != nil {
+			t.Fatalf("finish the handover of %s that %s queued: %v", key, queuedBy, err)
+		}
+	}
+
+	moved(person, "triage")
+	labelled := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Title: "Handed over by a person", Status: "triage", Rank: "A", HandedOver: true, LabelSetter: "user", Seq: board.issue.LastSeq}
+	if err := store.TransactScoped(ctx, pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx, settle := intake.OpenSettlers(ctx, admission)
+		if _, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{labelled}, target, intake.DispatchConsumerPosition{}); err != nil {
+			return err
+		}
+		return settle(ctx, tx)
+	}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if !admission.HoldsIssue(key) {
+		t.Fatalf("the boot's listing of %s is not held, want it held for the consumer to catch up", key)
+	}
+
+	event := labelled
+	event.Type = "issue.updated"
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "the-label", event, engine, admission); err != nil {
+		t.Fatalf("apply the label's event: %v", err)
+	}
+	runHandover("the label's event")
+	if board.issue.Status != "todo" {
+		t.Fatalf("Dispatch shows %s %s after the first handover, want todo", key, board.issue.Status)
+	}
+	board.eventLog = append(board.eventLog, issueEvent(key, board.issue.LastSeq, "issue.updated", daemon, map[string]any{"key": key, "status": "todo", "labels": []string{"legion"}}))
+	moved(person, "triage")
+
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "caught-up", intake.DispatchConsumerPosition{AckFloorStream: target}, engine, admission); err != nil {
+		t.Fatalf("apply the consumer's position at the target: %v", err)
+	}
+	if admission.Held() {
+		t.Fatal("Held() = true once the consumer caught up, want the listing released")
+	}
+	runHandover("the released listing")
+	if !slices.Equal(board.statuses, []string{"todo"}) || board.issue.Status != "triage" {
+		t.Fatalf("the daemon wrote the statuses %v on %s, which stands in %s; want the first handover's todo alone, and the person's triage", board.statuses, key, board.issue.Status)
+	}
+}
+
 func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

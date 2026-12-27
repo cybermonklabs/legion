@@ -846,7 +846,7 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	runner := &outbox{pool: pool, records: records, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{pool: pool, records: records, dispatch: &outboxDispatch{}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	ctx := context.Background()
 	rows := []struct {
 		name, issue, payload string

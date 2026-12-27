@@ -1336,15 +1336,15 @@ func (ordinaryRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 
 type personHandoverRule struct{}
 
-func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+func (personHandoverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
 		return true, nil
 	}
-	return r.personHandoverStands(row, issue), nil
+	return r.personHandoverStands(ctx, row, payload, issue)
 }
 
-func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.personHandoverStands(row, read), nil
+func (personHandoverRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.personHandoverStands(ctx, row, payload, read)
 }
 
 func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1544,12 +1544,27 @@ func (closeRule) refused(r *outbox, row record.OutboxRow, payload record.StatusW
 	return statusRefusalTold(r, row, payload, cause)
 }
 
-func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
-	if issue.HandedOver {
-		return true
+func (r *outbox) personHandoverStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	if !issue.HandedOver {
+		r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
+		return false, nil
 	}
-	r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
-	return false
+	if issue.Status != payload.ObservedStatus {
+		return true, nil
+	}
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, 0)
+	if err != nil {
+		return false, fmt.Errorf("read the event log of %s before its handover: %w", row.Issue, err)
+	}
+	_, handedOver, err := intake.LabelSetter(events)
+	if err != nil {
+		return false, fmt.Errorf("read from its event log whether %s was handed over since its label was set: %w", row.Issue, err)
+	}
+	if handedOver {
+		r.log.Info("outbox: a person's handover is not written; the daemon has written its todo since the label was set", "row", row.ID, "issue", row.Issue)
+		return false, nil
+	}
+	return true, nil
 }
 
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {

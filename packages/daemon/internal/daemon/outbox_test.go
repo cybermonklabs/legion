@@ -70,22 +70,54 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
 	t.Parallel()
-	const dropped = "outbox: a person's handover is not written; the label is gone"
+	const (
+		unlabelled = "outbox: a person's handover is not written; the label is gone"
+		written    = "outbox: a person's handover is not written; the daemon has written its todo since the label was set"
+	)
+	stands := dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true}
+	event := func(seq int64, actor dispatch.Actor, status string, labels ...string) json.RawMessage {
+		return issueEvent("LEGION-208", seq, "issue.updated", actor, map[string]any{"key": "LEGION-208", "status": status, "labels": labels})
+	}
+	person, daemon := dispatch.Actor{Kind: "user", ID: "a-person"}, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION-208")}
+	labelled := []json.RawMessage{event(2, person, "triage", "legion")}
+	takenBack := append(slices.Clone(labelled), event(3, daemon, "todo", "legion"), event(4, person, "triage", "legion"))
+	byLabel, byApproval := record.PersonHandoverStatusWrite("todo", "triage"), record.PersonHandoverStatusWrite("todo", "backlog")
+	parked := stands
+	parked.Status = "backlog"
 	for _, tc := range []struct {
-		name     string
-		shown    dispatch.Issue
-		statuses []string
-		logged   int
+		name       string
+		row        record.StatusWrite
+		shown      dispatch.Issue
+		log        []json.RawMessage
+		underWrite []json.RawMessage
+		statuses   []string
+		dropped    string
 	}{
-		{name: "parked since", shown: dispatch.Issue{Key: "LEGION-208", Status: "backlog", Labels: []string{"legion"}, HandedOver: true}},
-		{name: "label gone", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage"}, logged: 1},
-		{name: "label and status stand", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true}, statuses: []string{"todo"}},
+		{name: "parked since", row: byLabel, shown: parked, log: labelled},
+		{name: "label gone", row: byLabel, shown: dispatch.Issue{Key: "LEGION-208", Status: "triage"}, log: labelled, dropped: unlabelled},
+		{name: "label and status stand", row: byLabel, shown: stands, log: labelled, statuses: []string{"todo"}},
+		{name: "handed over and taken back since the label", row: byLabel, shown: stands, log: takenBack, dropped: written},
+		{name: "handed over and taken back under the refused write", row: byLabel, shown: stands, log: labelled, underWrite: takenBack, statuses: []string{"todo"}, dropped: written},
+		{name: "label taken off and set again since", row: byLabel, shown: stands, statuses: []string{"todo"},
+			log: append(slices.Clone(takenBack), event(5, person, "triage"), event(6, person, "triage", "legion"))},
+		{name: "a person's own todo since the label", row: byLabel, shown: stands, statuses: []string{"todo"},
+			log: append(slices.Clone(labelled), event(3, person, "todo", "legion"), event(4, person, "triage", "legion"))},
+		{name: "an approval once the person parked it", row: byApproval, shown: parked, statuses: []string{"todo"},
+			log: append(slices.Clone(takenBack), event(5, person, "backlog", "legion"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
-			client := &outboxDispatch{issue: tc.shown}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", tc.row, time.Now()))
+			client := &outboxDispatch{issue: tc.shown, eventLog: tc.log}
+			if tc.underWrite != nil {
+				client.statusErr = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED"}
+				client.issueRead = func() {
+					if len(client.statuses) > 0 {
+						client.eventLog = tc.underWrite
+					}
+				}
+			}
 			var logs bytes.Buffer
 			runner := &outbox{pool: pool, records: records, log: slog.New(slog.NewJSONHandler(&logs, nil)), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
@@ -95,12 +127,17 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 			if !slices.Equal(client.statuses, tc.statuses) {
 				t.Fatalf("status writes = %v, want %v", client.statuses, tc.statuses)
 			}
-			lines := loggedLines(t, logs.String(), dropped)
-			if len(lines) != tc.logged {
-				t.Fatalf("logged %q %d times, want %d: %s", dropped, len(lines), tc.logged, logs.String())
-			}
-			if tc.logged == 1 && lines[0]["issue"] != "LEGION-208" {
-				t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
+			for _, line := range []string{unlabelled, written} {
+				lines, want := loggedLines(t, logs.String(), line), 0
+				if line == tc.dropped {
+					want = 1
+				}
+				if len(lines) != want {
+					t.Fatalf("logged %q %d times, want %d: %s", line, len(lines), want, logs.String())
+				}
+				if want == 1 && lines[0]["issue"] != "LEGION-208" {
+					t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
+				}
 			}
 		})
 	}

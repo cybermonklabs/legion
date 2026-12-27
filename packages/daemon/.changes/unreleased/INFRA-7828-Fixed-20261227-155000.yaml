@@ -2,10 +2,11 @@ kind: Fixed
 body: >-
   The daemon no longer writes `todo` over a person who hands an issue over with the `legion` label
   and then sets it back to triage. It queued the handover a second time when an event of the issue
-  reached it late, or when it started again before those events came. One setting of the label now
-  gives one handover: once the daemon has written `todo` for it, the person's triage stands. An
-  issue that was in another status after that `todo`, such as backlog or done, or whose label was
-  taken off and set again, is handed over again when it comes to triage.
+  reached it late, when it started again before those events came, or when it applied a listing
+  that it had read at its start. One setting of the label now gives one handover: once the daemon
+  has written `todo` for it, the person's triage stands. An issue that the daemon has not recorded
+  yet is handed over again when it comes to triage from another status than that `todo`, such as
+  backlog or done, or after its label was taken off and set again.
 time: 2026-12-27T15:50:00Z
 custom:
     Issue: INFRA-7828

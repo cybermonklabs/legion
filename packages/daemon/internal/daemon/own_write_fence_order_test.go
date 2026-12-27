@@ -81,6 +81,7 @@ func (d *fenceOrderCaller) SetStatusAtKeyed(ctx context.Context, reading dispatc
 
 type fenceOrderWriter struct {
 	dispatch.Client
+	readsLog     bool
 	reading      *fenceOrderGate
 	readOnce     sync.Once
 	fenced       atomic.Bool
@@ -95,10 +96,18 @@ func (d *fenceOrderWriter) IssueRow(ctx context.Context, key string) (dispatch.I
 		return dispatch.Issue{}, errFenceOrderRead
 	}
 	read, err := d.Client.IssueRow(ctx, key)
-	if err == nil && key == mnwChild {
+	if err == nil && key == mnwChild && !d.readsLog {
 		d.readOnce.Do(func() { err = d.reading.hold(ctx) })
 	}
 	return read, err
+}
+
+func (d *fenceOrderWriter) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	events, err := d.Client.EventsAfter(ctx, key, after)
+	if err == nil && key == mnwChild && d.readsLog {
+		d.readOnce.Do(func() { err = d.reading.hold(ctx) })
+	}
+	return events, err
 }
 
 func (d *fenceOrderWriter) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
@@ -422,7 +431,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(standing, want) {
 		t.Fatalf("the original reservation = %q, want %q", standing, want)
 	}
-	writer := &fenceOrderWriter{Client: r.client, reading: newFenceOrderGate(), messages: make(chan string, 1)}
+	writer := &fenceOrderWriter{Client: r.client, readsLog: !accepting, reading: newFenceOrderGate(), messages: make(chan string, 1)}
 	defer writer.reading.open()
 	var acceptance *fenceOrderHTTP
 	var outboxDone chan error
