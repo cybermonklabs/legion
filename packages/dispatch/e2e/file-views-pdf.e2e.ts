@@ -64,6 +64,25 @@ test("a truncated PDF shows the read error without a page @firefox @webkit", asy
   });
 });
 
+// A reader that cannot start must say so instead of waiting without end.
+// SLOW(>=2s): blocks the reader's own script and opens a sound PDF.
+test("a PDF whose reader cannot start shows the read error @firefox @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "PDF reader start" });
+  const file = await uploadFixture(issue.key, "report.pdf");
+  await withAlice(browser, async (page) => {
+    await page.route(/pdf[.-]?worker|pdf-reader/u, (route) => route.abort());
+    await page.goto(filePage(issue.key, file.slug));
+    const view = page.getByRole("region", { name: "report.pdf version 1" });
+    await expect(
+      view.getByText("Dispatch could not read this PDF.", { exact: true })
+    ).toBeVisible();
+    await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+  });
+});
+
 // Each engine loads PDF versions on all three file-page surfaces.
 // SLOW(>=2s): uploads and opens the file on issue, project and agent pages.
 test("PDF pages follow the surface and selected version @firefox @webkit", async ({ browser }) => {
