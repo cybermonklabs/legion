@@ -11,6 +11,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
@@ -106,6 +108,7 @@ func TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
 	rig.deps.confirmed = newConfirmedRecord(t)
+	url := testnats.URL(t)
 	const daemon, unrelated, person = "receipt-daemon-access", "receipt-other-access", "receipt-person-access"
 	rig.broker.Says(daemon, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
 	rig.broker.Says(unrelated, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
@@ -128,6 +131,10 @@ func TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			holder := "ses_receipt_" + row.role
 			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, row.role, nil)
+			var receiver *sessionStandIn
+			if row.project != "" {
+				receiver = startReceiptRouteHolder(t, rig, url, holder)
+			}
 			recorder := publishForReceipts(t, rig, row.token, messageJSON(t, map[string]any{
 				"topic":          contracts.RoleTopicPrefix + row.role,
 				"message":        "A notice to this holder only.",
@@ -156,15 +163,57 @@ func TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
 			if receipt.Project != row.project || (receipt.ID != "") != (row.project != "") {
 				t.Fatalf("receipt header %+v; want only the proved project %q", receipt, row.project)
 			}
-			if row.project != "" {
-				answer, key, ok := keptRoleReceipt(receipt, frame, holder, stored.Time, stored.Time)
-				if !ok || answer.Topic != "notifications.legion.EXAMPLE.reports" || answer.SourceEventID != frame.EventID ||
-					answer.SourceDedupeKey != row.key || key != receipt.ID {
-					t.Fatalf("the stored receipt does not return to the project's daemon: %+v, %q, %v", answer, key, ok)
-				}
+			if receiver == nil {
+				return
+			}
+			var published contracts.Envelope
+			if err := json.Unmarshal(recorder.Body.Bytes(), &published); err != nil || published.EventID == "" || frame.EventID != published.EventID {
+				t.Fatalf("publish answered %s (%v), want the recorded event %s", recorder.Body, err, frame.EventID)
+			}
+			taken := receiver.receive(t, 1)[0]
+			if taken.seq != stored.Sequence || taken.item.EventID != frame.EventID || taken.item.Source != "agent" || taken.item.SourceSession != "" {
+				t.Fatalf("holder %s received %+v at %d, want anonymous event %s at %d", holder, taken.item, taken.seq, frame.EventID, stored.Sequence)
+			}
+			const subject = "notifications.legion.EXAMPLE.reports"
+			if reports := reportsOn(t, rig.deps.client, subject); len(reports) != 0 {
+				t.Fatalf("the stream holds %+v on %s before the holder answered done, want none", reports, subject)
+			}
+			receiver.reply(taken, bus.RelayReplyDone)
+			awaitAcked(t, rig.deps.consumers.consumers, holder, taken.seq)
+			reports := reportsOn(t, rig.deps.client, subject)
+			if len(reports) != 1 {
+				t.Fatalf("after the holder answered done, stored %d receipts on %s, want one: %+v", len(reports), subject, reports)
+			}
+			answer := reports[0]
+			if answer.Source != "envoy" || answer.SourceSession != "" || answer.Topic != subject || answer.DedupeKey != receipt.ID ||
+				answer.SourceEventID != published.EventID || answer.SourceDedupeKey != row.key ||
+				!strings.Contains(answer.Payload, "Session "+holder+", which holds role "+row.role+", took ") {
+				t.Fatalf("stored receipt %+v, want %s on %s for event %s, key %s and holder %s", answer, receipt.ID, subject, published.EventID, row.key, holder)
 			}
 		})
 	}
+}
+
+func startReceiptRouteHolder(t *testing.T, rig *brokerRig, url, holder string) *sessionStandIn {
+	t.Helper()
+	config := *rig.deps.delivery
+	config.machineID = "test-machine"
+	relays, err := startSessionRelays(rig.deps.consumers, config, &bindEvidenceHolder{})
+	if err != nil {
+		t.Fatalf("start the role holder's session relay: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "the receipt test's session relay to stop", func() { relays.stop(testwait.Context(t)) })
+	})
+	relays.receiptWait = untilGiveUp(t)
+	relays.setOwned(true)
+	receiver := startSessionStandIn(t, url, holder, nil)
+	answer := rig.call(t, rig.open, http.MethodPost, "", "/v1/interests/subscribe", consumerRegistration(holder, "receipt-route"))
+	var registration subscribeAnswer
+	if err := json.Unmarshal(answer.Body.Bytes(), &registration); err != nil || answer.Code != http.StatusOK || registration.Delivery == nil || registration.Delivery.Mode != "consumer" {
+		t.Fatalf("register the role holder: %d %s (%v), want 200 with consumer delivery", answer.Code, answer.Body.String(), err)
+	}
+	return receiver
 }
 
 func TestVacantDaemonOutboxStillRefusesAndWakesWithoutKeeping(t *testing.T) {
