@@ -1921,85 +1921,129 @@ func costOf(reads requestReads) commentPageCost {
 	return commentPageCost{reads.custom.heap(commentsTable), reads.generic.heap(commentsTable)}
 }
 
-// The page answers two comments through rows beside its own: a reply reads the head of its thread,
-// and a quote the comment it quotes, with their ancestors, which are few. Neither reads the thread.
+func (cost commentPageCost) plus(more commentPageCost) commentPageCost {
+	return commentPageCost{cost.custom + more.custom, cost.generic + more.generic}
+}
+
+// A page answers through rows beside its own two of its comments: a reply reads the head of its
+// thread, and a quote the comment it quotes, with their ancestors. Neither reads the rest of a
+// thread, and a document's list reads no reply of the approval request that stands on it.
 func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	t.Parallel()
-	const limit, offset, short, long = 50, 500, 1000, 10000
-	_, handler, database, _ := browserDocumentServer(t)
-	comment := func(list string, n int) string { return listseed.ID(list, n) }
-	lists := map[string]int{"short-list": short, "long-list": long}
-	issues := map[string]string{}
-	for list, size := range lists {
-		issue := createInteractionIssue(t, handler, strings.ToUpper(list[:4]), "A list of comments", "The spec.\n")
-		issues[list] = issue.Key
-		ids := make([]string, size)
-		for n := range ids {
-			ids[n] = comment(list, n+1)
-		}
-		execNamed(t, database.Pool, "write "+list, `
-			insert into comments (id, issue_key, author, body, reply_to, created_at)
-			select listed.id, $2, '{"kind":"user","id":"alice"}', 'Comment ' || listed.n,
-			       case when listed.n > 20 and listed.n % 5 = 0 then ($1::uuid[])[1 + listed.n / 5 % 20] end,
-			       timestamptz '2026-01-01' + listed.n * interval '1 minute'
-			from unnest($1::uuid[]) with ordinality as listed (id, n) order by listed.n`, ids, issue.Key)
-		quoted, quoting := comment(list, 25), comment(list, offset+7)
-		execNamed(t, database.Pool, "index the quoted reply of "+list, `
-			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
-			select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
-			       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
-			from comments c where c.id = $1`, quoted)
-		execNamed(t, database.Pool, "quote a reply of a thread off the page in "+list, `
-			update comments c set reply_to = source.reply_to, replies_to_block = 'comment/' || source.id::text || '#b1',
-			       replies_to_quote = source.body, replies_to_occurrence = 0
-			from comments source where source.id = $2 and c.id = $1`, quoting, quoted)
+	const limit, offset, shorter, longer = 50, 500, 1000, 10000
+	_, handler, database, served := browserDocumentServer(t)
+	ctx := testwait.Context(t)
+	type list struct {
+		name, column, owner, path string
+		size                      int
+		ask                       *string
 	}
-	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
+	issueList := func(project, name string, size int) list {
+		issue := createInteractionIssue(t, handler, project, name, "The spec.\n")
+		return list{name: name, column: "issue_key", owner: issue.Key, path: "/api/v2/issues/" + issue.Key + "/comments", size: size}
+	}
+	documentList := func(project, name string, size int) list {
+		document := createProjectDocument(t, handler, project, strings.ReplaceAll(name, " ", "-")+".md", "A document.\n")
+		return list{name: name, column: "artifact_id", owner: document.ID, path: "/api/v2/artifacts/" + document.ID + "/comments", size: size,
+			ask: new(requestApproval(t, handler, document.ID).ID)}
+	}
+	pairs := [][2]list{
+		{issueList("SHORT", "a short issue list", shorter), issueList("LONG", "a long issue list", longer)},
+		{documentList("SHORT", "a short document list", shorter), documentList("LONG", "a long document list", longer)},
+	}
+	for _, pair := range pairs {
+		for _, listed := range pair {
+			ids := make([]string, listed.size)
+			for n := range ids {
+				ids[n] = listseed.ID(listed.name, n+1)
+			}
+			tx := beginRowTx(t, database)
+			execAll(t, tx, "write rows alone", `set local session_replication_role = replica`)
+			execNamed(t, tx, "write the comments of "+listed.name, `
+				insert into comments (id, `+listed.column+`, author, body, reply_to, ask_id, created_at)
+				select listed.id, $2, '{"kind":"user","id":"alice"}', 'Comment ' || listed.n,
+				       case when listed.n > 20 and listed.n % 5 = 0 then ($1::uuid[])[1 + listed.n / 5 % 20] end,
+				       case when listed.n > 600 and listed.n % 5 = 1 then $3::uuid end,
+				       timestamptz '2026-01-01' + listed.n * interval '1 minute'
+				from unnest($1::uuid[]) with ordinality as listed (id, n) order by listed.n`, ids, listed.owner, listed.ask)
+			execNamed(t, tx, "index a reply off the page in "+listed.name, `
+				insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+				select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
+				       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
+				from comments c where c.id = $1`, ids[24])
+			execNamed(t, tx, "quote that reply on the page in "+listed.name, `
+				update comments c set reply_to = source.reply_to, replies_to_block = 'comment/' || source.id::text || '#b1',
+				       replies_to_quote = source.body, replies_to_occurrence = 0
+				from comments source where source.id = $2 and c.id = $1`, ids[offset+6], ids[24])
+			commitTx(t, tx, listed.name)
+		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
 		t.Fatal(err)
 	}
 
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
-	costs, threads := map[string]commentPageCost{}, map[string]commentPageCost{}
-	for list, size := range lists {
-		target := fmt.Sprintf("/api/v2/issues/%s/comments?limit=%d&offset=%d", issues[list], limit, offset)
-		response, reads := rig.read(t, target, "alice")
-		wantStatus(t, "read "+target, response, http.StatusOK)
-		answered := decodeBody[page[shapedComment]](t, response)
-		if answered.Total != size || len(answered.Items) != limit {
-			t.Fatalf("%s holds %d comments and answers %d, want %d and %d", list, answered.Total, len(answered.Items), size, limit)
+	measured := func(what string, read func(ctx context.Context, database *store.Store) error) commentPageCost {
+		t.Helper()
+		sent := &storetest.SentStatements{}
+		if err := read(ctx, storetest.SentStore(t, database, sent)); err != nil {
+			t.Fatalf("%s: %v", what, err)
 		}
-		reply, quote := answered.Items[4], answered.Items[6]
-		if reply.ID != comment(list, offset+5) || reply.ReplyTo == nil || slices.ContainsFunc(answered.Items, func(row shapedComment) bool { return row.ID == *reply.ReplyTo }) {
-			t.Fatalf("%s: comment %d of the page answers %v, want a head off the page", list, offset+5, reply.ReplyTo)
-		}
-		if quote.ID != comment(list, offset+7) || quote.ReplyBlock == nil || quote.ReplyBlock.Text != "Comment 25" || quote.ReplyTo == nil || *quote.ReplyTo == comment(list, 25) {
-			t.Fatalf("%s: comment %d of the page quotes %+v, want reply 25, which is off the page and not the head", list, offset+7, quote.ReplyBlock)
-		}
-		reads.log(t, target)
-		costs[list] = costOf(reads)
+		return costOf(measureRequest(t, database, sent.Statements()))
+	}
+	for _, pair := range pairs {
+		var costs, threads, details [2]commentPageCost
+		for index, listed := range pair {
+			target := fmt.Sprintf("%s?limit=%d&offset=%d", listed.path, limit, offset)
+			response, reads := rig.read(t, target, "alice")
+			wantStatus(t, "read "+target, response, http.StatusOK)
+			answered := decodeBody[page[shapedComment]](t, response)
+			if answered.Total != listed.size || len(answered.Items) != limit {
+				t.Fatalf("%s: a total of %d and %d comments, want %d and %d", listed.name, answered.Total, len(answered.Items), listed.size, limit)
+			}
+			onPage := func(id *string) bool {
+				return id != nil && slices.ContainsFunc(answered.Items, func(row shapedComment) bool { return row.ID == *id })
+			}
+			reply, quote := answered.Items[4], answered.Items[6]
+			if reply.ReplyTo == nil || onPage(reply.ReplyTo) {
+				t.Fatalf("%s: the page's fifth comment answers %v, want a head off the page", listed.name, reply.ReplyTo)
+			}
+			if quoted := listseed.ID(listed.name, 25); quote.ReplyBlock == nil || quote.ReplyBlock.Text != "Comment 25" || onPage(&quoted) || *quote.ReplyTo == quoted {
+				t.Fatalf("%s: the page's seventh comment quotes %+v, want the reply Comment 25, off the page", listed.name, quote.ReplyBlock)
+			}
+			reads.log(t, target)
+			costs[index] = costOf(reads)
 
-		var heads []string
-		for _, row := range answered.Items {
-			if row.ReplyTo != nil {
-				heads = append(heads, *row.ReplyTo)
+			var heads []string
+			for _, row := range answered.Items {
+				if row.ReplyTo != nil {
+					heads = append(heads, *row.ReplyTo)
+				}
+			}
+			threads[index] = costs[index].plus(measured("read the page's whole threads", func(ctx context.Context, database *store.Store) error {
+				_, err := database.Pool.Exec(ctx, `select c.body from comments c where c.reply_to = any($1::uuid[])`, heads)
+				return err
+			}))
+			if listed.ask != nil {
+				details[index] = costs[index].plus(measured("read the document with its approval request", func(ctx context.Context, database *store.Store) error {
+					_, err := served.loadArtifact(ctx, database.Pool, listed.owner)
+					return err
+				}))
 			}
 		}
-		sent := &storetest.SentStatements{}
-		if _, err := storetest.SentStore(t, database, sent).Pool.Exec(testwait.Context(t), `select c.body from comments c where c.reply_to = any($1::uuid[])`, heads); err != nil {
-			t.Fatalf("read the whole threads of %s: %v", list, err)
+		t.Logf("a page of %d reads %+v rows of comments in %s of %d, and %+v in %s of %d", limit, costs[0], pair[0].name, shorter, costs[1], pair[1].name, longer)
+		if costs[0] != costs[1] {
+			t.Errorf("the page reads %+v rows of comments in %s and %+v in %s, want the same", costs[0], pair[0].name, costs[1], pair[1].name)
 		}
-		whole := costOf(measureRequest(t, database, sent.Statements()))
-		threads[list] = commentPageCost{costs[list].custom + whole.custom, costs[list].generic + whole.generic}
-	}
-	t.Logf("heap rows of comments a page of %d reads: %+v among %d comments, %+v among %d", limit, costs["short-list"], short, costs["long-list"], long)
-	if costs["short-list"] != costs["long-list"] {
-		t.Errorf("the page reads %+v rows of comments among %d and %+v among %d, want the same", costs["short-list"], short, costs["long-list"], long)
-	}
-	if least := min(costs["long-list"].custom, costs["long-list"].generic); least < limit {
-		t.Errorf("the page reads %d rows of comments, fewer than its own %d: the measure misses them", least, limit)
-	}
-	if threads["short-list"].custom == threads["long-list"].custom || threads["short-list"].generic == threads["long-list"].generic {
-		t.Errorf("control: with the whole threads the page reads %+v and %+v rows of comments, want more in the longer list", threads["short-list"], threads["long-list"])
+		if least := min(costs[1].custom, costs[1].generic); least < limit {
+			t.Errorf("the page reads %d rows of comments, fewer than its own %d, so the measure misses them", least, limit)
+		}
+		if threads[0].custom >= threads[1].custom || threads[0].generic >= threads[1].generic {
+			t.Errorf("control: with its whole threads the page reads %+v rows of comments in %s and %+v in %s, want more in the longer", threads[0], pair[0].name, threads[1], pair[1].name)
+		}
+		if pair[0].ask != nil && (details[0].custom >= details[1].custom || details[0].generic >= details[1].generic) {
+			t.Errorf("control: with the approval request's replies the page reads %+v rows of comments in %s and %+v in %s, want more in the longer", details[0], pair[0].name, details[1], pair[1].name)
+		}
 	}
 }
 

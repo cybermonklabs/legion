@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -219,4 +220,86 @@ func TestTwoTransactionsMovingAndReplyingInTwoThreadsInOppositeOrdersBothCommit(
 		t.Errorf("%d of %d rounds of two transactions moving and replying in carol's and dave's threads in opposite orders deadlocked at their commits", deadlocked, lockOrderRounds)
 	}
 	requireUnreadKept(t, rig.database, "the rounds of moves and replies in opposite orders")
+}
+
+// A mark of a comment list takes the list's watermark row at the commit, and the settlement takes the
+// session's activity row and the thread's guard there too. Two writes on different issues share no
+// owner's lock, so nothing but these rows orders them.
+func TestAListMarkBesideAnotherIssuesSettlementBothCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const session = counterSession
+	handler, database := newTestHandlerWithStore(t)
+	rig := &ancestryRig{database: database, at: databaseNow(t, database.Pool), ids: map[string]string{}}
+	one := createInteractionIssue(t, handler, "MARKA", "The first issue", "A spec.").Key
+	two := createInteractionIssue(t, handler, "MARKB", "The second issue", "A spec.").Key
+	if err := errors.Join(rig.root(ctx, database.Pool, "alice's", "alice", session), rig.answer(ctx, database.Pool, "a first answer", "alice's")); err != nil {
+		t.Fatalf("set up the direct thread: %v", err)
+	}
+	event := func(ctx context.Context, tx pgx.Tx, issue string) error {
+		_, err := tx.Exec(ctx, frozenAppendEvent, issue, nil, nil, "child.status", sessionActorJSON(session), []byte(`{"seeded":true}`), false)
+		return err
+	}
+	comment := func(issue string) lockOrderWrite {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into comments (id, issue_key, author, body) values ($1, $2, $3, 'Written beside another issue.')`,
+				uuid.NewString(), issue, sessionActorJSON(session)); err != nil {
+				return fmt.Errorf("comment on %s: %w", issue, err)
+			}
+			return event(ctx, tx, issue)
+		}
+	}
+	directReply := func(name string) lockOrderWrite {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			if err := rig.answer(ctx, tx, name, "alice's"); err != nil {
+				return err
+			}
+			return event(ctx, tx, two)
+		}
+	}
+	for _, other := range []struct {
+		name  string
+		write func(round int) lockOrderWrite
+	}{
+		{"a session's comment on another issue", func(int) lockOrderWrite { return comment(two) }},
+		{"a session's direct reply", func(round int) lockOrderWrite { return directReply(fmt.Sprintf("answer %d", round)) }},
+	} {
+		deadlocked := 0
+		for round := range lockOrderRounds {
+			writes := []lockOrderWrite{comment(one), other.write(round)}
+			later := []lockOrderWrite{comment(one), other.write(lockOrderRounds + round)}
+			if round%2 == 1 {
+				slices.Reverse(writes)
+				slices.Reverse(later)
+			}
+			holder := holdKeptRow(t, database, "the session's activity row", `select 1 from agent_activity where session_id = $1 for update`, session)
+			if commitInOppositeOrders(t, database, holder, round, writes[0], writes[1], nil) > 0 {
+				deadlocked++
+			}
+
+			first, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writes[0](ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+					return err
+				}
+				return later[1](ctx, tx)
+			}); err != nil {
+				t.Errorf("round %d, a comment beside %s: the second write waits for one that has not reached its commit: %v", round, other.name, err)
+			}
+			if err := first.Commit(ctx); err != nil {
+				t.Fatalf("commit the open write: %v", err)
+			}
+		}
+		if deadlocked > 0 {
+			t.Errorf("%d of %d rounds of a comment beside %s deadlocked at their commits", deadlocked, lockOrderRounds, other.name)
+		}
+	}
+	requireActivityKept(t, database, "writes on different issues")
+	requireUnreadKept(t, database, "writes on different issues")
 }

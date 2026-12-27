@@ -109,6 +109,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 		"/api/v1/issues/" + listseed.BigIssue + "/comments",
 		"/api/v1/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1),
 		"/api/v1/issues/" + listseed.BigIssue + "/events",
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?offset=5000",
 		"/api/v2/issues/" + listseed.BigIssue + "/comments?offset=9950",
 		"/api/v2/issues/" + listseed.BigIssue + "/events",
 		"/api/v1/artifacts/" + listseed.ID("document", 1) + "/comments",
