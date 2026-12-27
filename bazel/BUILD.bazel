@@ -11,11 +11,18 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# graph.py of //bazel/casecap imports ratchet_moves, so each package with a target that reads
+# graph.py sees it.
 exports_files(
-    [
-        "ratchet_moves.py",
-        "size_ratchet.py",
+    ["ratchet_moves.py"],
+    visibility = [
+        "//bazel/casecap:__pkg__",
+        "//bazel/go:__pkg__",
     ],
+)
+
+exports_files(
+    ["size_ratchet.py"],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
