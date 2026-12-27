@@ -5,8 +5,11 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-daemon-api-contract.sh"
 history_script="$script_dir/../bazel/fetch-main-history.sh"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+work="$scratch/repositories"
+baseline="$scratch/baseline"
+mkdir -p "$work"
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../bazel/sh/test-lib.sh"
@@ -23,8 +26,9 @@ fixture=$fixtures/contracts/20261125010101_probe.json
 correction=$'//\n// Correction: the record named a key the daemon never served.'
 
 put() {
-  mkdir -p "$(dirname "$1/$2")"
-  printf '%s\n' "$3" > "$1/$2"
+  local path="$1/$2"
+  mkdir -p "${path%/*}"
+  printf '%s\n' "$3" > "$path"
 }
 
 version_go() {
@@ -64,20 +68,22 @@ base_tree() {
   put "$1" packages/daemon/.changes/unreleased/base.yaml $'kind: Changed\nbody: The daemon serves contract 2.'
 }
 
+git -c init.defaultBranch=main init -q "$baseline"
+mkdir -p "$baseline/scripts"
+ln -s "$check_script" "$baseline/scripts/check-daemon-api-contract.sh"
+printf 'scripts/\n' >> "$baseline/.git/info/exclude"
+base_tree "$baseline"
+git -C "$baseline" add -A
+git -C "$baseline" commit -q -m base
+git -C "$baseline" tag base
+
 repository() {
   local root="$work/$1"
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  git -c init.defaultBranch=main init -q "$root"
-  mkdir -p "$root/scripts"
-  ln -s "$check_script" "$root/scripts/check-daemon-api-contract.sh"
-  printf 'scripts/\n' >> "$root/.git/info/exclude"
-  base_tree "$root"
-  git -C "$root" add -A
-  git -C "$root" commit -q -m base
-  git -C "$root" tag base
+  cp -RP "$baseline" "$root"
   echo "$root"
 }
 
