@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,9 +24,12 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -517,6 +521,95 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 	})
 	t.Run("reply authorization", plantedListenerReplyRefusals)
 	t.Run("reply to a mention kept for a role", plantedKeptRoleReply)
+	t.Run("absent-job result", plantedCIRecordRefusals)
+}
+
+type plantedCIEvidence struct{}
+
+func (plantedCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
+	return cievents.Head{}, errors.New(plantedUpstreamText)
+}
+
+func plantedCIRecordRefusals(t *testing.T) {
+	for _, row := range []struct {
+		name, logs string
+		staged     bool
+	}{
+		{"the record of the listener's events", "dispatch: read the CI record for an absent-job result", false},
+		{"the listener's bucket", "dispatch: read the listener's CI record for an absent-job result", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const repo = "acme/widgets"
+			logged := captureDefaultLog(t)
+			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.logger = slog.Default()
+			if row.staged {
+				records := &listenerBridgeFixture{commit: headCommit}
+				records.set(cistore.State{}, false, errors.New(plantedUpstreamText))
+				options.ciRecords, options.stagedCI = records, true
+			} else {
+				options.ciEvidence = plantedCIEvidence{}
+			}
+			handler, database, _, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CIPLA", repo, "Record a result while the CI record cannot be read")
+			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("fixture", `negative_control="Break the published version." ci_check="runme"`))
+			holdRole(t, handler, issue.Key, "tester", "ses-ci-tester")
+			body := resultBody("fixture", "pass", headCommit, map[string]any{
+				"actor":            map[string]string{"kind": "session", "id": "ses-ci-tester"},
+				"surface":          "cli",
+				"run":              "sh test-fixture.sh",
+				"observed":         "The test passed on the checked-out commit.",
+				"negative_control": "Changed the program's version; the test failed on that commit.",
+			})
+			delete(body, "role")
+			response := bearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body)
+			refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "CHECK_PROVED_BY_CI", "could not read", repo+" at "+headCommit)
+			var line string
+			for logLine := range strings.Lines(logged.String()) {
+				if strings.Contains(logLine, row.logs) {
+					line = logLine
+				}
+			}
+			if !strings.Contains(line, "error_types=") || !strings.Contains(line, "site=") {
+				t.Errorf("the failed read was not logged with its error's fields beside its refusal: %q", line)
+			}
+		})
+	}
+}
+
+type plantedBody struct{}
+
+func (plantedBody) Read([]byte) (int, error) { return 0, errors.New(plantedUpstreamText) }
+
+func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "BODY", "Read a body that cannot be read", "Before.\n")
+	uploads := "/api/v2/issues/" + issue.Key + "/artifacts"
+	for _, row := range []struct {
+		name, path, contentType, key, code string
+	}{
+		{"a body the /api/v2 decoder reads", "/api/v2/issues", "application/json", "", "REQUEST_BODY_UNREADABLE"},
+		{"a body the keyed layer reads", uploads, "application/json", "unreadable-body", "REQUEST_BODY_UNREADABLE"},
+		{"a JSON body its handler decodes", "/api/v1/issues", "application/json", "", "INVALID_JSON"},
+		{"a multipart upload", uploads, "multipart/form-data; boundary=unreadable", "", "INVALID_BODY"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureDefaultLog(t)
+			request := newDispatchRequest(t, http.MethodPost, row.path, nil, "alice")
+			request.Body, request.ContentLength = io.NopCloser(plantedBody{}), -1
+			request.Header.Set("Content-Type", row.contentType)
+			if row.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			refusalWithoutPlantedText(t, response, logged, http.StatusBadRequest, row.code, "could not read the request body")
+		})
+	}
 }
 
 func plantedKeptRoleReply(t *testing.T) {

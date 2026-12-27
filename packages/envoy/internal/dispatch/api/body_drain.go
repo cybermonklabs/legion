@@ -90,8 +90,20 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if err != nil {
 		b.ended = true
 	}
-	return n, err
+	if err == nil || err == io.EOF || errors.Is(err, io.ErrUnexpectedEOF) {
+		return n, err
+	}
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		return n, err
+	}
+	return n, bodyReadFailure{cause: err}
 }
+
+type bodyReadFailure struct{ cause error }
+
+func (bodyReadFailure) Error() string { return "could not read the request body" }
+
+func (f bodyReadFailure) Unwrap() error { return f.cause }
 
 type drainingWriter struct {
 	http.ResponseWriter

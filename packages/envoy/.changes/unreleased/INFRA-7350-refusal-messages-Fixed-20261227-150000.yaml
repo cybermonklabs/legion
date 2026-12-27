@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A result refused 409 CHECK_PROVED_BY_CI because Dispatch could not read the check's CI record no
+  longer carries the read error's text: it names the repository and commit, and the error's
+  structured fields go to a log line beside it. A request body that cannot be read is refused
+  without the read error's text on every route: REQUEST_BODY_UNREADABLE, and the INVALID_JSON and
+  INVALID_BODY of a body a handler or an upload decodes, say only that the request body could not be
+  read.
+time: 2026-12-27T15:00:00Z
+custom:
+    Issue: INFRA-7350
