@@ -144,7 +144,7 @@ func (scope loaderScopeAccess) commentBlocked() string {
 }
 
 func askBlocks(readable, askIssue, issue, onlySpec string) string {
-	return `not ((` + readable + `) or ` + askIssue + ` = ` + issue + ` and ` + onlySpec + `)`
+	return `not ((` + readable + `) or ` + onlySpec + `)`
 }
 
 func (scope loaderScopeAccess) commentWalk(start string) string {
