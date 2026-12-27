@@ -3128,7 +3128,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
         listed
           .getByRole("listitem")
           .filter({ hasText: title })
-          .getByRole("button", { name: "Unsubscribe" });
+          .getByRole("button", { name: /^(?:Unsubscribe|Requesting…)$/ });
       const leaving = unsubscribeOf(UNSUBSCRIBED.title);
       const staying = unsubscribeOf(STAYING.title);
       await expect(leaving).toBeVisible();
