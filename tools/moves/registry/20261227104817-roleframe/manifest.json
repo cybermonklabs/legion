@@ -1,0 +1,17 @@
+{
+  "id": "20261227104817-roleframe",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/cmd/listener/role_frame.go"],
+  "destinations": ["packages/envoy/internal/roleframe/frame.go"],
+  "reads": [],
+  "writes": [
+    "packages/envoy/cmd/listener",
+    "packages/envoy/internal/roleframe",
+    "packages/envoy/docs/architecture.md",
+    ".dispatch/architecture/envoy-listener.md",
+    "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv",
+    "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv",
+    "bazel/test-case-exceptions.tsv",
+    "packages/envoy/.changes/unreleased/INFRA-9913-Changed-20261227-104817.yaml"
+  ]
+}
