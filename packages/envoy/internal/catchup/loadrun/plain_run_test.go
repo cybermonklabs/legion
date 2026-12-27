@@ -45,21 +45,31 @@ var (
 	plainPresent   = flag.Int("plain.present", 21_700, "sessions that are present")
 	plainAway      = flag.Int("plain.away", 4_300, "sessions that are away")
 	plainReplicas  = flag.Int("plain.replicas", 12, "replicas of the stand-in, each a process")
-	plainSteady    = flag.Duration("plain.steady", 30*time.Minute, "time at 160 copies a second")
+	plainCopies    = flag.Float64("plain.copies", 240, "copies a second outside the busiest minutes: ten times the 143 stored messages a second of the peak hour, at 1.67 copies each")
+	plainOutage    = flag.Int("plain.outage", 40, "unread copies of each session that comes back in question 4: an hour of plain.copies")
+	plainSteady    = flag.Duration("plain.steady", 30*time.Minute, "time at plain.copies")
 	plainBusy      = flag.Duration("plain.busy", 2*time.Minute, "time at 500 copies a second")
-	plainAfter     = flag.Duration("plain.after", 3*time.Minute, "time at 160 copies a second right after plain.busy, long enough for the server's next pass over its files")
+	plainAfter     = flag.Duration("plain.after", 3*time.Minute, "time at plain.copies right after plain.busy, long enough for the server's next pass over its files")
 	plainPasses    = flag.Duration("plain.passes", 4*time.Minute+30*time.Second, "time between the restart and the measured load, long enough for two of the server's passes over its files, one every 2 minutes")
-	plainReference = flag.Duration("plain.reference", 5*time.Minute, "time at 160 copies a second with a position write in place of each delete; as long as plain.busy follows at 500")
+	plainReference = flag.Duration("plain.reference", 5*time.Minute, "time at plain.copies with a position write in place of each delete; as long as plain.busy follows at 500")
 	plainSync      = flag.String("plain.sync", "always", "sync_interval of the three servers, always or 2m; of two separated by a comma the second runs question 1 again on the same store where it failed with the first")
 	plainReceiptBy = flag.String("plain.receipt", plainByPurge, "how a receipt ends its copy, also in the ageing: purge, one purge of the copy's own subject, or delete, a read, a comparison and a delete of its sequence")
 	plainRoot      = flag.String("plain.disk", "", "directories on disks that take the stores, one for all three servers or one for each, separated by commas; empty takes the temporary directory")
-	plainQuestions = flag.String("plain.questions", "1,3,4,away", "the questions to run, in order; 1 holds question 2 as well, and away is the return of sessions that were away for days, which is reported and not judged")
+	plainQuestions = flag.String("plain.questions", "1,3,4,away", "the questions to run, in order; 1 holds question 2 as well, and away is the return of sessions that were away for days, which is reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
+	plainHour      = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
+	plainClears    = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
+	plainRampTime  = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above 500 copies a second; 0 runs none")
 )
 
 type plainConfig struct {
 	aged, unread, present, away, replicas  int
+	outage                                 int
 	steady, busy, after, reference, passes time.Duration
 	copies, messages, state                float64
+	hour                                   int
+	clears                                 float64
+	ramp                                   []float64
+	rampTime                               time.Duration
 	busyCopies, busyMessages               float64
 	fault, receipt                         string
 	// small says that the store is too small for its files to show whether they grow.
@@ -92,6 +102,23 @@ type plainLate struct {
 type plainReturn struct {
 	phase, sid        string
 	connected, caught time.Time
+}
+
+// plainPlace is the last copy that a session confirmed where its receipts write a place.
+type plainPlace struct {
+	id  string
+	seq uint64
+}
+
+// plainCleared is one purge over the whole branch of a session.
+type plainCleared struct {
+	sid                 string
+	due, answered       time.Time
+	before, first, last uint64
+	unfinished          bool
+	tries, listed       int
+	ended               uint64
+	listTook, took      time.Duration
 }
 
 type plainEvent struct {
@@ -132,7 +159,19 @@ type plainRun struct {
 	// unread is the sequence of each unread copy of the ageing, ended those that a receipt has ended.
 	unread []uint64
 	ended  map[int]bool
-	events []plainEvent
+	// hour is the sequence of each copy of the hour before D2, cut the sequence below which each
+	// session's copies are gone.
+	hour     []uint64
+	hourBase uint64
+	cut      map[string]uint64
+	clears   []plainCleared
+
+	// places says that a receipt writes a place and deletes nothing.
+	places   bool
+	placesMu sync.Mutex
+	lastRead map[string]plainPlace
+	writing  sync.Map
+	events   []plainEvent
 
 	samplesMu sync.Mutex
 	samples   []plainSample
@@ -161,7 +200,7 @@ func startPlainRun(t *testing.T, config plainConfig, artifacts string) *plainRun
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	r := &plainRun{t: t, ctx: ctx, config: config, artifacts: artifacts, sessions: map[string]*plainSession{}, ended: map[int]bool{}, ledger: &plainLedger{entries: map[string]*plainEntry{}}}
+	r := &plainRun{t: t, ctx: ctx, config: config, artifacts: artifacts, sessions: map[string]*plainSession{}, ended: map[int]bool{}, cut: map[string]uint64{}, lastRead: map[string]plainPlace{}, ledger: &plainLedger{entries: map[string]*plainEntry{}}}
 	r.setPhase("setup")
 	for i := range given {
 		r.disks = append(r.disks, measureDisk(t, roots[i]))
@@ -545,6 +584,13 @@ func (r *plainRun) offer(ctx context.Context, phase string, duration time.Durati
 // that the subject holds a copy already, which then is this one, and then sends the session's signal,
 // but for one in a thousand that it loses on purpose. Without signal no session is to read the copy.
 func (r *plainRun) writeCopy(phase, sid string, due time.Time, signal bool) {
+	if r.places {
+		// A place stands for every copy before it, so one session's copies are stored in the order of
+		// their names, as the one writer of its mailbox stores them.
+		order, _ := r.writing.LoadOrStore(sid, new(sync.Mutex))
+		order.(*sync.Mutex).Lock()
+		defer order.(*sync.Mutex).Unlock()
+	}
 	entry := &plainEntry{id: plainID(r.ids.Add(1), 'c'), sid: sid, phase: phase, due: due, left: !signal}
 	r.ledger.add(entry)
 	msg := plainMessage(sid, entry.id)
@@ -581,8 +627,10 @@ func (r *plainRun) writeCopy(phase, sid string, due time.Time, signal bool) {
 
 // settle waits until each copy that was stored has an answer on its receipt, for as long as a
 // heartbeat may take to find a copy whose signal was lost.
-func (r *plainRun) settle() {
-	deadline := time.Now().Add(plainHeartbeat + 30*time.Second)
+func (r *plainRun) settle() { r.settleWithin(plainHeartbeat + 30*time.Second) }
+
+func (r *plainRun) settleWithin(wait time.Duration) {
+	deadline := time.Now().Add(wait)
 	for r.ledger.unconfirmed("") != 0 && time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -689,6 +737,121 @@ func (r *plainRun) lateReceipts(ctx context.Context) {
 		r.rowsMu.Lock()
 		r.late = append(r.late, row)
 		r.rowsMu.Unlock()
+	}
+}
+
+func (r *plainRun) placeOf(sid string) plainPlace {
+	r.placesMu.Lock()
+	defer r.placesMu.Unlock()
+	return r.lastRead[sid]
+}
+
+func (r *plainRun) setPlace(sid string, place plainPlace) {
+	r.placesMu.Lock()
+	defer r.placesMu.Unlock()
+	r.lastRead[sid] = place
+}
+
+// unfinished says whether the nth present session has a copy at its start that it never finishes, as
+// one in a hundred does.
+func unfinished(n int) bool { return n%100 == 0 }
+
+func (r *plainRun) hourID(n int) string { return plainID(r.hourBase+uint64(n), 'h') }
+
+// storeHour stores an hour of copies that their sessions have confirmed and nothing has deleted, one
+// for each present session in turn.
+func (r *plainRun) storeHour() {
+	r.t.Helper()
+	began := time.Now()
+	r.setPhase("an hour of confirmed copies")
+	js := must(jetstream.New(r.conns[0], jetstream.WithPublishAsyncMaxPending(4000)))
+	r.hour, r.hourBase = make([]uint64, r.config.hour), r.ids.Load()+1
+	r.ids.Add(uint64(r.config.hour))
+	pending := make(chan jetstream.PubAckFuture, 4000)
+	failed := make(chan error, 1)
+	var acks sync.WaitGroup
+	acks.Go(func() {
+		n := 0
+		for future := range pending {
+			select {
+			case ack := <-future.Ok():
+				r.hour[n] = ack.Sequence
+			case err := <-future.Err():
+				select {
+				case failed <- fmt.Errorf("copy %d: %w", n, err):
+				default:
+				}
+			}
+			n++
+		}
+	})
+	for n := range r.config.hour {
+		future, err := js.PublishMsgAsync(plainMessage(presentSession(n%r.config.present), r.hourID(n)), jetstream.WithStallWait(time.Minute))
+		if err != nil {
+			r.t.Fatalf("store the hour: %v", err)
+		}
+		pending <- future
+	}
+	close(pending)
+	acks.Wait()
+	select {
+	case err := <-failed:
+		r.t.Fatalf("store the hour: %v", err)
+	default:
+	}
+	for n, seq := range r.hour {
+		r.setPlace(presentSession(n%r.config.present), plainPlace{id: r.hourID(n), seq: seq})
+	}
+	r.event("%d confirmed copies are stored after %s", r.config.hour, time.Since(began).Round(time.Millisecond))
+}
+
+// clearBranches purges the branch of one present session after another, evenly spread, until ctx ends.
+func (r *plainRun) clearBranches(ctx context.Context) {
+	ticker := time.NewTicker(time.Duration(float64(time.Second) / r.config.clears))
+	defer ticker.Stop()
+	var purges sync.WaitGroup
+	defer purges.Wait()
+	for n := rand.IntN(r.config.present); ; n = (n + 1) % r.config.present {
+		select {
+		case <-ctx.Done():
+			return
+		case due := <-ticker.C:
+			purges.Go(func() { r.clearBranch(n, due) })
+		}
+	}
+}
+
+func (r *plainRun) clearBranch(n int, due time.Time) {
+	sid := presentSession(n)
+	place := r.placeOf(sid)
+	r.rowsMu.Lock()
+	row := plainCleared{sid: sid, due: due, before: place.seq + 1, first: max(r.hour[n], r.cut[sid]), last: place.seq, unfinished: unfinished(n)}
+	r.rowsMu.Unlock()
+	if row.unfinished {
+		row.before = r.hour[n]
+	}
+	request := encodePlain(plainClearRequest{SID: sid, Before: row.before})
+	for row.answered.IsZero() && r.ctx.Err() == nil && row.tries < 20 {
+		row.tries++
+		var answer plainClearAnswer
+		msg, err := plainAsk(r.ctx, r.conns[rand.IntN(len(r.conns))], plainClear, request, time.Minute)
+		if err == nil && json.Unmarshal(msg.Data, &answer) == nil && !answer.Busy && answer.Error == "" {
+			row.answered, row.listed, row.ended, row.listTook, row.took = time.Now(), answer.Listed, answer.Ended, answer.ListTook, answer.Took
+			if row.tries != 1 {
+				row.took = row.answered.Sub(due)
+			}
+			continue
+		}
+		if err == nil {
+			r.countNotReady(answer.Busy, answer.Error)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	r.rowsMu.Lock()
+	defer r.rowsMu.Unlock()
+	r.clears = append(r.clears, row)
+	if !row.answered.IsZero() {
+		r.cut[sid] = max(r.cut[sid], row.before)
 	}
 }
 

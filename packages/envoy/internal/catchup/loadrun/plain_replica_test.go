@@ -33,6 +33,7 @@ const (
 	plainSignalPrefix = "plain.signal."
 	plainRead         = "plain.read"
 	plainReceipt      = "plain.receipt"
+	plainClear        = "plain.clear"
 	plainIDHeader     = "Plain-Id"
 
 	plainByPurge  = "purge"
@@ -55,10 +56,12 @@ type plainCopy struct {
 	Data   []byte    `json:"data,omitempty"`
 }
 
-// plainReadRequest asks for the copies of sid but those it holds: read, and not confirmed yet.
+// plainReadRequest asks for the copies of sid but those it holds, read and not confirmed yet, and those
+// up to its place, the name of the last copy that it confirmed.
 type plainReadRequest struct {
-	SID  string   `json:"sid"`
-	Held []string `json:"held,omitempty"`
+	SID   string   `json:"sid"`
+	Held  []string `json:"held,omitempty"`
+	Place string   `json:"place,omitempty"`
 }
 
 type plainReadAnswer struct {
@@ -87,6 +90,25 @@ type plainReceiptAnswer struct {
 	Ended uint64 `json:"ended"`
 	// Took is the time from the request of the delete, or of the position write, to its answer.
 	Took time.Duration `json:"took"`
+}
+
+// plainClearRequest asks for the end of every copy of sid below the sequence Before: those that it has
+// confirmed, up to the first that is unfinished.
+type plainClearRequest struct {
+	SID    string `json:"sid"`
+	Before uint64 `json:"before"`
+}
+
+type plainClearAnswer struct {
+	Replica string `json:"replica"`
+	Busy    bool   `json:"busy,omitempty"`
+	Error   string `json:"error,omitempty"`
+	// Listed is how many copies the session's list had before the purge, and Ended how many the purge
+	// removed. ListTook and Took are the times of the two calls.
+	Listed   int           `json:"listed"`
+	Ended    uint64        `json:"ended"`
+	ListTook time.Duration `json:"list_took"`
+	Took     time.Duration `json:"took"`
 }
 
 type plainAPIError struct {
@@ -214,9 +236,11 @@ func plainDelete(ctx context.Context, nc *natsgo.Conn, seq uint64) error {
 
 // plainFault is what a replica does wrong on purpose, for the run that shows that the program sees
 // it: lose removes the last copy of every nth page and leaves it out of the answer, so that no
-// receipt ever names it; slow holds every nth delete for 1.5 s.
+// receipt ever names it; slow holds every nth delete for 1.5 s; far has every purge over a branch go on
+// to its end, whatever is unfinished there.
 type plainFault struct {
 	lose, slow     uint64
+	far            bool
 	pages, deletes atomic.Uint64
 }
 
@@ -238,16 +262,20 @@ func TestPlainReplicaProcess(t *testing.T) {
 	r := &plainReplica{name: name, form: os.Getenv("PLAIN_RECEIPT"), slots: make(chan struct{}, plainHandlers)}
 	if kind, every, ok := strings.Cut(os.Getenv("PLAIN_FAULT"), ":"); ok {
 		n := must(strconv.ParseUint(every, 10, 64))
-		if kind == "lose" {
+		switch kind {
+		case "lose":
 			r.fault.lose = n
-		} else {
+		case "slow":
 			r.fault.slow = n
+		case "far":
+			r.fault.far = true
 		}
 	}
 	r.nc = must(natsgo.Connect(os.Getenv("PLAIN_URLS"), plainOptions(name)...))
 	defer r.nc.Close()
 	must(r.nc.QueueSubscribe(plainRead, "plain", r.admit(r.read)))
 	must(r.nc.QueueSubscribe(plainReceipt, "plain", r.admit(r.receipt)))
+	must(r.nc.QueueSubscribe(plainClear, "plain", r.admit(r.clear)))
 	if err := r.nc.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +343,10 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	for _, id := range request.Held {
 		delete(listed, plainSubject(request.SID, id))
 	}
+	if request.Place != "" {
+		place := plainSubject(request.SID, request.Place)
+		maps.DeleteFunc(listed, func(name string, _ uint64) bool { return name <= place })
+	}
 	names := slices.Sorted(maps.Keys(listed))
 	if len(names) > plainPageMax {
 		names, answer.More = names[:plainPageMax], true
@@ -373,6 +405,36 @@ func (r *plainReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 		answer.Ended, err = plainEnd(ctx, r.nc, r.form, plainSubject(request.SID, request.ID), request.Seq)
 	}
 	answer.Took = time.Since(began)
+	if err != nil {
+		answer.Error = err.Error()
+	}
+	return answer
+}
+
+// clear lists the session's copies and purges its whole branch below the sequence that the request
+// names.
+func (r *plainReplica) clear(ctx context.Context, msg *natsgo.Msg) any {
+	answer := plainClearAnswer{Replica: r.name}
+	var request plainClearRequest
+	err := json.Unmarshal(msg.Data, &request)
+	if err == nil {
+		began := time.Now()
+		var listed map[string]uint64
+		listed, err = plainList(ctx, r.nc, request.SID)
+		answer.Listed, answer.ListTook = len(listed), time.Since(began)
+	}
+	if err == nil {
+		before := request.Before
+		if r.fault.far {
+			before = 1 << 62
+		}
+		var purged struct {
+			Purged uint64 `json:"purged"`
+		}
+		began := time.Now()
+		err = plainAPI(ctx, r.nc, "STREAM.PURGE."+plainMail, map[string]any{"filter": plainSubject(request.SID, ">"), "seq": before}, &purged)
+		answer.Ended, answer.Took = purged.Purged, time.Since(began)
+	}
 	if err != nil {
 		answer.Error = err.Error()
 	}

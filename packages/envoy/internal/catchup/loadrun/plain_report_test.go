@@ -4,7 +4,9 @@ package loadrun
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -382,6 +384,101 @@ func (r *plainRun) judgeFiles(question, phase string, from, until time.Time) {
 	}
 }
 
+// judgePlaces compares what the stream holds with what the program knows where receipts write a place:
+// of a present session's copies, those below its last purge are gone and all others are there, and each
+// was read.
+func (r *plainRun) judgePlaces(question, label string) {
+	held := r.holding(label)
+	ids := make(map[string]uint64, len(held))
+	away := 0
+	for seq, id := range held {
+		if kind := plainKind(id); kind == 'u' || kind == 'o' {
+			away++
+		} else {
+			ids[id] = seq
+		}
+	}
+	r.rowsMu.Lock()
+	cut := maps.Clone(r.cut)
+	r.rowsMu.Unlock()
+	lost, kept, unread := 0, 0, 0
+	judge := func(id, sid string, seq uint64) {
+		_, there := ids[id]
+		delete(ids, id)
+		switch gone := seq < cut[sid]; {
+		case !there && !gone:
+			lost++
+			if lost <= 20 {
+				r.event("%s: lost %s of %s at %d, its last purge ended below %d", label, id, sid, seq, cut[sid])
+			}
+		case there && gone:
+			kept++
+			if kept <= 20 {
+				r.event("%s: %s of %s at %d is still there after a purge below %d", label, id, sid, seq, cut[sid])
+			}
+		}
+	}
+	for n, seq := range r.hour {
+		judge(r.hourID(n), presentSession(n%r.config.present), seq)
+	}
+	for _, e := range r.ledger.snapshot("") {
+		if e.seq == 0 {
+			delete(ids, e.id)
+			continue
+		}
+		judge(e.id, e.sid, e.seq)
+		if e.confirmed.IsZero() && !e.left {
+			unread++
+		}
+	}
+	r.atMost(question, label+": copies lost, gone though no purge reached them", float64(lost), 0, "copies")
+	r.atMost(question, label+": copies still there after the purge that was to end them", float64(kept), 0, "copies")
+	r.atMost(question, label+": copies that no session read and confirmed", float64(unread), 0, "copies")
+	r.atMost(question, label+": unread copies missing of the sessions that are away", math.Abs(float64(r.config.unread+plainOldSessions-away)), 0, "copies")
+	r.atMost(question, label+": deleted copies of the ageing that are there", float64(len(ids)), 0, "copies")
+}
+
+// blockCopies is about how many copies one of the store's blocks of 8 MB holds.
+const blockCopies = 8 << 20 / 1900
+
+// judgeClears compares each minute's p99 of the purges over a branch with a second, and reports the
+// lists before them and how many blocks lie between the first and the last copy of a branch.
+func (r *plainRun) judgeClears(question, phase string, from, until time.Time) {
+	r.rowsMu.Lock()
+	clears := slices.DeleteFunc(slices.Clone(r.clears), func(c plainCleared) bool { return c.due.Before(from) || c.due.After(until) })
+	r.rowsMu.Unlock()
+	if len(clears) == 0 {
+		return
+	}
+	var purges, lists []plainTime
+	listed, blocked := 0, 0
+	var ended, blocks float64
+	for _, c := range clears {
+		took := c.took.Seconds()
+		if c.answered.IsZero() {
+			took = math.Inf(1)
+		}
+		purges, lists = append(purges, plainTime{c.due, took}), append(lists, plainTime{c.due, c.listTook.Seconds()})
+		if c.unfinished {
+			blocked = max(blocked, c.listed)
+			continue
+		}
+		listed = max(listed, c.listed)
+		ended += float64(c.ended)
+		blocks += float64(c.last-c.first)/blockCopies + 1
+	}
+	worst, longest, count := byMinute(purges, from, until)
+	r.atMost(question, fmt.Sprintf("%s: worst minute's p99 of %d purges over a branch", phase, count), worst, 1, "s")
+	r.report(question, phase+": longest purge over a branch", longest, "s")
+	worst, longest, _ = byMinute(lists, from, until)
+	r.report(question, phase+": worst minute's p99 of the lists before a purge", worst, "s")
+	r.report(question, phase+": longest list before a purge, in time", longest, "s")
+	r.report(question, phase+": most copies in the list of a session before its purge", float64(listed), "copies")
+	r.report(question, phase+": most copies in the list of a session with an unfinished copy", float64(blocked), "copies")
+	r.report(question, phase+": copies that a purge ended, mean", ended/float64(len(clears)), "copies")
+	r.report(question, phase+": blocks between the first and the last copy of a branch, mean, by blocks of 8 MB", blocks/float64(len(clears)), "blocks")
+}
+
 // judgeHolding compares what the stream holds with what the program knows. A copy that a session was to
 // read is gone, and its own receipt removed it: a receipt that was sent once found the copy there. A
 // copy of a session that is away is there, unless a receipt for it was answered.
@@ -404,7 +501,7 @@ func (r *plainRun) judgeHolding(question, label string) {
 			ids[id] = seq
 		}
 	}
-	lost, kept, unanswered, waiting, nothing := 0, undone, 0, 0, 0
+	lost, kept, repeated, unanswered, waiting, nothing := 0, undone, 0, 0, 0, 0
 	r.rowsMu.Lock()
 	late := slices.Clone(r.late)
 	r.rowsMu.Unlock()
@@ -415,7 +512,7 @@ func (r *plainRun) judgeHolding(question, label string) {
 		}
 	}
 	for _, e := range r.ledger.snapshot("") {
-		_, there := ids[e.id]
+		seq, there := ids[e.id]
 		if e.receiptTries == 1 && e.ended == 0 && !e.position {
 			nothing++
 			if nothing <= 20 {
@@ -431,9 +528,20 @@ func (r *plainRun) judgeHolding(question, label string) {
 				r.event("%s: lost %s of %s at %d, stored %s, signal %s, read %d times", label, e.id, e.sid, e.seq, e.acked.UTC().Format(time.RFC3339Nano), e.signal, e.reads)
 			}
 		case there && (e.swept || !e.confirmed.IsZero() && !e.position):
+			// A receipt can be answered while the stream is listed, so the leader has the last word.
+			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+			_, _, err := plainGetAt(ctx, r.conns[0], seq)
+			cancel()
+			if errors.Is(err, errPlainNoCopy) {
+				break
+			}
+			if seq > e.readSeq {
+				repeated++
+				break
+			}
 			kept++
 			if kept <= 20 {
-				r.event("%s: %s at %d is still there after the answer on its receipt", label, e.id, e.seq)
+				r.event("%s: %s at %d is still there after the answer on its receipt; the leader's own answer: %v", label, e.id, seq, err)
 			}
 		case there && !e.position && !e.left:
 			waiting++
@@ -445,6 +553,7 @@ func (r *plainRun) judgeHolding(question, label string) {
 	}
 	r.atMost(question, label+": copies lost, gone with no receipt of their own", float64(lost), 0, "copies")
 	r.atMost(question, label+": copies still there after the answer on their receipt", float64(kept), 0, "copies")
+	r.report(question, label+": copies stored a second time after their receipt, since the publish had no answer in time and was sent again", float64(repeated), "copies")
 	r.atMost(question, label+": unread copies missing of the sessions that are away", math.Abs(float64(r.config.unread-len(ended)+plainOldSessions-unread-old)), 0, "copies")
 	r.atMost(question, label+": deleted copies of the ageing that are there", float64(len(ids)), 0, "copies")
 	r.atMost(question, label+": copies lost between a read and their receipt, which removed none", float64(nothing), 0, "copies")
@@ -524,7 +633,7 @@ func (r *plainRun) writeAll() {
 			r.t.Errorf("write the rows: %v", err)
 		}
 	}
-	keep(r.writeRows("copies.tsv", "id\tsession\tphase\tseq\tdue\tpublish_answered\tpublish_tries\tsignal\tstored\tread_answered\tread_replica\treads\treceipt_sent\treceipt_answered\treceipt_replica\treceipt_tries\treceipt_unanswered\tpurged\tdelete_ns\tposition\tswept", func(row func(string, ...any)) {
+	keep(r.writeRows("copies.tsv", "id\tsession\tphase\tseq\tdue\tpublish_answered\tpublish_tries\tsignal\tstored\tread_answered\tread_replica\treads\treceipt_sent\treceipt_answered\treceipt_replica\treceipt_tries\treceipt_unanswered\tpurged\tdelete_ns\tposition\tswept\tread_seq", func(row func(string, ...any)) {
 		for _, e := range r.ledger.snapshot("") {
 			took, seq := "", ""
 			if !e.confirmed.IsZero() {
@@ -533,7 +642,7 @@ func (r *plainRun) writeAll() {
 			if e.seq != 0 {
 				seq = fmt.Sprint(e.seq)
 			}
-			row("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%t\t%t", e.id, e.sid, e.phase, seq, at(e.due), at(e.acked), e.publishTries, e.signal, at(e.stored), at(e.read), e.readReplica, e.reads, at(e.receipt), at(e.confirmed), e.receiptReplica, e.receiptTries, e.receiptTimeouts, e.ended, took, e.position, e.swept)
+			row("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%t\t%t\t%d", e.id, e.sid, e.phase, seq, at(e.due), at(e.acked), e.publishTries, e.signal, at(e.stored), at(e.read), e.readReplica, e.reads, at(e.receipt), at(e.confirmed), e.receiptReplica, e.receiptTries, e.receiptTimeouts, e.ended, took, e.position, e.swept, e.readSeq)
 		}
 	}))
 	r.rowsMu.Lock()
@@ -556,6 +665,11 @@ func (r *plainRun) writeAll() {
 	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged", func(row func(string, ...any)) {
 		for _, l := range r.late {
 			row("%d\t%s\t%s\t%d\t%d", l.seq, at(l.sent), at(l.answered), l.tries, l.ended)
+		}
+	}))
+	keep(r.writeRows("clears.tsv", "session\tdue\tanswered\ttries\tbefore\tunfinished\tlisted\tpurged\tlist_ns\tpurge_ns", func(row func(string, ...any)) {
+		for _, c := range r.clears {
+			row("%s\t%s\t%s\t%d\t%d\t%t\t%d\t%d\t%d\t%d", c.sid, at(c.due), at(c.answered), c.tries, c.before, c.unfinished, c.listed, c.ended, int64(c.listTook), int64(c.took))
 		}
 	}))
 	keep(r.writeRows("returns.tsv", "phase\tsession\tconnected\tcaught_up", func(row func(string, ...any)) {

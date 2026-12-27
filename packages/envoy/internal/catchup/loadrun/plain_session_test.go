@@ -105,7 +105,7 @@ func (s *plainSession) drain(ctx context.Context, heartbeat bool) bool {
 	}
 	first := time.Now()
 	var page plainReadAnswer
-	_, timeouts := s.ask(ctx, plainRead, func() any { return plainReadRequest{SID: s.sid, Held: s.held} }, &page, func() bool { return !page.Busy && page.Error == "" })
+	_, timeouts := s.ask(ctx, plainRead, func() any { return plainReadRequest{SID: s.sid, Held: s.held, Place: s.run.placeOf(s.sid).id} }, &page, func() bool { return !page.Busy && page.Error == "" })
 	if ctx.Err() != nil {
 		return false
 	}
@@ -143,7 +143,9 @@ func (s *plainSession) drain(ctx context.Context, heartbeat bool) bool {
 			continue
 		}
 		s.run.ledger.receiptAnswered(read.ID, now, answer.Replica, took, tries, timeouts, answer.Ended)
-		if position {
+		if position && s.run.places {
+			s.run.setPlace(s.sid, plainPlace{id: read.ID, seq: read.Seq})
+		} else if position {
 			s.held = append(s.held, read.ID)
 		}
 	}
@@ -196,9 +198,11 @@ func sleepPlain(ctx context.Context, least time.Duration) {
 // time is an answer that never came. swept says that the program deleted the copy itself, after a
 // receipt that wrote a position, and left that no session was to read it.
 type plainEntry struct {
-	id, sid                                      string
-	phase                                        string
-	seq                                          uint64
+	id, sid string
+	phase   string
+	seq     uint64
+	// readSeq is the sequence that the session read first, which its receipt names.
+	readSeq                                      uint64
 	due, acked, stored, read, receipt, confirmed time.Time
 	signal, readReplica, receiptReplica          string
 	deleteTook                                   time.Duration
@@ -237,7 +241,7 @@ func (l *plainLedger) read(read plainCopy, at time.Time, replica string) {
 	l.change(read.ID, func(e *plainEntry) {
 		e.reads++
 		if e.read.IsZero() {
-			e.read, e.stored, e.readReplica = at, read.Stored, replica
+			e.read, e.stored, e.readSeq, e.readReplica = at, read.Stored, read.Seq, replica
 		}
 	})
 }
