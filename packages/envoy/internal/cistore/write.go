@@ -316,9 +316,6 @@ func publicationBound(key string, env contracts.Envelope, published State) error
 	if err != nil {
 		return err
 	}
-	if published.Others == nil {
-		return boundsRefusal(key, 0, size)
-	}
 	settled := published
 	settled.settle(published)
 	record, err := encodeRecord(&settled)

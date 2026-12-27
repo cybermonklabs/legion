@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2368,8 +2369,8 @@ func TestARecordIsHeldToItsBoundAsItsSettlementLeavesIt(t *testing.T) {
 			if published, size := settle(t, shared, maxRecordBytes-small); !published || size != maxRecordBytes {
 				t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %t", size, maxRecordBytes, published)
 			}
-			if published, _ := settle(t, shared, maxRecordBytes-small+1); published == shared {
-				t.Fatalf("a record one byte past its bound published %t, want only one that keeps no evidence to settle", published)
+			if published, _ := settle(t, shared, maxRecordBytes-small+1); published {
+				t.Fatal("a record its settlement would leave one byte past its bound published")
 			}
 		})
 	}
@@ -2797,9 +2798,10 @@ func TestAListingLeavesAnOverflowedRecordUnknown(t *testing.T) {
 
 func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
 	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1))
-	st.Generation, st.Others = 3, &OtherRecords{Partial: []string{"other"}}
-	sized := func(pad int) (State, int) {
+	st.Generation = 3
+	sized := func(others *OtherRecords, pad int) (State, int) {
 		published := st
+		published.Others = others
 		published.Checks = map[string]Check{"test": st.Checks["test"]}
 		check := published.Checks["test"]
 		check.URL = strings.Repeat("x", pad)
@@ -2817,12 +2819,56 @@ func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
 		}
 		return published, len(raw)
 	}
-	_, small := sized(0)
-	for over, refused := range []bool{false, true} {
-		published, size := sized(maxRecordBytes - small + over)
-		if err := publicationBound("the record", contracts.Envelope{}, published); size != maxRecordBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
-			t.Fatalf("a verified settlement that leaves %d bytes of %d answered %v", size, maxRecordBytes, err)
+	for _, others := range []*OtherRecords{nil, {Partial: []string{"other"}}} {
+		_, small := sized(others, 0)
+		for over, refused := range []bool{false, true} {
+			published, size := sized(others, maxRecordBytes-small+over)
+			if err := publicationBound("the record", contracts.Envelope{}, published); size != maxRecordBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
+				t.Fatalf("a verified settlement that keeps %+v of other records and leaves %d bytes of %d answered %v", others, size, maxRecordBytes, err)
+			}
 		}
+	}
+}
+
+func TestAVerifiedRecordThatSettlesAgainIsHeldToItsBound(t *testing.T) {
+	settle := func(t *testing.T, pad int) (published, size int, left State) {
+		conn, cleanup := connectNATS(t)
+		t.Cleanup(cleanup)
+		fake := verifyFake()
+		s := openVerifyingStore(t, conn, fake)
+		if err := s.Record(t.Context(), recordRunsCheck("build", 7, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := recordRunsStored(t, s)
+		run := st.Checks["build"]
+		run.URL = "https://example.test/" + strings.Repeat("x", pad)
+		st.Checks["build"] = run
+		st.verifiedAt(st.Hash())
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), verifyRecordKey, raw); err != nil {
+			t.Fatal(err)
+		}
+		waitHeadCached(t, func(st State) bool { return st.SettledHash != "" }, s)
+		pub := &recPub{}
+		testSummarizer(s, 0).pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
+		entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, _ = recordRunsStored(t, s)
+		return pub.count(), len(entry.Value()), left
+	}
+	_, small, _ := settle(t, 0)
+	published, size, left := settle(t, maxRecordBytes-small)
+	if published != 1 || size != maxRecordBytes || !left.SettledEmitted || left.SettledHash == "" || left.Others != nil {
+		t.Fatalf("a verified record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxRecordBytes, published, left.SettledEmitted)
+	}
+	published, _, left = settle(t, maxRecordBytes-small+1)
+	if published != 0 || left.SettledEmitted || !left.Overflowed {
+		t.Fatalf("a verified record its settlement would leave one byte past its bound published %d settlements, settled %t, overflowed %t, want it refused", published, left.SettledEmitted, left.Overflowed)
 	}
 }
 
