@@ -889,12 +889,32 @@ printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d758
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
 release=$(git -C "$pp/a" rev-parse HEAD)
-git -C "$pp/a" tag legion-envoy-v9.9.9
+git -C "$pp/a" remote add origin "$pp/origin.git"
 record_hook "$pp/origin.git"
+mkdir "$pp/bin"
+cat > "$pp/bin/git" <<'GIT'
+#!/usr/bin/env bash
+if [ "$1" = fetch ]; then
+  for arg in "$@"; do
+    if [ "$arg" = origin ]; then
+      find "$TMPDIR" -type f -name key -print >> "$PIN_FETCH_KEYS"
+      printf 'fetch\n' >> "$PIN_FETCHES"
+    fi
+  done
+fi
+exec "$PIN_REAL_GIT" "$@"
+GIT
+chmod +x "$pp/bin/git"
+pin_real_git=$(command -v git)
 push_pin() {
   local tag=$1
   shift
-  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
+  : > "$pp/fetch-keys"
+  : > "$pp/fetches"
+  deploy_run "$pp/a" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" \
+    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" "$@" -- push-pin "$tag"
+  fetch_keys=$(<"$pp/fetch-keys")
+  fetches=$(<"$pp/fetches")
 }
 # The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
 # and takes one with the key there.
@@ -914,10 +934,18 @@ check "the origin's hook: a push with no key file is refused" \
   "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
 hook_push key
 check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
+git -C "$pp/origin.git" update-ref refs/tags/unrelated-release "$release"
+deploy_run "$pp/a" GITHUB_SHA="$release" -- reserve-tag legion-envoy-v9.9.9
+check "reservation creates the remote release tag and removes its key and temporary refs" \
+  "$(is "$rc|$(git -C "$pp/origin.git" show-ref --verify --hash refs/tags/legion-envoy-v9.9.9)|$left|$(git -C "$pp/a" for-each-ref --format='%(refname)' refs/release-reservation/)" "0|$release|0|")"
+check "the reserved release tag is absent in the same clone before push-pin" \
+  "$(! git -C "$pp/a" show-ref --verify --quiet refs/tags/legion-envoy-v9.9.9 && echo true || echo false)"
 push_pin legion-envoy-v9.9.9
 pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
 [ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
 check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: fetches the reserved tag without fetching the unrelated remote tag or moving the release tag" \
+  "$(is "$(git -C "$pp/a" tag --list)|$(git -C "$pp/origin.git" show-ref --verify --hash refs/tags/legion-envoy-v9.9.9)|$fetches|$fetch_keys" "legion-envoy-v9.9.9|$release|fetch|")"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
 check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
@@ -931,7 +959,7 @@ check "pushes: the key and the pinned host keys were owner-only while the push r
 check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
 push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$fetches" "0|$pinned|")"
 pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
 # pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
 # reader can compare the branch's head with it.
@@ -952,14 +980,21 @@ check "pin-commit: a tag the clone lacks refuses without returning a commit" \
 pin_commit legion-envoy-v9.9.9 extra
 check "pin-commit: a second argument: exits non-zero with its usage" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
-push_pin legion-envoy-v0.0.0
-check "a tag the clone lacks: exits non-zero, pushing nothing and writing no key" \
-  "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|0|$pin_head" || echo false)"
+push_pin legion-envoy-vmissing-tag-marker
+check "an unpublished tag refuses without exposing the key, advancing the pin or printing the tag on either stream" \
+  "$([ "$rc" != 0 ] && [[ $out != *missing-tag-marker* ]] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$fetches|$fetch_keys" "|0|$pin_head|fetch|" || echo false)"
+push_pin 'legion-envoy-vinvalid-ref-marker:refs/heads/unexpected'
+check "a refspec is refused without exposing the key, advancing the pin, creating a local ref or disclosing the tag" \
+  "$([ "$rc" != 0 ] && [[ $out != *invalid-ref-marker* ]] && [ "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$fetches" = "|0|$pin_head|" ] && ! git -C "$pp/a" show-ref --verify --quiet refs/heads/unexpected && echo true || echo false)"
 git -C "$pp/a" commit -q --allow-empty -m "after the release"
-git -C "$pp/a" tag legion-envoy-v9.9.10
+after=$(git -C "$pp/a" rev-parse HEAD)
+TMPDIR="$pp/tmp" PUSH_SEEN="$pp/seed-seen" git -C "$pp/a" push -q origin "$after:refs/tags/legion-envoy-v9.9.10"
+push_pin 'legion-envoy-v*'
+check "a wildcard refspec is refused before fetching any additional tags, exposing the key or advancing the pin" \
+  "$([ "$rc" != 0 ] && is "$(git -C "$pp/a" tag --list)|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$fetches" "legion-envoy-v9.9.9||0|$pin_head|" || echo false)"
 push_pin legion-envoy-v9.9.10
-check "a tag on another commit than the run's: exits non-zero, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|$pin_head" || echo false)"
+check "a fetched tag on another source refuses without exposing the key, advancing the pin or changing the remote tag" \
+  "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/a" show-ref --verify --hash refs/tags/legion-envoy-v9.9.10)|$(git -C "$pp/origin.git" show-ref --verify --hash refs/tags/legion-envoy-v9.9.10)|$fetches|$fetch_keys" "|0|$pin_head|$after|$after|fetch|" || echo false)"
 printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)

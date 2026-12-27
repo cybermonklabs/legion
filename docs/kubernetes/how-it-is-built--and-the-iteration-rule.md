@@ -13,6 +13,8 @@ Each versioned release first reserves its Git tag at the run's exact `GITHUB_SHA
 Only isolated `release-push.sh reserve-tag` and `push-pin` steps hold the release Environment's `DEPLOY_KEY`; npm, image and GitHub release publication retain their own credentials.
 Reservation reads the exact remote tag back and refuses another source without moving the tag.
 The GitHub release helper requires that tag's direct ref to exist and its own peeled commit to match the run.
+Before advancing the previous-release pin, `push-pin` fetches only the requested release tag from `origin` when that tag is absent locally.
+It validates the tag ref and its commit before writing the pin command's temporary deploy key.
 The NATS image artifact is downloaded under `runner.temp`, so its outer artifact cannot replace the checkout helper that receives `DEPLOY_KEY`.
 The credential guard accepts only a complete checkout-anchored keyed helper command with one literal tag or an expansion of a supported release-version variable.
 It resolves the full shell from the step, then job defaults, then workflow defaults, then the supported Ubuntu runner default.
@@ -45,7 +47,6 @@ The wrapper accepts only `--work-dir`, `--source-archive` and `--archive` data a
 It captures the complete helper source and its own continuation before the verifier runs, then evaluates that source's `no-credential` path in subshells under the same Bash interpreter and process environment.
 The final guard starts no new interpreter and reads no provider-writable helper or startup file.
 The workflow checker admits only that exact terminal invocation in the AWS `verify` job, without a condition, error tolerance, custom shell or environment names outside `GOPROXY`, `NAME` and `VERSION`.
-Every other dependency-running job still ends with the exact `release-push.sh no-credential` command.
 
 On a disposable Darwin runner the wrapper reads the real system Git configuration and removes only a single exact `credential.helper=osxkeychain` binding.
 An absent binding is allowed; unexpected values and failed reads or writes fail preparation.
@@ -71,7 +72,6 @@ Run it on each native Darwin architecture with the runner's Bash 3.2, actual HOM
 It uses actual Git, noninteractive sudo, launchctl and `/usr/bin/ssh-add`; it does not isolate configuration discovery or stub preparation.
 The marker asserts `SSH_AUTH_SOCK` is unset and returns success without running downloaded code.
 This result is prepared-runner preparation and guard evidence only, not an untouched-runner pass, a release or a schema comparison.
-Keep the original failed untouched-runner log separate from any prepared-runner success.
 
 The synthetic provider fixture exercises the actual wrapper and whole helper with isolated HOME and Git configuration, known OS-program stand-ins and a fixed marker provider:
 

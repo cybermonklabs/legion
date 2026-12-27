@@ -115,7 +115,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Builds hold no publication credentials.
   Before npm, version-image or GitHub release publication, an isolated SSH step reserves the release tag at the run's exact source commit with the release Environment's deploy key.
   Reservation and publication require the exact release tag; an annotated tag is reused only when its own peeled commit matches, and neither operation moves or deletes a tag.
-  Build artifacts are downloaded outside the checkout's executable paths before any step receives the deploy key.
+  Build artifacts are downloaded outside the checkout's executable paths.
   The key reaches no build, npm, image or GitHub release command, and the GitHub release helper verifies the exact remote tag again before publication.
   The credential guard checks the static authored workflow shape, not state left by earlier trusted steps or actions.
   The AWS provider's native verification uses one wrapper for preparation, verification and both complete credential checks in the same process environment.

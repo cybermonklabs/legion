@@ -887,7 +887,14 @@ case "$command" in
     tag=$2
     [[ $tag == "$pin_tag_prefix"* ]] ||
       fail_error "the tag is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
+    tag_ref="refs/tags/$tag"
+    git check-ref-format "$tag_ref" ||
+      fail_error "invalid release tag; refusing it"
     run_commit_sha
+    if ! git show-ref --verify --quiet "$tag_ref"; then
+      git fetch -q --no-tags --no-write-fetch-head origin "$tag_ref:$tag_ref" 2> /dev/null ||
+        fail_error "fetching the requested release tag from origin failed"
+    fi
     pin_commit_for "$tag" "$GITHUB_SHA"
     # Before the deploy key is written at all: the branch's name and the commit's message are what
     # this write puts on GitHub beside the moved line.

@@ -816,7 +816,7 @@ def check_job(
             "Bash, with only provider data environment names and no condition or error tolerance",
         )
 
-    # 3. Every checkout leaves no token behind, whatever the job holds.
+    # Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
         if not is_checkout(step):
             continue
@@ -838,7 +838,7 @@ def check_job(
             f"boolean, so no token is left in the checkout ({found})",
         )
 
-    # 6. release-push.sh is in the checkout, so a checkout comes before the step that runs it:
+    # release-push.sh is in the checkout, so a checkout comes before the step that runs it:
     # the steps before the job's first checkout are the ones that would run it without one. Of
     # those, only the steps the tokeniser reads: another shell's body is not its to parse.
     for index, step in enumerate(steps):
@@ -859,14 +859,14 @@ def check_job(
 
     if scopes or key_sites:
         credentialed_jobs += 1
-        # 1a. No dependency code.
+        # No dependency code.
         for index, step, found in dependency:
             problem(
                 path, line_of(step, job_line),
                 f"job '{name}' holds a credential, but {describe(step, index)} {found}; "
                 f"dependency code runs only in a job that holds none",
             )
-        # 1b. Only the allow-listed actions.
+        # Only the allow-listed actions.
         for index, step in enumerate(steps):
             uses = step.get("uses")
             if not isinstance(uses, str):
@@ -885,7 +885,7 @@ def check_job(
                     f"which is not on the checker's allow-list for a job that holds a credential; "
                     f"add it there deliberately",
                 )
-        # 1c. No cache restored.
+        # No cache restored.
         if job.get("cache-mode") != "none":
             found = (
                 f"found {json.dumps(job['cache-mode'])}" if "cache-mode" in job else "it is not set"
@@ -895,7 +895,7 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        # 1d. The deploy key reaches only the steps that run a push command and nothing else.
+        # The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
             if not deploy_key_allowed(steps, key_path, text, job, workflow):
                 problem(
@@ -928,7 +928,7 @@ def check_job(
         build_jobs += 1
         index, step, found = dependency[0]
         what = f"{describe(step, index)} {found}"
-        # 2. No credential, a known token, no error tolerance on the job, and the tripwire last,
+        # No credential, a known token, no error tolerance on the job, and the tripwire last,
         # under a shell, with nothing that could gate it away (`if:`) or let its failure pass
         # (`continue-on-error:`).
         if "permissions" not in job and "permissions" not in workflow:
@@ -1016,7 +1016,7 @@ def ancestors(jobs: Mapping, name: str) -> list[str]:
 
 
 def check_conditions(path: Path, jobs: Mapping) -> None:
-    """5. Each job-level `if:`, steps or not (a step's `if:` is never read: its implicit success()
+    """Each job-level `if:`, steps or not (a step's `if:` is never read: its implicit success()
     is over the job's own earlier steps, not over `needs`). A non-string `if:` (`if: true`) calls
     no always() and reads nothing."""
     for name, job in jobs.items():
@@ -1026,7 +1026,7 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
         cond = STRING_LITERAL.sub(r"\1", cond) if isinstance(cond, str) else ""
         line = job.lines.get("if", jobs.lines.get(name, 1))
         if ALWAYS.search(cond):
-            # 5a. always() turns GitHub's gating off, so every job whose outputs the condition
+            # always() turns GitHub's gating off, so every job whose outputs the condition
             # reads must have its result tested, else a failed or skipped one is read through its
             # empty outputs (`'' != 'true'` is true).
             tested = {
@@ -1048,7 +1048,7 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
                     f"is read through its empty outputs",
                 )
             continue
-        # 5b. Without always(), GitHub's implicit success() decides first (an explicit success()
+        # Without always(), GitHub's implicit success() decides first (an explicit success()
         # is the implicit one), and it is false whenever any job upstream through `needs`, at any
         # distance, was skipped (actions/runner#491): a job upstream with an `if:` of its own can
         # be, so the condition never decides anything.
@@ -1069,7 +1069,6 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
             )
 
 
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
 NAMES_SECRET = re.compile(
     r"(?<![\w./-])secrets\s*(?:\.\s*PRIVATE_NAME_TERMS\b|\[\s*['\"]PRIVATE_NAME_TERMS['\"]\s*\])",
     re.IGNORECASE,
@@ -1293,16 +1292,15 @@ def check_production() -> None:
 
 check_production()
 
-# 5. Every job-level `if:` either calls always() and tests the result of each job it reads, or
+# Every job-level `if:` either calls always() and tests the result of each job it reads, or
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.
 for path, (_, jobs) in loaded.items():
     check_conditions(path, jobs)
 
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
 
-# 9. GitHub loads the test image publisher from the default branch and it reads no branch code.
+# GitHub loads the test image publisher from the default branch and it reads no branch code.
 if LISTENER in loaded:
     check_test_publisher(*loaded[LISTENER])
 
