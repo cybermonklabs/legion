@@ -1766,7 +1766,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 			first = "a.standing"
 		}
 		standing = ", a.ref_key = split_part(d.node_id, '#', 1) as standing"
-		order = "\n\t\torder by d.node_id, " + first + ", d.artifact_id, d.block_id"
+		order = "\n\t\torder by d.node_id, " + first + ", d.created_at, d.artifact_id, d.block_id"
 	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
 	admitted := visible
