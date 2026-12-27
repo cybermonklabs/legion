@@ -42,7 +42,7 @@ zeros=$(printf '0%.0s' {1..64})
 (set -a && . "$params" && bash "$tools/make-manifest.sh") > "$T/direct.jsonl" 2> "$T/manifest.err" ||
   stop "make-manifest.sh failed: $(tail -1 "$T/manifest.err")"
 n=$(jq -s length "$T/direct.jsonl")
-[ "$n" = 69 ] || stop "make-manifest.sh writes $n parts, want 69"
+[ "$n" = 71 ] || stop "make-manifest.sh writes $n parts, want 71"
 
 {
   cat "$T/direct.jsonl"
@@ -209,7 +209,7 @@ for id in $(jq -r .id "$T/direct.jsonl"); do
   n=$((n + 1))
   cmp -s "$T/want/$id.json" "$run/specs/$id.json" || f "full: $id.json is not its rendered Job with the run's name and labels"
 done
-[ "$n" = 69 ] || f "full: $n Job files compared, want 69"
+[ "$n" = 71 ] || f "full: $n Job files compared, want 71"
 bash "$tools/new-run.sh" "$T/newfull" "$params" > /dev/null 2>&1 || f "full: new-run.sh failed"
 cmp -s "$T/direct.jsonl" "$T/newfull/manifest.jsonl" || f "full: new-run.sh without --smoke does not keep the manifest as make-manifest.sh writes it"
 

@@ -51,7 +51,8 @@ for role in record control calibration; do
   done
 done
 
-# c-page: the 27 timed queue lines, the four trace lines and the two Bazel lines. A trace Job decides
+# c-page: the 27 timed queue lines, the four trace lines, the larger sample's Jobs, whose number is
+# fixed before the first of them starts, and the two Bazel lines. A trace Job decides
 # no time, but it is marked timed so that it is placed on no node that runs a timed Job.
 for line in v25ct v25cn v25it v25in; do part "cpage-$line" c-page "status move at 100 turns ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in v25fct v25fcn v25fit v25fin; do part "cpage-$line" c-page "the status move's first saves ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
@@ -61,6 +62,8 @@ for line in c1 c2 i1 i2; do part "cpage-$line" c-page "today's page ($line)" 510
 for line in c3 i3 c4 i4; do part "cpage-$line" c-page "the new page's acts ($line)" 1900 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c5 i5; do part "cpage-$line" c-page "request changes, controls 2 and 4 ($line)" 1600 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in trc1 trc2 tri1 tri2; do part "cpage-$line" c-page "the comment edit's requests, 300 runs a side ($line)" 5200 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
+sample_jobs=2
+for n in $(seq "$sample_jobs"); do part "cpage-trm$n" c-page "the larger sample of Reject's requests at 1440 px and Request changes' at 390 px, Job $n of $sample_jobs" 5200 3 true "CPAGE_SAMPLE_JOBS=$sample_jobs bash $F/render/cpage.sh trm$n" gcs "$rt_end"; done
 part cpage-p c-page "the pages case, controls 1 and 6" 989 3 true "bash $F/render/cpage.sh p" gcs "$rt_end"
 part cpage-shard c-page "the first-drawing row in the full-lane shard whose declared specs hold it" 1031 1 false "bash $F/render/cpage.sh shard" gcs "$rt_end"
 part cpage-ctl7 c-page "control 7's query" 300 1 false "bash $F/render/cpage.sh ctl7" gcs "$rt_end"

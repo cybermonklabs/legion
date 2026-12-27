@@ -55,10 +55,11 @@ out.with_suffix(".job.json").write_text(json.dumps({"metadata": {"generateName":
     controls.write_text("".join(f"ctl{number} {head}\n" for number in range(1, 11)))
     environment.update(HEAD=head, CPAGE_HEAD=head, BASE=base, SEED_TREE=base,
                        CPAGE_CONTROLS=str(controls), CPAGE_POOL_IDLE="production",
-                       CPAGE_FIRST_SAVE_POOL_IDLE="15s", REPO_GIT=str(repo / ".git"))
+                       CPAGE_FIRST_SAVE_POOL_IDLE="15s", CPAGE_SAMPLE_JOBS="2", REPO_GIT=str(repo / ".git"))
     page = frozen / "inputs/step2-m9/page"
     modes = [path.name.removeprefix("fz-M9-").removesuffix(".pre") for path in sorted(page.glob("fz-M9-*.pre"))]
-    modes += ["v25fct", "v25fcn", "v25fit", "v25fin", "shard", "ctl7"]
+    modes.remove("trm")
+    modes += ["v25fct", "v25fcn", "v25fit", "v25fin", "trm1", "shard", "ctl7"]
     helper = (frozen / "runtime/browser-provider.sh").read_text()
     for mode in modes:
         output = work / (mode + ".json")
@@ -83,10 +84,11 @@ out.with_suffix(".job.json").write_text(json.dumps({"metadata": {"generateName":
             payload = gzip.decompress(base64.b64decode(encoded)).decode()
             assert helper in payload and (page / "cpagefz.sh").read_text() in payload, mode
             assert "PLAN=" in payload and f"SEED_TREE={base}" in payload, mode
-    output = work / "unknown.json"
-    result = subprocess.run(["bash", str(frozen / "render/cpage.sh"), "unknown"],
-                            env={**environment, "OUT": str(output)}, text=True, capture_output=True)
-    assert result.returncode != 0 and not output.exists(), result.stdout + result.stderr
+    for mode, change, reason in (("unknown", {}, "unknown"), ("trm", {}, "not trm"), ("trm1", {"CPAGE_SAMPLE_JOBS": ""}, "CPAGE_SAMPLE_JOBS")):
+        output = work / f"refused-{mode}.json"
+        result = subprocess.run(["bash", str(frozen / "render/cpage.sh"), mode],
+                                env={**environment, **change, "OUT": str(output)}, text=True, capture_output=True)
+        assert result.returncode != 0 and not output.exists() and reason in result.stderr, (mode, result.stdout, result.stderr)
     lag_controls = work / "lag-controls.txt"
     lag_controls.write_text("")
     output = work / "lag"

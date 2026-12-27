@@ -21,6 +21,13 @@ import collections, json, math, re, statistics, sys
 # A log with the line "CPF-JUDGES requests" decides the request gate alone, and its runs join the act's (Verification
 # v33: "in every Job of this check ..., the Jobs that trace the act's requests included"). The share rule pools the
 # head's runs of the act over the logs read, as it pools main's; the per-run clause holds each run alone.
+# Verification v39: a route that fails a head run by a per-run clause, or the act by the share rule, while at most one in
+# ten of the act's head runs send it more than main's usual count, is judged on a larger sample instead: every counted run
+# of the act at that width, at least SAMPLE_RUNS of each server. The act then fails on the shares. A head run above every
+# run of main waits for a forced run, which no log holds, so such a verdict is never a pass here; main's own chain in a
+# warm-up run excuses no run there, since the sample takes the place of the clause that it excuses. A control reads a
+# planted fault on its own runs, so the clauses decide there.
+SAMPLE_RUNS = 400
 
 def p(values, q):
     v = sorted(values)
@@ -149,11 +156,11 @@ def head_key(label, page, act):
     return (label, page, act) if re.match(r"[ci]_ctl", label) else pool_key(label, page, act)
 pool_main = collections.defaultdict(list)       # (width, act record name) -> main counted runs
 pool_warm = collections.defaultdict(list)
-pool_head = collections.defaultdict(list)       # the same key, or a control's label -> head paired runs
+pool_head = collections.defaultdict(list)       # the same key, or a control's label -> (label, log, head paired run)
 for label, rs in runs.items():
     for side, r, job in rs:
         if side == "head" and r.get("set") == "paired":
-            pool_head[head_key(label, r.get("page"), r.get("act"))].append(r)
+            pool_head[head_key(label, r.get("page"), r.get("act"))].append((label, job, r))
         if side != "main":
             continue
         key = pool_key(label, r.get("page"), r.get("act"))
@@ -389,8 +396,33 @@ for label in sorted(runs):
         dist = lambda xs: "{" + ", ".join(f"{v}x{xs.count(v)}" for v in sorted(set(xs))) + "}"
         failing, shares, dropped, parts, never = [], [], [], [], []
         warm = pool_warm[pool_key(label, page, act)]
-        act_heads = pool_head[head_key(label, page, act)]
+        act_runs = pool_head[head_key(label, page, act)]
+        act_heads = [r for _, _, r in act_runs]
         ac = [counts(r) for r in act_heads]
+        maxes = {k: max(c.get(k, 0) for c in mc) for k in set().union(*mc)}
+        def over_main(r):
+            """Each route that r sends more times than any one of main's counted runs, with the place of its first such request."""
+            seen, at = collections.Counter(), {}
+            for i, req in enumerate(r.get("requests") or []):
+                k = route_of(req, r.get("page_issue"))
+                seen[k] += 1
+                if seen[k] > maxes.get(k, 0) + ((r.get("notices") or 0) if k == OWN else 0):
+                    at.setdefault(k, i)
+            return at
+        def main_chain(job, r, bad_at):
+            """The requests of r, a run of job, from bad_at on, and main's warm-up run there that sent the same sequence, or None."""
+            tail = [route_of(x, r.get("page_issue"), True) for x in r["requests"][bad_at:]]
+            for w in [w for at_job, w in warm if at_job == job]:
+                seq = [route_of(x, w.get("page_issue"), True) for x in w.get("requests") or []]
+                if any(seq[j:j + len(tail)] == tail for j in range(len(seq) - len(tail) + 1)):
+                    return tail, f"main warm-up run {w.get('run')} ({job.rsplit('/', 1)[-1]})"
+            return tail, None
+        unexplained, sampled, sample = set(), {}, []
+        sampling = not first_only[label] and not re.match(r"[ci]_ctl", label)
+        for _, job, r in act_runs if sampling else []:
+            at = over_main(r)
+            if at and not main_chain(job, r, min(at.values()))[1]:
+                unexplained.update(at)
         above, mine = [], set().union(*hc, *mc)
         for k in sorted(mine.union(*ac)):
             hv, mv = [c.get(k, 0) for c in hc], [c.get(k, 0) for c in mc]
@@ -403,47 +435,38 @@ for label in sorted(runs):
             told = f"{k}: head {hs:.1f}% of the act's {len(act_heads)} runs, main {ms:.1f}% of its {len(mv)}, this label's head {label_share:.1f}% of {len(hp)} (usual {usual})"
             if hs or ms:
                 above.append(told)
-            if hs > ms + 2.0 + 1e-9:
+            beyond = hs > ms + 2.0 + 1e-9
+            if sampling and (k in unexplained or beyond) and hs <= 10 + 1e-9:
+                sampled[k] = ("needs the larger sample" if min(len(act_heads), len(mv)) < SAMPLE_RUNS
+                              else "fail" if beyond else "waits for forced runs")
+                sample.append(f"{told}: {sampled[k]}")
+            elif beyond:
                 shares.append(f"{told}: more than main's + 2")
             if k not in mine:
                 continue
             if most == 0:
                 never.append(k)
-            if all(v > 0 for v in mv) and all(v == 0 for v in hv):
+            if all(v > 0 for v in mv) and not any(c.get(k, 0) for c in ac):
                 dropped.append(k)
             parts.append(f"{k}: head {dist(hv)} main {dist(mv)}")
-        maxes = {k: max(c.get(k, 0) for c in mc) for k in set().union(*mc)} if mc else {}
-        for r in hp:
-            seen = collections.Counter()
-            bad_at = None
-            reqs = r.get("requests") or []
-            for i, req in enumerate(reqs):
-                k = route_of(req, r.get("page_issue"))
-                seen[k] += 1
-                allowed = maxes.get(k, 0) + ((r.get("notices") or 0) if k == OWN else 0)
-                if seen[k] > allowed and bad_at is None:
-                    bad_at = i
-            if bad_at is None:
+        for job, r in [(job, r) for own, job, r in act_runs if own == label]:
+            at = over_main(r)
+            if not at:
                 continue
-            tail = [route_of(x, r.get("page_issue"), True) for x in reqs[bad_at:]]
-            chain = None
-            for job, w in warm:
-                seq = [route_of(x, w.get("page_issue"), True) for x in w.get("requests") or []]
-                for j in range(len(seq) - len(tail) + 1):
-                    if seq[j:j + len(tail)] == tail:
-                        chain = f"main warm-up run {w.get('run')} ({job.rsplit('/', 1)[-1]})"
-                        break
-                if chain:
-                    break
-            c = counts(r)
-            over = [f"{k} sent {v}, main at most {maxes.get(k, 0)} in its {len(pool)} counted runs" for k, v in sorted(c.items())
-                    if v > maxes.get(k, 0) + ((r.get("notices") or 0) if k == OWN else 0)]
+            bad_at, c = min(at.values()), counts(r)
+            over = lambda routes: "; ".join(f"{k} sent {c[k]}, main at most {maxes.get(k, 0)} in its {len(pool)} counted runs" for k in sorted(routes))
+            tail, chain = main_chain(job, r, bad_at)
             if chain:
                 lines.append(f"  requests: run {r.get('run')} is main's own chain from request {bad_at}: {tail} as in {chain}")
-            else:
-                failing.append(f"run {r.get('run')}: " + "; ".join(over))
+            elif at.keys() - sampled.keys():
+                failing.append(f"run {r.get('run')}: {over(at.keys() - sampled.keys())}")
+            rare = at.keys() & sampled.keys()
+            if rare:
+                lines.append(f"  requests above every run of main: run {r.get('run')} of {'/'.join(job.split('/')[-2:])}: {over(rare)};"
+                             f" its requests up to there: {r['requests'][:max(at[k] for k in rare) + 1]}")
         missing = [f"{x.get('server')} run {x.get('run')}" for x in hp + pool if not (isinstance(x.get("request_window"), dict) and x["request_window"].get("found") is True)]
-        rv = "no-flush" if missing else ("fail" if failing or shares or dropped else "pass")
+        rv = ("no-flush" if missing else "fail" if failing or shares or dropped or "fail" in sampled.values()
+              else next((s for s in ("needs the larger sample", "waits for forced runs") if s in sampled.values()), "pass"))
         late = collections.Counter()
         for x in hp + pool:
             for q in (x.get("request_window") or {}).get("late_requests") or []:
@@ -454,7 +477,8 @@ for label in sorted(runs):
                      f"{' | missing flush: ' + '; '.join(missing[:8]) if missing else ''}"
                      f"{' | failing runs: ' + '; '.join(failing) if failing else ''}"
                      f" | runs above main's usual count: {'; '.join(above) or 'none'}"
-                     f"{' | share: ' + '; '.join(shares) if shares else ''}{' | dropped: ' + ', '.join(dropped) if dropped else ''}"
+                     f"{' | share: ' + '; '.join(shares) if shares else ''}{' | larger sample: ' + '; '.join(sample) if sample else ''}"
+                     f"{' | dropped: ' + ', '.join(dropped) if dropped else ''}"
                      f" | requests in the window's last 100 ms: {dict(late) or 'none'} verdict={rv}")
         verdicts[(label, "requests")] = rv
         c1, c2 = [x["elapsed_ms"] for x in m1], [x["elapsed_ms"] for x in m2]

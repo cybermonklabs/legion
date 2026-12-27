@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # render/cpage.sh <line>: one of c-page's 27 timed queue lines (c1-c5, i1-i5, k3c-k9i, p, v25ct,
-# v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i) or its four trace lines
-# (trc1, trc2, tri1, tri2) as fzsubmit.sh renders it,
+# v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i), one of its four trace lines
+# (trc1, trc2, tri1, tri2) or a Job of the larger sample (trm<n>) as fzsubmit.sh renders it,
 # written to $OUT; creates no Jobs. FROZEN_REMOTE_TEST_DIR must name the external pinned runner
 # directory. Each invocation writes <OUT without .json>.remote-test.receipt beside the render.
 # Its preamble uses CPAGE_HEAD for HEAD_SHA, BASE for BASE_SHA, HEAD for FROZEN_HEAD, and the
@@ -12,9 +12,12 @@
 # CPAGE_FIRST_SAVE_POOL_IDLE, which is less than the pause between paced runs, so that the timed
 # window holds first saves; under CPAGE_POOL_IDLE=production, every other line's setting, they fall
 # in the warm-ups.
-# trc1, trc2 (1440 px), tri1 and tri2 (390 px) trace one act, today's comment edit, whose requests
-# race in main's own page about once in 100 runs: 600 runs a side at each width, untimed, joining
-# that act's runs in the request gate and deciding nothing else (JUDGES=requests).
+# The trace lines run acts of today's page whose requests race in main's own page, untimed: their
+# runs join the act's in the request gate and decide nothing else (JUDGES=requests). trc1, trc2
+# (1440 px), tri1 and tri2 (390 px) trace the comment edit, 600 runs a side at each width. Each
+# trm<n> traces Reject at 1440 px and Request changes at 390 px under labels numbered as it is, in as
+# many turns as bring each act to the larger sample's 400 runs of each server over CPAGE_SAMPLE_JOBS
+# such Jobs and the 20 of the act's own pair in c2 or i2.
 # render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in its shard
 # and control 7's query of that shard's tags, as submit-hx-shard18.sh and ctl7-query-hx.sh do with
 # DRY=1. The row's shard is the one full-lane shard target (//packages/dispatch:e2e_full_shard_<n>)
@@ -174,6 +177,11 @@ case $line in
   v25fct | v25fcn | v25fit | v25fin) judges=first-save plan=v25${line#v25f} ;;
   v25w10c | v25w10i) judges=first-save ;;
   trc[12] | tri[12]) judges=requests ;;
+  trm*)
+    [[ $line =~ ^trm[1-9]$ ]] || { echo "cpage.sh: a Job of the larger sample is trm1 to trm9, not $line" >&2; exit 1; }
+    [[ ${CPAGE_SAMPLE_JOBS:-} =~ ^[1-9]$ ]] || { echo "cpage.sh: CPAGE_SAMPLE_JOBS is the number of the larger sample's Jobs, 1 to 9, not '${CPAGE_SAMPLE_JOBS:-}'" >&2; exit 1; }
+    judges=requests plan=trm
+    ;;
 esac
 [ "$judges" != first-save ] || pool_idle=$CPAGE_FIRST_SAVE_POOL_IDLE
 template=$dir/fz-M9-$plan.pre
@@ -194,7 +202,10 @@ awk -v head="$CPAGE_HEAD" -v base="$BASE" -v controls="$CPAGE_CONTROLS" '
     print out s
   }' "$template" > "$pre"
 grep -q "^HEAD_SHA=$CPAGE_HEAD\$" "$pre" && grep -q "^BASE_SHA=$BASE\$" "$pre" || { echo "cpage.sh: $pre names no HEAD_SHA or BASE_SHA" >&2; exit 1; }
-if [ "$plan" != "$line" ]; then
+if [ "$plan" = trm ]; then
+  turns=$(((400 - 20 + CPAGE_SAMPLE_JOBS - 1) / CPAGE_SAMPLE_JOBS))
+  sed -i "s/_tr|/_tr${line#trm}|/; s/|cpage|/|cpage$turns|/" "$pre"
+elif [ "$plan" != "$line" ]; then
   sed -i 's/_status_v25|/_status_first|/' "$pre"
   [ "$(grep -c '|[ci]_[tn]_status_first|' "$pre")" = 1 ] || { echo "cpage.sh: $template gives $line no one _status_first pair" >&2; exit 1; }
 fi

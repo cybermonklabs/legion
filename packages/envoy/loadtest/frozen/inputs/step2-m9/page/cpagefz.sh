@@ -36,7 +36,7 @@
 #                <n>s passes that idle close to every server
 #   JUDGES       all (the default), or first-save: the Job decides the status move's first-save mean alone
 #                (analyze_v29.py), under a POOL_IDLE that closes connections between its paced runs;
-#                or requests: the Job traces one act, untimed, and decides its request gate alone
+#                or requests: the Job traces acts, untimed, and decides their request gate alone
 # Lines start $P-.
 set -uo pipefail
 P=${P:-CPF}
@@ -60,8 +60,11 @@ case ${JUDGES:=all} in
   requests) ;;
   *) fail "JUDGES is all, first-save or requests, not $JUDGES" ;;
 esac
+# How long after the click each run of today's page counts its requests, at least, as c-page's words fix it.
+REQUEST_WINDOW_MS=2500
 say "POOL-IDLE $POOL_IDLE"
 say "JUDGES $JUDGES"
+say "REQUEST-WINDOW-MS $REQUEST_WINDOW_MS"
 HEAD_ROOT=$PWD
 BASE_ROOT=${RT_SECOND_ROOT:?the base tree comes from --second-ref}
 W=$(mktemp -d)
@@ -979,7 +982,7 @@ side() {
   mkdir -p "$logs"
   (cd "$HEAD_ROOT/packages/dispatch" && frozen_browser_run env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" \
     DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_SERVER_LOG="$logs/dispatch.log" \
-    DISPATCH_E2E_TURNS="$dir" DISPATCH_E2E_TURN_SIDE="$name" CI=1 \
+    DISPATCH_E2E_TURNS="$dir" DISPATCH_E2E_TURN_SIDE="$name" CI=1 DISPATCH_E2E_REQUEST_WINDOW_MS="$REQUEST_WINDOW_MS" \
     DISPATCH_E2E_SERVER_TEST_ENV="DISPATCH_TEST_EDIT_NOTICE_QUIET=6h" "$@" \
     bunx playwright test --config e2e/playwright.config.ts "$SPEC_AWAITED" --project="$project" \
     --grep "$title" --workers=1 --retries=0 --reporter=line --output "$dir/pw-$name") > "$logs/pw.log" 2>&1
