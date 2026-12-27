@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -201,6 +203,21 @@ func TestTheWriterCensusLeavesTheOtherSingleKeyLocksAlone(t *testing.T) {
 	}
 }
 
+func unreadCensusProjects(t *testing.T, st *Store) []string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the census's read-only transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	columns, err := readColumns(ctx, tx, precheckRelations)
+	if err != nil {
+		t.Fatalf("read the columns the census reads: %v", err)
+	}
+	return censusCheck(ctx, tx, precheckProject, columns).unreadProjects
+}
+
 func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 	t.Parallel()
 	st := retirementStore(t)
@@ -208,16 +225,25 @@ func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 	epoch := takeEpochOf(t, st, censusOther)
 	assertCensus(t, precheckRead(t, st, precheckProject), "while another project's boot and epoch stand with no retirement",
 		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+	if got := unreadCensusProjects(t, st); !slices.Equal(got, []string{censusOther}) {
+		t.Fatalf("the unknown census reads the projects %v as unread; want %v", got, []string{censusOther})
+	}
 
 	execAll(t, st, fmt.Sprintf(`insert into writer_retirements (project, fenced_epoch, retired_at) values ('%s', %d, now())`,
 		censusOther, epoch))
 	assertCensus(t, precheckRead(t, st, precheckProject), "once a retirement fences that project's epoch", UpgradeClean, "", nil)
+	if got := unreadCensusProjects(t, st); len(got) != 0 {
+		t.Fatalf("the clean census reads the projects %v as unread; want none", got)
+	}
 
 	if later := takeEpochOf(t, st, censusOther); later != epoch+1 {
 		t.Fatalf("the later take of %s read epoch %d; want %d", censusOther, later, epoch+1)
 	}
 	assertCensus(t, precheckRead(t, st, precheckProject), "once a later take moved that project's epoch past the retirement",
 		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+	if got := unreadCensusProjects(t, st); !slices.Equal(got, []string{censusOther}) {
+		t.Fatalf("after the later take the census reads the projects %v as unread; want %v", got, []string{censusOther})
+	}
 }
 
 func TestTheWriterCensusReadsNoWriterIntoTheLocksOfItsOwnSession(t *testing.T) {
