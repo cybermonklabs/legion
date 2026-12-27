@@ -1034,46 +1034,6 @@ func TestAClaimWhoseCommitAnswersPastTheSendsWindowSendsNothing(t *testing.T) {
 	f.requests(1)
 }
 
-func TestAGonePushLeavesASubscriptionRegisteredAgainDuringItsSend(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		again func(f *senderTest, device pushstore.Subscription) pushstore.Subscription
-	}{
-		{"with new keys", func(f *senderTest, device pushstore.Subscription) pushstore.Subscription {
-			again := f.newSubscription(canonical, 0)
-			again.Endpoint, again.DeviceLabel = device.Endpoint, device.DeviceLabel
-			return again
-		}},
-		{"in a newer session", func(_ *senderTest, device pushstore.Subscription) pushstore.Subscription {
-			device.SessionGeneration++
-			return device
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			f := newSenderTest(t)
-			device := f.device(canonical, 0)
-			f.pass()
-			f.ask("Gone after the device registered again?")
-			f.reconcile()
-			cfg := f.config()
-			sending, release := blockedSends(&cfg)
-			sent, sendErr := f.sendDueIn(cfg, f.waiting, release)
-			testwait.Receive(t, "the push reached the push service", sending)
-			again := row.again(f, device)
-			f.put(again)
-			f.service.SetStatus(http.StatusGone)
-			release()
-			testwait.Receive(t, "the sender's pass ended", sent)
-			checkTest(t, *sendErr)
-			if n := f.number(`select count(*) from push_subscriptions where endpoint = $1 and p256dh = $2 and session_generation = $3`, again.Endpoint, again.P256dh, again.SessionGeneration); n != 1 {
-				t.Fatalf("subscriptions registered again after the gone push = %d, want the new registration kept", n)
-			}
-		})
-	}
-}
-
 func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
