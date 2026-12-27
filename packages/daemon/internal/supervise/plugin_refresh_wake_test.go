@@ -90,37 +90,6 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
-	t.Parallel()
-	h, waiting := refreshParkedAt(t, refreshWakeRate, StateReady)
-	stale := h.locator()
-	h.must(StreamTurnStart{Claim: h.token})
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator is draining the daemon", By: SuspendedByOperator}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn answered %v, want the hold for the turn's end", err)
-	}
-	if wait := waiting.At.Sub(h.clock.Now()); wait >= testStop {
-		t.Fatalf("the refresh's turn is %s away and the hold's own deadline %s, want the turn first: this test would read the deadline", wait, testStop)
-	}
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	got := h.claim()
-	if got.State != StateSuspended || got.SuspendedBy != SuspendedByOperator || got.Locator != nil {
-		t.Fatalf("after the refresh's turn the claim is %s by %q recording %+v, want it suspended by the operator with its process let go",
-			got.State, got.SuspendedBy, got.Locator)
-	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
-		t.Fatalf("the turn suspended %+v, want the process the refresh was to replace, %+v", suspend.Locator, stale)
-	}
-	h.wantStarts(h.token, 1)
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the claim names wake %+v, want none: its turn has run", held)
-	}
-	if got.PluginRelaunchFor != 0 {
-		t.Fatalf("the suspended claim is marked for %d, want 0: the refresh replaced no process", got.PluginRelaunchFor)
-	}
-}
-
 func TestACompactionAskedOverTheRefreshsWaitingRelaunchIsNotTaken(t *testing.T) {
 	t.Parallel()
 	h, waiting := refreshParked(t)
@@ -290,7 +259,7 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true")
 	h.wantStarts(h.token, 1)
-	if stops := h.calls("Suspend"); len(stops) == 0 || stops[len(stops)-1].Locator != stale {
+	if stops := h.calls("Stop"); len(stops) == 0 || stops[len(stops)-1].Locator != stale {
 		t.Fatalf("stopped %+v, want the stale process this launch let go, %+v", stops, stale)
 	}
 
@@ -305,9 +274,9 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 
 	h.advance(testProbe)
 
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon {
-		t.Fatalf("the refused retry left the claim %s suspended by %q, want %s by %q: the tree's close retires it",
-			c.State, c.SuspendedBy, StateSuspended, SuspendedByDaemon)
+	if c := h.claim(); c.State != StateQueued || c.Locator != nil {
+		t.Fatalf("the refused retry left the claim %s recording %+v, want %s with no process: the tree's close ends it",
+			c.State, c.Locator, StateQueued)
 	}
 	if intent := h.m.pluginRelaunch; intent != nil {
 		t.Fatalf("the machine holds the relaunch intent %+v after the refused retry, want none: nothing of this lane outlives the decision that held it", *intent)
@@ -315,7 +284,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 
 	store.refuse = false
 	queueAhead(h, 4)
-	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
+	h.must(RequestSpawn{Claim: h.token})
 
 	h.wantWaitingWake(WakeLaunch)
 
@@ -324,7 +293,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 	h.wantStarts(h.token, 2)
 	h.wantWakeLine(h.token, "kind=launch", "waited=true")
 	if lines := h.logs.lines(WakeRanMessage, "claim="+string(h.token), "kind=plugin-refresh"); len(lines) != 1 {
-		t.Fatalf("logged %v, want the one line of the refresh turn whose write failed: the resume's launch is none of this lane's", lines)
+		t.Fatalf("logged %v, want the one line of the refresh turn whose write failed: the start's launch is none of this lane's", lines)
 	}
 }
 

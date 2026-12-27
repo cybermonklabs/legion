@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -283,7 +284,7 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
+	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
 	cancel()
 	mailCheck := handoverMailFound
 	switch {
@@ -394,16 +395,16 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-func messageToSession(frame roleFrame, session string) bool {
-	topic, err := fieldText("topic", frame.topic)
+func messageToSession(frame roleframe.Frame, session string) bool {
+	topic, err := roleframe.FieldText("topic", frame.Topic)
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
-	item := frame.envelope()
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, seq uint64) error {
+	item := frame.Envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
-	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
+	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, seq)
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
