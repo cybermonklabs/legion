@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "analyze.go",
         "mentions.go",
+        "subtests.go",
         "summary.go",
         "tokens.go",
         "writes.go",

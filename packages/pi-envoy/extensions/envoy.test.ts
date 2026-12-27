@@ -46,6 +46,7 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
+  LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
@@ -108,6 +109,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -148,6 +150,7 @@ import {
   forwardedRoleEnvelope,
   hostBuiltins,
   NATS_DEFAULT_PORT,
+  onPassClock,
   onTestClock,
   type PiFixture,
   rowSessionShutdown,
@@ -7205,7 +7208,7 @@ describe("envoy OMP extension", () => {
   const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
   const resumeController = async (
     label: string,
-    owned: { readonly watched: boolean; readonly slack: boolean },
+    controller: boolean,
     extra: readonly string[] = [],
     own: readonly string[] = []
   ) => {
@@ -7236,8 +7239,7 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
-    envoyPluginInterface().roleClaim.controllerProcess = owned.watched;
-    envoyPluginInterface().roleClaim.slackRoleOwned = owned.slack;
+    envoyPluginInterface().roleClaim.controllerProcess = controller;
     const ledger = [{ type: "custom", customType: "envoy-replay-state", data: { topics: own } }];
     const resumed = {
       ...sessionContext(),
@@ -7264,27 +7266,28 @@ describe("envoy OMP extension", () => {
     };
   };
 
-  test("a resumed controller unregisters the stale GitHub topics it did not subscribe to before it restores the rest", async () => {
-    const resumed = await resumeController("watched-retired-operator", {
-      watched: true,
-      slack: false,
-    });
+  test("a resumed controller unregisters the stale GitHub and Slack mention topics it did not subscribe to before it restores the rest", async () => {
+    const storedSlackMessages = "notifications.slack.T00000000.C00000000.message";
+    const resumed = await resumeController("watched-retired", true, [storedSlackMessages]);
 
     expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
-      [watchedTopic, "notifications.github.acme.widgets.issue.91", storedIssueTopic].sort(),
+      [
+        watchedTopic,
+        storedSlackTopic,
+        "notifications.github.acme.widgets.issue.91",
+        storedIssueTopic,
+      ].sort(),
     ]);
-    for (const topics of resumed.registeredBeforeRemoval) {
-      expect(topics).not.toContain(storedSlackTopic);
-    }
     for (const topics of resumed.registered) {
       expect(topics).not.toContain(watchedTopic);
+      expect(topics).not.toContain(storedSlackTopic);
       expect(topics).not.toContain(storedIssueTopic);
     }
     const followed = await resumed.followed();
     expect(followed).not.toContain(watchedTopic);
+    expect(followed).not.toContain(storedSlackTopic);
     expect(followed).not.toContain(storedIssueTopic);
-    expect(followed).toContain(storedSlackTopic);
-    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
+    expect(followed).toContain(storedSlackMessages);
   });
 
   test("Pi resume ignores a short GitHub registry key and saved short lanes", async () => {
@@ -7292,7 +7295,7 @@ describe("envoy OMP extension", () => {
     const full = "notifications.github.acme.widgets.pr.7.>";
     const resumed = await resumeController(
       "short-keys-and-lanes",
-      { watched: true, slack: false },
+      true,
       [raw],
       ["agent.ses_omp", "role.release-captain", "team.deploys"]
     );
@@ -7307,17 +7310,12 @@ describe("envoy OMP extension", () => {
   test("a resumed controller keeps a canonical GitHub interest saved in short form", async () => {
     const raw = "github.acme.widgets.pr.7.>";
     const full = "notifications.github.acme.widgets.pr.7.>";
-    const resumed = await resumeController(
-      "saved-short-canonical-row",
-      { watched: true, slack: false },
-      [full],
-      [raw]
-    );
+    const resumed = await resumeController("saved-short-canonical-row", true, [full], [raw]);
     expect(resumed.unregistered.flat()).not.toContain(full);
     expect(await resumed.followed()).toContain(full);
   });
 
-  test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {
+  test("a resumed controller keeps and follows the GitHub and Slack mention topics it subscribed to itself, and retires a stale one of each", async () => {
     const ownIssue = "notifications.github.acme.widgets.issue.7.>";
     const ownWorkflow = githubDefaultBranchWorkflowSubject(
       "acme",
@@ -7332,7 +7330,7 @@ describe("envoy OMP extension", () => {
     const kept = [ownIssue, ownWorkflow, ownPush, ownSlack];
     const resumed = await resumeController(
       "own-topics-kept",
-      { watched: true, slack: true },
+      true,
       [...kept, stalePush],
       [...kept, "notifications.github.acme.widgets.issue.7"]
     );
@@ -7359,35 +7357,8 @@ describe("envoy OMP extension", () => {
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining(kept));
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a resumed daemon controller unregisters the stale GitHub and Slack topics it did not subscribe to together, and restores the rest", async () => {
-    const resumed = await resumeController("watched-retired-daemon", {
-      watched: true,
-      slack: true,
-    });
-
-    expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
-      [
-        watchedTopic,
-        storedSlackTopic,
-        "notifications.github.acme.widgets.issue.91",
-        storedIssueTopic,
-      ].sort(),
-    ]);
-    for (const topics of resumed.registered) {
-      expect(topics).not.toContain(watchedTopic);
-      expect(topics).not.toContain(storedSlackTopic);
-      expect(topics).not.toContain(storedIssueTopic);
-    }
-    const followed = await resumed.followed();
-    expect(followed).not.toContain(watchedTopic);
-    expect(followed).not.toContain(storedSlackTopic);
-    expect(followed).not.toContain(storedIssueTopic);
-    expect(followed).toContain("notifications.agent.ses_omp");
-  });
-
   test("control: a resumed session that is no controller restores its stored watched default-branch topics with the rest", async () => {
-    const resumed = await resumeController("watched-kept", { watched: false, slack: false });
+    const resumed = await resumeController("watched-kept", false);
 
     expect(resumed.unregistered).toEqual([]);
     const followed = await resumed.followed();
@@ -8022,7 +7993,7 @@ describe("envoy OMP extension", () => {
       }));
       process.exit(0);
     `;
-    const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+    const hostStub = Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir);
     const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
     const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
       cwd: import.meta.dir,
@@ -8088,6 +8059,50 @@ describe("envoy OMP extension", () => {
       expect(named).toEqual({ processEnv: value, bunEnv: value, pty: value });
     }
   );
+
+  test("reads live session settings without warnings when the host's registry module is absent", () => {
+    const marker = "absent-registry-report ";
+    const script = `
+      const absent = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry")
+        .then(() => false, () => true);
+      const { logger } = await import("@oh-my-pi/pi-utils");
+      const warnings = [];
+      logger.registerLogSink((entry) => {
+        if (entry.message === "envoy: could not refresh agent stream settings") {
+          warnings.push(entry.message);
+        }
+      });
+      const { createStandInHost, processSessionContext } = await import(${JSON.stringify(join(import.meta.dir, "..", "test", "stand-in-host.ts"))});
+      const { default: envoyExtension } = await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+      const { handlers, pi } = createStandInHost();
+      await envoyExtension(pi);
+      const context = processSessionContext({
+        sessionID: "ses_without_registry", cwd: process.cwd(), entries: [],
+      });
+      for (const event of ["turn_start", "retry_fallback_applied"]) {
+        const handler = handlers.get(event);
+        if (handler === undefined) throw new Error("No handler for " + event);
+        await handler({}, context);
+      }
+      console.log(${JSON.stringify(marker)} + JSON.stringify({ absent, warnings }));
+      process.exit(0);
+    `;
+    const run = Bun.spawnSync([process.execPath, "--no-install", "-e", script], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ...bunCacheOff, HOME: configDirectory },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    });
+    const report = run.stdout
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith(marker));
+    if (run.exitCode !== 0 || report === undefined) {
+      throw new Error(`the registry-absent child failed: ${run.stderr.toString()}`);
+    }
+    expect(JSON.parse(report.slice(marker.length))).toEqual({ absent: true, warnings: [] });
+  });
 
   const titledContext = (kind: "main" | "sub", name: () => string | undefined): SessionContext => ({
     ...sessionContext("ses_title"),
@@ -12141,62 +12156,95 @@ describe("envoy OMP extension", () => {
   });
 
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
-      const role = "legion-controller";
-      const topic = `notifications.role.${role}`;
-      const {
-        fixture,
-        live,
-        context,
-        holders,
-        roleTool,
-        failHandBacks,
-        handBacksStillFailing,
-        gateHandBack,
-        tick,
-      } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const passDeadlineMs = 600;
+    const retrySpanMs = LISTENER_CALL_RETRY_DELAY_MS * 2;
+    expect(retrySpanMs).toBeLessThan(passDeadlineMs);
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, () =>
+      onPassClock(async (clock) => {
+        const role = "legion-controller";
+        const topic = `notifications.role.${role}`;
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture's start",
+          gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
+        );
 
-      const handingBack = gateHandBack(topic, "ses_tw");
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      const switched = fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_n", { fresh: true })
-      );
-      await handingBack.reached;
-      await settled("the /new's pass, abandoned at its deadline", Promise.resolve(switched));
+        const handingBack = gateHandBack(topic, "ses_tw");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switched = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_n", { fresh: true })
+        );
+        await clock.waitOn("the /new's hand-back of ses_tw at the listener", handingBack.reached);
+        await clock.stepping(
+          "the /new's pass, abandoned at its deadline",
+          switched,
+          passDeadlineMs * 2
+        );
 
-      expect((await roleTool.execute("", { role })).isError).not.toBe(true);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        expect((await roleTool.execute("", { role })).isError).not.toBe(true);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      await fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_m", { fresh: true })
-      );
-      expect(holders.get(role)).toBe("ses_tw_n");
+        failHandBacks(2);
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switching = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_m", { fresh: true })
+        );
+        await turnsUntil(
+          "the listener's failure of the hand-back of ses_tw_n",
+          () => handBacksStillFailing() === 1,
+          { state: () => `the listener still fails ${handBacksStillFailing()} hand-backs` }
+        );
+        await clock.stepping("the second /new's pass", switching, retrySpanMs);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      handingBack.release();
-      await switched;
-      await until(
-        "the listener to fail the client's retry of that hand-back too",
-        () => handBacksStillFailing() === 0
-      );
-      for (let step = 0; step < 10; step += 1) await drain();
+        failHandBacks(2);
+        const warn = spyOn(logger, "warn");
+        try {
+          handingBack.release();
+          await switched;
+          await clock.steppingUntil(
+            "the listener to fail the client's retry of that hand-back too",
+            () => handBacksStillFailing() === 0,
+            retrySpanMs
+          );
+          const gaveUp = "envoy: a role this process gave up was not handed back";
+          await turnsUntil("ses_tw's hold to be abandoned", () =>
+            warn.mock.calls.some((call) => call[0] === gaveUp && call[1]?.sessionID === "ses_tw")
+          );
+        } finally {
+          warn.mockRestore();
+        }
 
-      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
-      const resumed = live("ses_tw_c", { fresh: true });
-      fixture.pi.appendEntry("envoy-role-claim", { role });
-      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        const resumed = live("ses_tw_c", { fresh: true });
+        fixture.pi.appendEntry("envoy-role-claim", { role });
+        await clock.waitOn(
+          "the resume's pass",
+          fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed)
+        );
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      holders.delete(role);
-      tick();
-      for (let step = 0; step < 10; step += 1) await drain();
-      expect(holders.get(role)).toBe("ses_tw_c");
-    });
+        holders.delete(role);
+        tick();
+        await turnsUntil(
+          "the tick's claim of the role for ses_tw_c",
+          () => holders.get(role) === "ses_tw_c",
+          { state: () => `the listener names ${holders.get(role) ?? "no holder"}` }
+        );
+        expect(holders.get(role)).toBe("ses_tw_c");
+      })
+    );
   });
 
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {

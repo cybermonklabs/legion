@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The sandbox start-script tests write the script's output to files instead of
+  reading it through pipes, so a slow read can no longer lose it.
+time: 2026-12-27T05:25:00Z
+custom:
+    Issue: INFRA-9590
