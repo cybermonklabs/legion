@@ -41,6 +41,8 @@ if mode == 'empty-source':
     source = tar_bytes([])
 install = tar_bytes([('node_modules/library/index.js', b'public install\n')],
                     ('node_modules', 'node_modules/library'))
+if mode == 'empty-install':
+    install = tar_bytes([])
 module = BytesIO()
 with zipfile.ZipFile(module, 'w', compression=zipfile.ZIP_DEFLATED) as z:
     name = '../escaped' if mode == 'escape' else 'example.org/library@v0.0.1/README.md'
@@ -122,7 +124,7 @@ PY
 }
 
 if (($# == 0)); then
-  set -- escape duplicate duplicate-directory empty-source missing-install missing-proxy empty-proxy outer-link clean inventory
+  set -- escape duplicate duplicate-directory empty-source empty-install missing-install missing-proxy empty-proxy outer-link clean inventory
 fi
 for mode; do
   if [[ $mode == inventory ]]; then
@@ -135,7 +137,8 @@ for mode; do
     > "$work/validation.log" 2>&1 || status=$?
   case $mode in
     clean) [[ $status == 0 ]] ;;
-    escape | duplicate | duplicate-directory | empty-source | missing-install | missing-proxy | empty-proxy | outer-link) [[ $status == 2 ]] ;;
+    escape | duplicate | duplicate-directory | empty-source | empty-install | missing-install | missing-proxy | empty-proxy | outer-link) [[ $status == 2 ]] ;;
+    *) false ;;
   esac || { cat "$work/validation.log" >&2; printf '%s: unexpected validation exit %s\n' "$mode" "$status" >&2; exit 1; }
   printf '%s: validation exit %s\n' "$mode" "$status"
 done
