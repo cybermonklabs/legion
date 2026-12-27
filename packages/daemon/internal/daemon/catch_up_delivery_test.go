@@ -96,6 +96,9 @@ func TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDelivere
 			if !reflect.DeepEqual(queued.CatchUp.Gates, []record.CatchUpGate{tc.queued}) {
 				t.Fatalf("the queued catch-up states the gates %+v, want %+v: the row holds the record of its queueing", queued.CatchUp.Gates, tc.queued)
 			}
+			if strings.Contains(queued.Reason, "register_gate") != tc.queued.Unregistered {
+				t.Fatalf("the queued catch-up's registration instructions do not match its missing gate: %q", queued.Reason)
+			}
 			if len(published) != 1 {
 				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 			}
@@ -103,6 +106,9 @@ func TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDelivere
 			if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, []record.CatchUpGate{want}) {
 				t.Fatalf("the delivered catch-up states the gates %+v, want %+v: the architect is told the registration the "+
 					"record holds when the notice is delivered, not the one it held when the row was queued", got, want)
+			}
+			if strings.Contains(published[0].Reason, "register_gate") {
+				t.Fatalf("the delivered catch-up asks to register a gate that now exists: %q", published[0].Reason)
 			}
 		})
 	}

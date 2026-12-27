@@ -237,7 +237,7 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 	return issue, nil
 }
 
-func (firstLaunchStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
+func (firstLaunchStore) ClaimLive(context.Context, claim.Token) (bool, error) { return false, nil }
 func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil
 }
@@ -251,6 +251,9 @@ func (firstLaunchStore) LongClaimIssues(context.Context, string, string, time.Ti
 	return nil, nil
 }
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
+	return nil, nil
+}
+func (firstLaunchStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
 func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {

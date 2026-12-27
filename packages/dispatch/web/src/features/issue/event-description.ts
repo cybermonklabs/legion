@@ -83,7 +83,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
   ambiguous:
-    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
+    "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
@@ -194,6 +194,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "Controller cleared" : "Controller registered";
+    case "controller.feed":
+      return "";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":
@@ -209,7 +211,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
       ];
     case "ask.edited":
@@ -241,7 +243,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key)
+            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );
@@ -265,7 +267,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key)
+            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );
