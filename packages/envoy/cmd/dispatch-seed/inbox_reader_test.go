@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestInboxReaderSeedsAHeavyReadersInbox seeds the expert-press profile at --scale 0.001 with
-// --inbox-reader, and reads the reader's Inbox with the one read: 50 open asks of each type wait
-// on the reader, 600 threads are in the Inbox (80 unread), 40 agent conversations (10 unread),
-// and the reader's 1,000 dismissed threads and 300 answered asks are in no entry.
 func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	t.Parallel()
 	const reader = "inbox-reader@example.com"
@@ -26,9 +22,11 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr,
+		"search table", "term statistics", "vacuum", olderBlockIndexes); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
+	t.Logf("the seed's stdout:\n%s", stdout.String())
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}
@@ -52,6 +50,7 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 		t.Fatalf("reader sees %d public and %d private projects, with %d private hidden; want 8, 0, 2",
 			publicSeen, privateSeen, privateHidden)
 	}
+	t.Logf("reader project access: %d public, %d private visible, %d private hidden", publicSeen, privateSeen, privateHidden)
 	page, err := inbox.Read(ctx, database.Pool, inbox.Request{
 		Reader: reader, Who: actor, Credential: credential, State: inbox.StateInbox,
 		WaitingOn: inbox.WaitingOnMe, RewriteBound: time.Minute,
@@ -75,6 +74,8 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	if page.Counts.AsksWaiting != 150 || page.Counts.ThreadsUnread != 90 {
 		t.Errorf("counts %+v, want 150 asks waiting and 90 unread threads (80 comment threads, 10 conversations)", page.Counts)
 	}
+	t.Logf("reader Inbox: asks %v, %d ask rows, %d comment threads, %d conversations; counts %+v",
+		types, len(page.Asks), len(page.Threads), len(page.Agents), page.Counts)
 	var dismissed, answered, mentions int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) filter (where kind = 'comment' and dismissed_at is not null),
@@ -86,6 +87,8 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	if dismissed != 1000 || answered != 300 || mentions != 30 {
 		t.Errorf("%d dismissed threads, %d answered asks' threads, %d comments mentioning the reader; want 1000, 300, 30", dismissed, answered, mentions)
 	}
+	t.Logf("reader history: %d dismissed comment threads, %d answered asks, %d comments mentioning the reader",
+		dismissed, answered, mentions)
 	if !bytes.Contains(stdout.Bytes(), []byte("inbox reader "+reader+": 150 open asks waiting, 600 Inbox threads (80 unread), 1300 dismissed threads, 40 conversations")) {
 		t.Errorf("the report names no inbox reader line:\n%s", stdout.String())
 	}

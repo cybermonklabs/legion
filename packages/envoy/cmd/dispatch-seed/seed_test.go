@@ -77,11 +77,14 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
-// TestSeedAtASmallScale owns both databases until the checks finish, so the
-// seeds and the document service's cleanup do not share time with other tests
-// in this shard. The pair is seeded concurrently and compared before either
-// database is changed.
+// TestSeedAtASmallScale seeds two fresh databases at once and holds the pair, and then one of
+// them, to everything the seed promises. It runs beside the other tests of its shard: every
+// testwait wait and new connection of a shard must begin before its binary's deadline less
+// testwait's margin, and a turn of its own here starts the other tests' waits only after the
+// pair's seeds and checks. The decisions-step tick is its third subtest, so that the wait of
+// that subtest's cleanup on the document service begins before the longer checks run.
 func TestSeedAtASmallScale(t *testing.T) {
+	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
@@ -249,6 +252,7 @@ func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store,
 	if !maps.Equal(planned.Kinds, seeded) {
 		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
 	}
+	t.Logf("searchable kinds at scale %v: %v", scale, seeded)
 }
 
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
@@ -579,7 +583,7 @@ func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store
 // the test drops what those migrations made from a database migrated to the head
 // (dropBeforeSearchTable).
 //
-// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// Negative control: with settleSearchTable draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
 func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
@@ -1179,6 +1183,7 @@ func assertSameChecksums(t *testing.T, first, second *store.Store) {
 			t.Errorf("%s: both runs left the table empty, so its checksum proves nothing", item.table)
 		}
 	}
+	t.Logf("compared the checksums of %d tables", len(checksums))
 }
 
 func checksumsOf(database *store.Store) ([]string, error) {
@@ -1396,7 +1401,7 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	pid := connection.Conn().PgConn().PID()
 	connection.Release()
 	drained := make(chan error, 1)
-	go func() { drained <- run.settleSearchItems(ctx) }()
+	go func() { drained <- run.settleSearchTable(ctx) }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
 		t.Fatalf("the drain answered %v before its count queued behind the held search items queue", answer)
 	}
@@ -1903,6 +1908,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 		t.Errorf("%d of %d seeded comments do not hold their author, the first few: %v",
 			len(wrong), len(comments), wrong[:min(5, len(wrong))])
 	}
+	t.Logf("store census: %d differences; %d comments checked against their authors", report.Differences(), authored)
 	for author := range authors {
 		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, author[0], author[1])
 		if err != nil {
@@ -1984,6 +1990,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		t.Logf("graph_edges arm %d: %d rows", index+1, rows)
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
@@ -2020,6 +2027,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("group the graph edges: %v", err)
 	}
+	t.Logf("graph edge shapes: %v", counted)
 	for pair := range pairs {
 		if counted[pair] == 0 {
 			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
@@ -2149,6 +2157,7 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 		t.Errorf("the command printed %d documents for %q and the database holds %d",
 			run.subject.RareHits, word, len(found))
 	}
+	t.Logf("rare word %q: %d of the %d seeded documents", word, len(found), len(run.plan.documents))
 }
 
 func documentsMatching(t *testing.T, database *store.Store, query, word string) []string {
