@@ -135,9 +135,9 @@
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
 # ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
-# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
-# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. private-names.yaml adds the deployment's list for a
+# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel tests
+# //:check_private_names_*, one for each part of the tree. It selects those whose part a pull
+# request changes, a fork's pull request included. private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the
 # docs workflow scans the built site.
 set -euo pipefail

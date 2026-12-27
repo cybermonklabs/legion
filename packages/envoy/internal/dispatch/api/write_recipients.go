@@ -577,7 +577,7 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case shapedComment, model.Comment:
+	case shapedComment, model.Comment, replayedComment:
 		kind = "comment.created"
 	case shapedMessage, model.Message:
 		kind = "message.created"

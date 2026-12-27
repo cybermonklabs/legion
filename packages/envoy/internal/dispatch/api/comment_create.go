@@ -271,7 +271,13 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 }
 
 type commentRecovery struct {
-	CommentID string `json:"comment_id"`
+	CommentID    string `json:"comment_id"`
+	JoinedThread string `json:"joined_thread,omitempty"`
+}
+
+type replayedComment struct {
+	model.Comment
+	JoinedThread string `json:"joined_thread,omitempty"`
 }
 
 func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
@@ -290,7 +296,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, hydrated[0])
+	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread})
 }
 
 func (s *server) normalizeCommentThreadTarget(
@@ -671,6 +677,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
 	rowID := commentRowID()
+	joinedThread, err := joinedThreadBy(r.Context(), tx, actor, threadTarget, rowID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
@@ -735,7 +746,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -912,7 +923,22 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{
 		shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
+		JoinedThread: joinedThread,
 	}, advice))
+}
+
+func joinedThreadBy(ctx context.Context, q queryer, actor model.Actor, target commentThreadTarget, rowID string) (string, error) {
+	if actor.Kind != "session" || target.AskID != nil {
+		return "", nil
+	}
+	if target.ReplyTo == nil {
+		return rowID, nil
+	}
+	state, err := readThreadFollowState(ctx, q, *target.ReplyTo, actor.ID)
+	if err != nil || state.following() {
+		return "", err
+	}
+	return *target.ReplyTo, nil
 }
 
 type issueComment struct {
