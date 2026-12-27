@@ -1,0 +1,12 @@
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -1974,7 +1974,8 @@
+       .then(cancelForStop("d1"))
+       .then(childrenComplete)
+       .expect(P::hasPhysical("c1"))
+-      .then(tryComplete("d1").fail())
++      .then(tryComplete("d1"))
++      .then(completeStop("d1"))
+ 
+   // The mixed case: generation 1 is lost and later covered by real group evidence, while a second
+   // admission holds only a reservation the stop revoked and never consumed. Every obligation is

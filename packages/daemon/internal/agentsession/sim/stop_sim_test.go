@@ -1,0 +1,483 @@
+package sim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+// heldConsume is what stop-reaper-no-tool observed while it held the call's consume: the reaper
+// live and matching its handoff ticket, and which processes, if any, had the reaper as parent.
+type heldConsume struct {
+	mu       sync.Mutex
+	done     bool
+	reaper   handoffChild
+	live     identity
+	children []int
+	err      error
+}
+
+// hold runs once, inside the call's ConsumeLaunchTicket and before it reaches the log. It reads
+// the reaper's live identity against its handoff tuple and the reaper's children, then requests
+// the stop and waits until the log holds it, so the consume that follows is refused before any
+// clone. The reaper's own answer about forks is never consulted.
+func (h *heldConsume) hold(ctx context.Context, w *simWorld, sid uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done {
+		return
+	}
+	h.done = true
+	h.err = func() error {
+		tickets, defects, err := handoffChildren(ctx, w.db, sid)
+		if err != nil {
+			return err
+		}
+		if len(defects) > 0 || len(tickets) != 1 {
+			return fmt.Errorf("want one handed-off reaper, got %v (defects %v)", tickets, defects)
+		}
+		for _, c := range tickets {
+			h.reaper = c
+		}
+		if h.live, err = identify(int(h.reaper.PID)); err != nil {
+			return fmt.Errorf("the handed-off reaper %v is not live: %w", h.reaper, err)
+		}
+		if int64(h.live.StartTime) != h.reaper.StartTicks || h.live.BootID != h.reaper.BootID {
+			return fmt.Errorf("pid %d is %+v, not the handed-off reaper %v", h.reaper.PID, h.live, h.reaper)
+		}
+		if h.children, err = childrenOf(int(h.reaper.PID)); err != nil {
+			return err
+		}
+		w.fire("stop")
+		if _, err := w.front.stop(sid, "stop-"+w.plan.name); err != nil {
+			return fmt.Errorf("request the stop: %w", err)
+		}
+		return within(ctx, "the stop request to commit before the held consume goes on", func() bool {
+			evs, err := w.db.events(ctx, sid)
+			return err == nil && slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == event.KindStopRequested })
+		})
+	}()
+}
+
+// childrenOf is every live process whose parent is pid, read from /proc.
+func childrenOf(pid int) ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var out []int
+	for _, e := range entries {
+		n, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		fields, err := procStat(n)
+		if err != nil || len(fields) < 2 {
+			continue
+		}
+		if ppid, err := strconv.Atoi(fields[1]); err == nil && ppid == pid {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// spawnedProc is a process a spawn tool left behind, as observed live before the stop: the held
+// child in the tool's own tree, or the escaped descendant, double-forked into a session of its own
+// so it left the tool's tree but not the call's cgroup leaf. A stop must end both.
+type spawnedProc struct {
+	role   string // held or escaped
+	id     identity
+	ppid   int
+	sid    int
+	cgroup string
+}
+
+// observeSpawned reads, before the stop, the held child and the escaped descendant the spawn tool
+// recorded. It fails unless both are running (not zombies) and the escaped one really left the
+// tool's session.
+func observeSpawned(t *testing.T, ctx context.Context, tl *tools) []spawnedProc {
+	t.Helper()
+	var lines []string
+	if err := within(ctx, "the spawn tool's held child and escaped descendant to record themselves", func() bool {
+		raw, err := os.ReadFile(tl.descendants)
+		lines = strings.Fields(strings.ReplaceAll(string(raw), "\n", " "))
+		return err == nil && len(lines) >= 4
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out []spawnedProc
+	for i := 0; i+1 < len(lines); i += 2 {
+		pid, err := strconv.Atoi(lines[i+1])
+		if err != nil {
+			t.Fatalf("unreadable descendant line %q %q", lines[i], lines[i+1])
+		}
+		r, err := observeRunning(pid)
+		if err != nil {
+			t.Fatalf("the %s descendant before the stop: %v", lines[i], err)
+		}
+		p := spawnedProc{role: lines[i], id: r.id, ppid: r.ppid, sid: r.sid, cgroup: r.cgroup}
+		if p.role == "escaped" && p.sid != pid {
+			t.Fatalf("the escaped descendant %d is in session %d, not one of its own, so it did not leave the tool's session", pid, p.sid)
+		}
+		out = append(out, p)
+	}
+	t.Logf("before the stop: %+v", out)
+	return out
+}
+
+// running is a process observed live and not a zombie.
+type running struct {
+	id     identity
+	state  string
+	ppid   int
+	sid    int
+	cgroup string
+}
+
+// observeRunning reads a process that is live and not a zombie: a zombie has ended, whoever has
+// yet to reap it.
+func observeRunning(pid int) (running, error) {
+	id, err := identify(pid)
+	if err != nil {
+		return running{}, err
+	}
+	fields, err := procStat(pid)
+	if err != nil || len(fields) < 4 {
+		return running{}, fmt.Errorf("%w: the stat of %d: %v", errNotLive, pid, err)
+	}
+	if fields[0] == "Z" {
+		return running{}, fmt.Errorf("%w: %d is a zombie", errNotLive, pid)
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	sid, _ := strconv.Atoi(fields[3])
+	cg, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return running{}, fmt.Errorf("%w: the cgroup of %d: %v", errNotLive, pid, err)
+	}
+	return running{id: id, state: fields[0], ppid: ppid, sid: sid, cgroup: strings.TrimSpace(string(cg))}, nil
+}
+
+// outsideProc is a process unrelated to the session: the test forks it itself, into a session of
+// its own, before the session exists, so it is in no tree and no cgroup the executor made. A stop
+// must leave it running.
+type outsideProc struct {
+	cmd    *exec.Cmd
+	before running
+}
+
+func startOutside(t *testing.T) *outsideProc {
+	t.Helper()
+	cmd := exec.Command("sleep", "600")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	r, err := observeRunning(cmd.Process.Pid)
+	if err != nil {
+		t.Fatalf("the outside process at start: %v", err)
+	}
+	if r.ppid != os.Getpid() || r.sid != cmd.Process.Pid {
+		t.Fatalf("the outside process %+v is not this test's child in a session of its own", r)
+	}
+	return &outsideProc{cmd: cmd, before: r}
+}
+
+// check says why the outside process is not as it was, or nil: the same process, still this
+// test's child, running, in the cgroup it started in.
+func (o *outsideProc) check() error {
+	now, err := observeRunning(o.before.id.PID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the outside process %+v: %w", o.before.id, err)
+	case now.id.StartTime != o.before.id.StartTime || now.id.BootID != o.before.id.BootID:
+		return fmt.Errorf("pid %d is now %+v, not the outside process %+v", o.before.id.PID, now.id, o.before.id)
+	case now.ppid != os.Getpid() || now.cgroup != o.before.cgroup:
+		return fmt.Errorf("the outside process moved: parent %d cgroup %q, was parent %d cgroup %q",
+			now.ppid, now.cgroup, o.before.ppid, o.before.cgroup)
+	}
+	return nil
+}
+
+// callLeafPopulated names the session's call leaf if it exists and holds a process, or "" when
+// it was never created or is empty. The leaf is <CgroupRoot>/.../call-<attempt> (ImplA4,
+// 0b54dbebc2f9), and the call's attempt id is read from its launch ticket.
+func callLeafPopulated(ctx context.Context, db *database, sid uuid.UUID) (string, error) {
+	rows, err := db.pool.Query(ctx, `select attempt_id::text from public.launch_tickets
+		where session_id = $1 and launch_kind = 'call'`, sid)
+	if err != nil {
+		return "", fmt.Errorf("read the call's launch tickets: %w", err)
+	}
+	var attempts []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			rows.Close()
+			return "", err
+		}
+		attempts = append(attempts, a)
+	}
+	rows.Close()
+	if len(attempts) == 0 {
+		return "", errors.New("UNVERIFIED: the session holds no call launch ticket, so there is no call leaf to look for")
+	}
+	found := ""
+	err = filepath.WalkDir(os.Getenv("LEGION_TEST_CGROUP_ROOT"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || found != "" {
+			return nil
+		}
+		for _, a := range attempts {
+			if d.Name() != "call-"+a {
+				continue
+			}
+			events, err := os.ReadFile(filepath.Join(path, "cgroup.events"))
+			if err != nil {
+				return fmt.Errorf("read %s: %w", path, err)
+			}
+			if strings.Contains(string(events), "populated 1") {
+				found = path
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+// stopped says whether the session's stop has completed and no driver holds its lease.
+func (w *simWorld) stopped() bool {
+	evs, err := w.db.events(w.ctx, w.sid)
+	if err != nil {
+		return false
+	}
+	complete := false
+	for _, ev := range evs {
+		if ev.Kind == event.KindStopComplete {
+			complete = true
+		}
+	}
+	if !complete {
+		return false
+	}
+	_, live, err := w.db.lease(w.ctx, w.sid)
+	return err == nil && !live
+}
+
+// replayedReport sends the first drained processes_ended again under its own challenge, as an
+// executor whose acknowledgement was lost would: once unchanged and once with another cutoff.
+type replayedReport struct {
+	mu        sync.Mutex
+	done      bool
+	original  int64 // the accepted row's seq
+	drainID   uuid.UUID
+	sameSeq   int64
+	sameErr   error
+	changeErr error
+}
+
+// resend acts on the first drained report only, and says whether it did.
+func (r *replayedReport) resend(ctx context.Context, log *sessionlog.PG, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64) bool {
+	if ev.Kind != event.KindProcessesEnded {
+		return false
+	}
+	body, err := event.Decode[event.ProcessesEnded](ev.Body)
+	if err != nil || body.DrainID == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done {
+		return false
+	}
+	r.done, r.original, r.drainID = true, seq, *body.DrainID
+	r.sameSeq, r.sameErr = log.AppendEvidence(ctx, sid, reporter, ev)
+	changed := body
+	changed.Cutoff++
+	again, err := event.New(event.KindProcessesEnded, ev.Author, changed)
+	if err != nil {
+		r.changeErr = err
+		return true
+	}
+	_, r.changeErr = log.AppendEvidence(ctx, sid, reporter, again)
+	return true
+}
+
+// checkStop holds a Stop schedule's log to what its plan asked: the stop completed, every
+// aggregate is the executor's, the exact number of aggregates, and for a replay, what the log
+// answered to each repeat.
+func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p plan, evs []event.Event,
+	replay *replayedReport, noStart *heldConsume, spawned []spawnedProc, outside *outsideProc) {
+	t.Helper()
+	settled, completes := 0, 0
+	for _, ev := range evs {
+		switch ev.Kind {
+		case event.KindEvidenceSettled:
+			settled++
+			if ev.Author != event.AuthorExecutor {
+				t.Errorf("evidence_settled at seq %d is authored %s, want executor", ev.Seq, ev.Author)
+			}
+		case event.KindStopComplete:
+			completes++
+		}
+	}
+	if completes != 1 {
+		t.Errorf("the log holds %d stop_complete rows, want 1", completes)
+	}
+	if p.settlements > 0 && settled != p.settlements {
+		t.Errorf("the log holds %d evidence_settled rows, want %d", settled, p.settlements)
+	}
+	if p.holdConsume {
+		// There is no tool to check parentage on, so an empty parentage pass would be green for
+		// nothing. The case stands only on what was observed of the reaper itself.
+		noStart.mu.Lock()
+		switch {
+		case !noStart.done:
+			t.Error("UNVERIFIED: the call's consume was never reached, so nothing about the reaper was observed")
+		case noStart.err != nil:
+			t.Errorf("while holding the call's consume: %v", noStart.err)
+		case len(noStart.children) != 0:
+			t.Errorf("the reaper %v had children %v before the call's consume, so something was cloned", noStart.reaper, noStart.children)
+		default:
+			t.Logf("held consume: reaper %v live as %+v with no children", noStart.reaper, noStart.live)
+		}
+		noStart.mu.Unlock()
+		for _, ev := range evs {
+			if ev.Kind == event.KindToolStarted {
+				t.Errorf("a tool_started at seq %d, though the call's consume was refused", ev.Seq)
+			}
+		}
+		if cut, ok := drainedCutoff(evs); !ok || cut != 0 {
+			t.Errorf("the drained processes_ended has cutoff %d (found %v), want 0: the reaper forked nothing", cut, ok)
+		}
+		if leaf, err := callLeafPopulated(ctx, db, sid); err != nil {
+			t.Error(err)
+		} else if leaf != "" {
+			t.Errorf("the call's cgroup leaf %s is populated, though nothing of the call was cloned", leaf)
+		}
+	}
+	if p.spawn {
+		roles := map[string]spawnedProc{}
+		for _, s := range spawned {
+			roles[s.role] = s
+		}
+		held, okHeld := roles["held"]
+		escaped, okEscaped := roles["escaped"]
+		if !okHeld || !okEscaped || len(spawned) != 2 {
+			t.Errorf("UNVERIFIED: observed %+v before the stop, want exactly one held child and one escaped descendant", spawned)
+		}
+		// The escaped descendant left the tool's tree, not the call's group: that is what makes
+		// it the case a kill of the tool's process tree alone would miss.
+		if okEscaped && !strings.Contains(escaped.cgroup, "/call-") {
+			t.Errorf("the escaped descendant %+v is in cgroup %q, not in a call leaf, so it does not test the group kill",
+				escaped.id, escaped.cgroup)
+		}
+		for _, s := range []spawnedProc{held, escaped} {
+			if s.id.PID == 0 {
+				continue
+			}
+			if now, err := observeRunning(s.id.PID); err == nil && now.id.StartTime == s.id.StartTime && now.id.BootID == s.id.BootID {
+				t.Errorf("the %s descendant %+v (cgroup %s) is still running after the stop completed", s.role, s.id, s.cgroup)
+			}
+		}
+		switch {
+		case outside == nil:
+			t.Error("UNVERIFIED: no outside process was started, so nothing shows the stop left unrelated work alone")
+		case strings.Contains(outside.before.cgroup, "/call-") || (okEscaped && outside.before.cgroup == escaped.cgroup):
+			t.Errorf("the outside process is in cgroup %q, inside the session's call group, so it is not outside",
+				outside.before.cgroup)
+		default:
+			if err := outside.check(); err != nil {
+				t.Errorf("the stop touched a process outside the session: %v", err)
+			} else {
+				t.Logf("after the stop: held and escaped descendants gone; the outside process %+v (cgroup %q) still running",
+					outside.before.id, outside.before.cgroup)
+			}
+		}
+	}
+	if !p.replayReport {
+		return
+	}
+	replay.mu.Lock()
+	defer replay.mu.Unlock()
+	if !replay.done {
+		t.Error("no drained processes_ended was accepted, so the report could not be replayed")
+		return
+	}
+	reports := 0
+	for _, ev := range evs {
+		if body, err := event.Decode[event.ProcessesEnded](ev.Body); err == nil && ev.Kind == event.KindProcessesEnded &&
+			body.DrainID != nil && *body.DrainID == replay.drainID {
+			reports++
+		}
+	}
+	if replay.sameErr != nil || reports != 1 {
+		t.Errorf("the unchanged report sent again answered (%d, %v) and the log holds %d reports for drain %s; "+
+			"want no error and exactly one report", replay.sameSeq, replay.sameErr, reports, replay.drainID)
+	}
+	if !errors.Is(replay.changeErr, sessionlog.ErrStaleReport) {
+		t.Errorf("a changed report under drain %s answered %v, want ErrStaleReport", replay.drainID, replay.changeErr)
+	}
+}
+
+// drainedCutoff is the cutoff of the first processes_ended that answers a drain challenge.
+func drainedCutoff(evs []event.Event) (int64, bool) {
+	for _, ev := range evs {
+		if ev.Kind != event.KindProcessesEnded {
+			continue
+		}
+		var b event.ProcessesEnded
+		if json.Unmarshal(ev.Body, &b) == nil && b.DrainID != nil {
+			return b.Cutoff, true
+		}
+	}
+	return 0, false
+}
+
+// killReapers SIGKILLs every reaper the session's tickets recorded as handed off, as a machine
+// loss would. The pid comes from the log's handoff tuple, never from ps, and the live process's
+// start ticks and boot id must match it before the signal, so a recycled pid is never killed.
+func killReapers(ctx context.Context, db *database, sid uuid.UUID) error {
+	tickets, defects, err := handoffChildren(ctx, db, sid)
+	if err != nil {
+		return err
+	}
+	if len(defects) > 0 {
+		return errors.New(strings.Join(defects, "; "))
+	}
+	killed := 0
+	for gen, c := range tickets {
+		live, err := identify(int(c.PID))
+		if err != nil {
+			return fmt.Errorf("the reaper of generation %s (%v) is not live to kill: %w", gen, c, err)
+		}
+		if int64(live.StartTime) != c.StartTicks || live.BootID != c.BootID {
+			return fmt.Errorf("pid %d is %+v, not generation %s's reaper %v; refusing to signal it", c.PID, live, gen, c)
+		}
+		if err := syscall.Kill(int(c.PID), syscall.SIGKILL); err != nil {
+			return fmt.Errorf("kill the reaper of generation %s: %w", gen, err)
+		}
+		killed++
+	}
+	if killed == 0 {
+		return errors.New("the session's tickets record no handed-off reaper, so the loss would leave a live reaper to adopt")
+	}
+	return nil
+}

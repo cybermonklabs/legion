@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -125,8 +126,13 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 var errCrash = errors.New("sim: the process that made this call died")
 
 type database struct {
-	dsn  string
-	log  *sessionlog.PG
+	dsn string
+	log *sessionlog.PG
+	// exec is the log the simulated executor writes through: a fresh login holding
+	// agentsession_executor and nothing else, so the run meets the grants production gives an
+	// executor rather than the owner's rights. A check the owner may run and the executor may
+	// not - the row-share lock the tool-start trigger takes - fails here and nowhere else.
+	exec *sessionlog.PG
 	pool *pgxpool.Pool
 }
 
@@ -142,12 +148,13 @@ func openDatabase(t *testing.T, lease time.Duration) *database {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	exec := sessionlog.OpenLoginForTest(t, ctx, log, dsn, "agentsession_executor")
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &database{dsn: dsn, log: log, pool: pool}
+	return &database{dsn: dsn, log: log, exec: exec, pool: pool}
 }
 
 func (db *database) lease(ctx context.Context, sid uuid.UUID) (epoch int64, live bool, err error) {
@@ -235,12 +242,19 @@ func (g *gate) letAll(err error) {
 type tools struct {
 	journal string
 	release string
+	// pids is where each started tool appends "<token> <pid>" before it blocks, so a watcher can
+	// read the tool's parent from /proc while the tool is still held.
+	pids string
+	// descendants is where a "spawn" tool appends "held <pid>" for a child it keeps and
+	// "escaped <pid>" for a process it double-forks into a session of its own, out of its tree.
+	descendants string
 }
 
 func newTools(t *testing.T) *tools {
 	t.Helper()
 	dir := t.TempDir()
-	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release")}
+	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release"),
+		pids: filepath.Join(dir, "pids"), descendants: filepath.Join(dir, "descendants")}
 	if err := os.Mkdir(tl.release, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -270,8 +284,22 @@ func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, e
 		}
 	}
 	token := a.token(name)
-	script := fmt.Sprintf(`printf '%%s\n' "$1" >> %s
-while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.journal), shellQuote(tl.release))
+	// A token starting "spawn" also leaves two processes behind it: a held child, and an escaped
+	// descendant that double-forks into a session of its own, so it is reparented out of the tool's
+	// tree but stays inside the call's cgroup leaf. Only a kill of the group ends it.
+	spawn := ""
+	if strings.HasPrefix(token, "spawn") {
+		// The path goes through the environment: the escaped descendant's script is single-quoted,
+		// and the path's own quoting cannot nest inside it.
+		spawn = fmt.Sprintf(`SIM_DESCENDANTS=%s; export SIM_DESCENDANTS
+sleep 600 </dev/null >/dev/null 2>&1 &
+printf 'held %%s\n' "$!" >> "$SIM_DESCENDANTS"
+( setsid sh -c 'printf "escaped %%s\n" "$$" >> "$SIM_DESCENDANTS"; exec sleep 600' </dev/null >/dev/null 2>&1 & )
+`, shellQuote(tl.descendants))
+	}
+	script := fmt.Sprintf(`printf '%%s %%s\n' "$1" "$$" >> %s
+printf '%%s\n' "$1" >> %s
+%swhile [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.pids), shellQuote(tl.journal), spawn, shellQuote(tl.release))
 	return executor.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
 }
 
@@ -303,12 +331,25 @@ type execLog struct {
 	gate    *gate
 	hold    func(key string) bool
 	started func(call string, epoch, seq int64)
+	// prestart, when set, is called with each tool_started before the row is written. The
+	// executor keeps the tool's child held until that write commits, so the child is live and has
+	// not run the tool yet, whatever happens to it afterwards.
+	prestart func(ev event.Event)
+	// evidence, when set, is called after each evidence row the log accepted, with the reporter
+	// that sent it, so a schedule can send the same observation again under its challenge.
+	evidence func(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64)
+	// consume, when set, is called with each launch ticket's forker before the consume reaches
+	// the log, and may hold it there.
+	consume func(ctx context.Context, sid uuid.UUID, f sessionlog.Forker)
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
 
 func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	for _, ev := range evs {
+		if ev.Kind == event.KindToolStarted && l.prestart != nil {
+			l.prestart(ev)
+		}
 		if key := "write/" + callOf(ev); ev.Kind == event.KindToolStarted && l.held(key) {
 			if err := l.gate.wait(ctx, key); err != nil {
 				return nil, err
@@ -379,6 +420,48 @@ func (l *execLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, err
 
 func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
 	return l.log.CanStopToolSession(ctx, sid, epoch)
+}
+
+// The four launch-ticket calls go straight to the executor's own login. They carry no hold of
+// their own: the faults the schedules inject sit on the writes around a start (write/, started/,
+// result/, forget/), and a ticket call that the wrapper answered itself would be a fake outcome.
+// Forwarding them unchanged is what lets the log's own rules - a stale generation, a sealed
+// instance, a second consume - refuse the start the way they refuse it in production.
+func (l *execLog) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, req sessionlog.LaunchRequest) (sessionlog.LaunchTicket, error) {
+	return l.log.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
+}
+
+func (l *execLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	if l.consume != nil {
+		l.consume(ctx, sid, f)
+	}
+	return l.log.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
+}
+
+func (l *execLog) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
+	return l.log.AbortLaunchTicket(ctx, sid, reporter, attemptID, launcherID, proof)
+}
+
+func (l *execLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
+	return l.log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
+}
+
+// The stop path goes to the executor's own login too, unanswered by the wrapper: a pending stop,
+// a drain challenge and each evidence row are the log's to accept or refuse.
+func (l *execLog) StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error) {
+	return l.log.StopStatus(ctx, sid)
+}
+
+func (l *execLog) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, req sessionlog.DrainRequest) (sessionlog.Drain, error) {
+	return l.log.ConfirmDrained(ctx, sid, reporter, req)
+}
+
+func (l *execLog) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error) {
+	seq, err := l.log.AppendEvidence(ctx, sid, reporter, ev)
+	if err == nil && l.evidence != nil {
+		l.evidence(ctx, sid, reporter, ev, seq)
+	}
+	return seq, err
 }
 
 func callOf(ev event.Event) string {
@@ -462,19 +545,52 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	return m
 }
 
+// reaperBinary is the legion-toolreap the executor forks tools through. A deployed harness finds
+// it beside its own executable; the simulation runs the executor inside the test binary, where
+// nothing is beside it, so the path is named. ImplA4 measured the alternative at
+// c4565f9ab5d197567bb39863d8a3e9d3c1424481: Run refuses before any fork with "executor: the
+// reaper binary: stat ...: no such file or directory", which is a configuration gap and not a
+// fault of the run.
+func reaperBinary(t *testing.T) string {
+	t.Helper()
+	named := os.Getenv("LEGION_TEST_TOOLREAP")
+	if named == "" {
+		t.Fatal("set LEGION_TEST_TOOLREAP to a built legion-toolreap: the executor forks every tool through it, " +
+			"and the simulation has no release layout to find it in. Build //packages/daemon/cmd/legion-toolreap.")
+	}
+	// go test gives an absolute path; Bazel gives $(rlocationpath ...), a path relative to the
+	// runfiles tree, which the executor test resolves the same way.
+	if filepath.IsAbs(named) {
+		if _, err := os.Stat(named); err != nil {
+			t.Fatalf("the reaper binary LEGION_TEST_TOOLREAP names: %v", err)
+		}
+		return named
+	}
+	path, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), named)
+	if err != nil {
+		t.Fatalf("the reaper runfile LEGION_TEST_TOOLREAP names: %v", err)
+	}
+	return path
+}
+
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
-		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap,
-		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
+		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
+		// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as
+		// a shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host
+		// where that cgroup holds everything else too: a stop schedule cannot complete there.
+		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"),
+		Resolve:    m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Executor{
-		ID: executorID, URL: "http://127.0.0.1:1", Token: "test",
+	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:  "host:sim:boot", Evidence: "reaper", RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		_ = ex.Close()
@@ -691,6 +807,18 @@ type submitted struct {
 
 func (f *front) cancelTurn(sid uuid.UUID) error {
 	return f.client.conn.Cancel(f.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())})
+}
+
+// stop asks the gateway to stop the session, as an owner's client does.
+func (f *front) stop(sid uuid.UUID, deliveryID string) (legionacp.StopResult, error) {
+	raw, err := f.client.conn.CallExtension(f.ctx, legionacp.MethodStop, legionacp.StopParams{
+		SessionID: sid.String(), DeliveryID: deliveryID, Reason: "sim stop schedule",
+	})
+	var res legionacp.StopResult
+	if err == nil {
+		err = json.Unmarshal(raw, &res)
+	}
+	return res, err
 }
 
 type acpClient struct {

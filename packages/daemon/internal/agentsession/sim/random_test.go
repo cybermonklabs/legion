@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +50,25 @@ type plan struct {
 	reach                                     []string
 	acquires                                  int
 	dupInTurn                                 string
+	// stop asks for a stop once the schedule is otherwise idle and waits for it to complete.
+	stop bool
+	// replayReport sends the first drained processes_ended again under its challenge, once
+	// unchanged and once with another cutoff, and records what the log answered.
+	replayReport bool
+	// holdConsume holds the call's ConsumeLaunchTicket, the one carrying the reaper's tuple, until
+	// a stop is pending, then lets it through for the log to refuse. The reaper is up and handed
+	// off, and nothing of the call is ever cloned. A missing Toolwrap path is not this case: the
+	// reaper clones a child whose exec then fails (strace, 2026-12-27).
+	holdConsume bool
+	// spawn makes each tool leave a held child and an escaped descendant behind it (tools.resolve),
+	// and starts an unrelated process outside the session that the stop must leave running.
+	spawn bool
+	// settlements, when positive, is the exact number of evidence_settled rows the run must hold.
+	settlements int
+	// killReaper makes loseAt a machine loss: the generation's reaper is killed with the record,
+	// because a new executor over the same directory otherwise adopts the live reaper and nothing
+	// is lost (ImplA4, e5ddb7657ce8: the socket path is sha256(Config.Dir), not the record dir).
+	killReaper bool
 }
 
 func (p plan) faults() []string {
@@ -57,6 +77,7 @@ func (p plan) faults() []string {
 		"killBefore": p.killBefore, "killAfter": p.killAfter, "pauseAt": p.pauseAt, "dropWrite": p.dropWrite,
 		"killOnStart": p.killOnStart, "pauseOnStart": p.pauseOnStart,
 		"restartAt": p.restartAt, "loseAt": p.loseAt, "cancelAt": p.cancelAt, "modelFault": p.modelFault,
+		"stop": boolInt(p.stop), "replayReport": boolInt(p.replayReport),
 	} {
 		if n > 0 {
 			out = append(out, name)
@@ -90,6 +111,44 @@ var savedPlans = []plan{
 		reach: []string{"cancel_applied", "tool_result:cancelled", "turn_ended:cancelled"}},
 	{name: "lost-write-reply", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1, dropWrite: 2,
 		reach: []string{"tool_result:ok"}},
+}
+
+// stopPlans are the Stop schedules. They complete only where the executor has a delegated cgroup
+// v2 subtree (LEGION_TEST_CGROUP_ROOT) in which its reaper can take a drain challenge, kill and
+// observe the group empty: the hosted guest //packages/daemon/internal/agentsession/sim:stop_guest,
+// run by //packages/daemon/internal/agentsession/credentialtest:stop_test. Elsewhere the executor
+// pins its own cgroup as a shared scope, EndProcesses refuses, and these schedules fail there.
+var stopPlans = []plan{
+	// A generation whose reaper is up and forks nothing. The reaper's live identity is read against
+	// its handoff ticket, with no process having the reaper as its parent, before the call's consume
+	// is let through under the pending stop. The call ends not_started with no tool_started, and the
+	// stop's drained report has cutoff 0.
+	{name: "stop-reaper-no-tool", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
+		holdConsume: true, stop: true, settlements: 1,
+		reach: []string{"tool_result:not_started", "processes_ended", "evidence_settled", "stop_complete"}},
+	// The positive leg. The tool leaves a held child and an escaped descendant in its call leaf,
+	// both observed running before the stop and gone after it, while an unrelated process the test
+	// started outside the session runs before and after. The drained report answers its challenge
+	// once: the same body again writes nothing, and a different body under it is refused with
+	// stale_report.
+	{name: "stop-replayed-report", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
+		stop: true, replayReport: true, spawn: true, settlements: 1,
+		reach: []string{"tool_result:ok", "processes_ended", "evidence_settled", "stop_complete"}},
+	// The machine loses its record and its reaper while the tool runs: the executor's EndProcesses
+	// answers that incarnation lost and writes no evidence for it, the log records processes_lost,
+	// and only after the instance is retired does the group kill and its report let the stop end.
+	// Nothing is asserted about emptiness before that kill: the killed reaper's tools are
+	// reparented, not gone.
+	{name: "stop-after-lost-generation", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1,
+		loseAt: 1, killReaper: true, stop: true, acquires: 2,
+		reach: []string{"tool_result:may_have_run", "processes_lost", "processes_ended", "stop_complete"}},
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 var sweepShapes = []struct {
@@ -220,6 +279,9 @@ func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentl
 			}
 			m.calls++
 			token := fmt.Sprintf("tok%d", m.calls)
+			if m.plan.spawn {
+				token = fmt.Sprintf("spawn%d", m.calls)
+			}
 			args, _ := json.Marshal(map[string]string{"command": token})
 			res.Step.Blocks = append(res.Step.Blocks, agentloop.Block{Kind: agentloop.ToolCallBlock, ToolCallID: fmt.Sprintf("call_%d", m.calls), Name: "bash", Input: args})
 		}
@@ -596,6 +658,21 @@ func (w *simWorld) dup(u string) {
 	}
 }
 
+// EndProcesses is the stop's own call on the executor: it retires the instance, kills what the
+// session left and answers each incarnation's outcome.
+func (e driverExec) EndProcesses(ctx context.Context, r executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
+	if err := e.s.enter(); err != nil {
+		return nil, err
+	}
+	var out []executor.IncarnationOutcome
+	err := e.s.w.m.serve(func(ex *executor.Executor) error {
+		var err error
+		out, err = ex.EndProcesses(ctx, r)
+		return err
+	})
+	return out, err
+}
+
 func (w *simWorld) startDriver() *simDriver {
 	w.mu.Lock()
 	w.generation++
@@ -669,11 +746,32 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		t: t, ctx: ctx, plan: p, db: db, tools: newTools(t), obs: newObserved(),
 		current: map[string]*stepRun{}, fired: map[string]bool{}, dupsInTurn: map[string]bool{},
 	}
+	parentage := watchParentage(t, w.tools.pids)
 	deadline, _ := ctx.Deadline()
 	budget := time.Until(deadline).Round(time.Millisecond)
 	t.Logf("schedule %s: %s left in the test context at start", p.name, budget)
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nYou run tools when asked.\n")
-	xl := &execLog{log: db.log, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
+	xl := &execLog{log: db.exec, gate: newGate(), hold: func(string) bool { return false }, started: w.started,
+		prestart: parentage.prestart}
+	replay := &replayedReport{}
+	if p.replayReport {
+		xl.evidence = func(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64) {
+			if replay.resend(ctx, db.exec, sid, reporter, ev, seq) {
+				w.fire("replayReport")
+			}
+		}
+	}
+	noStart := &heldConsume{}
+	if p.holdConsume {
+		xl.consume = func(ctx context.Context, sid uuid.UUID, f sessionlog.Forker) {
+			// The reaper's own right is consumed with this process's tuple, the executor's; the call's
+			// right carries the reaper's tuple. Only the call's consume is held.
+			if f.PID == os.Getpid() {
+				return
+			}
+			noStart.hold(ctx, w, sid)
+		}
+	}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
 	w.front = newFront(t, w.ctx, gl, "sim-executor")
@@ -690,6 +788,11 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	acks := w.submitAll(gl)
 	t.Cleanup(func() { <-acks.done })
 
+	var spawned []spawnedProc
+	var outside *outsideProc
+	if p.spawn {
+		outside = startOutside(t)
+	}
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
 	poll := time.NewTicker(50 * time.Millisecond)
@@ -734,6 +837,11 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}
 		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") {
 			w.fire("loseAt")
+			if p.killReaper {
+				if err := killReapers(ctx, w.db, w.sid); err != nil {
+					t.Fatal(err)
+				}
+			}
 			w.m.lose()
 			if s := w.holder(alive); s != nil {
 				s.kill()
@@ -760,7 +868,20 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 		if w.settled(acks) {
-			break
+			if !p.stop {
+				break
+			}
+			if !fired("stop") {
+				if p.spawn {
+					spawned = observeSpawned(t, ctx, w.tools)
+				}
+				w.fire("stop")
+				if _, err := w.front.stop(w.sid, "stop-"+p.name); err != nil {
+					t.Fatalf("request the stop: %v", err)
+				}
+			} else if w.stopped() {
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -805,6 +926,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	if vs := checkTrace(evs, obs); len(vs) > 0 {
 		t.Errorf("the trace breaks the model's properties:\n%s\nlog kinds %v", joinViolations(vs), kindsOf(evs))
 	}
+	checkLiveParentage(t, readCtx, db, w.sid, parentage, evs)
 	if len(unfired) > 0 {
 		t.Errorf("the schedule set faults that never fired: %v", unfired)
 	}
@@ -829,6 +951,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}) {
 			t.Errorf("the schedule did not reach its situation: no %s in the log, whose kinds are %v", want, kindsOf(evs))
 		}
+	}
+	if p.stop {
+		checkStop(t, readCtx, db, w.sid, p, evs, replay, noStart, spawned, outside)
 	}
 	if len(obs.acquired) < p.acquires {
 		t.Errorf("the schedule took %d leases, want at least %d", len(obs.acquired), p.acquires)
