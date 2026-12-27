@@ -60,8 +60,9 @@ body: |-
   one line at ERROR for the first refusal after each connect, `dispatch outbox: the server refused
   the outbox's inbox`, to alert on. `/healthz` also reports the current life's state as `outbox_inbox`
   (`not_subscribed`, `pending`, `confirmed` or `refused`), beside `outbox_nats`, which reports
-  whether the connection is up; neither decides its status, and a lost, reconnecting or closed
-  connection leaves both probes as they were. The outbox asks the reply path before
+  whether the connection is up. Once the subscription was confirmed or refused, neither decides
+  its status, and a lost, reconnecting or closed connection leaves both probes as they were. The
+  outbox asks the reply path before
   every send, a fast batch, a single publish and a role forward alike, and sends only while the
   subscription is confirmed in the connection's current life, so a grant withdrawn during a scan
   stops that scan's later sends. A refusal ends only with a new life of the connection: once the

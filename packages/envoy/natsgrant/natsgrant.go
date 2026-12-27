@@ -506,8 +506,8 @@ func DispatchReservedDurables() []string {
 // commit, and the answers to that connection's JetStream API calls. It is the outbox token of
 // Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
 // publishes, and no grant but Dispatch's reaches it. Under a grant without that prefix the server
-// refuses the connection's subscriptions, and that Dispatch reports itself not ready and its outbox
-// sends nothing.
+// refuses the connection's subscriptions: the outbox sends nothing, and a Dispatch whose inbox was
+// never confirmed reports itself not ready.
 func DispatchOutboxInbox(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".outbox"
 }

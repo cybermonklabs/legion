@@ -557,8 +557,8 @@ connection reconnects by itself once the grant admits the inbox, and the outbox 
 the subscription is confirmed after that reconnect.
 
 So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
-servers stops their outboxes and leaves them serving: their events wait in Postgres. No probe
-reports that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
+servers stops their outboxes and leaves them serving: their events wait in Postgres.
+Neither probe's status shows that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
 writes one line at `ERROR` the first time the NATS server refuses the inbox after each connect:
 
 ```text
@@ -568,7 +568,8 @@ level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=<
 Alert on the message of that line.
 
 A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
-readiness as it was, so an outage takes no confirmed server out of service.
+readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
+server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
 outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
 started during the outage is not ready until its first confirmation after NATS returns.

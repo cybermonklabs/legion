@@ -39,10 +39,11 @@
 // Once the server serves its routes, GET /readyz, with or without DISPATCH_MIGRATE_STEP, answers 503
 // naming outbox_inbox, beside any other part it finds missing, whenever the reply path is not ready.
 // Both read the reply path's state directly, under the reply path's own lock and with no cache, so
-// neither waits on NATS. A lost, reconnecting or closed NATS connection changes neither status.
+// neither waits on NATS. Once the subscription was confirmed or refused, a lost, reconnecting or
+// closed NATS connection changes neither status.
 //
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
-// outage or while the grant lacks the outbox's inbox.
+// outage, and each new process while the grant lacks the outbox's inbox.
 //
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.

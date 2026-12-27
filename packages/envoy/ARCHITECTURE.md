@@ -168,7 +168,7 @@ The three share one module, which pins their dependency versions, and one image;
   A withdrawn grant shows instead in health's body and in one line at ERROR for each life's first refusal, whose words a deployment's alert matches.
   A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.
   While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
-  Health's body reports the current life's state beside whether the connection is up, and neither decides a status.
+  Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
   The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.

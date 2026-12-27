@@ -353,9 +353,6 @@ func (rp *ReplyPath) handle(ev replyEvent) {
 	rp.wakeFor(work)
 }
 
-// inboxRefusedLine is the line of a life's first refusal. The probe of a refused life, sent again every
-// outboxInboxCheckEvery, writes no other. A deployment's alert matches these words
-// (docs/site/src/content/docs/dispatch/running-dispatch.md).
 const inboxRefusedLine = "dispatch outbox: the server refused the outbox's inbox"
 
 func (rp *ReplyPath) applyLocked(ev replyEvent) replyWork {

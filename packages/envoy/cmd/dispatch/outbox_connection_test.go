@@ -373,7 +373,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 // /healthz 200 with ok true and outbox_inbox_refused null while it reports outbox_nats false, and
 // /readyz 200. When the connection comes back, the new life's first probe goes unanswered while the
 // proxy holds the server's replies: /healthz reads outbox_nats true and outbox_inbox pending and both
-// probes still answer 200, since the last settled outcome is the confirmation, and no event committed
+// probes still answer 200, since the subscription was confirmed once, and no event committed
 // meanwhile reaches the stream, since the fence waits for this life's confirmation. Once the replies
 // flow again, the probe confirms the life and the outbox stores each event once, in order.
 func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {

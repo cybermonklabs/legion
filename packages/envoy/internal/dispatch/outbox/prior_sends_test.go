@@ -559,8 +559,9 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 		t.Fatalf("the successor's next scan ended %+v", end)
 	}
 	next.requireSentAlone(t, again, written)
-	if calls, _ := next.publisher.snapshot(); len(calls) != 0 {
-		t.Fatalf("the successor made %d batches, want none", len(calls))
+	calls, singles := next.publisher.snapshot()
+	if len(calls) != 0 || len(singles) != 2*len(laneSubjects())*len(written) {
+		t.Fatalf("the successor made %d batches and %d single publishes, want each of the %d events alone on each subject twice", len(calls), len(singles), len(written))
 	}
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
