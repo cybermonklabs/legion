@@ -1277,3 +1277,19 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+dispatch_build_test(
+    name = "control34_tc2_trust_row",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    test = "TestTwoBuildsReadAndEditEachOthersDocuments",
+    tags = ["cpu:5", "x86_64"],
+    tools = ["bun", "jq"],
+)
