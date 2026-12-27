@@ -1,31 +1,41 @@
-import { Database } from "bun:sqlite";
 import { writeSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  fillNativesCache,
   linkTree,
+  nativesCache,
   parseCachePath,
-  writeBuiltSize,
+  requireOmpCacheTime,
+  runOmpCacheCommand,
+  writeOrdinaryCacheSize,
 } from "@legion/pi-shared/test/omp-natives";
-import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import { keepParseCache, preparePrewarmParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
-const [output] = process.argv.slice(2);
-if (!output)
-  throw new Error("usage: bun packages/pi-legion/test/prewarm-omp.ts <output directory>");
+const { LEGION_DEADLINE_END: end } = process.env;
+if (end === undefined || !/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
+  throw new Error(
+    `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so Oh My Pi cache setup has no deadline`
+  );
+}
+process.env.LEGION_PROOF_DEADLINE_MS = String(Number(end) * 1_000);
+requireOmpCacheTime("Oh My Pi cache setup start");
 const binary = Bun.which("omp");
 if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
 
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
+const failures: unknown[] = [];
 try {
+  requireOmpCacheTime("Oh My Pi cache HOME setup");
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
   recordPhase("native-cache-preparation-composite-begin");
-  const cache = await fillNativesCache(path.resolve(output), binary);
+  const cache = await nativesCache(binary);
   recordPhase("native-cache-preparation-composite-end");
+  requireOmpCacheTime("Oh My Pi cache native linking");
   await linkTree(cache, path.join(home, ".omp", "natives"));
   recordPhase("models-begin");
-  const probe = Bun.spawn(
+  await runOmpCacheCommand(
+    "Oh My Pi cache setup",
     [
       binary,
       "models",
@@ -49,55 +59,34 @@ try {
         HTTPS_PROXY: "http://127.0.0.1:9",
         NO_PROXY: "127.0.0.1,localhost",
       },
-      stdin: "ignore",
       stdout: "ignore",
-      stderr: "pipe",
-      timeout: 60_000,
     }
   );
-  const [code, stderr] = await Promise.all([
-    probe.exited.then((code) => {
-      recordPhase("models-exit-observed", probe);
-      return code;
-    }),
-    new Response(probe.stderr).text().then((stderr) => {
-      recordPhase("models-stderr-drain-complete");
-      return stderr;
-    }),
-  ]);
-  if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
+  recordPhase("models-complete");
   recordPhase("parse-retention-begin");
-  const kept = parseCachePath(cache);
-  await keepParseCache(kept, home);
-  if (!(await Bun.file(kept).exists())) {
-    throw new Error(
-      `Oh My Pi's start kept no parse of the plugins, so the built cache would hold no ${path.basename(kept)}`
-    );
-  }
-  orderRowsForIdenticalBuilds(kept);
-  await writeBuiltSize(cache, binary);
+  requireOmpCacheTime("Oh My Pi cache parse validation");
+  await preparePrewarmParseCache(home);
+  requireOmpCacheTime("Oh My Pi cache parse retention");
+  await keepParseCache(parseCachePath(cache), home);
+  requireOmpCacheTime("Oh My Pi cache size metadata");
+  await writeOrdinaryCacheSize(cache, binary);
   recordPhase("parse-retention-complete");
-} finally {
+} catch (error) {
+  failures.push(error);
+}
+try {
   await rm(home, { recursive: true, force: true });
+} catch (error) {
+  failures.push(error);
 }
+if (failures.length === 1) throw failures[0];
+if (failures.length > 1) {
+  throw new AggregateError(failures, "Oh My Pi cache setup failed", { cause: failures[0] });
+}
+requireOmpCacheTime("Oh My Pi cache setup completion");
 
-function recordPhase(phase: string, probe?: Bun.Subprocess): void {
+function recordPhase(phase: string): void {
   try {
-    writeSync(
-      2,
-      `omp-prewarm phase=${phase} elapsed_ms=${Math.round(performance.now())}${probe ? ` exitCode=${probe.exitCode} signalCode=${probe.signalCode}` : ""}\n`
-    );
+    writeSync(2, `omp-prewarm phase=${phase} elapsed_ms=${Math.round(performance.now())}\n`);
   } catch {}
-}
-
-function orderRowsForIdenticalBuilds(parseCache: string): void {
-  const database = new Database(parseCache);
-  try {
-    database.run("CREATE TEMP TABLE parsed AS SELECT * FROM extension_parse_cache");
-    database.run("DELETE FROM extension_parse_cache");
-    database.run("INSERT INTO extension_parse_cache SELECT * FROM parsed ORDER BY cache_key");
-    database.run("VACUUM");
-  } finally {
-    database.close();
-  }
 }

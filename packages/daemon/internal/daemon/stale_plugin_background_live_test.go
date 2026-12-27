@@ -290,9 +290,8 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	r.controllerTask = "STALE-C-" + suffix
 	r.iFlag = filepath.Join(r.work, "i-starts")
 
-	mark := deepWorkerSystemLine(t, r.root)
-	r.workers = newScriptedStandin(t, staleWorkerProvider, mark)
-	r.controller = newScriptedStandin(t, staleControllerProvider, mark)
+	r.workers = newScriptedStandin(t, staleWorkerProvider)
+	r.controller = newScriptedStandin(t, staleControllerProvider)
 	for _, w := range r.order {
 		switch {
 		case w.child != nil:
