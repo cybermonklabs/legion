@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -38,8 +39,13 @@ func deliverAsk(t *testing.T, ctx context.Context, m *supervise.Machine, now tim
 	if c.UpdateRound == "" || c.AskReached() || !supervise.SaidReady(c.State) {
 		return
 	}
-	if outcome, err := m.PublishUpdateAsk(ctx, c.UpdateRound, now, func(context.Context) (bool, error) { return true, nil }); err != nil ||
-		(outcome != supervise.UpdateAskDelivered && outcome != supervise.UpdateAskAlreadyDelivered) {
+	var outcome supervise.UpdateAskOutcome
+	var err error
+	testwait.Eventually(t, fmt.Sprintf("the machine of %s to be free for the ask of %s", c.Token, c.UpdateRound), func() bool {
+		outcome, err = m.PublishUpdateAsk(ctx, c.UpdateRound, now, func(context.Context) (bool, error) { return true, nil })
+		return !errors.Is(err, supervise.ErrMachineBusy)
+	})
+	if err != nil || (outcome != supervise.UpdateAskDelivered && outcome != supervise.UpdateAskAlreadyDelivered) {
 		t.Fatalf("deliver the ask of %s to %s before it answers: %v, %v", c.UpdateRound, c.Token, outcome, err)
 	}
 }
