@@ -124,7 +124,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				want bool
 			}{{accessOutsider, false}, {accessInsider, one.insider}, {model.ServerReader, one.insider},
 				{everyAuthor, one.insider}, {everyOutsider, one.insider}} {
-				got, err := ShortCardSourcesReadable(ctx, tx, reader.who, run)
+				got, err := ShortCardSourcesReadable(ctx, tx, *reader.who.Viewer, run)
 				if err != nil || got != reader.want {
 					t.Errorf("%s replays source %v/%v: readable %t, error %v, want %t", reader.who.ID, one.kind, one.id, got, err, reader.want)
 				}
@@ -155,7 +155,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ShortCardSourcesReadable(ctx, database.Pool, who, run); err != nil || !got {
+			if got, err := ShortCardSourcesReadable(ctx, database.Pool, *who.Viewer, run); err != nil || !got {
 				t.Errorf("a run with no source for %s replays %t, error %v, want true", who.ID, got, err)
 			}
 			if got, err := interactionFrames(ctx, database.Pool, who, run); err != nil || !reflect.DeepEqual(got, original) {
@@ -163,7 +163,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
-			if got, err := ShortCardSourcesReadable(cancelled, database.Pool, who, run); !errors.Is(err, context.Canceled) || got {
+			if got, err := ShortCardSourcesReadable(cancelled, database.Pool, *who.Viewer, run); !errors.Is(err, context.Canceled) || got {
 				t.Errorf("a failed source read replays %t, error %v, want context cancellation", got, err)
 			}
 			if got, err := interactionFrames(cancelled, database.Pool, who, run); !errors.Is(err, context.Canceled) || len(got) != 0 {
@@ -172,7 +172,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			if _, err := database.Pool.Exec(ctx, `delete from going_requests where id = $1`, run); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ShortCardSourcesReadable(ctx, database.Pool, who, run); err != nil || got {
+			if got, err := ShortCardSourcesReadable(ctx, database.Pool, *who.Viewer, run); err != nil || got {
 				t.Errorf("a missing run for %s replays %t, error %v, want false", who.ID, got, err)
 			}
 			if got, err := interactionFrames(ctx, database.Pool, who, run); err != nil || len(got) != 0 {
@@ -184,9 +184,6 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			unresolved := who
 			unresolved.Viewer = nil
-			if got, err := ShortCardSourcesReadable(ctx, database.Pool, unresolved, run); !errors.Is(err, ErrNoViewer) || got {
-				t.Errorf("a reader with no viewer replays %t, error %v, want ErrNoViewer", got, err)
-			}
 			if got, err := interactionFrames(ctx, database.Pool, unresolved, run); !errors.Is(err, ErrNoViewer) || len(got) != 0 {
 				t.Errorf("a reader with no viewer replays frames %+v, error %v, want ErrNoViewer", got, err)
 			}

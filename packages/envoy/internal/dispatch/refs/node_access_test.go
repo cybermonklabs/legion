@@ -348,7 +348,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 				return err
 			},
 			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
-				_, err := ShortCardSourcesReadable(ctx, q, who, run)
+				_, err := ShortCardSourcesReadable(ctx, q, *who.Viewer, run)
 				return err
 			},
 			"interactionFrames": func(q *recordingQueryer) error {

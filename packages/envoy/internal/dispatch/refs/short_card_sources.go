@@ -49,22 +49,15 @@ var (
 	})
 )
 
-// ShortCardSourcesReadable reports whether a surviving short-answer run exists and the
-// acting reader can still read every model input, citation and post of it. The caller
-// attaches the freshly resolved viewer on who; the graph embeds the same decision in its
-// frame-selection statement.
-func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, who model.Actor, id string) (bool, error) {
-	argument, err := readerAccess(who)
-	if err != nil {
-		return false, err
-	}
-	args := []any{id}
-	statement := shortCardSourcesStatement()
-	if argument != nil {
-		args = append(args, argument)
-		statement = heldShortCardSourcesStatement()
+// ShortCardSourcesReadable reports whether the short-answer run id still exists and viewer may read
+// every model input, citation and post of it, each of which must still exist. A read of the run's
+// node makes the same decision in the statement that selects its frames (interactionFrames).
+func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, viewer model.Viewer, id string) (bool, error) {
+	statement, args := shortCardSourcesStatement(), []any{id}
+	if !access.SeesEveryRow(viewer) {
+		statement, args = heldShortCardSourcesStatement(), append(args, access.VisibilityArgument(viewer))
 	}
 	var readable bool
-	err = q.QueryRow(ctx, statement, args...).Scan(&readable)
+	err := q.QueryRow(ctx, statement, args...).Scan(&readable)
 	return readable, err
 }
