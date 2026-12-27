@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueDesignGate struct {
@@ -84,12 +83,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var issue string
-	err = refuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
-		select key from issues where key = $1
-	`, []any{key}, &issue)
-	}
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `select key from issues where key = $1`, &issue)
 	if err != nil {
 		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return

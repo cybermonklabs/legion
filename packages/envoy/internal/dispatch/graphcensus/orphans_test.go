@@ -26,46 +26,7 @@ const orphanIssue = "ORPH-1"
 func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	ref := orphanIssue + "/" + slug
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice') on conflict do nothing;
-			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ORPH-1', 'ORPH', 1, 'One', '{"kind":"user","id":"alice"}', 'U') on conflict do nothing
-		`); err != nil {
-			return err
-		}
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.IssueNode(orphanIssue, "ORPH", alice, time.Now().UTC()),
-			graphstore.ArtifactNode(ref, "ORPH", "", alice, time.Now().UTC()),
-		}, nil); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ('ORPH-1', 'ORPH', $1, $1, 'doc', '{"kind":"user","id":"alice"}')
-		`, slug); err != nil {
-			return err
-		}
-		at := time.Now().UTC()
-		var placed []graphstore.Node
-		var placements []graphstore.Tuple
-		for _, lens := range lenses {
-			placed = append(placed, graphstore.Node{Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
-				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
-				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
-			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
-				Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: ref,
-				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
-		}
-		if len(placed) == 0 {
-			return nil
-		}
-		return graphstore.Write(ctx, tx, placed, placements)
-	}); err != nil {
-		t.Fatalf("seed the document %s: %v", ref, err)
-	}
+	ref := seedDocument(t, database, orphanIssue, 1, slug, lenses...)
 	var removal int64
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var artifact []byte
@@ -86,6 +47,56 @@ func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...stri
 		t.Fatalf("remove the document %s as the release before does: %v", ref, err)
 	}
 	return ref, removal
+}
+
+func seedDocument(t *testing.T, database *store.Store, issue string, number int, slug string, lenses ...string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ref := issue + "/" + slug
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice') on conflict do nothing
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1, 'ORPH', $2, $1, '{"kind":"user","id":"alice"}', $3) on conflict do nothing
+		`, issue, number, string(rune('T'+number))); err != nil {
+			return err
+		}
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.IssueNode(issue, "ORPH", alice, time.Now().UTC()),
+			graphstore.ArtifactNode(ref, "ORPH", "", alice, time.Now().UTC()),
+		}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, 'ORPH', $2, $2, 'doc', '{"kind":"user","id":"alice"}')
+		`, issue, slug); err != nil {
+			return err
+		}
+		at := time.Now().UTC()
+		var placed []graphstore.Node
+		var placements []graphstore.Tuple
+		for _, lens := range lenses {
+			placed = append(placed, graphstore.Node{Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
+			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
+				Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: ref,
+				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
+		}
+		if len(placed) == 0 {
+			return nil
+		}
+		return graphstore.Write(ctx, tx, placed, placements)
+	}); err != nil {
+		t.Fatalf("seed the document %s: %v", ref, err)
+	}
+	return ref
 }
 
 func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
@@ -296,42 +307,17 @@ func TestTheStaleLensSweepTakesNoOwnerLockOfAKeyNoIssueHas(t *testing.T) {
 		standing = "00000000-0000-4000-8000-0000000005c1"
 		keyless  = "00000000-0000-4000-8000-0000000005c2"
 		missing  = "ORPH-2"
-		address  = missing + "/notes-md"
 	)
 	seedOrphan(t, database, "notes-md", standing)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	at := time.Now().UTC()
+	address := seedDocument(t, database, missing, 2, "notes-md", keyless)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ORPH-2', 'ORPH', 2, 'Two', '{"kind":"user","id":"alice"}', 'V')
-		`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ('ORPH-2', 'ORPH', 'notes-md', 'notes-md', 'doc', '{"kind":"user","id":"alice"}')
-		`); err != nil {
-			return err
-		}
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.IssueNode(missing, "ORPH", alice, at),
-			graphstore.ArtifactNode(address, "ORPH", "", alice, at),
-			{Kind: graphstore.KindLens, ID: keyless, Supertag: graphstore.KindLens,
-				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
-				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-		}, []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: keyless,
-			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: address,
-			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `delete from artifacts where ref_key = $1`, address); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `delete from issues where key = $1`, missing)
 		return err
 	}); err != nil {
-		t.Fatalf("seed a stale lens on %s and delete the issue %s: %v", address, missing, err)
+		t.Fatalf("delete the document %s and the issue %s: %v", address, missing, err)
 	}
 	hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: missing + "'s owner lock"}, store.IssueOwner(missing))
 	sweeper := storetest.SingleConnection(t, database)

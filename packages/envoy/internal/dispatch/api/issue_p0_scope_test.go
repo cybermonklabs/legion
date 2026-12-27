@@ -493,3 +493,66 @@ func TestTheP0RefusalOfAWriteUnderAParentNotYetCreatedComesAtOnce(t *testing.T) 
 		})
 	}
 }
+
+func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeTheParent(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	architect := newBrokerCaller(t)
+	answer := liveNamedToken(architect.jkt)
+	answer.Session = childStatusArchitect
+	token := "token." + architect.jkt
+	rig.broker.Says(token, answer)
+	unbornParent := func(t *testing.T) (string, *lockstep.Hold) {
+		t.Helper()
+		var next int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select next_number from projects where key = $1`, brokerTestProject).Scan(&next); err != nil {
+			t.Fatalf("read %s's next issue number: %v", brokerTestProject, err)
+		}
+		unborn := fmt.Sprintf("%s-%d", brokerTestProject, next)
+		return unborn, lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
+	}
+	atOnce := func(t *testing.T, what string, request *http.Request, hold *lockstep.Hold) *httptest.ResponseRecorder {
+		t.Helper()
+		handler, pid := oneConnectionHandler(t, rig.served.deps)
+		response, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, startResultRequest(handler, request))
+		hold.Release()
+		if !early {
+			t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
+		}
+		return response
+	}
+
+	t.Run("a close its caller may not make", func(t *testing.T) {
+		child := rig.issue(t, nil, root, "triage")
+		unborn, hold := unbornParent(t)
+		before := childStatusSnapshotOf(t, rig, root, child)
+		response := atOnce(t, "the architect's close of "+child, architect.presenting(t, http.MethodPatch, "/api/v1/issues/"+child, token,
+			map[string]any{"status": "done", "parent": unborn}), hold)
+		if code := decodeBody[refusalAnswer](t, response).Code; response.Code != http.StatusForbidden || code != "STATUS_WRITE_NOT_PERMITTED" {
+			t.Fatalf("the architect's close of %s under %s: status=%d body=%s, want 403 STATUS_WRITE_NOT_PERMITTED before its parent is judged",
+				child, unborn, response.Code, response.Body.String())
+		}
+		requireChildStatusUnchanged(t, rig, before, root, child)
+	})
+
+	t.Run("a close its caller may make", func(t *testing.T) {
+		child := rig.personIssue(t, map[string]any{"spec": "Context\n"})
+		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, child.PrimaryArtifactID,
+			"Context\n\n:::ask{#child-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
+			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			t.Fatal(err)
+		}
+		versions := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
+		unborn, hold := unbornParent(t)
+		response := atOnce(t, "a person's close of "+child.Key, withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+child.Key,
+			map[string]any{"status": "done", "parent": unborn}, "", ""), brokerTestPerson), hold)
+		if code := decodeBody[refusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "PARENT_INPUT" {
+			t.Fatalf("a person's close of %s under %s: status=%d body=%s, want 400 PARENT_INPUT", child.Key, unborn, response.Code, response.Body.String())
+		}
+		if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after <= versions {
+			t.Errorf("the close refused for its parent left %d document versions, as before it: want its pending edit settled first", after)
+		}
+	})
+}

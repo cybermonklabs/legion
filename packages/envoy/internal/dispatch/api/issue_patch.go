@@ -386,11 +386,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	p0.parentAbsent = parentAbsent
+	moveWrite := p0
+	if parentAbsent {
+		moveWrite.parent = nil
+	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {

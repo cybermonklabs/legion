@@ -2044,6 +2044,7 @@ path going-runs/{id} none
 path handoffs/{phase} none
 path issues/{key} issue
 path launches/{number} none
+path live-write-pauses/{point} none
 path machine-logins/{id} none
 path marks/{id} issue
 path marks/{kind} none
@@ -2068,12 +2069,14 @@ path results/{id} none
 path runs/{run} none
 path search-records/{id} none
 path signins/{id} none
+path socket-pauses/{point} none
 path spec-sources/{owner} none
 path spec-sources/{repo} none
 path steps/{id} none
 path subscribers/{session_id} none
 path threads/{id} none
 path versions/{number} none
+path write-pauses/{point} none
 report.Binding binding_id none
 report.Binding session none
 report.Binding start none

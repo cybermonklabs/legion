@@ -246,6 +246,13 @@ func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others [
 	return store.LockOwnersAndRead(ctx, tx, owners, read, []any{key}, dest...)
 }
 
+func lockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, dest ...any) error {
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		return err
+	}
+	return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), read, []any{key}, dest...)
+}
+
 const parentLockAttempts = 2
 
 func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string) error {
