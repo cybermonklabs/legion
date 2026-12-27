@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +38,165 @@ func operatorRouteFixture(t *testing.T) Pod {
 		t.Fatal(err)
 	}
 	return Pod(fixture)
+}
+
+// TestImageEnvIsWhatTheWorkerImageSets holds ImageEnv to the names the worker image's final stage
+// sets with ENV, both ways: a name the image sets that ImageEnv lacks is one an operator's pod.env
+// may override unrefused, and a name ImageEnv keeps that the image no longer sets is refused for
+// nothing.
+func TestImageEnvIsWhatTheWorkerImageSets(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docker", "worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := finalStageEnv(t, string(raw))
+	var unlisted, unset []string
+	for _, name := range set {
+		if !slices.Contains(ImageEnv, name) {
+			unlisted = append(unlisted, name)
+		}
+	}
+	for _, name := range ImageEnv {
+		if !slices.Contains(set, name) {
+			unset = append(unset, name)
+		}
+	}
+	if len(unlisted) > 0 || len(unset) > 0 {
+		t.Fatalf("worker.Dockerfile's final stage sets %v with ENV: ImageEnv lacks %v, and names %v, which the image does not set", set, unlisted, unset)
+	}
+}
+
+var heredocStart = regexp.MustCompile(`<<-?["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
+
+// finalStageEnv returns, sorted, every name an ENV instruction sets in the Dockerfile's last stage
+// or in a stage of the same file that stage is built FROM.
+func finalStageEnv(t *testing.T, dockerfile string) []string {
+	t.Helper()
+	type stage struct {
+		base string
+		env  []string
+	}
+	stages := map[string]*stage{}
+	var last *stage
+	instruction := func(line string) {
+		keyword, args, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch strings.ToUpper(keyword) {
+		case "FROM":
+			var words []string
+			for _, word := range strings.Fields(args) {
+				if !strings.HasPrefix(word, "--") {
+					words = append(words, word)
+				}
+			}
+			if len(words) == 0 {
+				t.Fatalf("worker.Dockerfile: FROM names no image: %q", line)
+			}
+			last = &stage{base: strings.ToLower(words[0])}
+			if len(words) >= 3 && strings.EqualFold(words[1], "AS") {
+				stages[strings.ToLower(words[2])] = last
+			}
+		case "ENV":
+			if last == nil {
+				t.Fatalf("worker.Dockerfile: ENV before any FROM: %q", line)
+			}
+			last.env = append(last.env, envNames(args)...)
+		}
+	}
+	var pending strings.Builder
+	heredoc := ""
+	for _, line := range strings.Split(dockerfile, "\n") {
+		if heredoc != "" {
+			if strings.TrimSpace(line) == heredoc {
+				heredoc = ""
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") || (trimmed == "" && pending.Len() > 0) {
+			continue
+		}
+		if body, continued := strings.CutSuffix(trimmed, `\`); continued {
+			pending.WriteString(body)
+			pending.WriteByte(' ')
+			continue
+		}
+		pending.WriteString(trimmed)
+		whole := pending.String()
+		pending.Reset()
+		if whole == "" {
+			continue
+		}
+		instruction(whole)
+		if m := heredocStart.FindStringSubmatch(whole); m != nil {
+			heredoc = m[1]
+		}
+	}
+	if last == nil {
+		t.Fatal("worker.Dockerfile has no FROM")
+	}
+	var names []string
+	seen := map[*stage]bool{}
+	for s := last; s != nil && !seen[s]; s = stages[s.base] {
+		seen[s] = true
+		names = append(names, s.env...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// envNames returns the names one ENV instruction's arguments set: each NAME of NAME=value, or the
+// first word alone in the older ENV NAME value form.
+func envNames(args string) []string {
+	var words []string
+	var word strings.Builder
+	quote, inWord := byte(0), false
+	for i := 0; i < len(args); i++ {
+		c := args[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote == '"' && i+1 < len(args) {
+				word.WriteByte(c)
+				i++
+				c = args[i]
+			} else if c == quote {
+				quote = 0
+			}
+			word.WriteByte(c)
+		case c == '"' || c == '\'':
+			quote, inWord = c, true
+			word.WriteByte(c)
+		case c == '\\' && i+1 < len(args):
+			word.WriteByte(c)
+			i++
+			word.WriteByte(args[i])
+			inWord = true
+		case c == ' ' || c == '\t':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	if len(words) == 0 {
+		return nil
+	}
+	if !strings.Contains(words[0], "=") {
+		return words[:1]
+	}
+	names := make([]string, 0, len(words))
+	for _, w := range words {
+		name, _, _ := strings.Cut(w, "=")
+		names = append(names, name)
+	}
+	return names
 }
 
 func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
