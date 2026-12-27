@@ -130,11 +130,11 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)
-	head, err := persist.head(ctx, tx, artifactID)
+	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, head, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -473,6 +473,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	room := service.srv.GetDoc(artifactID)
 
 	caught := make(chan struct{})
+	var endedInWindow, closedInWindow, lockWaited bool
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
 			return
@@ -482,12 +483,29 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+		waitFor(t, roomWait(t), "the catch-up to end or to wait on the document's lock", func() bool {
+			select {
+			case <-caught:
+				endedInWindow = true
+				return true
+			default:
+			}
+			lockWaited = waitingAdvisoryLocks(t, database) > 0
+			return lockWaited
 		})
+		closedInWindow = endedInWindow && service.srv.GetDoc(artifactID) != room
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	testwait.Receive(t, "the catch-up to finish once the settlement committed", caught)
+	if lockWaited {
+		t.Fatal("the catch-up inside the settlement's commit window waited on the document's lock: it counted the repair's in-flight versions as held")
+	}
+	if !endedInWindow {
+		t.Fatal("the catch-up did not end inside the settlement's commit window")
+	}
+	if closedInWindow {
+		t.Fatal("the catch-up inside the settlement's commit window closed the room")
+	}
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
 	}
@@ -717,7 +735,7 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 
 const listenerRedialed = "(the test's listener redialed)"
 
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
+func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
 		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
@@ -734,8 +752,12 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 		if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
 			t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
 		}
-		if announced != (documentHead{R: artifactID, V: head, P: sender}) {
-			t.Fatalf("%s: the head announcement is %+v, want %+v", what, announced, documentHead{R: artifactID, V: head, P: sender})
+		if announced.G == nil {
+			t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
+		}
+		if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
+			t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
+				what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
 		}
 	}
 }
@@ -754,6 +776,20 @@ func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan doc
 	}
 }
 
+type announcementFence struct {
+	persist    *PgVersioned
+	artifactID string
+}
+
+const fenceSender = "the-fence"
+
+func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
+	t.Helper()
+	persist := NewPgVersioned(database)
+	persist.processID = fenceSender
+	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
+}
+
 func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -768,6 +804,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 		if err != nil {
 			t.Fatalf("append an update: %v", err)
@@ -783,7 +820,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the append: %v", err)
 		}
-		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
 		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
 	}
 }
@@ -800,7 +837,7 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -818,8 +855,57 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, service.ProcessID(), "the joined transaction's commit")
+	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
+}
+
+// One transaction a caller joined can append to several documents - an accept writes a document
+// and the issue's own - and owes each of them one room state row write and one announcement at
+// its commit, whatever it appended: the row holds the last version it appended to that document,
+// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
+func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
+	t.Parallel()
+	service, firstID := newTestService(t)
+	service.settle = time.Hour
+	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	for _, artifactID := range []string{firstID, secondID} {
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	}
+	heard := listenForDocumentChanges(t, service.store)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	last := map[string]int64{}
+	for _, artifactID := range []string{firstID, secondID} {
+		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
+				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
+			}
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		if write == nil || len(write.versions) != 2 {
+			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
+		}
+		last[artifactID] = int64(write.versions[1])
+	}
+	requireNoAnnouncement(t, service.store, heard, "before the commit")
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
+	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
+	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement per document")
+	for _, artifactID := range []string{firstID, secondID} {
+		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
+			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
+		}
+	}
 }
 
 func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
@@ -835,7 +921,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
 }
 
 func paragraphUpdate() []byte {
