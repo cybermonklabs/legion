@@ -167,7 +167,7 @@ func (r *runner) list(run *goRun) *listing {
 	if goarch == "" {
 		goarch = defaultGOARCH()
 	}
-	l := &listing{r: r, mod: mod, build: build, logs: build.logPrefix(run.step), goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
+	l := &listing{r: r, mod: mod, build: build, logs: run.prefix, goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
 	activity := r.activity("loading", l.where(), 0)
 	defer activity.end()
 	if run.problem != "" {

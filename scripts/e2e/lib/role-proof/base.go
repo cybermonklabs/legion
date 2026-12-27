@@ -208,7 +208,7 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 			r.progress("cache miss file=%q reason=%q", cache, err)
 		}
 	}
-	b := newRunner(r.baseTree)
+	b := newRunner(r.ctx, r.baseTree)
 	b.out, b.side, b.logPrefix, b.treeMark = r.out, "base", "base-", "<base>"
 	b.wanted, b.failed = map[string]bool{}, map[string]string{}
 	var tests []testKey
@@ -487,7 +487,7 @@ func (r *runner) baseComparer() (*runner, error) {
 		return nil, err
 	}
 	r.placePrepareScript()
-	b := newRunner(r.baseTree)
+	b := newRunner(r.ctx, r.baseTree)
 	b.out, b.side, b.logPrefix, b.treeMark, b.tree = r.out, "base", "base-compare-", "<base>", tree
 	r.compareBase = b
 	return b, nil
@@ -617,10 +617,7 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 	for _, mod := range mods {
 		for _, build := range inOrder(builds[mod]) {
 			run := r.listRun(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build])))
-			listings[mod] = append(listings[mod], run)
-			if run.problem == "" {
-				ahead = append(ahead, run)
-			}
+			listings[mod], ahead = append(listings[mod], run), append(ahead, run)
 		}
 	}
 	r.lap("listing", started)

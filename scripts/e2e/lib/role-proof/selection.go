@@ -175,7 +175,7 @@ func (r *runner) linkingRun(mod module, build goBuild, step string, patterns ...
 }
 
 func (r *runner) goListRun(mod module, build goBuild, step string, flags []string, fields string, patterns []string) *goRun {
-	run := &goRun{mod: mod, build: build, step: step, env: append([]string{r.goWork(mod)}, build.env()...), args: append([]string{"list", "-e"}, flags...)}
+	run := &goRun{mod: mod, build: build, prefix: build.logPrefix(step), env: append([]string{r.goWork(mod)}, build.env()...), args: append([]string{"list", "-e"}, flags...)}
 	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
 		prepared := r.forcedOrder(mod)
 		if prepared.problem != "" {
@@ -214,10 +214,7 @@ func (r *runner) planListings(fileBuilds map[module]map[goBuild]map[string][]str
 		planned[mod], linking = plan, append(linking, plan.linking)
 		for _, build := range inOrder(fileBuilds[mod]) {
 			b := &buildRoots{build: build, linking: r.linkingRun(mod, build, "rdeps", "./..."), roots: map[string]string{}, only: map[string]bool{}}
-			plan.builds = append(plan.builds, b)
-			if b.linking.problem == "" {
-				linking = append(linking, b.linking)
-			}
+			plan.builds, linking = append(plan.builds, b), append(linking, b.linking)
 		}
 	}
 	r.lap("selection", started)
@@ -248,9 +245,7 @@ func (r *runner) planListings(fileBuilds map[module]map[goBuild]map[string][]str
 			}
 			if len(b.roots) > 0 {
 				b.listing = r.listRun(mod, b.build, "deps", slices.Sorted(maps.Values(b.roots)))
-				if b.listing.problem == "" {
-					listing = append(listing, b.listing)
-				}
+				listing = append(listing, b.listing)
 			}
 		}
 	}
@@ -269,7 +264,7 @@ func (r *runner) linking(run *goRun) (map[string]string, map[string]bool) {
 		r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
 		return picked, excluded
 	}
-	prefix := build.logPrefix(run.step)
+	prefix := run.prefix
 	stdout, exit := r.output(run)
 	if exit != 0 {
 		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))

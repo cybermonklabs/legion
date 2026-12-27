@@ -424,7 +424,7 @@ Its last line has the time each phase took: `selection` (the selection listings 
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 The selection listings start together, up to `GOMAXPROCS` at a time, and the listings that compile start after them, one at a time in the order the inventory reads them, while the analysis goes on; so `selection` and `listing` hold the time the runner waited for a listing, not the time the listing took.
 A listing of an extended build or of the logic packages starts when the inventory reaches it.
-Where the inventory stops early, it kills the listing still running, with each process that listing started, so none reads a tree that `architecture.sh` then removes.
+Where the inventory stops early, on a runner defect or on an interrupt, termination or hangup signal, it kills each listing it started ahead that still runs, with each process that listing started, and waits for it, so none reads a tree that `architecture.sh` then removes.
 
 ### Against the base
 

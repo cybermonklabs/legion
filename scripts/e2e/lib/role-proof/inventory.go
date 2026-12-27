@@ -32,6 +32,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -39,6 +40,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -102,6 +104,7 @@ type checkerEntry struct {
 }
 
 type runner struct {
+	ctx                       context.Context
 	headTree, baseTree, out   string
 	headNotes, baseNotes      string
 	head, base                *noteSet
@@ -140,8 +143,8 @@ type runner struct {
 
 var phaseNames = []string{"selection", "listing", "type check", "ssa", "fixpoint", "walks", "per-test fixpoints"}
 
-func newRunner(tree string) *runner {
-	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
+func newRunner(ctx context.Context, tree string) *runner {
+	return &runner{ctx: ctx, headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
 }
 
 func (r *runner) progress(format string, args ...any) {
@@ -269,10 +272,16 @@ func run() (code int) {
 			code = 2
 		}
 	}()
-	return inventory()
+	stopping := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		stopping = append(stopping, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), stopping...)
+	defer stop()
+	return inventory(ctx)
 }
 
-func inventory() int {
+func inventory(ctx context.Context) int {
 	var (
 		base, head, headTree, baseTree, diffFile string
 		baseTreeID                               string
@@ -308,7 +317,7 @@ func inventory() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := newRunner(headTree)
+	r := newRunner(ctx, headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
 	r.headNotes, r.baseNotes = headNotes, baseNotes
 	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d GOMEMLIMIT=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), debug.SetMemoryLimit(-1), head, base, baseTreeID, baseCache)

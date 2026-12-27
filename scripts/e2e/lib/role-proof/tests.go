@@ -362,6 +362,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 }
 
 func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []testEntry {
+	r.checkStopped()
 	importPath := files[0].importPath
 	main := l.pkgs[importPath+".test"]
 	var links []string
@@ -534,7 +535,7 @@ func parallel[S any](n int, activity *activity, scratch func() S, work func(work
 			s := scratch()
 			for {
 				i := int(next.Add(1)) - 1
-				if i >= n {
+				if i >= n || activity.r.ctx.Err() != nil {
 					return
 				}
 				guard(func(d runnerDefect) {
@@ -550,6 +551,7 @@ func parallel[S any](n int, activity *activity, scratch func() S, work func(work
 	}
 	wg.Wait()
 	activity.end()
+	activity.r.checkStopped()
 	if first != "" {
 		panic(first)
 	}
