@@ -50,7 +50,7 @@ func TestTheReaperIsTheParentAndTheStdioIsTheCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdio, in, out, _ := pipes(t)
-	child, err := c.Launch(id, []string{"/bin/sh", "-c", `read line; echo "$line from $PPID"`}, dir, stdio)
+	child, err := c.Launch(id, []string{"/bin/sh", "-c", `read line; echo "$line from $PPID"`}, dir, stdio, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestALaunchNeedsExactlyThreeRights(t *testing.T) {
 		if err := c.Claim(id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.launchFiles(id, []string{"/bin/true"}, dir, rights); !errors.Is(err, ErrRights) {
+		if _, err := c.launchFiles(id, []string{"/bin/true"}, dir, rights, false); !errors.Is(err, ErrRights) {
 			t.Fatalf("a launch with %s answered %v; want ErrRights", name, err)
 		}
 		if held, err := c.Attempts(); err != nil {
@@ -152,7 +152,7 @@ func launchAndClose(t *testing.T, c *Client, id uuid.UUID, dir string) ([]*os.Fi
 		handed = append(handed, r)
 		kept = append(kept, w)
 	}
-	child, err := c.Launch(id, []string{"/bin/true"}, dir, [stdioRights]*os.File{handed[0], handed[1], handed[2]})
+	child, err := c.Launch(id, []string{"/bin/true"}, dir, [stdioRights]*os.File{handed[0], handed[1], handed[2]}, false)
 	for _, f := range handed {
 		_ = f.Close()
 	}
