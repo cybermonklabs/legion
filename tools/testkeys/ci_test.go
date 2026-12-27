@@ -1006,11 +1006,13 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	if r := ran("workflow_dispatch", "refs/heads/main", "by-hand"); r.written != 1 || r.kept != 0 {
 		t.Fatalf("a run started by hand on main wrote %d passes and kept %d over a push's record of the same ref, want it written over: the events differ", r.written, r.kept)
 	}
-	if r := ran("push", "", "no-ref"); r.written != 1 || r.kept != 0 {
-		t.Fatalf("a run wrote %d passes and kept %d over a record that names an event and no ref, want it written over", r.written, r.kept)
-	}
-	if r := ran("", "refs/heads/main", "no-event"); r.written != 1 || r.kept != 0 {
-		t.Fatalf("a run wrote %d passes and kept %d over a record that names a ref and no event, want it written over", r.written, r.kept)
+	// A record that names half a run is unknown even to a run that names the same half.
+	for _, half := range []struct{ event, ref string }{{"push", ""}, {"", "refs/heads/main"}} {
+		for _, commit := range []string{"half-named", "half-named-again"} {
+			if r := ran(half.event, half.ref, commit); r.written != 1 || r.kept != 0 {
+				t.Fatalf("the run %s of event %q on ref %q wrote %d passes and kept %d, want it written: half a run is no kind", commit, half.event, half.ref, r.written, r.kept)
+			}
+		}
 	}
 	last := ran("pull_request", "refs/pull/14502/merge", "commit-pr-again")
 	if last.written != 1 || last.kept != 0 {
@@ -1168,7 +1170,7 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 		t.Fatalf("an edited file left the tree at %q", edited)
 	}
 	empty := t.TempDir()
-	t.Setenv("GIT_CEILING_DIRECTORIES", empty)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(empty))
 	if none := treeOf(context.Background(), empty); none != "" {
 		t.Fatalf("a directory that is no repository has the tree %q, want none", none)
 	}
@@ -1203,13 +1205,14 @@ func TestCiStoresTheTreeOfTheCheckoutItTested(t *testing.T) {
 	capture(t, cistoreTest).place(dir)
 	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:sub.go"}, []string{"//pkg/sub:sub_test.go"})
 	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
-	cquery := c.write(dir)
+	said := c.write(dir)
+	said.bep = bep
 	gitIn(t, dir, "init", "-q", "-b", "main")
 	gitIn(t, dir, "add", "-A")
 	gitIn(t, dir, "commit", "-qm", "the checkout the job tested")
 	st := store.NewMemory()
 	r := &report{target: target}
-	if err := r.run(context.Background(), &common{}, st, dir, cquery, bep, reports, "abc"); err != nil {
+	if err := r.run(context.Background(), &common{}, st, dir, said, reports, "abc"); err != nil {
 		t.Fatal(err)
 	}
 	tree := gitIn(t, dir, "rev-parse", "HEAD^{tree}")
