@@ -272,6 +272,14 @@ TENTH_CORPUS = [
     "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
 ]
 
+CI_REQUESTED = ["TestCIRequested.*"]
+
+CI_REQUESTED_WAITS = [
+    "TestCIRequestedAStalledHistoryWriteDoesNotDelayAWithheldCompletion",
+    "TestCIRequestedAStalledWebhookWriteDoesNotDelayAWithheldCompletion",
+    "TestCIRequestedAWithheldHeadsCompletionWaitHoldsNoWebhookSlot",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
@@ -318,7 +326,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CI_REQUESTED),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
@@ -368,7 +376,7 @@ go_test(
         ]),
     },  # keep
     services = ["postgres"],
-    shards = 4,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
@@ -407,6 +415,36 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "loadtest_ci_requested_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CI_REQUESTED),
+        "-test.skip",
+        anchored(CI_REQUESTED_WAITS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_ci_requested_waits_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CI_REQUESTED_WAITS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
 )
 
 # keep
