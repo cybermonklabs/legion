@@ -22,6 +22,7 @@ function rollout(name: string, directory = SESSIONS) {
 }
 
 interface Caller {
+  readonly session_id?: string
   readonly transcript_path?: string | null
   readonly agent_id?: string
   readonly agent_type?: string
@@ -66,26 +67,32 @@ async function runHook(directory: string, caller: Caller) {
   return { exitCode, stderr, stdout }
 }
 
-const message: CodexInboxItem = {
-  content: "message for the root",
-  take: { sessionId: ROOT, messageId: "message-1" },
+function inboxMessage(root: string, messageId = "message-1"): CodexInboxItem {
+  return { content: "message for the root", take: { sessionId: root, messageId } }
 }
 
-async function waitingMessage(directory: string) {
-  const inbox = codexInboxDirectory(directory, ROOT)
-  await putInbox(inbox, message)
+const message = inboxMessage(ROOT)
+
+async function waitingMessage(directory: string, root = ROOT) {
+  const inbox = codexInboxDirectory(directory, root)
+  await putInbox(inbox, inboxMessage(root))
   return inbox
 }
 
-async function expectRootTakes(directory: string, transcriptPath: string) {
-  const inRoot = await runHook(directory, { transcript_path: transcriptPath })
+async function expectRootTakes(
+  directory: string,
+  transcriptPath: string,
+  root = ROOT,
+  messageId = "message-1",
+) {
+  const inRoot = await runHook(directory, { session_id: root, transcript_path: transcriptPath })
   expect({ exitCode: inRoot.exitCode, stderr: inRoot.stderr }).toEqual({ exitCode: 0, stderr: "" })
   const output = JSON.parse(inRoot.stdout).hookSpecificOutput
   expect(output.hookEventName).toBe("PostToolUse")
   expect(typeof output.additionalContext).toBe("string")
   expect(output.additionalContext).toContain("message for the root")
-  expect(await readdir(join(codexInboxDirectory(directory, ROOT), "waiting"))).toEqual([])
-  expect(await recordedTakes(directory, ROOT)).toEqual(new Set(["message-1"]))
+  expect(await readdir(join(codexInboxDirectory(directory, root), "waiting"))).toEqual([])
+  expect(await recordedTakes(directory, root)).toEqual(new Set([messageId]))
 }
 
 test.each([
@@ -93,10 +100,14 @@ test.each([
     "a spawned sub-agent",
     { agent_id: CHILD, agent_type: "default", transcript_path: rollout(CHILD) },
   ],
+  [
+    "a spawned sub-agent whose rollout names the root thread",
+    { agent_id: CHILD, agent_type: "default", transcript_path: rollout(ROOT) },
+  ],
   ["the inline /review delegate", { transcript_path: rollout(REVIEW) }],
   ["a hosted worker", { transcript_path: rollout(WORKER) }],
 ] as const)(
-  "%s, whose rollout names another thread, leaves the root's message for the root's own PostToolUse",
+  "%s leaves the root's message for the root's own PostToolUse",
   async (_, caller) => {
     const directory = scratch()
     const inbox = await waitingMessage(directory)
@@ -174,3 +185,10 @@ test.each([
     }
   },
 )
+
+test("a root with an uppercase session_id takes its message from its own PostToolUse", async () => {
+  const directory = scratch()
+  const upperRoot = ROOT.toUpperCase()
+  await waitingMessage(directory, upperRoot)
+  await expectRootTakes(directory, rollout(ROOT), upperRoot)
+})

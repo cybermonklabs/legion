@@ -513,7 +513,8 @@ and does not register.
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   Codex runs that hook with the root's `session_id` for every thread it hosts: the root, a
-  spawned sub-agent (which also gets an `agent_id`), the inline `/review` delegate and a hosted
+  spawned sub-agent (which also gets an `agent_id`), the inline `/review` delegate and, from
+  Codex source analysis (`codex-rs/core/src/hook_runtime.rs`; no run has tested one), a hosted
   worker. Only the root takes from the inbox. The hook takes when Codex names no `agent_id` and
   the thread ID in the `transcript_path` file name, parsed as Codex names rollouts
   (`rollout-<time>-<thread>[_<rollout>].jsonl`, optionally `.zst`), is the `session_id`. Any
