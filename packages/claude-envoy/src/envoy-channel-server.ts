@@ -1902,15 +1902,10 @@ function installChannelSetup<Host extends object, Mod>(
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
   const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
-  const stopInput: Pick<ChannelDeliveryInput, "bridgeQueue" | "unreadPersonMessages"> =
-    turnStopParts === undefined
-      ? { bridgeQueue: false }
-      : turnStopParts.stopInput({ options, terminalMod })
-  const { unreadPersonMessages } = stopInput
   const { recordRuntimes, retireRecords, recordsEnd, closeRecords } = claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
-  const legacyDelivery = createChannelDelivery({
+  const legacyInput: ChannelDeliveryInput = {
     identity,
     notifier: options.notifier,
     taken,
@@ -1918,10 +1913,14 @@ function installChannelSetup<Host extends object, Mod>(
     routing: () => vars.routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
-    ...stopInput,
+    ...(turnStopParts === undefined
+      ? { bridgeQueue: false }
+      : turnStopParts.stopInput({ options, terminalMod })),
     stderr: sessionStderr,
     stopping: () => vars.shuttingDown,
-  })
+  }
+  const { unreadPersonMessages } = legacyInput
+  const legacyDelivery = createChannelDelivery(legacyInput)
   const delivery = recordedDeliveryPath({ vars, legacyDelivery })
   const { turnStopLifetime, turnStop: stopHost } = turnStopParts?.start({
     options,
