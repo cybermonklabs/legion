@@ -45,7 +45,6 @@ export interface ClaudeHostRecordsOptions {
 export interface ClaudeLegacyRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
-  readonly mark?: string
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -498,7 +497,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
           rows.push({
             row: candidate.reference,
             identity: candidate.card.identity,
-            ...(candidate.mark === undefined ? {} : { mark: candidate.mark }),
           })
       }
       const view = await records.read(binding)

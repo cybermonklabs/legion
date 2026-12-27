@@ -187,7 +187,6 @@ test("marked fork and deleted records expose exact historical rows for import", 
   if (rows.kind !== "found") throw new Error(JSON.stringify(rows))
   expect(rows.value).toHaveLength(1)
   expect(rows.value[0]?.identity.eventId).toBe("mail-a")
-  expect(rows.value[0]?.mark).toMatch(/^[0-9a-f]{64}$/)
   const fork = await setup()
   await writeFile(fork.transcriptPath, user("old", prepared.value))
   const forked = createClaudeHostRecords({ binding, ...fork })

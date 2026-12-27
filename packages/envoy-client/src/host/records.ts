@@ -685,26 +685,54 @@ export function receiptCoversRow(receipt: DurableReceipt, row: RowReference): bo
   );
 }
 
-export function decodeHostRecord(input: string | unknown): HostRead<PreservedRecord> {
+interface DecodedRecord {
+  readonly preserved: PreservedRecord;
+  readonly head: Binding & { readonly id: string };
+  /** The same text for the same content, however its line was spaced. */
+  readonly canonical: string;
+}
+
+function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
   let raw: string;
+  let canonical: string;
   try {
     raw = typeof input === "string" ? input : JSON.stringify(input);
     value = typeof input === "string" ? JSON.parse(input) : input;
+    canonical = typeof input === "string" ? JSON.stringify(value) : raw;
   } catch {
     return { kind: "unavailable", reason: "Invalid complete host record JSON" };
   }
-  const head = optionalEnvelope.safeParse(value);
-  if (!head.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
-  if (head.data.format !== 1 || !Object.hasOwn(kinds, head.data.kind)) {
-    return head.data.required
+  const envelope = optionalEnvelope.safeParse(value);
+  if (!envelope.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
+  const head = envelope.data;
+  const decoded = (record: HostRecord | undefined): HostRead<DecodedRecord> => ({
+    kind: "found",
+    value: { preserved: { raw, record }, head, canonical },
+  });
+  if (head.format !== 1 || !Object.hasOwn(kinds, head.kind)) {
+    return head.required
       ? { kind: "unavailable", reason: "Unsupported required host record semantics" }
-      : { kind: "found", value: { raw, record: undefined } };
+      : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success)
-    return { kind: "unavailable", reason: `Invalid ${head.data.kind} host record` };
-  return { kind: "found", value: { raw, record: parsed.data as HostRecord } };
+  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.kind} host record` };
+  return decoded(parsed.data as HostRecord);
+}
+
+export function decodeHostRecord(input: string | unknown): HostRead<PreservedRecord> {
+  const decoded = decode(input);
+  return decoded.kind === "found" ? { kind: "found", value: decoded.value.preserved } : decoded;
+}
+
+/** The conversation row that a completion names, where it names one. */
+function completionRow(outcome: CompletionPayload["outcome"]): RowReference | undefined {
+  if (outcome.kind === "conversation") {
+    return "effect" in outcome ? outcome.effect.row : outcome.row;
+  }
+  return outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
+    ? outcome.evidence.effect.row
+    : undefined;
 }
 
 export interface PreparedRecordBatch {
@@ -737,7 +765,6 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   let initialization: InitializationPayload | undefined;
   let failure: Extract<HostRead<RecordView>, { kind: "unavailable" }> | undefined;
   let revision = 0;
-  const unavailable = (reason: string): HostRead<RecordView> => ({ kind: "unavailable", reason });
   const addFollow = (topics: Set<string>, topic: string) => {
     if (topics.has(topic)) return;
     topics.add(topic);
@@ -790,188 +817,135 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       });
     }
   };
-  const apply = (inputs: Iterable<string | HostRecord>): HostRead<RecordView> => {
-    for (const input of inputs) {
-      const decoded = decodeHostRecord(input);
-      if (decoded.kind !== "found") return decoded;
-      const preserved = decoded.value;
-      const head = JSON.parse(preserved.raw) as Binding & { id: string };
-      if (!sameBinding(binding, head)) return unavailable("Host record belongs to another binding");
-      records.push(preserved);
-      const canonical = JSON.stringify(JSON.parse(preserved.raw));
-      const previous = ids.get(head.id);
-      if (previous !== undefined) {
-        if (previous !== canonical)
-          return unavailable("Host record id was reused with different content");
-        continue;
+  /** Takes one record that `prepare` found valid. */
+  const apply = (record: HostRecord): void => {
+    switch (record.kind) {
+      case "initialization":
+        initialization = record.payload;
+        break;
+      case "completion": {
+        const completion: ProjectedCompletion = {
+          ...record.payload,
+          id: record.id,
+          recordedAt: record.recordedAt,
+          shown: record.payload.outcome.shown,
+        };
+        completions.push(completion);
+        completionById.set(record.id, completion);
+        indexCompletion(completion);
+        break;
       }
-      ids.set(head.id, canonical);
-      const record = preserved.record;
-      if (record === undefined) continue;
-      const payload = record.payload;
-      if (
-        "identity" in payload &&
-        !sameBinding(binding, {
-          sessionId: payload.identity.sessionId,
-          journalId: binding.journalId,
-        })
-      )
-        return unavailable("Host record identity belongs to another recipient");
-      switch (record.kind) {
-        case "initialization":
-          if (
-            initialization !== undefined &&
-            record.payload.firstUpgradedAt < initialization.firstUpgradedAt
-          ) {
-            return unavailable("Host takeover boundary moved backwards");
-          }
-          initialization = record.payload;
+      case "display-confirmed": {
+        const previous = completionById.get(record.payload.completionId);
+        if (previous === undefined) break;
+        const completion = previous as {
+          shown: boolean | "unknown";
+          displayEffect?: DurableEffect;
+          firstDisplayAt?: number;
+        };
+        completion.shown = true;
+        if (completion.firstDisplayAt === undefined)
+          completion.firstDisplayAt = record.payload.effect.confirmedAt;
+        completion.displayEffect = record.payload.effect;
+        indexCompletion(previous);
+        break;
+      }
+      case "acceptance-attempt":
+        for (const key of identityKeys(record.payload.identity))
+          if (!attempts.has(key)) attempts.set(key, record);
+        break;
+      case "command-state": {
+        const key = commandKey(record.payload.identity);
+        if (key === undefined) break;
+        const previous = commands.get(key);
+        if (
+          previous?.state === "answered" ||
+          (previous !== undefined &&
+            previous.state !== "queued" &&
+            record.payload.state === "queued")
+        )
           break;
-        case "completion": {
-          const outcome = record.payload.outcome;
-          const row =
-            outcome.kind === "conversation"
-              ? "effect" in outcome
-                ? outcome.effect.row
-                : outcome.row
-              : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
-                ? outcome.evidence.effect.row
-                : undefined;
-          if (row !== undefined && !sameBinding(binding, row.binding))
-            return unavailable("Completion row belongs to another binding");
-          const completion: ProjectedCompletion = {
-            ...record.payload,
-            id: record.id,
-            recordedAt: record.recordedAt,
-            shown: outcome.shown,
-          };
-          completions.push(completion);
-          completionById.set(record.id, completion);
-          indexCompletion(completion);
-          break;
-        }
-        case "display-confirmed": {
-          const previous = completionById.get(record.payload.completionId);
-          if (previous === undefined || !sameBinding(binding, record.payload.effect.row.binding)) {
-            return unavailable("Display confirmation has no matching completion");
-          }
-          const completion = previous as {
-            shown: boolean | "unknown";
-            displayEffect?: DurableEffect;
-            firstDisplayAt?: number;
-          };
-          completion.shown = true;
-          if (completion.firstDisplayAt === undefined)
-            completion.firstDisplayAt = record.payload.effect.confirmedAt;
-          completion.displayEffect = record.payload.effect;
-          indexCompletion(previous);
-          break;
-        }
-        case "acceptance-attempt":
+        commands.set(key, record.payload);
+        break;
+      }
+      case "person-row":
+        if ("row" in record.payload) {
           for (const key of identityKeys(record.payload.identity))
-            if (!attempts.has(key)) attempts.set(key, record);
-          break;
-        case "command-state": {
-          const key = commandKey(record.payload.identity);
-          if (key === undefined) return unavailable("Command record has no message identity");
-          const previous = commands.get(key);
-          if (
-            previous?.state === "answered" ||
-            (previous !== undefined &&
-              previous.state !== "queued" &&
-              record.payload.state === "queued")
-          )
-            break;
-          commands.set(key, record.payload);
-          break;
+            personRows.set(key, record.payload.row);
+        } else {
+          for (const key of identityKeys(record.payload.identity))
+            personAttributions.set(key, record.payload.attribution);
         }
-        case "person-row":
-          if ("row" in record.payload) {
-            if (!sameBinding(binding, record.payload.row.binding))
-              return unavailable("Person row belongs to another binding");
-            for (const key of identityKeys(record.payload.identity))
-              personRows.set(key, record.payload.row);
-          } else {
-            if (record.payload.attribution.recipient !== binding.sessionId)
-              return unavailable("Person attribution belongs to another recipient");
-            for (const key of identityKeys(record.payload.identity))
-              personAttributions.set(key, record.payload.attribution);
+        break;
+      case "gap":
+        if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
+        break;
+      case "follow-change": {
+        const change = record.payload;
+        if (change.operation === "replace") {
+          ownFollows.clear();
+          roleFollows.clear();
+          follows.clear();
+          followCounts.clear();
+          for (const topic of change.topics) addFollow(ownFollows, topic);
+          for (const [role, values] of Object.entries(change.roleTopics ?? {})) {
+            const topics = new Set<string>();
+            roleFollows.set(role, topics);
+            for (const topic of values) addFollow(topics, topic);
           }
-          break;
-        case "gap":
-          if (!sameBinding(binding, record.payload.effect.row.binding))
-            return unavailable("Gap row belongs to another binding");
-          if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
-          break;
-        case "follow-change": {
-          const change = record.payload;
-          if (change.operation === "replace") {
-            ownFollows.clear();
-            roleFollows.clear();
-            follows.clear();
-            followCounts.clear();
-            for (const topic of change.topics) addFollow(ownFollows, topic);
-            for (const [role, values] of Object.entries(change.roleTopics ?? {})) {
-              const topics = new Set<string>();
-              roleFollows.set(role, topics);
-              for (const topic of values) addFollow(topics, topic);
-            }
-          } else {
-            let topics = ownFollows;
-            if (change.role !== undefined) {
-              topics = roleFollows.get(change.role) ?? new Set<string>();
-              roleFollows.set(change.role, topics);
-            }
-            if (change.operation === "follow") addFollow(topics, change.topic);
-            else removeFollow(topics, change.topic);
+        } else {
+          let topics = ownFollows;
+          if (change.role !== undefined) {
+            topics = roleFollows.get(change.role) ?? new Set<string>();
+            roleFollows.set(change.role, topics);
           }
-          break;
+          if (change.operation === "follow") addFollow(topics, change.topic);
+          else removeFollow(topics, change.topic);
         }
-        case "relay-position":
-          relayPositions.set(
-            record.payload.consumer,
-            Math.max(relayPositions.get(record.payload.consumer) ?? 0, record.payload.sequence)
-          );
-          break;
+        break;
       }
+      case "relay-position":
+        relayPositions.set(
+          record.payload.consumer,
+          Math.max(relayPositions.get(record.payload.consumer) ?? 0, record.payload.sequence)
+        );
+        break;
     }
-    return {
-      kind: "found",
-      value: {
-        binding,
-        records,
-        completions,
-        completionById,
-        handledByIdentity,
-        shownByIdentity,
-        recentByCommandKey,
-        commands,
-        attempts,
-        personRows,
-        personAttributions,
-        gaps,
-        follows,
-        ownFollows,
-        roleFollows,
-        relayPositions,
-        ...(initialization === undefined ? {} : { initialization }),
-      },
-    };
   };
+  const view = (): HostRead<RecordView> => ({
+    kind: "found",
+    value: {
+      binding,
+      records,
+      completions,
+      completionById,
+      handledByIdentity,
+      shownByIdentity,
+      recentByCommandKey,
+      commands,
+      attempts,
+      personRows,
+      personAttributions,
+      gaps,
+      follows,
+      ownFollows,
+      roleFollows,
+      relayPositions,
+      ...(initialization === undefined ? {} : { initialization }),
+    },
+  });
   const prepare = (inputs: Iterable<string | HostRecord>): HostRead<PreparedRecordBatch> => {
     if (failure !== undefined) return failure;
-    const batch: PreservedRecord[] = [];
+    const batch: { readonly decoded: DecodedRecord; readonly repeated: boolean }[] = [];
     const batchIds = new Map<string, string>();
     const batchCompletions = new Set<string>();
     let boundary = initialization?.firstUpgradedAt;
     for (const input of inputs) {
-      const decoded = decodeHostRecord(input);
+      const decoded = decode(input);
       if (decoded.kind !== "found") return decoded;
-      const preserved = decoded.value;
-      const head = JSON.parse(preserved.raw) as Binding & { id: string };
+      const { preserved, head, canonical } = decoded.value;
       if (!sameBinding(binding, head))
         return { kind: "unavailable", reason: "Host record belongs to another binding" };
-      const canonical = JSON.stringify(JSON.parse(preserved.raw));
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
       if (previous !== undefined && previous !== canonical)
         return {
@@ -979,7 +953,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           reason: "Host record id was reused with different content",
         };
       batchIds.set(head.id, canonical);
-      batch.push(preserved);
+      batch.push({ decoded: decoded.value, repeated: previous !== undefined });
       if (previous !== undefined) continue;
       const record = preserved.record;
       if (record === undefined) continue;
@@ -1014,18 +988,9 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         };
       let row: RowReference | undefined;
       switch (record.kind) {
-        case "completion": {
-          const outcome = record.payload.outcome;
-          row =
-            outcome.kind === "conversation"
-              ? "effect" in outcome
-                ? outcome.effect.row
-                : outcome.row
-              : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
-                ? outcome.evidence.effect.row
-                : undefined;
+        case "completion":
+          row = completionRow(record.payload.outcome);
           break;
-        }
         case "display-confirmed":
         case "gap":
           row = record.payload.effect.row;
@@ -1058,9 +1023,14 @@ export function createRecordProjection(binding: Binding): RecordProjection {
               kind: "unavailable",
               reason: "Record projection changed after batch preparation",
             };
-          committed = apply(batch.map((record) => record.raw));
-          if (committed.kind === "unavailable") failure = committed;
-          else revision += 1;
+          for (const { decoded, repeated } of batch) {
+            records.push(decoded.preserved);
+            if (repeated) continue;
+            ids.set(decoded.head.id, decoded.canonical);
+            if (decoded.preserved.record !== undefined) apply(decoded.preserved.record);
+          }
+          revision += 1;
+          committed = view();
           return committed;
         },
       },
@@ -1076,7 +1046,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       return result;
     },
     read() {
-      return failure ?? apply([]);
+      return failure ?? view();
     },
   };
 }
