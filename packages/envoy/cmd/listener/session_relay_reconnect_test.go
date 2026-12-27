@@ -391,13 +391,16 @@ func TestAMessageAnEndedListenerPulledDuringTheRestartComesAsAFirstDelivery(t *t
 	topic := contracts.LegacyAgentSubject(sessionID)
 	held, heldSeq := rig.storeEvent(t, topic)
 	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
-	var late contracts.Envelope
+	late := listenerTestEnvelope(topic, "relay-test-late")
+	lateData := marshalListenerEnvelope(t, late)
 	var pulled sync.Once
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool {
 		pulled.Do(func() {
-			var lateSeq uint64
-			late, lateSeq = rig.storeEvent(t, topic)
-			if err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, lateSeq); err != nil {
+			ack, err := rig.harness.client.JS().Publish(topic, lateData)
+			if err == nil {
+				err = pulledByAnEndedListener(testwait.Context(t), rig, sessionID, ack.Sequence)
+			}
+			if err != nil {
 				t.Error(err)
 			}
 		})

@@ -740,7 +740,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
 | `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `other` | each `refused`, by the reason of its first refusal | sum |
 | `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
-| `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
+| `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay for messages that an earlier relay could have framed ("Receipts and the boundary", below) | sum |
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
 | `envoy_session_delivery_open_receipts` | listener | gauge | none | the open receipts of this listener's relays now | sum |
 | `envoy_session_relay_moves_total` | listener | counter | `kind`: `machine`, `binding`, `other` | relay starts that take a session over from another listener ("Moves", below) | sum |
@@ -769,7 +769,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `outcome` | What counts it |
 | --- | --- |
 | `sent` | A frame the relay sent, once for each copy, except a connection probe (`Envoy-Probe`) |
-| `received` | The relay's first receipt of a message, in any of its runs and passes, for a sequence above its boundary H: the delivered count |
+| `received` | The relay's first receipt of a message, in any of its runs and passes, that counts as no receipt after a hand-over ("Receipts and the boundary", below): the delivered count |
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
@@ -813,14 +813,16 @@ H is the reading of the relay's first start on that stream.
 Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H.
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
+So does its first receipt for a message that it first frames at or below the largest delivered position its starts read (`PriorDelivered`), which another relay's pull was given: a restart that keeps the consumer has the server put back every unconfirmed message, the other relay's among them.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
-The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
+`PriorDelivered` is the consumer's delivered position as a start last read it before it recreated the consumer, or as its own last update of a consumer it kept answered.
+A first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
 Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
 A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
 Such a copy comes from a reset of the consumer's history between the two relays' pulls of the message, in either order and whichever relay frames it first, by a recreation or by a delete and a new create at any process, or, in the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`), from a replaced consumer that still delivers to one relay while a later consumer of the session delivers to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
-While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered ("Moves", below).
+While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered unless a restart of the new one read a delivered position at or above it first ("Moves", below).
 
 ### Open receipts
 

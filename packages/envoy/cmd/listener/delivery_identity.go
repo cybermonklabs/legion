@@ -71,6 +71,7 @@ type relayIdentity struct {
 	nakPending               bool
 	refused                  bool
 	settled                  bool
+	handedOver               bool
 	forgotten                []string
 }
 
@@ -267,10 +268,14 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}
+	deliveredBefore := frame.streamSeq <= record.positions[frame.streamID].priorDelivered
+	if deliveredBefore && identity.sends == 0 {
+		identity.handedOver = true
+	}
 	switch {
 	case identity.nakPending:
 		identity.nakPending, frame.afterNak = false, true
-	case identity.sends > 0 || msg.Delivered > 1 || frame.streamSeq <= record.positions[frame.streamID].priorDelivered:
+	case identity.sends > 0 || msg.Delivered > 1 || deliveredBefore:
 		frame.again = true
 	}
 	frame.identity = identity
@@ -317,7 +322,7 @@ func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdenti
 	identity.open = true
 	record.open++
 	m.openReceipts++
-	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
+	m.outcomes().received(identity.handedOver || identity.key.seq <= record.positions[identity.key.streamID].boundary)
 }
 
 func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayIdentity) {

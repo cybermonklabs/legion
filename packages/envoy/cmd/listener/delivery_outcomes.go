@@ -63,7 +63,7 @@ type deliveryOutcomes struct {
 func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 	o := &deliveryOutcomes{
 		outcomes: met.NewFixedCounter(deliveryOutcomesMetric,
-			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
+			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message that no earlier relay may have framed, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
 			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), or the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), other",
@@ -72,7 +72,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there, or for a message its consumer had delivered before a start of the relay and that the relay had not framed: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
