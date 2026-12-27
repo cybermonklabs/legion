@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -230,10 +230,23 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
   );
 }
 
-export default function CommandPanel({ input, login }: { input: CommandInput; login: string }) {
+export default function CommandPanel({ input, login }: { input?: CommandInput; login: string }) {
   const [open, setOpen] = useState(true);
   const [wide, setWide] = useState(false);
-  const [history, setHistory] = useState<{ id: string; words: string }[]>([]);
+  const client = useQueryClient();
+  const historyKey = ["going-history", login];
+  const history = useInfiniteQuery({
+    enabled: open,
+    queryKey: historyKey,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => api.get(runs, {}, { offset: pageParam }, { signal }),
+    getNextPageParam: (page) => {
+      const next = page.offset + page.items.length;
+      return next < page.total && page.items.length > 0 ? next : undefined;
+    },
+    gcTime: 0,
+    retry: false,
+  });
   const [id, select] = useState<string>();
   const submitted = useRef<CommandInput | undefined>(undefined);
   const start = useKeyedWrite<Result<typeof runs, "post">, CommandInput>({
@@ -242,7 +255,7 @@ export default function CommandPanel({ input, login }: { input: CommandInput; lo
     target: () => undefined,
     onSuccess: (run) => {
       if (!run) return;
-      setHistory((prior) => [run, ...prior.filter((entry) => entry.id !== run.id)]);
+      void client.invalidateQueries({ queryKey: historyKey });
       select(run.id);
     },
   });
@@ -251,7 +264,7 @@ export default function CommandPanel({ input, login }: { input: CommandInput; lo
     if (submitted.current === input) return;
     submitted.current = input;
     setOpen(true);
-    send(input);
+    if (input) send(input);
   }, [input, send]);
   if (!open) {
     return <div className="fixed right-4 bottom-4 z-30"><Button onClick={() => setOpen(true)} type="button" variant="secondary-compact">Open conversation</Button></div>;
@@ -271,11 +284,22 @@ export default function CommandPanel({ input, login }: { input: CommandInput; lo
     >
       <header className={`mb-4 flex items-center gap-2 ${textMutedOnSurface}`}>
         <select aria-label="History" className="min-w-0 flex-1" onChange={(event) => select(event.target.value)} value={id ?? ""}>
-          {history.map((entry) => <option key={entry.id} value={entry.id}>{entry.words}</option>)}
+          <option value="">History</option>
+          {history.data?.pages.flatMap((page) => page.items.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.state === "waiting" ? "Review: " : ""}{entry.words}
+            </option>
+          )))}
         </select>
+        {history.hasNextPage && (
+          <Button pending={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()} type="button" variant="secondary-compact">
+            Older
+          </Button>
+        )}
         <Button onClick={() => setWide(!wide)} type="button" variant="secondary-compact">{wide ? "To side" : "Widen"}</Button>
         <Button onClick={() => setOpen(false)} type="button" variant="secondary-compact">Close</Button>
       </header>
+      {history.isError && <p role="alert">Dispatch could not load your history.</p>}
       {start.isPending && <p role="status">Starting…</p>}
       {start.isError && <p role="alert">{apiErrorMessage(start.error, "Dispatch could not start this run.")}</p>}
       {id && !start.isPending && <Turn id={id} key={id} login={login} send={send} />}

@@ -22,18 +22,25 @@ func (a *AgentListener) plannerPage(ctx context.Context, lease agentwire.CallReq
 	if err := a.s.goingPageArguments(ctx, lease.Run, agentwire.ReadProgress, &page); err != nil {
 		return nil, goingWorkerError(agentwire.CallClaim, lease.Run, err)
 	}
-	if !text.IsIssueKey(page.Issue) {
+	var path string
+	switch {
+	case text.IsIssueKey(page.Issue):
+		path = "/api/v2/issues/" + page.Issue
+	case page.Issue == "" && projectKeyPattern.MatchString(page.Project):
+		path = "/api/v2/projects/" + page.Project + "/issues"
+	default:
 		return nil, nil
 	}
-	_, status := a.readableProject(ctx, goingReadCaller(caller), agentReadRoute{issue: page.Issue})
+	_, status := a.readableProject(ctx, goingReadCaller(caller), agentReadRoute{issue: page.Issue, project: page.Project})
 	switch status {
 	case http.StatusOK:
-		if refusal := a.releasePlannerSources(ctx, agentwire.CallClaim, lease, agentwire.ReadProgress, []string{"/api/v2/issues/" + page.Issue}); refusal != nil {
+		if refusal := a.releasePlannerSources(ctx, agentwire.CallClaim, lease, agentwire.ReadProgress, []string{path}); refusal != nil {
 			return nil, refusal
 		}
 		body, err := json.Marshal(struct {
-			Issue string `json:"issue"`
-		}{page.Issue})
+			Issue   string `json:"issue,omitempty"`
+			Project string `json:"project,omitempty"`
+		}{page.Issue, page.Project})
 		return body, goingWorkerError(agentwire.CallClaim, lease.Run, err)
 	case http.StatusNotFound:
 		return nil, nil

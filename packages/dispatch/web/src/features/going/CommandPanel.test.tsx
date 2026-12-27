@@ -33,6 +33,10 @@ for (const action of ["Approve selected", "Reject"] as const) {
     ];
     const plan = { run: "r1", plan: 2, version: "seen", state: "waiting", summary: "Change the ferry work", rows };
     answerRequests(
+      http.get("/api/v2/going-runs", () => Response.json({
+        items: starts.length ? [{ id: "r1", words: input.words }] : [],
+        total: starts.length, offset: 0, limit: 50,
+      })),
       http.post("/api/v2/going-runs", async ({ request }) => {
         starts.push(await request.json());
         return Response.json({ id: "r1", words: input.words }, { status: 201 });
@@ -92,3 +96,39 @@ for (const action of ["Approve selected", "Reject"] as const) {
     }
   });
 }
+
+test("opening a signed-in history turn reads its stored answer without starting a run", async () => {
+  const user = userEvent.setup();
+  const client = signedInClient();
+  const starts: string[] = [];
+  answerRequests(
+    http.post("/api/v2/going-runs", async ({ request }) => {
+      starts.push(await request.text());
+      return Response.json({}, { status: 400 });
+    }),
+    http.get("/api/v2/going-runs", () => Response.json({
+      items: [{ id: "persisted", words: "Where is the ferry?" }], total: 1, offset: 0, limit: 50,
+    })),
+    http.get("/api/v2/going-runs/persisted", () => Response.json({
+      id: "persisted", words: "Where is the ferry?", state: "done", undoable: false,
+    })),
+    http.get("/api/v2/going-runs/persisted/events", () => new Response(
+      'id: 1\nevent: reply\ndata: {"text":"The east pier"}\n\nid: 2\nevent: end\ndata: {"state":"done"}\n\n',
+      { headers: { "Content-Type": "text/event-stream" } }
+    ))
+  );
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}><CommandPanel login="alice" /></QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const item = await screen.findByRole("option", { name: "Where is the ferry?" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "History" }), item);
+    await screen.findByText("The east pier");
+    expect(starts).toEqual([]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});

@@ -94,6 +94,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return goingPlanPermission(err)
 			}
 		}
+	case "dispatch_message":
+		_, err := b.issue(ctx, args.Issue)
+		return err
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
 			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}

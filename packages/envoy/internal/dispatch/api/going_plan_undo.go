@@ -115,7 +115,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		return nil, false
 	}
 	switch effect.Kind {
-	case "create", "claim", "field":
+	case "create", "claim", "field", "message":
 	case "suggestion":
 		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
 			return nil, false
@@ -461,6 +461,10 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 		return goingplan.Call{}, nil, err
 	}
 	m.sequence = &issue.LastSeq
+	if effect.Kind == "message" {
+		line.Fields = []goingplan.UndoField{{Field: "message", Message: "sent, not undone"}}
+		return goingplan.Call{}, m, nil
+	}
 	path := "/api/v2/issues/" + url.PathEscape(issue.Key)
 	values := goingIssueValues(issue, effect.Fields)
 	if effect.Kind == "claim" {

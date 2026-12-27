@@ -86,6 +86,13 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
+func (m *goingRouteMutation) keepSentMessage(ctx context.Context, tx pgx.Tx) error {
+	if m == nil {
+		return nil
+	}
+	return m.keep(ctx, tx, &goingplan.Effect{Kind: "message", Item: m.item, Fields: []string{"message"}}, http.StatusCreated)
+}
+
 func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
 	m := goingMutation(ctx)
 	if m == nil {

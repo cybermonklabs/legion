@@ -13,7 +13,8 @@
         "link",
         "claim",
         "create_plain",
-        "document"
+        "document",
+        "message"
       ],
       "type": "string"
     },

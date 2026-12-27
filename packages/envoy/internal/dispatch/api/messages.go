@@ -303,15 +303,31 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginGoingWrite(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return model.Message{}, nil, err
+	}
 	var status string
 	if issueKey != nil {
 		status, err = s.lockIssue(ctx, tx, *issueKey)
 		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
+	if mutation != nil {
+		if issueKey == nil || input.Target == nil {
+			return model.Message{}, nil, errGoingMutation
+		}
+		current, err := s.loadIssue(ctx, tx, *issueKey)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+		if err := mutation.checkIssue(current); err != nil {
 			return model.Message{}, nil, err
 		}
 	}
@@ -521,6 +537,9 @@ func (s *server) createStoredMessage(
 		}); err != nil {
 			return model.Message{}, nil, err
 		}
+	}
+	if err := mutation.keepSentMessage(ctx, tx); err != nil {
+		return model.Message{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err

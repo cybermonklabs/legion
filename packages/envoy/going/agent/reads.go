@@ -66,6 +66,13 @@ func (w *worker) selectRead(ctx context.Context, number int) (readSelection, err
 	if match := projectWord.FindStringSubmatch(words); len(match) != 0 {
 		project = strings.ToUpper(match[1])
 	}
+	if issue == "" && project == "" && len(w.run.Context) != 0 && !issueWord.MatchString(words) {
+		var page struct{ Issue, Project string }
+		if err := json.Unmarshal(w.run.Context, &page); err != nil {
+			return readSelection{}, err
+		}
+		issue, project = page.Issue, page.Project
+	}
 	if issue != "" && issueQuestion.MatchString(words) {
 		return w.reuseRead(readTarget{Tool: agentwire.ReadProgress, Issue: issue}), nil
 	}

@@ -627,7 +627,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
-  const [command, setCommand] = useState<{ login: string; input: CommandInput }>();
+  const [command, setCommand] = useState<{ login: string; input?: CommandInput; opening: number }>();
   if (command !== undefined && command.login !== user.login) setCommand(undefined);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -1169,13 +1169,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </PageReadTogether>
         <SearchPalette
           onClose={() => setBarOpen(false)}
-          onCommand={(input) => setCommand({ login, input })}
+          onCommand={(input) => setCommand({ login, input, opening: (command?.opening ?? 0) + 1 })}
+          onHistory={() => setCommand({ login, opening: (command?.opening ?? 0) + 1 })}
           open={barOpen}
         />
         {command?.login === login ? (
           <ErrorBoundary region="the command panel" resetKey={login}>
             <Suspense fallback={null}>
-              <CommandPanel input={command.input} key={login} login={login} />
+              <CommandPanel input={command.input} key={`${login}:${command.opening}`} login={login} />
             </Suspense>
           </ErrorBoundary>
         ) : null}

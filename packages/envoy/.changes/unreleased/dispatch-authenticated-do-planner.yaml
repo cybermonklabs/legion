@@ -7,5 +7,8 @@ body: |-
   person explicitly requests a direct edit. Both show a diff before approval.
   After review the worker applies only the approved rows, in order. A changed
   item returns to review, and the run result offers Undo for recorded effects.
+  The answer preview can open a panel beside the page. The signed-in person's
+  History keeps a conversation for seven days after its newest turn. Opening a
+  saved turn does not start a new model call.
   Set DISPATCH_AGENT_PLAN_CONFIDENCE from the held-out decision evaluation to
   enable drafting. With no policy, Do refuses to draft and other runs continue.

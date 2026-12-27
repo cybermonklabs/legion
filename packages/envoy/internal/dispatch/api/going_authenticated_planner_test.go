@@ -468,24 +468,116 @@ func TestCommandWorkerSignedInAnswer(t *testing.T) {
 	w.unchanged(t, before)
 }
 
+func TestCommandWorkerAnswersFromCurrentPage(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	const title = "Tide tables are at the customs office"
+	issue := createTestIssue(t, w.alice, commandWitnessProject, title)
+	listener, roots, file, _, _ := newWorkerTLSFixture(t, w.server, func(context.Context) (string, error) {
+		return workerChatCanary, nil
+	})
+	client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, file, roots)
+	prose := goingtest.NewModel(t, goingtest.Reply{Text: title})
+	defer s7Start(t, client, prose)()
+	id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+		goingRunInput{Line: "ask", Words: "What is the title of this issue?", Context: &goingContextInput{Issue: issue}}, ""))
+	if state := s7Wait(t, w.db, id); state != agentwire.StateDone || !strings.Contains(s7Replies(t, w.db, id), title) {
+		t.Fatalf("page question did not use its visible issue: %+v", workerTLSReadRun(t, w.db, id))
+	}
+	if calls := prose.Requests(); len(calls) != 1 || !strings.Contains(string(calls[0].Body), title) {
+		t.Fatalf("worker did not send the current issue to the prose provider: %d requests", len(calls))
+	}
+	seedExec(t, w.db, "withdraw the issue", `update projects set visibility='private' where key=$1`, commandWitnessProject)
+	hidden := s7CreatedRun(t, dispatchRequest(t, w.bob, http.MethodPost, commandBarRuns,
+		goingRunInput{Line: "ask", Words: "What is the title of this issue?", Context: &goingContextInput{Issue: issue}}, ""))
+	if state := s7Wait(t, w.db, hidden); state != agentwire.StateFailed || len(prose.Requests()) != 1 || s7Replies(t, w.db, hidden) != "" {
+		t.Fatalf("an unreadable issue reached the model or the answer: %+v", workerTLSReadRun(t, w.db, hidden))
+	}
+}
+
+func TestCommandHistoryUsesOwnerAndNewestTurn(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	queue := func(person http.Handler, words, continues string) string {
+		return s7CreatedRun(t, dispatchRequest(t, person, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Continues: continues}, ""))
+	}
+	first := queue(w.alice, "First turn", "")
+	stop := dispatchRequest(t, w.alice, http.MethodPut, commandBarRuns+"/"+first+"/state", map[string]string{"state": "stopped"}, "")
+	requireCommandStatus(t, "end the first turn", stop, http.StatusOK)
+	second := queue(w.alice, "Current turn", first)
+	old := queue(w.alice, "Expired question", "")
+	other := queue(w.bob, "Bob's question", "")
+	s7Exec(t, w.db, `update going_runs set created_at=now()-interval '8 days' where id in ($1,$2)`, first, old)
+	read := func(person http.Handler, query string, total int, want ...string) {
+		t.Helper()
+		res := dispatchRequest(t, person, http.MethodGet, commandBarRuns+query, nil, "")
+		requireCommandStatus(t, "read server history", res, http.StatusOK)
+		page := decodeBody[struct {
+			Items []struct{ ID, Conversation string }
+			Total int
+		}](t, res)
+		var got []string
+		for _, item := range page.Items {
+			got = append(got, item.ID)
+			if item.ID == second && item.Conversation != first {
+				t.Fatal("the follow-up lost its original conversation")
+			}
+		}
+		if !slices.Equal(got, want) || page.Total != total || strings.Contains(res.Body.String(), "Expired question") {
+			t.Fatalf("history returned wrong owner, lifetime or page: %s", res.Body)
+		}
+	}
+	read(w.bob, "", 1, other)
+	read(w.alice, "", 2, second, first)
+	read(w.alice, "?limit=1&offset=1", 2, first)
+	read(w.alice, "?limit=1&offset=2", 2)
+	s7Exec(t, w.db, `update going_runs set created_at=now()-interval '8 days' where id=$1`, second)
+	read(w.alice, "", 0)
+}
+
 func TestSignedInWorkerRevisesSpec(t *testing.T) {
 	t.Parallel()
-	for _, direct := range []bool{false, true} {
-		name, words := "suggest", commandDocumentWords
+	for _, name := range []string{"suggest", "direct", "suggest_and_message", "message_omitted"} {
+		direct := name == "direct"
+		message := name == "suggest_and_message" || name == "message_omitted"
+		const body = "Please review the proposed ferry schedule."
+		words := commandDocumentWords
+		if message {
+			words += ` Send the issue's agent a BTW: "` + body + `"`
+		}
 		if direct {
-			name, words = "direct", "Edit the spec directly. "+words
+			words = "Edit the spec directly. " + words
 		}
 		t.Run(name, func(t *testing.T) {
 			w := newCommandWitness(t)
 			f := seedCommandDocument(t, w)
+			if message {
+				s7Exec(t, w.db, `update issues set claimed_by='{"kind":"session","id":"ses_ferry"}', claimed_at=now() where key=$1`, f.issue)
+			}
+			requireMessages := func(want int) {
+				t.Helper()
+				var total, sent int
+				if err := w.db.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where body=$2 and target='session:ses_ferry')
+					from messages where issue_key=$1`, f.issue, body).Scan(&total, &sent); err != nil || total != want || sent != want {
+					t.Fatalf("want %d reviewed messages on the original issue; got %d in total, %d matching: %v", want, total, sent, err)
+				}
+			}
 			before := f.document(t)
 			j1Decider(t, w.server, func(question string, q agentloop.Question) (agentloop.Decision, bool) {
 				if q.Type == "choice" && question == "target:"+f.issue {
 					return agentloop.Decision{Type: "choice", Choice: f.issue, Confidence: .99,
 						Probabilities: map[string]float64{f.issue: .99, "no-match": .01}}, true
 				}
+				if q.Type == "choice" && question == "delivery" && message {
+					return agentloop.Decision{Type: "choice", Choice: "btw", Confidence: .99,
+						Probabilities: map[string]float64{"btw": .99, "aside": .005, "steer": .005}}, true
+				}
 				p := .99
 				switch question {
+				case "kind:message":
+					if !message {
+						p = .01
+					}
 				case "kind:issue":
 					p = .01
 				case "operation:dispatch_doc_edit":
@@ -498,7 +590,7 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 				}
 				return agentloop.Decision{Type: "noul", Noul: &p}, true
 			})
-			prose := goingtest.NewModel(t, goingtest.Reply{Text: commandDocumentAfter}, goingtest.Reply{Text: commandDocumentRationale})
+			prose := goingtest.NewModel(t, goingtest.Reply{Text: commandDocumentAfter}, goingtest.Reply{Text: commandDocumentRationale}, goingtest.Reply{Text: body})
 			listener, roots, file, _, _ := newWorkerTLSFixture(t, w.server, func(context.Context) (string, error) {
 				return workerChatCanary, nil
 			})
@@ -513,15 +605,33 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 			}
 			path := commandBarRuns + "/" + id
 			plan := w.readPlan(t, path)
-			if len(plan.Rows) != 1 || plan.Rows[0].Item != f.artifact || !strings.Contains(string(plan.Rows[0].After), "See the current ferry map.") {
+			wantRows, wantCalls := 1, 2
+			if message {
+				wantRows, wantCalls = 2, 3
+			}
+			if len(plan.Rows) != wantRows || plan.Rows[0].Item != f.artifact || !strings.Contains(string(plan.Rows[0].After), "See the current ferry map.") {
 				t.Fatalf("the signed-in review did not include the live spec and its diff: %+v", plan)
 			}
-			if req := prose.Requests(); len(req) != 2 || !strings.Contains(string(req[0].Body), "Keep the tide notice here.") || len(req[0].Tools) != 0 {
+			if req := prose.Requests(); len(req) != wantCalls || !strings.Contains(string(req[0].Body), "Keep the tide notice here.") || len(req[0].Tools) != 0 {
 				t.Fatalf("expected the guarded document in the prose request and no tools, got %d requests", len(req))
 			}
 			f.requireDocument(t, "before approval", before)
 			f.requireSuggestions(t, 0, 0)
-			requireCommandStatus(t, "approve the displayed revision", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			ticks := []commandTick{{Row: 0, Tick: true}}
+			wantMessages := 0
+			if message {
+				row := plan.Rows[1]
+				if row.Tool != "dispatch_message" || !slices.Equal(row.Needs, []int{0}) ||
+					!strings.Contains(string(row.After), body) || !strings.Contains(string(row.After), "session:ses_ferry") || !strings.Contains(string(row.After), "btw") {
+					t.Fatalf("review did not bind the text, recipient, delivery and dependency: %+v", row)
+				}
+				requireMessages(0)
+				if name == "suggest_and_message" {
+					ticks = append(ticks, commandTick{Row: 1, Tick: true})
+					wantMessages = 1
+				}
+			}
+			requireCommandStatus(t, "approve the displayed revision", w.review(t, path, plan, ticks...), http.StatusOK)
 			if state := s7Wait(t, w.db, id); state != agentwire.StateDone {
 				t.Fatalf("signed-in worker did not complete the approved change: %+v", workerTLSReadRun(t, w.db, id))
 			}
@@ -532,7 +642,13 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 			}
 			f.requireDocument(t, "suggestion has not been accepted", before)
 			f.requireSuggestions(t, 1, 1)
-			requireCommandStatus(t, "undo the suggestion", reverseCommand(w.alice, path), http.StatusOK)
+			requireMessages(wantMessages)
+			undo := reverseCommand(w.alice, path)
+			requireCommandStatus(t, "undo the suggestion", undo, http.StatusOK)
+			if wantMessages != 0 && !strings.Contains(undo.Body.String(), "sent, not undone") {
+				t.Fatalf("Undo did not account for the sent message: %s", undo.Body)
+			}
+			requireMessages(wantMessages)
 			f.requireSuggestions(t, 1, 0)
 			f.requireDocument(t, "after undo", before)
 		})
@@ -599,7 +715,7 @@ func j1AssignmentDecider(t *testing.T, served *server, issue string) *atomic.Int
 			switch name {
 			case "kind:issue", "operation:dispatch_issue_update:assignee", "scope:named", "complete":
 				probability = .99
-			case "kind:document", "operation:dispatch_issue", "operation:dispatch_issue_update", "operation:dispatch_issue_update:status", "operation:dispatch_issue_update:priority":
+			case "kind:document", "kind:message", "operation:dispatch_issue", "operation:dispatch_issue_update", "operation:dispatch_issue_update:status", "operation:dispatch_issue_update:priority":
 			default:
 				return agentloop.Decision{}, false
 			}
@@ -621,7 +737,7 @@ func j1SplitDecider(t *testing.T, served *server, parent, publicChild, privateCh
 			case "kind:issue", "operation:dispatch_issue", "operation:dispatch_issue_update",
 				"target:" + publicChild, "target:" + privateChild, "complete":
 				probability = .99
-			case "kind:document", "operation:dispatch_issue_update:assignee", "operation:dispatch_issue_update:priority", "operation:dispatch_issue_update:status":
+			case "kind:document", "kind:message", "operation:dispatch_issue_update:assignee", "operation:dispatch_issue_update:priority", "operation:dispatch_issue_update:status":
 			default:
 				return agentloop.Decision{}, false
 			}

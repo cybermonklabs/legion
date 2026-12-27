@@ -16,6 +16,7 @@ const (
 	Claim        WriteClass = "claim"
 	CreatePlain  WriteClass = "create_plain"
 	DocumentEdit WriteClass = "document"
+	Message      WriteClass = "message"
 )
 
 // UndoKind identifies the recorded way to reverse a write, if any.
@@ -46,6 +47,14 @@ type fieldWrite struct {
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
+	if write.class == Message {
+		for _, field := range toolspec.DispatchTools[specIndex["dispatch_send_to_agent"]].Arguments {
+			if field.Name == "delivery" {
+				spec.Arguments = append(spec.Arguments[:len(spec.Arguments):len(spec.Arguments)], field)
+				break
+			}
+		}
+	}
 	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
 }
 
@@ -119,6 +128,13 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+		}},
+	},
+	"dispatch_message": {
+		class: Message, undo: NotUndone, event: "message.created",
+		routes: []Route{{
+			Method: http.MethodPost, Pattern: Issue + "/messages", Path: map[string]string{"key": "issue"},
+			Relations: []string{"mentions", "replies_to"}, BodyArguments: map[string]string{"body": "body", "delivery": "delivery"},
 		}},
 	},
 	"dispatch_suggest": {

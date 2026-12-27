@@ -417,7 +417,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if a.private != nil && claimed.Line == agentwire.LineDo {
 		claimed.HasPlan = hasPlan
 	}
-	if a.private != nil && claimed.Line == agentwire.LineDo && !hasPlan && caller.hasGoingSignIn() {
+	if a.private != nil && (claimed.Line == agentwire.LineDo || claimed.Line == agentwire.LineAsk) && !hasPlan && caller.hasGoingSignIn() {
 		page, refusal := a.plannerPage(ctx, authority, caller)
 		if refusal != nil {
 			switch refusal.Code {
@@ -434,7 +434,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		if !caller.hasGoingSignIn() {
 			return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeGrantEnded, "the run no longer has a sign-in"))
 		}
-		claimed.ActingLogin = model.CanonicalLogin(caller.actor.ID)
+		if claimed.Line == agentwire.LineDo {
+			claimed.ActingLogin = model.CanonicalLogin(caller.actor.ID)
+		}
 	}
 	return claimed, nil
 }

@@ -93,20 +93,22 @@ func (p planningRun) plan(input Input) (*agentwire.PlanProposal, error) {
 	}
 	if p.ports.ReadSpec != nil {
 		kinds["kind:document"] = yesNo("Does the person request a change to the text of an issue's spec?")
+		kinds["kind:message"] = yesNo("Does the person explicitly request a message to the agent working on the issue?")
 	}
 	answers, err := p.decide(state, kinds)
 	if err != nil {
 		return nil, err
 	}
 	if p.ports.ReadSpec != nil {
-		switch answers.noul("kind:document") {
-		case yes:
+		document, message := answers.noul("kind:document"), answers.noul("kind:message")
+		if document == uncertain || message == uncertain {
+			return nil, askAbout("Do you want to change the issue, revise the spec or send a message?")
+		}
+		if document == yes || message == yes {
 			if answers.noul(kindQuestion) != no {
-				return nil, askAbout("Which spec and issue changes should the plan include?")
+				return nil, askAbout("Which changes should the plan include?")
 			}
-			return p.planSpec(input, state)
-		case uncertain:
-			return nil, askAbout("Do you want to change the issue or its spec?")
+			return p.planCommunication(input, state, document == yes, message == yes)
 		}
 	}
 	if !answers.yes(kindQuestion) {
@@ -308,24 +310,28 @@ func (p planningRun) buildSplit(state planningState, placements []int, tools map
 	return &agentwire.PlanProposal{Summary: "Split " + state.Parent.Key + " into child issues", Changes: rows}, nil
 }
 
-func (p planningRun) planSpec(input Input, state planningState) (*agentwire.PlanProposal, error) {
+func (p planningRun) planCommunication(input Input, state planningState, document, message bool) (*agentwire.PlanProposal, error) {
 	keys := namedFieldTargets(input)
 	if len(keys) == 0 && nativeIssueKey(input.PageIssue) {
 		keys = []string{input.PageIssue}
 	}
 	if len(keys) != 1 {
-		return nil, askAbout("Which issue's spec should change?")
+		return nil, askAbout("Which issue do you mean?")
 	}
 	key := keys[0]
 	target, err := p.issueByKey(key)
 	if errors.Is(err, errNoIssueEvidence) {
-		return nil, askAbout("Which issue's spec should change?")
+		return nil, askAbout("Which issue do you mean?")
 	}
 	if err != nil {
 		return nil, err
 	}
 	state.Targets = []issueCandidate{target}
-	answer, err := p.ports.ReadType(p.ctx, "document")
+	kind := "issue"
+	if document {
+		kind = "document"
+	}
+	answer, err := p.ports.ReadType(p.ctx, kind)
 	var schema struct {
 		issueType
 		Blocks []string `json:"blocks"`
@@ -333,23 +339,39 @@ func (p planningRun) planSpec(input Input, state planningState) (*agentwire.Plan
 	if err := decodeEvidence(answer, err, &schema); err != nil {
 		return nil, err
 	}
-	if schema.Type != "document" || len(schema.Blocks) == 0 || len(schema.Fields) == 0 {
-		return nil, errors.New("the installed document type has no editable fields or blocks")
+	if schema.Type != kind || (document && len(schema.Blocks) == 0) || len(schema.Fields) == 0 {
+		return nil, errors.New("the installed type has no usable schema")
 	}
 	state.Schema = &schema.issueType
-	answers, err := p.decide(state, map[string]question{
-		"target:" + key:                choose("Which issue owns the spec to be revised?", choices(key, target.Title)),
-		"operation:dispatch_doc_edit": yesNo("Does the person explicitly request a direct edit, not a suggestion? A request to revise or rewrite is not itself a request for a direct edit."),
-		"scope:named":                 yesNo("Does rewriting this issue's primary spec cover the entire request, without other operations?"),
-	})
+	scope := "Does revising this issue's primary spec cover the entire request?"
+	questions := map[string]question{
+		"target:" + key: choose("Which issue does the person mean?", choices(key, target.Title)),
+	}
+	if document {
+		questions["operation:dispatch_doc_edit"] = yesNo("Does the person explicitly request a direct edit, not a suggestion? A request to revise or rewrite is not itself a request for a direct edit.")
+	}
+	if message {
+		scope = "Does sending a single message to the current agent of this issue cover the entire request?"
+		if document {
+			scope = "Does revising this issue's primary spec then messaging its current agent cover the entire request?"
+		}
+		questions["delivery"] = choose("Which delivery did the person request? If unspecified use btw.", map[string]string{
+			"btw": "Deliver on the next turn.", "aside": "Send an aside.", "steer": "Steer the current turn.",
+		})
+	}
+	questions["scope:named"] = yesNo(scope)
+	answers, err := p.decide(state, questions)
 	if err != nil {
 		return nil, err
 	}
 	if answers.choice("target:"+key) != key || !answers.yes("scope:named") {
-		return nil, askAbout("Which changes should I make to the spec?")
+		return nil, askAbout("Which changes and recipients should the plan include?")
 	}
 	if p.ports.Prose == nil {
-		return nil, errors.New("drafting a spec requires a prose model")
+		return nil, errors.New("drafting text requires a prose model")
+	}
+	if !document {
+		return p.addMessage(input, key, answers.choice("delivery"), &agentwire.PlanProposal{Summary: "Message the agent on " + key})
 	}
 	answer, err = p.ports.ReadSpec(p.ctx, key)
 	var doc struct {
@@ -420,5 +442,36 @@ func (p planningRun) planSpec(input Input, state planningState) (*agentwire.Plan
 	if err != nil {
 		return nil, err
 	}
-	return &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{{Tool: tool, Arguments: raw}}}, nil
+	proposal := &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{{Tool: tool, Arguments: raw}}}
+	if message {
+		return p.addMessage(input, key, answers.choice("delivery"), proposal)
+	}
+	return proposal, nil
+}
+
+func (p planningRun) addMessage(input Input, key, delivery string, plan *agentwire.PlanProposal) (*agentwire.PlanProposal, error) {
+	tool, ok := goingtools.Lookup("dispatch_message")
+	if !ok || tool.Class != goingtools.Message || delivery == "" {
+		return nil, askAbout("Should I send a BTW, an aside or a steer?")
+	}
+	result, err := p.ports.Prose(p.ctx, agentloop.Request{
+		System: "Write only the requested message body. Preserve the person's exact wording when given. Do not choose a recipient, delivery or operation.",
+		Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input.Words}}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Fault != "" || strings.TrimSpace(result.Text) == "" {
+		return nil, askAbout("What should the message say?")
+	}
+	var needs []int
+	if len(plan.Changes) != 0 {
+		needs = []int{len(plan.Changes) - 1}
+	}
+	row, err := change(tool, map[string]any{"issue": key, "body": strings.TrimSpace(result.Text), "delivery": delivery}, needs)
+	if err != nil {
+		return nil, err
+	}
+	plan.Changes = append(plan.Changes, row)
+	return plan, nil
 }

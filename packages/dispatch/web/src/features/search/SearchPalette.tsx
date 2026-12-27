@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -494,10 +495,12 @@ function useSearchNarrowing({
 export function SearchPalette({
   onClose,
   onCommand,
+  onHistory,
   open,
 }: {
   onClose: () => void;
   onCommand?: ((input: CommandInput) => void) | undefined;
+  onHistory?: () => void;
   open: boolean;
 }): ReactNode {
   const pendingAction = useRef<(() => void) | null>(null);
@@ -520,6 +523,7 @@ export function SearchPalette({
       }}
       onClose={onClose}
       onCommand={onCommand}
+      onHistory={onHistory}
     />
   );
 }
@@ -528,10 +532,12 @@ function PaletteDialog({
   onAction,
   onClose,
   onCommand,
+  onHistory,
 }: {
   onAction: (run: () => void) => void;
   onClose: () => void;
   onCommand: ((input: CommandInput) => void) | undefined;
+  onHistory: (() => void) | undefined;
 }): ReactNode {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
@@ -845,6 +851,7 @@ function PaletteDialog({
                 maxLength: null,
                 onChange: (value) => {
                   setQuery(value);
+                  selectHitFor("");
                   setActive({ hits: "", id: null });
                 },
                 onKeyDown: handleKeyDown,
@@ -859,6 +866,11 @@ function PaletteDialog({
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
+          {answerCard && login && !searchText && onHistory ? (
+            <Button onClick={() => { onHistory(); onClose(); }} type="button" variant="secondary-compact">
+              Command history
+            </Button>
+          ) : null}
           {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}

@@ -172,6 +172,38 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	return written, nil
 }
 
+// HistoryEntry lists a person's question, never the saved answer or a proposed change.
+type HistoryEntry struct {
+	ID           string    `json:"id"`
+	Conversation string    `json:"conversation"`
+	Words        string    `json:"words"`
+	State        string    `json:"state"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// History uses the same newest-turn cutoff as Read, including on an empty page.
+func History(ctx context.Context, q store.Queryer, login string, limit, offset int) ([]HistoryEntry, int, error) {
+	var entries []HistoryEntry
+	var total int
+	err := q.QueryRow(ctx, `
+		with retained as materialized (
+			select r.id, r.created_at from going_runs r
+			where r.author_login = $1 and r.state is not null
+				and (r.created_at > now() - make_interval(secs => $2)
+					or exists (select 1 from going_runs recent
+						where recent.author_login = $1 and recent.conversation_id = r.conversation_id
+							and recent.created_at > now() - make_interval(secs => $2)))
+		), portion as (
+			select id from retained order by created_at desc, id desc limit $3 offset $4
+		)
+		select (select count(*) from retained),
+			jsonb_agg(jsonb_build_object('id', r.id, 'conversation', coalesce(r.conversation_id, r.id),
+				'words', left(r.words, 200), 'state', r.state, 'created_at', r.created_at)
+				order by r.created_at desc, r.id desc)
+		from portion p join going_runs r on r.id = p.id`, login, kept.Seconds(), limit, offset).Scan(&total, &entries)
+	return entries, total, err
+}
+
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
