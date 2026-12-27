@@ -22,6 +22,7 @@ go_library(
         "roles/tester.md",
         "roles/architect-child.md",
         "roles/claude-mechanics.md",
+        "roles/codex-mechanics.md",
         "roles/controller-headless.md",
         "roles/controller-interactive.md",
         "roles/controller.md",

@@ -2226,7 +2226,8 @@ export class DispatchClient {
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
-    }
+    },
+    retainedKey?: string
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
     const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
@@ -2235,7 +2236,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key }
+      { beforeFirstSend, key: proof?.key ?? retainedKey }
     );
   }
 

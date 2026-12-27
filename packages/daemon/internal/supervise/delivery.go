@@ -281,6 +281,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
 	}
 	queued := m.given(request)
+	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+	waitWake := request.WaitID != ""
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
@@ -322,7 +324,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	if pending := m.claim.Pending; pending != nil {
 		switch {
-		case request.NewsOnly && HoldsTask(pending):
+		case request.NewsOnly && HoldsTask(pending),
+			codex && waitWake && pending.Phase != "" && !pending.NewsOnly && (m.askConfirmed == pending.ID || pending.ProviderErrorRetries > 0):
 			return m.refuseBehindPending(ctx)
 		case pending.ConfirmedAt.IsZero():
 			owed, attempt := pending.ID, pending.ProviderErrorRetries
@@ -372,6 +375,17 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if m.owedWrite != nil && m.owedWrite.retire != "" {
 		return m.refuseBehindPending(ctx)
 	}
+	if codex && (request.NewsOnly || waitWake) {
+		if r := m.currentRetiredAsk(); r != nil && r.Phase != "" && !r.NewsOnly && r.WaitID == "" {
+			stands, err := m.retiredAskStands(ctx, r)
+			if err != nil {
+				return err
+			}
+			if stands {
+				return m.refuseBehindPending(ctx)
+			}
+		}
+	}
 	if id == "" {
 		id = rand.Text()
 	}
@@ -416,6 +430,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return err
 	}
 	m.claim.Pending, m.unsaved = &d, false
+	if codex {
+		m.askRetired = nil
+	}
 	return nil
 }
 
@@ -858,6 +875,10 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
+	if d := m.askRetired; d != nil && m.claim.RecordedSessionBackend() == runtime.BackendCodex &&
+		HoldsTaskOf(&d.Delivery, generation, p) && (entry <= 0 || d.Entry <= entry) {
+		m.askRetired = nil
+	}
 	d := m.claim.Pending
 	if d == nil || d.Phase == "" || d.Phase != p || d.Generation != generation || (entry > 0 && d.Entry > entry) {
 		return false, nil
@@ -998,10 +1019,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 }
 
 func (m *Machine) retirePending(ctx context.Context) error {
-	return m.retirePendingWithCompletion(ctx, false)
+	return m.retirePendingWithCompletion(ctx, false, false)
 }
 
-func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -1053,8 +1074,14 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {
-		kept := *p
-		m.askRetired, m.askConfirmed = &kept, ""
+		codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+		if turnSettled || !codex {
+			m.askRetired = &retiredAsk{Delivery: *p}
+			if codex {
+				m.askRetired.expires = m.deps.Clock.Now().Add(codexCarriedOutcomeWindow)
+			}
+		}
+		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
@@ -1386,7 +1413,7 @@ func (m *Machine) settle(ctx context.Context) error {
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
 		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
-	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
+	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
 		return err
 	}
 	if ended {
