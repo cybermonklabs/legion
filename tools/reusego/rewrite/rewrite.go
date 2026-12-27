@@ -249,6 +249,8 @@ func registration(variable string, p *pkg) []byte {
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.ID })
 	b.WriteString(", ")
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.Hash })
+	b.WriteString(", ")
+	writeStrings(&b, p.decls, func(d DeclReport) string { return strings.Join(d.Unseen, ",") })
 	b.WriteString(", " + strconv.Itoa(p.skipped) + ")\n")
 	return b.Bytes()
 }
@@ -309,7 +311,10 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 			return nil, err
 		}
 		index := len(s.pkg.decls)
-		s.pkg.decls = append(s.pkg.decls, DeclReport{Index: index, ID: d.id, Hash: hash, File: s.base, Line: s.line(d.decl.Pos())})
+		s.pkg.decls = append(s.pkg.decls, DeclReport{
+			Index: index, ID: d.id, Hash: hash, File: s.base, Line: s.line(d.decl.Pos()),
+			Unseen: unseenOf(s.file, d.decl),
+		})
 
 		if fn, ok := d.decl.(*ast.FuncDecl); ok {
 			start, named := stub.start(s, fn, variable)

@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/legion/tools/reusego/rechook/rectest"
 )
 
-var marks = rechook.Package("example.com/rectest", declarations(), hashes(), 0)
+var marks = rechook.Package("example.com/rectest", declarations(), hashes(), make([]string, len(declarations())), 0)
 
-var elsewhere = rechook.Package("example.com/helper", []string{"example.com/helper.Helped"}, []string{"h-helped"}, 0)
+var elsewhere = rechook.Package("example.com/helper", []string{"example.com/helper.Helped"}, []string{"h-helped"}, []string{""}, 0)
 
 func declarations() []string {
 	ids := make([]string, 10)

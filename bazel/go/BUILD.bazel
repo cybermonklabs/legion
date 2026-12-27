@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":record_contract.bzl", "nogo_choice", "nogo_choice_test", "nogo_choice_under_the_setting_test")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 all_files()
@@ -60,19 +61,51 @@ tool_harness_test(
     tools = ["go"],
 )
 
+# A recorded build compiles generated copies of the sources, which the ordinary build of the same
+# commit has judged as they were written. An analyser that keys its lists by a source's path reports
+# findings in the copies that the sources do not have, so a recorded build takes the nogo that
+# checks nothing. nogo_in_the_ordinary_configuration_test keeps it on everywhere else.
+#
+# The choice by race is an alias of its own: a recorded race test matches both conditions, and one
+# select over the two is ambiguous.
 alias(
     name = "nogo",
     actual = select({
-        ":race": ":nogo_race",
-        "//conditions:default": ":nogo_full",
+        ":recording": "@rules_go//:default_nogo",
+        "//conditions:default": ":nogo_by_race",
     }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
 )
 
+alias(
+    name = "nogo_by_race",
+    actual = select({
+        ":race": ":nogo_race",
+        "//conditions:default": ":nogo_full",
+    }),
+    tags = ["manual"],
+)
+
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+nogo_choice(name = "nogo_choice")
+
+nogo_choice_test(
+    name = "nogo_in_the_ordinary_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "runs\nthe project's own analysers",
+)
+
+nogo_choice_under_the_setting_test(
+    name = "nogo_in_the_recorded_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "checks nothing\nanother nogo",
 )
 
 bool_flag(

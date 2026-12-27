@@ -20,4 +20,12 @@ var __legionRec_full = __legionrechook.Package("example.com/legion/full_test", [
 	"3f4312e3d6da4f38c556cb1e70466bbfebb0e7a49ead42f553ed6ecfa6ff568f",
 	"517f43f8a79e4578f4f4238d52031dd2aee3583248d8b09d3279f1ff6f41a5c4",
 	"e78c0d2719f8216edfb5aaeddf558a3b15a734d604abbcefb186f3d6c727663a",
+}, []string{
+	"",
+	"",
+	"",
+	"",
+	"",
+	"",
+	"",
 }, 0)
