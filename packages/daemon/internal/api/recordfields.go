@@ -295,7 +295,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 	{Field: "StoppedBy", Column: ColumnWithheld,
-		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. A stopped root needs its own person todo or a todo from approval of its primary spec. A stopped member may also resume on its project's controller's todo"},
+		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait; its parent's close still waits for it while Dispatch shows it open. A stopped root needs its own person todo or a todo from approval of its primary spec. A stopped member may also resume on its project's controller's todo"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

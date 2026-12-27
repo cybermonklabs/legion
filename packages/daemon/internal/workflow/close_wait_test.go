@@ -108,6 +108,67 @@ func TestTheCloseJudgeWaitsForAnOpenChildAfterItsOwnStop(t *testing.T) {
 	}
 }
 
+// close_root is the other close of a parent, so it waits as the close judge above does. A stop
+// leaves the child at done; Dispatch's status, not that phase, says whether the child is open.
+func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		moves   []string
+		refused bool
+	}{
+		{name: "a child its own backlog stopped", refused: true},
+		{name: "a stopped child Dispatch shows in progress again", moves: []string{"in_progress"}, refused: true},
+		{name: "control: a stopped child Dispatch shows in icebox", moves: []string{"icebox"}},
+		{name: "control: a stopped child Dispatch shows done", moves: []string{record.DoneStatus}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: waitGeneration, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedTreeLifecycle(t, rig.pool, waitRoot)
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			mirrorChild(t, rig.pool, waitChild, waitRoot, "in_progress", 1)
+			seq, shows := int64(2), ""
+			move := func(status string) {
+				t.Helper()
+				kind := "issue.updated"
+				if status == record.DoneStatus {
+					kind = "issue.closed"
+				}
+				rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: kind, Status: status, Title: waitChild, Parent: waitRoot,
+					Rank: "V", PersonActor: "smoke", StatusChanged: true})
+				mirrorChild(t, rig.pool, waitChild, waitRoot, status, seq)
+				seq, shows = seq+1, status
+			}
+			move("backlog")
+			if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
+				t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", waitChild, got.Phase, got.StoppedBy)
+			}
+			for _, status := range tc.moves {
+				move(status)
+			}
+
+			result := rig.fact(intake.CloseRoot{Issue: waitRoot, Reason: "moot"})
+
+			root := rig.issue(waitRoot)
+			if !tc.refused {
+				if result.Refusal != nil || root.Phase != phase.Done {
+					t.Fatalf("close_root over %s, stopped and shown %s, = %+v with %s at %s; want it closed: Dispatch shows the child closed",
+						waitChild, shows, result.Refusal, waitRoot, root.Phase)
+				}
+				return
+			}
+			refusedWith(t, result, signOffChildOpen, waitChild+" ("+shows+")")
+			if root.Phase != phase.Admitted || root.Status == record.DoneStatus || root.Lingers() {
+				t.Fatalf("%s after the refused close stands at %s, status %s, linger %v; want it admitted as it stood", waitRoot, root.Phase, root.Status, root.LingerUntil)
+			}
+		})
+	}
+}
+
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
