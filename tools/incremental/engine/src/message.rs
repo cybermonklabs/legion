@@ -220,6 +220,9 @@ pub enum Request {
         /// rested on before, and of what the plug-in asked for with [`Given::First`].
         values: Vec<Handed<Named>>,
     },
+    /// The same for several askers at once, without values. The reply is one [`Reply::Answers`], with the answers for the
+    /// first asker, then those for the second. Only a plug-in that says `askers` gets such a request.
+    AnswerMany(Vec<Asker<Named>>),
     /// Do the work of these units. The reply is any number of [`Reply::Facts`], [`Reply::Shared`] and [`Reply::Ran`]
     /// lines, with one `ran` for each unit as soon as it ends, and then [`Reply::Done`]. Several such requests can be open.
     Run {
@@ -228,6 +231,16 @@ pub enum Request {
         /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
+}
+
+/// `{"asker": …, "questions": […]}`: what is asked for one asker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asker<Q = Question> {
+    /// Who asks: [`Unit::asker`].
+    pub asker: String,
+    /// What is asked.
+    pub questions: Vec<Q>,
 }
 
 /// A value that the engine hands back: `{"question": …, "value": …}` or `{"question": …, "file": "…"}`.
@@ -287,6 +300,9 @@ pub enum Reply {
         /// Whether the engine says questions by their numbers.
         #[serde(default)]
         numbers: bool,
+        /// Whether one request may hold the questions of several askers ([`Request::AnswerMany`]).
+        #[serde(default)]
+        askers: bool,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),
