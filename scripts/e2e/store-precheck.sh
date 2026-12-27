@@ -1603,6 +1603,10 @@ cold_map=null
 if [ -n "$candidate_tree" ]; then
   new_versions=$(find "$candidate_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
     cut -d_ -f1 | sort -un | awk -v old="$old_newest" '$1 > old' | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
+  lossy=$(candidate_lossy)
+  if [ "$lossy" != '[]' ]; then
+    new_versions=$(jq -nc --argjson all "$new_versions" --argjson lossy "$lossy" '[$all[] | select(. as $v | $lossy | index($v) != null)]')
+  fi
   cold_map=$(sql postgres "select json_agg(json_build_object('class', name, 'migration', migration, 'stops', stops) order by ord)
       from (values $(cold_class_values)) as c(ord, name, migration, stops)" |
     jq -c --argjson versions "$new_versions" 'map({key: .class, value: {stops, migration, versions: [.migration | split(" ")[] | split(":")[0] as $s
