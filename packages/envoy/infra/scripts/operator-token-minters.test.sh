@@ -10,9 +10,11 @@ readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh
 readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 iam-4 iam-5
   iam-6 iam-7 pool-1 pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become
   fence-1 fence-2 fence-3 fence-4)
-readonly row_file_schedule=(fence-2 admission-4 admission-2 run-2 iam-1 pool-2 run-1 pool-1 iam-5
+# The harness puts the three trailing matrix parts on the first three shards, beside light rows.
+readonly split_matrices=(fence-2 admission-4 admission-2)
+readonly row_file_schedule=(fence-4 become admission-1 fence-2 admission-4 admission-2 run-2 iam-1 pool-2 run-1 pool-1 iam-5
   iam-3 iam-6 fence-1 pool-3 rbac-2 rbac-3 iam-2 iam-7 code fence-3 rbac-4 iam-4 admission-3 rbac-1
-  admission-5 rbac-5 admission-1 fence-4 become)
+  admission-5 rbac-5)
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
 on_disk=("${on_disk[@]##*/test-rows-}")
 on_disk=("${on_disk[@]%.sh}")
@@ -22,19 +24,33 @@ if [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${row_file
   exit 1
 fi
 part=""
+matrix_slice=all
 if [ "$#" -gt 1 ]; then
   echo "usage: operator-token-minters.test.sh [--parts | PART]" >&2
-  echo "operator-token-minters.test.sh: $# arguments, where it takes one at most; the parts are: ${row_file_schedule[*]}" >&2
+  echo "operator-token-minters.test.sh: $# arguments, where it takes one at most; --parts lists the part names" >&2
   exit 2
 elif [ "${1-}" = --parts ]; then
-  printf '%s\n' "${row_file_schedule[@]}"
+  for name in "${row_file_schedule[@]}"; do
+    case " ${split_matrices[*]} " in *" $name "*) name+=-first ;; esac
+    printf '%s\n' "$name"
+  done
+  printf '%s-rest\n' "${split_matrices[@]}"
   exit 0
 elif [ "$#" -eq 1 ]; then
+  requested=$1
+  for name in "${split_matrices[@]}"; do
+    case "$requested" in
+      "$name"-first|"$name"-rest)
+        matrix_slice=${requested##*-}
+        requested=$name
+        break ;;
+    esac
+  done
   for name in "${row_file_schedule[@]}"; do
-    [ "$1" != "$name" ] || part="$1"
+    [ "$requested" != "$name" ] || part="$requested"
   done
   [ -n "$part" ] || {
-    echo "operator-token-minters.test.sh: no part $1; the parts are: ${row_file_schedule[*]}" >&2
+    echo "operator-token-minters.test.sh: no part $1; --parts lists the part names" >&2
     exit 2
   }
 fi
@@ -234,7 +250,7 @@ script_copy() {
   rm -rf "$copy"
   mkdir -p "$copy"
   cp "$check" "$copy/operator-token-minters.sh"
-  cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
+  cp -r --no-preserve=mode "$(dirname "$check")/operator-token-minters" "$copy/"
   printf '%s' "$copy/operator-token-minters.sh"
 }
 fence_check="$(script_copy fence-check)"
@@ -871,34 +887,53 @@ passed() {
 }
 row() { [ -z "${OPERATOR_MINTERS_TEST_ROWS:-}" ] || [[ " $OPERATOR_MINTERS_TEST_ROWS " == *" $1 "* ]]; }
 each() {
-  local fn="$1" i=0 failed=0 each_slots=$((slots < 8 ? slots : 8)) each_done
-  local -A each_running=()
+  local fn="$1" i=0 each_slots=$((slots < 8 ? slots : 8)) item finished rc failure
+  local -A running=()
+  local -a failed=()
   shift
-  for item in "$@"; do
-    i=$((i + 1))
-    {
-      set +e
+  while (( $# || ${#running[@]} )); do
+    if (( $# && ${#running[@]} < each_slots )); then
+      item=$1
+      shift
+      i=$((i + 1))
       (
         set -e
         world="$temporary_dir/world-$fn-$i" "$fn" "$item"
-      ) >"$temporary_dir/$fn-$i.out" 2>&1
-      echo "$?" >"$temporary_dir/$fn-$i.status"
-    } &
-    each_running[$!]=1
-    if [ "${#each_running[@]}" -ge "$each_slots" ]; then
-      wait -n -p each_done "${!each_running[@]}"
-      unset "each_running[$each_done]"
+      ) >"$temporary_dir/$fn-$i.out" 2>&1 &
+      running[$!]=$i
+      continue
     fi
-  done
-  wait
-  for ((i = 1; i <= $#; i++)); do
-    if [ "$(cat "$temporary_dir/$fn-$i.status")" != 0 ]; then
-      cat "$temporary_dir/$fn-$i.out" >&2
-      failed=$((failed + 1))
+    rc=0
+    finished=""
+    if (( ${#running[@]} > 1 )); then
+      wait -n -p finished "${!running[@]}" 2>/dev/null || rc=$?
     fi
+    if [ -z "${finished:-}" ]; then
+      for finished in "${!running[@]}"; do break; done
+      rc=0
+      wait "$finished" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || failed["${running[$finished]}"]=1
+    unset "running[$finished]"
   done
-  [ "$failed" -eq 0 ] || { echo "FAIL: $failed of the $# items of $fn failed" >&2; exit 1; }
+  for failure in "${!failed[@]}"; do
+    cat "$temporary_dir/$fn-$failure.out" >&2
+  done
+  [ "${#failed[@]}" -eq 0 ] || { echo "FAIL: ${#failed[@]} of the $i items of $fn failed" >&2; exit 1; }
 }
+
+# Keep each matrix in one place; its two Bazel parts run disjoint slices of the list.
+each_split() {
+  local prefix=$1 fn=$2
+  shift 2
+  case "$matrix_slice" in
+    first) set -- "${@:1:prefix}" ;;
+    rest) set -- "${@:prefix+1}" ;;
+  esac
+  each "$fn" "$@"
+  printf '%s (%s) passed: %s\n' "$fn" "$matrix_slice" "$*"
+}
+
 cpus_first() { printf '%s\n' "${1%%[,-]*}"; }
 cpus_one() { [[ $1 =~ ^[0-9]+$ ]]; }
 

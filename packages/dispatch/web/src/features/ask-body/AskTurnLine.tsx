@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Actor, Ask } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import {
   pageMutedText,
@@ -11,7 +12,6 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
-import { Timestamp } from "../refs/Timestamp";
 import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
