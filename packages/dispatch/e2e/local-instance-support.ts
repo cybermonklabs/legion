@@ -55,8 +55,12 @@ function signalGroups(running: readonly Running[], signal: NodeJS.Signals): void
   }
 }
 
-async function stopGroups(running: readonly Running[], forceAfterMs: number): Promise<boolean> {
-  signalGroups(running, "SIGTERM");
+async function stopGroups(
+  running: readonly Running[],
+  forceAfterMs: number,
+  signal: NodeJS.Signals = "SIGTERM"
+): Promise<boolean> {
+  signalGroups(running, signal);
   let forced = false;
   const forceKill = setTimeout(() => {
     forced = true;
@@ -108,6 +112,7 @@ export class Supervisor {
     env: Record<string, string | undefined>,
     output: Output
   ) {
+    if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
     const [command, ...rest] = argv;
     const child = spawn(command, rest, {
       cwd,
@@ -164,10 +169,14 @@ export class Supervisor {
     return tracked;
   }
 
-  async stopOne(child: ChildProcess, forceAfterMs = 10_000): Promise<boolean> {
+  async stopOne(
+    child: ChildProcess,
+    forceAfterMs = 10_000,
+    signal?: NodeJS.Signals
+  ): Promise<boolean> {
     const tracked = this.#untrack(child);
     if (tracked === undefined) return false;
-    return stopGroups([tracked], forceAfterMs);
+    return stopGroups([tracked], forceAfterMs, signal);
   }
 
   async killOne(child: ChildProcess): Promise<void> {
