@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/sjawhar/legion/tools/reusego"
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
@@ -84,11 +85,15 @@ func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string,
 	return binary, nil
 }
 
+// endWithUs makes the kernel end a program with this one, also where this one is killed: the engine then starts
+// another plug-in in the same tree.
+func endWithUs() *syscall.SysProcAttr { return &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} }
+
 // command gives what a program printed on its standard output. The go command says on its standard error
 // what it downloads, so that stands in the error alone.
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.SysProcAttr = dir, endWithUs()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

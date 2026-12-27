@@ -83,7 +83,7 @@ func start(ctx context.Context, binary, dir, work string, names []string, limit 
 	}
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
 	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
-	cmd.Dir = dir
+	cmd.Dir, cmd.SysProcAttr = dir, endWithUs()
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.temp, "PWD="+dir)
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.

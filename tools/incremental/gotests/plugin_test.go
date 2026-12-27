@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testwait"
 )
@@ -49,6 +52,7 @@ type kept struct {
 
 type talk struct {
 	t       *testing.T
+	cmd     *exec.Cmd
 	in      io.WriteCloser
 	out     *json.Decoder
 	version string
@@ -78,7 +82,7 @@ func (h *host) start() *talk {
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
-	c := &talk{t: h.t, in: in, out: json.NewDecoder(bufio.NewReader(out))}
+	c := &talk{t: h.t, cmd: cmd, in: in, out: json.NewDecoder(bufio.NewReader(out))}
 	h.t.Cleanup(func() {
 		_ = in.Close()
 		_ = cmd.Wait()
@@ -540,4 +544,71 @@ func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
 			t.Errorf("%s is %s once nothing ends the process", test, ended)
 		}
 	}
+}
+
+// The engine kills a plug-in that takes too long and starts another, which would share the tree with the first
+// one's tests.
+func TestATestEndsWithThePluginThatStartedIt(t *testing.T) {
+	h := newHost(t)
+	h.write("waits_test.go", `package project
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestWaits(t *testing.T) {
+	if err := os.WriteFile("number.new", fmt.Appendf(nil, "%d", os.Getpid()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("number.new", "number"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Minute)
+}
+`)
+	c := h.start()
+	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": "example.com/project TestWaits"}}}})
+	var number int
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for range 600 {
+			if done() {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	wait("the test never started", func() bool {
+		data, err := os.ReadFile(filepath.Join(h.root, "number"))
+		if err != nil {
+			return false
+		}
+		number, err = strconv.Atoi(string(data))
+		return err == nil
+	})
+	if err := syscall.Kill(number, 0); err != nil {
+		t.Fatalf("the test's process is not there: %v", err)
+	}
+	if err := c.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
+	began := time.Now()
+	for syscall.Kill(number, 0) == nil && !zombie(number) {
+		if time.Since(began) > 10*time.Second {
+			t.Fatal("the test still runs 10 s after its plug-in was killed")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// zombie says whether a process has ended and nobody has asked for its end yet.
+func zombie(number int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", number))
+	_, rest, _ := strings.Cut(string(data), ") ")
+	return err == nil && strings.HasPrefix(rest, "Z")
 }
