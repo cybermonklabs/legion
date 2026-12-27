@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 # keep
 HARNESS_CLI_CONFIG_TESTS = [
     "TestAHarnessFlagWinsOverTheConfigFile",
+    "TestAgentDefinitionsStayInsideTheirDirectory",
     "TestAModelCallsSpanReachesTheCollector",
     "TestConfiguredCallersKeepToolUsers",
     "TestHarnessConfigActors",

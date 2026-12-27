@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -52,5 +55,39 @@ func TestHarnessServesOnStdioOrALoopbackListenerWithCallers(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAgentDefinitionsStayInsideTheirDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const contents = "---\nname: worker\nmodel: mock/mock-model\n---\nTest definition.\n"
+	if err := os.WriteFile(filepath.Join(dir, "worker.md"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "alias.md")
+	if err := os.Symlink("worker.md", link); err != nil {
+		t.Fatal(err)
+	}
+	read := definitionsIn(dir)
+	for _, name := range []string{"worker", "alias"} {
+		got, path, err := read(name)
+		if err != nil || string(got) != contents || path != filepath.Join(dir, name+".md") {
+			t.Fatalf("read %s: path %q, %d bytes, error %v; want the installed definition", name, path, len(got), err)
+		}
+	}
+	if _, _, err := read("missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing installed definition: %v; want not exist", err)
+	}
+
+	replacement := filepath.Join(dir, "replacement")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.md"), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := read("alias"); err == nil || errors.Is(err, os.ErrNotExist) || len(got) != 0 {
+		t.Fatalf("replaced alias: %d bytes, error %v; want refusal at the directory boundary, not lookup of the target", len(got), err)
 	}
 }

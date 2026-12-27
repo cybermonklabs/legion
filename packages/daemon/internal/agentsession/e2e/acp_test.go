@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -86,6 +87,67 @@ func TestSplitGatewayReadsTheDriversDefinitionSource(t *testing.T) {
 	if state.AgentDefinition == nil || *state.AgentDefinition != want {
 		t.Fatalf("the split gateway reported definition %+v, want %+v", state.AgentDefinition, want)
 	}
+}
+
+func TestAgentSelectorsRefuseBeforeProviderCalls(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.file("agents/no-model.md", "---\nname: no-model\n---\nNot a runnable definition.\n")
+		r.startAll()
+		c := r.dial()
+		for _, tc := range []struct {
+			name       string
+			agent      string
+			definition string
+			invalidNew bool
+		}{
+			{name: "unknown agent", agent: "not-installed"},
+			{name: "malformed named definition", agent: "no-model"},
+			{name: "malformed embedded definition", definition: "Missing YAML front matter.", invalidNew: true},
+			{name: "conflicting selectors", agent: "worker", definition: "---\nname: worker\nmodel: mock/mock-model\n---\n", invalidNew: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+				if tc.agent != "" {
+					if err := req.Meta.Set(legionacp.KeyAgent, tc.agent); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.definition != "" {
+					if err := req.Meta.Set(legionacp.KeyAgentDefinition, legionacp.AgentDefinition{Name: "embedded", Body: tc.definition}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				resp, err := c.conn.NewSession(c.ctx, req)
+				if tc.invalidNew {
+					var refused *acp.RequestError
+					if !errors.As(err, &refused) || refused.Code != -32602 {
+						t.Fatalf("session/new answered %v, want invalid params", err)
+					}
+				} else {
+					if err != nil {
+						t.Fatal(err)
+					}
+					sid := uuid.MustParse(string(resp.SessionId))
+					_, err := c.prompt(sid, "e2e-definition-source", "").end(time.Minute)
+					var refused *acp.RequestError
+					if !errors.As(err, &refused) {
+						t.Fatalf("session/prompt answered %v, want a definition refusal", err)
+					}
+				}
+				if requests := r.model.requests(t); len(requests) != 0 {
+					t.Fatalf("invalid selector sent %d provider requests, want none", len(requests))
+				}
+			})
+		}
+		sid := r.session(c)
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, time.Minute); end.Code != "done" {
+			t.Fatalf("the valid definition ended %+v, want done", end)
+		}
+		if requests := r.model.requests(t); len(requests) != 1 {
+			t.Fatalf("valid definition sent %d provider requests, want one", len(requests))
+		}
+	})
 }
 
 func (r *rig) dial() *client {
