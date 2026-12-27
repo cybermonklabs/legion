@@ -1069,8 +1069,12 @@ func (s *server) answerHeldKey(
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		route.replay(w, r, held, stored)
+		noteReplayedSession(r)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
+		if held.status != nil && *held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices {
+			noteReplayedSession(r)
+		}
 	case keyInFlight:
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
@@ -1079,6 +1083,28 @@ func (s *server) answerHeldKey(
 		return false
 	}
 	return true
+}
+
+func noteReplayedSession(r *http.Request) {
+	session := ""
+	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.body != nil && !prepared.bodiless {
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mediaType == "application/json" {
+			if body, err := prepared.body.reader(); err == nil {
+				var named struct {
+					Actor *model.Actor `json:"actor"`
+				}
+				if json.NewDecoder(body).Decode(&named) == nil {
+					session = bodySession(named.Actor)
+				}
+			}
+		}
+	}
+	if session == "" {
+		session = requestSession(r)
+	}
+	if session != "" {
+		accesslog.NoteActingSession(r.Context(), session)
+	}
 }
 
 func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
