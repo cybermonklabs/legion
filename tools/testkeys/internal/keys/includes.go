@@ -83,16 +83,19 @@ type compiler struct {
 	system []string
 	mu     sync.Mutex
 	ids    map[string]string
+	fmu    sync.Mutex
+	files  map[string]string
 }
 
 // probe asks one compiler what it is: its include directories, which it writes to standard error
-// under -Wp,-v, and its macros, which it writes to standard output under -dM. It reads this
-// process's environment without the variables that add include directories of their own, as the
-// build's own compiler runs do.
-func probe(command, language string) (out, stderr []byte, err error) {
+// under -Wp,-v, its macros, which it writes to standard output under -dM, and its own bytes,
+// which say what a wrapper of the same name does on a build that the probe does not. It reads
+// this process's environment without the variables that add include directories of their own.
+// identity hashes all three; dirs are the directories, for the caller that needs them.
+func probe(command, language string) (dirs []string, identity string, err error) {
 	args := strings.Fields(command)
 	if len(args) == 0 {
-		return nil, nil, errors.New("the go command names no C compiler to ask what that code includes")
+		return nil, "", errors.New("the go command names no C compiler to ask what that code includes")
 	}
 	cmd := exec.Command(args[0], append(args[1:], "-E", "-Wp,-v", "-dM", "-x"+language, os.DevNull)...)
 	for _, kv := range os.Environ() {
@@ -103,24 +106,29 @@ func probe(command, language string) (out, stderr []byte, err error) {
 	cmd.Env = append(cmd.Env, "LC_ALL=C")
 	var buf bytes.Buffer
 	cmd.Stderr = &buf
-	if out, err = cmd.Output(); err != nil {
-		return nil, nil, fmt.Errorf("%s does not list its include directories: %w", args[0], err)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, "", fmt.Errorf("%s does not list its include directories: %w", args[0], err)
 	}
-	return out, buf.Bytes(), nil
+	var self []byte
+	if path, err := exec.LookPath(args[0]); err == nil {
+		self, _ = os.ReadFile(path)
+	}
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) {
+			dirs = append(dirs, filepath.Clean(dir))
+		}
+	}
+	return dirs, hashBytes(slices.Concat(out, buf.Bytes(), self)), nil
 }
 
 func newCompiler(bin *golist.Binary) (*compiler, error) {
-	out, stderr, err := probe(bin.Env["CC"], "c")
+	dirs, id, err := probe(bin.Env["CC"], "c")
 	if err != nil {
 		return nil, err
 	}
-	c := &compiler{bin: bin, ids: map[string]string{bin.Env["CC"] + "\x00c": hashBytes(slices.Concat(out, stderr))}}
-	for line := range strings.SplitSeq(string(stderr), "\n") {
-		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) {
-			c.system = append(c.system, filepath.Clean(dir))
-		}
-	}
-	return c, nil
+	return &compiler{bin: bin, system: dirs, files: map[string]string{},
+		ids: map[string]string{bin.Env["CC"] + "\x00c": id}}, nil
 }
 
 // identity hashes what the compiler of this command answers about itself. A command is asked
@@ -138,12 +146,31 @@ func (c *compiler) identity(command, language string) (string, error) {
 	if id, ok := c.ids[name]; ok {
 		return id, nil
 	}
-	out, stderr, err := probe(command, language)
+	_, id, err := probe(command, language)
 	if err != nil {
 		return "", err
 	}
-	c.ids[name] = hashBytes(slices.Concat(out, stderr))
-	return c.ids[name], nil
+	c.ids[name] = id
+	return id, nil
+}
+
+// hash is the bytes of one file the compiler read, hashed once in a run.
+func (c *compiler) hash(path string) (string, error) {
+	c.fmu.Lock()
+	h, ok := c.files[path]
+	c.fmu.Unlock()
+	if ok {
+		return h, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	h = hashBytes(b)
+	c.fmu.Lock()
+	c.files[path] = h
+	c.fmu.Unlock()
+	return h, nil
 }
 
 // tool names what compiles one file of a package, beside the file's own bytes: the compiler
@@ -213,48 +240,36 @@ func (c *compiler) reads(pkg *golist.Package, file string) ([]string, error) {
 
 // readsRecord is what one compiler answered about one file: the words of its dependency list,
 // with a path under the file's module root written under moduleRoot so that a machine that keeps
-// its module cache elsewhere reads the record, and the bytes of each header the answer named that
-// is neither in that module nor in a directory of the compiler's own.
+// its module cache elsewhere reads the record; the bytes of every file it named outside that
+// module, which the run reads again before it takes the answer; and the file the answer is about,
+// so that no record of another file is taken for this one.
 type readsRecord struct {
-	Format  int               `json:"format"`
-	Reads   []string          `json:"reads,omitempty"`
-	Outside map[string]string `json:"outside,omitempty"`
+	Format int               `json:"format"`
+	File   string            `json:"file"`
+	Source string            `json:"source"`
+	Reads  []string          `json:"reads,omitempty"`
+	Read   map[string]string `json:"read,omitempty"`
 }
 
 const (
-	readsFormat = 1
+	readsFormat = 2
 	moduleRoot  = "\x00/"
 )
 
-// readsKey names everything but the files the compiler goes on to read that decides what one file
-// of a dependency reads: the tool's format and its build, the compiler and what it answers about
-// itself, the module the file is in with its version and checksum, the file's place in that
-// module and its bytes, the language, and every flag the compile is given. A header the answer
-// named is not in the key, which is made before the answer is known. One inside the module is
-// fixed by the module's checksum, which is here; one of the compiler's own directories is the
-// build's platform, which no key of this tool holds; and every other one is in the record, whose
-// bytes are read again on each run, so a header that changes, appears or goes leaves no answer
-// here to read.
-func (r *run) readsKey(c *compiler, pkg *golist.Package, file string) (string, error) {
-	command, language, flags := c.tool(pkg, file)
-	id, err := c.identity(command, language)
-	if err != nil {
-		return "", err
+// includePath are the variables of this process's environment that add directories to a
+// compiler's search. The build's compiler runs read them, the probe does not, and the go command
+// reports none of them, so their values are in the key of every answer; and an answer given with
+// any of them set is not stored at all, since a file that later appears in one of those
+// directories changes what an include finds and no file the record names would show it.
+func includePath() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); name == "CPATH" || strings.HasSuffix(name, "INCLUDE_PATH") {
+			out = append(out, kv)
+		}
 	}
-	src, err := os.ReadFile(file)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(pkg.Root, file)
-	if err != nil {
-		return "", err
-	}
-	parts := []string{fmt.Sprint("reads/v", readsFormat), r.e.Analyser, pkg.Module, pkg.ID, filepath.ToSlash(rel), hashBytes(src),
-		language, command, id, "flags"}
-	parts = append(parts, keyFlags(c.bin.GCCFlags)...)
-	parts = append(parts, "cgo")
-	parts = append(parts, keyFlags(flags)...)
-	return store.Key(parts...), nil
+	slices.Sort(out)
+	return out
 }
 
 // keyFlags are the flags of a compile without those that only name where this run of the build
@@ -272,18 +287,81 @@ func keyFlags(flags []string) []string {
 	return out
 }
 
+// record is the answer to store and whether it can be stored at all. A word that is no absolute
+// path is an include the compiler did not find: the answer turns on a file appearing where it
+// looked, which nothing read later would show, so it is not stored. Every file outside the
+// module joins the record with its bytes, which the next run reads again; the module's own files
+// are fixed by its checksum, which is in the key; and a file this run cannot read leaves no
+// answer to keep.
+func (c *compiler) record(pkg *golist.Package, name, sum string, found []string) (readsRecord, bool) {
+	rec := readsRecord{Format: readsFormat, File: name, Source: sum, Reads: make([]string, 0, len(found)), Read: map[string]string{}}
+	if len(includePath()) > 0 {
+		return rec, false
+	}
+	for _, read := range found {
+		if !filepath.IsAbs(read) {
+			return rec, false
+		}
+		clean := filepath.Clean(read)
+		if rel, ok := strings.CutPrefix(clean, pkg.Root+string(filepath.Separator)); ok {
+			rec.Reads = append(rec.Reads, moduleRoot+filepath.ToSlash(rel))
+			continue
+		}
+		h, err := c.hash(clean)
+		if err != nil {
+			return rec, false
+		}
+		rec.Read[clean] = h
+		rec.Reads = append(rec.Reads, read)
+	}
+	return rec, true
+}
+
+// unchanged says whether every file a stored answer named outside its module holds the bytes it
+// held when the compiler read it. A header that another build could write, or take away, is one
+// the answer turns on, so there the answer is the compiler's to give again.
+func (c *compiler) unchanged(read map[string]string) bool {
+	for path, sum := range read {
+		if h, err := c.hash(path); err != nil || h != sum {
+			return false
+		}
+	}
+	return true
+}
+
 // cachedReads gives what one file of a dependency reads, from the store where it holds the answer
-// that this compiler gave for these bytes and these flags, and from the compiler where it does
-// not. An answer the compiler refused is not stored: a compiler that cannot answer leaves the
-// binary's tests with no key, and a run that could not reach it must not fix that for the next.
+// that this compiler gave for these bytes, these flags and these files, and from the compiler
+// where it does not. The key names everything but the files the compiler goes on to read: the
+// tool's own build, the module with its version and checksum, the file's place in that module and
+// its bytes, the language, the compiler with what it answers about itself, the include
+// directories this process's environment adds, and every flag of the compile. An answer the
+// compiler refused is not stored: a compiler that cannot answer leaves the binary's tests with no
+// key, and a run that could not reach it must not settle that for the next.
 func (r *run) cachedReads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, error) {
-	key, err := r.readsKey(c, pkg, file)
+	command, language, flags := c.tool(pkg, file)
+	id, err := c.identity(command, language)
 	if err != nil {
 		return nil, err
 	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(pkg.Root, file)
+	if err != nil {
+		return nil, err
+	}
+	name, sum := pkg.Module+" "+filepath.ToSlash(rel), hashBytes(src)
+	parts := []string{fmt.Sprint("reads/v", readsFormat), r.e.Analyser, pkg.ID, name, sum, language, command, id, "search"}
+	parts = append(parts, includePath()...)
+	parts = append(parts, "flags")
+	parts = append(parts, keyFlags(c.bin.GCCFlags)...)
+	parts = append(parts, "cgo")
+	parts = append(parts, keyFlags(flags)...)
+	key := store.Key(parts...)
 	if b, ok := r.get(ctx, key); ok {
 		var rec readsRecord
-		if json.Unmarshal(b, &rec) == nil && rec.Format == readsFormat && stillRead(rec.Outside) {
+		if json.Unmarshal(b, &rec) == nil && rec.Format == readsFormat && rec.File == name && rec.Source == sum && c.unchanged(rec.Read) {
 			found := make([]string, 0, len(rec.Reads))
 			for _, read := range rec.Reads {
 				if rel, ok := strings.CutPrefix(read, moduleRoot); ok {
@@ -298,38 +376,12 @@ func (r *run) cachedReads(ctx context.Context, c *compiler, pkg *golist.Package,
 	if err != nil {
 		return nil, err
 	}
-	rec := readsRecord{Format: readsFormat, Reads: make([]string, 0, len(found)), Outside: map[string]string{}}
-	for _, read := range found {
-		if clean := filepath.Clean(read); filepath.IsAbs(read) && !within(clean, pkg.Root) &&
-			!slices.ContainsFunc(c.system, func(dir string) bool { return within(clean, dir) }) {
-			b, err := os.ReadFile(clean)
-			if err != nil {
-				return found, nil
-			}
-			rec.Outside[clean] = hashBytes(b)
+	if rec, ok := c.record(pkg, name, sum, found); ok {
+		if b, err := json.Marshal(rec); err == nil {
+			r.put(ctx, key, b)
 		}
-		if rel, ok := strings.CutPrefix(read, pkg.Root+string(filepath.Separator)); ok {
-			read = moduleRoot + filepath.ToSlash(rel)
-		}
-		rec.Reads = append(rec.Reads, read)
-	}
-	if b, err := json.Marshal(rec); err == nil {
-		r.put(ctx, key, b)
 	}
 	return found, nil
-}
-
-// stillRead says whether each header a stored answer named outside its module holds the bytes it
-// held when the compiler read it. A header that another run of the build could write, or take
-// away, is one the answer turns on, so the answer is the compiler's to give again.
-func stillRead(outside map[string]string) bool {
-	for path, sum := range outside {
-		b, err := os.ReadFile(path)
-		if err != nil || hashBytes(b) != sum {
-			return false
-		}
-	}
-	return true
 }
 
 func dependencyWords(list string) []string {

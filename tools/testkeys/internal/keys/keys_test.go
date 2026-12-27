@@ -1086,6 +1086,66 @@ exec gcc "$@"
 	}
 }
 
+// An answer that names an include the compiler did not find turns on a file appearing where the
+// compiler looked, which no later run would see, so it is asked again on every run.
+func TestAnAnswerAboutAnIncludeTheCompilerDoesNotFindIsNeverStored(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cc, calls := filepath.Join(dir, "cc"), filepath.Join(dir, "calls")
+	const script = `#!/bin/sh
+case " $* " in *" -MT "*) echo asked >> %s ;; esac
+exec gcc "$@"
+`
+	if err := os.WriteFile(cc, fmt.Appendf(nil, script, calls), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go": "package third\n\n/*\n#include \"gone/value.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n"})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	c.set("CC", cc)
+	e := engine()
+	e.NeedGraph = false
+	asked := func() int {
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			return 0
+		}
+		return strings.Count(string(b), "\n")
+	}
+	for i := 1; i <= 2; i++ {
+		for name, key := range byName(c.run(e)) {
+			if !strings.Contains(key, "includes gone/value.h, which the compiler does not find") {
+				t.Fatalf("run %d: %s has %q, want no key because the compiler does not find the header", i, name, key)
+			}
+		}
+		if got := asked(); got != i {
+			t.Errorf("after run %d the compiler had been asked %d times, want %d: the answer was stored", i, got, i)
+		}
+	}
+}
+
+// The include directories that this process's environment adds are the compiler's to search and
+// no file of a record would show a file appearing in one of them, so with any of them set
+// nothing is stored. This test sets a variable of the process, so it runs alone.
+func TestNoAnswerIsStoredWhileTheEnvironmentAddsIncludeDirectories(t *testing.T) {
+	root := t.TempDir()
+	header := filepath.Join(t.TempDir(), "value.h")
+	if err := os.WriteFile(header, []byte("#define VALUE 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &compiler{files: map[string]string{}}
+	pkg := &golist.Package{Root: root}
+	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}); !ok {
+		t.Fatal("an answer naming a header this run can read was not stored")
+	}
+	t.Setenv("CPATH", t.TempDir())
+	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}); ok {
+		t.Error("an answer was stored while CPATH named a directory the compiler searches")
+	}
+}
+
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"
