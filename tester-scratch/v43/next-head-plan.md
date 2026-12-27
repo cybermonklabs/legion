@@ -1,0 +1,101 @@
+# Draft run-or-carry list for the pushed head, against spec v34 and Verification v41
+
+Prepared on the implementer's unpushed `9d0199f2ee` (tree `2af9d449`). Nothing here is a result. Decide again from the pushed head's diff since `8df3c00b`, and have an independent reader qualify the list first.
+
+| Check | Draft | Why |
+| --- | --- | --- |
+| `c-order` | run, all cases and all 28 controls | No earlier pass. The rule for an event that may have been sent before is new |
+| `c-stream` | run | Passed at `8df3c00b` (`778054f0`). Main came in, and with it `internal/bus/stream.go`. Read main's generation again |
+| `c-import` | run | Passed at `8df3c00b` (`04926880`). The merge brings Go files from the whole repository, which is what the check reads |
+| `c-burst` pod test | run, with the window of 1 | `lane_batch.go`, `batch_read.go` and `publisher.go` changed |
+| `c-burst` feedback pair | INFRA-7159's, at `8df3c00b` | Judge from the diff: a send of a new event on a live connection gains no lock, no request and no wait. The read of waiting events gains one subselect on `duty_holds` in the same statement. The extra statement runs only after a read that found nothing. The pair's logs must show no lost outbox connection and no batch that stopped part-way |
+
+`c-reader-grants`, `c-reader-dump`, `c-reader-preparation` and `c-reader-code-order` are gone from v41, and so is the migration diff for INFRA-10022.
+
+## Cases of c-order
+
+- The rule: the ten cases in `prior_sends_test.go`, and `TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn`.
+- The roll: `TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold` (tag `twobuild`), against the build of the head's merge base.
+- The containment render: `TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox` and `TestNoPushConsumerReachesDispatchsOutboxInbox` (module `packages/envoy/infra`, `core`).
+- The AWS health check: `TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup`.
+- The 2.10 row: `//packages/envoy/internal/dispatch/outbox:outbox_natslive_test`.
+- The seven outbox tests of the base, `TestShutdownWaitsForTheOutboxToReleaseThePublisherHold`, and the `internal/bus` tests of a message past the max payload. Name each whose body changed.
+
+## Controls
+
+`mk41.py` writes them from a clean checkout and refuses an edit whose text moved. `c20` reads no highest id at all, `c20b` reads it at the first take only. `c18` also turns one `Fatalf` of the test into `Errorf`, so that the sends after it show. Read each failure against v41's sentence, not only that a test failed.
+
+- `c27` needs the two-build test, which compiles the server apart: pass the overlay in `GOFLAGS`.
+
+## The real programs
+
+- NATS restarted under Dispatch, a start with NATS down, a backlog and a transaction of 200 events on a stream that allows batches.
+- New: kill Dispatch with `SIGKILL` between a send and its mark, start it again, and read from the metric and the stream that the old events go alone, once, in order, and that new ones go in a batch.
+- New: two Dispatch processes on one database, with the holder stopped by `SIGSTOP` past the hold's 6 s, events committed meanwhile, then `SIGCONT`.
+- The parallel dial at start: NATS down, the outbox's inbox refused, and the stream missing, which must still refuse the start.
+
+## The c-burst pair: judgement from the source, `8df3c00b..865de3ed`
+
+On the path from a commit to the acknowledgement of a new event on a live connection:
+
+- Gone: `recordChainForms`, a transaction that wrote each event's form before every batch's sends, and the join on `event_message_ids` in the read.
+- Added: one subselect on `duty_holds` inside the statement that reads the waiting events, a map under an in-process mutex, and three parameters in the record's statement, which runs after the acknowledgement.
+- Only after a refusal, a stop or a read that found nothing: `pinLost` before a refusal is given, `CurrentLife` before a batch is closed, and the second read of the hold's row.
+- Before the commit, from main: the append also writes `issue_last_event`. The time counts from the commit, so it is outside the measure.
+
+So the pair counts for a head with this send path if its logs show: no lost outbox connection, no batch that stopped part-way, and no take of the publisher hold between the pass's commit and its last acknowledgement. The last condition is mine: at the new head the events that wait at a take go one at a time, and at `8df3c00b` they did not. Read the diff again at the pushed head.
+
+## After 865de3ed (reviewer's early read, PR comment 8128581890)
+
+`865de3ed` is not the pushed code. The implementer changes three parts of the rule: an event is noted just before its own send, the read tests the expiry with `now()`, and the read of the highest id gets a time limit and runs only with NATS on.
+
+- Write `c20` to `c24` and `c26` again on the new commit. `c23` must then leave out the note before a single publish.
+- Add a control of mine: note every planned send before the pass's first one, as at `865de3ed`. The case of events held back behind a failed single send must fail (`zz_tester_held_back_test.go`: 42 single publishes and no batch at `865de3ed`; 2 and one batch of 20 with the fix).
+- The read that stalls past the old expiry while the hold is renewed (item 2) is not reproduced. Look for a case of it in the new commit's tests.
+- Dry run at `865de3ed`, no result for a head: every named case passes, and controls 1 to 19 and 27 fail as v41 words them, 5, 7 and 19 after I corrected my edits.
+
+# Verification v43, spec v36, plan v103 replace v41, v34 and v101
+
+- `c-order` has 29 controls. New: 29, without `ENVOY_MACHINE_ID` the outbox keeps its window. Control 24 must now fail both cases of the paused holder, with the variable and without it.
+- The reads of production before the merge are gone: #12926 waits for no deploy and not for #13272 on main.
+- `c-burst`: a feedback run whose Dispatch has no `ENVOY_MACHINE_ID` does not count. Read the variable of both runs, not only the stream's setting.
+
+## New cases of c-order to run
+
+Three senders on one lane: without the variable, with it, and with it at a window of 1. Two events wait at each change of holder, one sent and not marked and one never sent. Each 20 events are committed in one transaction after the take. The first and last 20 go by single publishes, the middle 20 as one fast batch on the outbox's own inbox. The first process runs under a grant without the row of that inbox.
+
+## On the real programs
+
+- Dispatch without the variable, on a stream that allows batches: `/healthz` and `/readyz`, the sentence in health's body, one Warn line, and 30 events in one transaction with no batch counted. The same with `DISPATCH_OUTBOX_LANE_WINDOW` at 200.
+- `ENVOY_MACHINE_ID` empty is unset. A malformed value refuses the start, and so does `config check`; without the variable `config check` and `migrate` pass.
+- `dispatch.compose.yml` with the listener's `ENVOY_MACHINE_ID` set on the host and `DISPATCH_MACHINE_ID` missing, then empty: Dispatch's container gets no id.
+- The rollback step: a running Dispatch restarted with `DISPATCH_OUTBOX_LANE_WINDOW=1`, then no batch.
+- `gcp:Dispatch` and `aws:Dispatch` with the new input off render as on main; on, they set the variable.
+
+## What the fault list of 865de3ed leaves
+
+- `event <= p.through`: no test at `865de3ed` notices `<`. See whether the held-back case catches it.
+
+## The c-burst pair: what it was built from (read 20:32Z)
+
+- Both Jobs are version 2, at `d90a6d5857` (branch `scratch/INFRA-9586-c-burst-8df3c00b`), not `c1c3f1a9`. The first try failed while it seeded. `c1c3f1a9..d90a6d58` changes `loadtest/seed.go` alone.
+- The merge is `8df3c00b` with INFRA-7159's `acefc558`. Its send path differs from `8df3c00b` only by INFRA-7159's own parts: `outbox/oldest_unsent.go`, `lease.go` and `publisher.go`.
+- The copy's Dispatch has `ENVOY_MACHINE_ID=dispatch-local` (`loadtest/cluster/manifests/dispatch.yaml:202`), so v43's new exclusion does not apply.
+- `lt-7159-cburst-w200` runs since 20:26:59Z, deadline 23:27Z. `lt-7159-cburst-w1` starts once it completes. Status: dispatch://INFRA-7159/comment/ee1f0b22-31e5-425a-b9c8-1fcb547580d4.
+- In each report read: the window read back from the pod, the stream's `allow_batched` true and `allow_atomic` false, the windows by outcome (none `stopped`), and the outbox's log for a lost connection or a second take.
+
+
+## Next head, after aced53b6 (written 21:35Z, before any run there)
+
+Decide again from the real diff `aced53b6..head`; have a reader challenge the carries first.
+
+Expected fixes: the standby's wake-up (reviewer's item 1), the weakened order test (item 2), and the reviewer's smaller items.
+
+- Run: every outbox case and outbox control (lease.go is under all of them), my standby test (it must pass), x10 (it must fail on the repaired order test; at aced53b6 it survives order_test.go and lane_window_test.go), c-burst's pod test and w1, the two-build roll with control 27, the old-server outbox label, the real-program drives, c-import with its controls.
+- Run if the diff reaches them: bus cases and controls (internal/bus), cmd/dispatch cases and controls (they start the outbox, so lease.go reaches them), natsgrant and containment (bus.WindowUntil).
+- Likely carries, from 565b5de3 or aced53b6: c-stream, duty, aws, gcp.
+- c-burst's feedback pair: the standby's wake-up is outside a send on a live connection; read the diff for it.
+
+Slips not to repeat:
+- Take go.lock for every pod test. x10 ran without it beside drive-reply, and that start took 58.5 s (5 s of it NATS).
+- One /readyz 503 in drive-novar at 21:26:24, body not kept. 160 samples on fresh databases, no load: all 200. Under load: see ready-load.out. The drives now need to print /readyz's body.

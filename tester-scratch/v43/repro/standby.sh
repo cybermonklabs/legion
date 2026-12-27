@@ -1,0 +1,3 @@
+N=$(cat /legion/scratch/tmp/infra9586-tester-current); F=$N/clone/packages/envoy; cd $F; git rev-parse --short=8 HEAD; export GOWORK=off GOFLAGS=-p=2 GOMEMLIMIT=2GiB DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
+printf '{"Replace":{"%s":"%s"}}' $F/internal/dispatch/outbox/zz_tester_standby_test.go $N/repro/zz_tester_standby_test.go > $N/repro/standby.json
+go test -count=1 -v -timeout 100s -overlay=$N/repro/standby.json -run '^TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold$' ./internal/dispatch/outbox/ 2>&1 | grep -E 'zz_tester|^(ok|FAIL|---)|\.go:[0-9]+:[0-9]+' | grep -v 'cloned from' | cut -c1-330

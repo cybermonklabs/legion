@@ -1,0 +1,51 @@
+== 21:23:17 build at aced53b6c783dffd516572d49191c9d500d350f6
+== 21:24:30 A. at aced53b6c783dffd516572d49191c9d500d350f6
+updated
+allow_batched=true allow_atomic=false retention=limits generation=10 messages=1
+project 201
+TRULE-1 message 201
+template 3; columns issue_key,seq,type,actor,payload,notify,artifact_id,project_key
+stream: 4 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+windows[ ] acknowledged_sends=5
+NOTICE:  trigger "zz_mark" for relation "events" does not exist, skipping
+committed 30 events in one transaction (sent, then not recorded)
+one, record held: windows[ ] acknowledged_sends=7
+stream: 64 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 30
+one killed
+waiting records ended: 0
+/legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/drive-rule.sh: line 45: 10226 Killed                  env -i "${ENV2[@]}" DISPATCH_SERVER_URL="http://127.0.0.1:$port" DATABASE_URL="$DB" ENVOY_MACHINE_ID="tester-$1" DISPATCH_DEV_SIGNIN_SHARED_KEY=tester-rule-shared DISPATCH_PORT="$port" "$R/bin/dispatch" > "$R/$1.log" 2>&1
+stream: 64 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 30
+two, after the 30 it found: windows[ ] acknowledged_sends=60
+stream: 64 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+committed 30 events in one transaction (new, in two's turn)
+two, after a new commit: windows[ batch=1 ] acknowledged_sends=62
+stream: 124 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 21:25:01 B. a second process, and the holder stopped past its hold
+three took the hold 0 times while two holds it
+two is Tl after SIGSTOP
+three took the hold 1 times once two is stopped
+NOTICE:  trigger "zz_mark" for relation "events" does not exist, skipping
+committed 30 events in one transaction (while two is stopped)
+three, record held: windows[ ] acknowledged_sends=2
+two is Tl before SIGCONT
+two before: windows[ batch=1 ] acknowledged_sends=62
+two after : windows[ batch=1 ] acknowledged_sends=62
+stream: 184 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 30
+three, once its record goes on: windows[ batch=1 ] acknowledged_sends=122
+two  : windows[ batch=1 ] acknowledged_sends=62
+stream: 184 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+attempts counted: 0
+two errors:
+     18 level=ERROR msg="dispatch ci intake: bind the durable" durable=dispatch-ci-receipts error="the durable is no longer on the hub"
+     18 level=ERROR msg="dispatch ci intake: bind the durable" durable=dispatch-ci error="the durable is no longer on the hub"
+      1 level=WARN msg="dispatch: no text model configured, so this server cannot answer questions" setting=DISPATCH_COMMAND_BAR_MODEL_KIND
+      1 level=WARN msg="dispatch: no decision model configured, so the command bar decides nothing" setting=DISPATCH_DECISION_MODEL
+      1 level=WARN msg="dispatch: meaning search unavailable" error="embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"
+three errors:
+     16 level=ERROR msg="dispatch ci intake: bind the durable" durable=dispatch-ci-receipts error="the durable is no longer on the hub"
+     16 level=ERROR msg="dispatch ci intake: bind the durable" durable=dispatch-ci error="the durable is no longer on the hub"
+      2 level=ERROR msg="dispatch outbox: scan" instance=dda50c5e-d612-4cfe-97ac-7a09665b6f43 error="record the batch's outcome: timeout: context deadline exceeded"
+      1 level=WARN msg="dispatch: no text model configured, so this server cannot answer questions" setting=DISPATCH_COMMAND_BAR_MODEL_KIND
+      1 level=WARN msg="dispatch: no decision model configured, so the command bar decides nothing" setting=DISPATCH_DECISION_MODEL
+dropped tester_rule_8168
+== 21:25:35 done
