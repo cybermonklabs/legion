@@ -113,12 +113,12 @@ func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T
 
 		observedTick(t, pool, admission, "the-pass", readyIssue, finishedIssue)
 
-		assertRowHolders(t, pool, ready)
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, []passRecord{passedForItsWait}) {
 			t.Fatalf("the record lines of the pass = %+v, want %+v: admission needs current eligibility (R48), and with no row of %s "+
 				"the daemon holds no answer from Dispatch, so %s waits for one as it does for an eligibility Dispatch has not reported",
 				got, passedForItsWait, judged, judged)
 		}
+		assertRowHolders(t, pool, ready)
 	})
 
 	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports it eligible", func(t *testing.T) {

@@ -720,9 +720,22 @@ func TestAtEqualRankAnEligibleActiveRootTakesTheSlotBeforeATodoOneAgainstScratch
 		status, body = r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		return status == http.StatusOK && json.Unmarshal(body, &state) == nil && before(state.Admission.Waiting, active, todo)
 	}) {
-		t.Fatalf("within 2m Legion's line did not hold %s, a legion root a person started that Legion does not run, before %s "+
-			"in todo; an active issue waits for a slot like a todo one, and at equal rank an eligible active issue comes before "+
-			"todo (R48)\nstate %s", active, todo, body)
+		t.Fatalf("within 2m Legion's line did not hold %s, a legion root a person started directly, before %s in todo: the owner's "+
+			"ruling of 2026-12-27 17:55:41Z makes a person's direct in_progress with legion an authorized active entry, and at equal "+
+			"rank an eligible active issue comes before todo (R48)\nstate %s", active, todo, body)
+	}
+	launches := func() int {
+		n := 0
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == r.architectToken(active) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := launches(); n != 0 {
+		t.Fatalf("%s's architect launched %d times while every slot is held, want none: its status write reserves nothing and starts "+
+			"nothing (the owner's ruling of 2026-12-27 17:55:41Z)", active, n)
 	}
 	inProgress := func() int {
 		moves := 0
@@ -750,6 +763,10 @@ func TestAtEqualRankAnEligibleActiveRootTakesTheSlotBeforeATodoOneAgainstScratch
 	if again := inProgress(); again != moved {
 		t.Fatalf("%s moved to in_progress again on its admission (%d moves, then %d); an active issue reserves a slot without "+
 			"moving status again (R48)", active, moved, again)
+	}
+	testwait.Eventually(t, "the daemon to launch the architect of "+active, func() bool { return launches() > 0 })
+	if n := launches(); n != 1 {
+		t.Fatalf("%s's architect launched %d times on release, want its first turn exactly once (the owner's ruling of 2026-12-27 17:55:41Z)", active, n)
 	}
 }
 

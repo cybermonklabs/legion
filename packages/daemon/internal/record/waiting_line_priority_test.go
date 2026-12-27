@@ -163,3 +163,17 @@ func TestTheLineOrdersWhatNoOrderPlacesByIssueNumber(t *testing.T) {
 		}
 	}
 }
+
+func TestTheActiveStatusesAreTheOnesDispatchsOrderCountsStarted(t *testing.T) {
+	t.Parallel()
+	for status, active := range map[string]bool{
+		"in_progress": true, "testing": true, "needs_review": true, "retro": true,
+		"todo": false, "backlog": false, "icebox": false, "triage": false, "done": false, "": false,
+	} {
+		if got := ActiveStatus(status); got != active {
+			t.Errorf("ActiveStatus(%q) = %t, want %t: an active entry is one Dispatch shows started, the set its committed order counts "+
+				"active (deliveryrank's Standing.Active: not todo and none of done, triage, icebox and backlog); a parked, backlogged or "+
+				"done issue is none, so neither it nor the source of an outside take is admitted as one", status, got, active)
+		}
+	}
+}
