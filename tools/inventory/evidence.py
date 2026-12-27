@@ -299,9 +299,9 @@ def read_bep(path):
     """The build event file: its invocation id, commit, the options its own events record, how
     many words of its command line were read, each test result (label, run, shard, attempt,
     status, whether it was a cache hit and its test.xml URI), each test summary with the runs,
-    shards, attempts and results it counts, and `unread`, a line for each thing in it this reader could not
-    judge. The options and the count of words are None where no event records a command line: a
-    list of no option says nothing unless a reader knows how many words it is out of.
+    shards, attempts and results it counts, and `unread`, a line for each thing in it this reader
+    could not judge. The options and the count of words are None where no event records a command
+    line: a list of no option says nothing unless a reader knows how many words it is out of.
 
     The options are read from the parsed command line and from the canonical one. A Starlark
     setting is in the canonical one alone, so a file without it leaves those settings unread.

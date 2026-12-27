@@ -331,7 +331,8 @@ class Scene:
         root = self.laid_out(name, files)
         if name == "evidence":
             return build.build(
-                plan(self.labels), commit=COMMIT, bep=root / "bep.json", testlogs_dir=root / "testlogs",
+                plan(self.labels), commit=COMMIT, bep=root / "bep.json",
+                testlogs_dir=root / "testlogs",
                 census=[{"Label": label, "Names": names, "Absent": []}
                         for label, names in self.declared.items()],
                 cases=[{"Label": label, "Files": ["p/a_test.go"], "Subtests": [
@@ -343,7 +344,8 @@ class Scene:
         return evidence.observe(
             root / "bep.json", root / "testlogs", commit=COMMIT, unreadable=[],
             configuration="bazel test --config=ci --nocache_test_results", run_id=name,
-            bun_directories=dict.fromkeys(FILTERS, ""), role="reference" if name == "reference" else "under-test")
+            bun_directories=dict.fromkeys(FILTERS, ""),
+            role="reference" if name == "reference" else "under-test")
 
     def verdict(self, damaged=None, loss=None):
         documents = dict(self.documents)
@@ -385,7 +387,8 @@ class LossesTests(unittest.TestCase):
 
     def test_the_whole_runs_pass(self):
         every = [label for labels in GROUPS for label in labels]
-        self.assertEqual(sorted(every), sorted({GO, SPLIT, *FILTERS, SHELL, SHARDED, LIVE, HERE, THERE}))
+        self.assertEqual(sorted(every), sorted({GO, SPLIT, *FILTERS, SHELL, SHARDED, LIVE, HERE,
+                                                THERE}))
         for scene in self.scenes():
             self.assertEqual(scene.verdict()["findings"], [], scene.labels)
         verdict = Scene(self.root / "whole", every).verdict()
