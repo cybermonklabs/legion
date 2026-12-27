@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Controller scenario tests ignore environment prebuilts outside Bazel and prepare their own checkout.
+  Historical profiles pack their own plugins even when the current checkout requires keyed prebuilts.
+time: 2026-12-27T03:16:00Z
+custom:
+  Issue: INFRA-9886

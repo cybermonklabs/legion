@@ -17,7 +17,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
-import { controllerP0Services } from "./controller-p0-services";
+import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
@@ -57,25 +57,8 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-const prebuilt = Object.fromEntries(
-  [
-    "SKILL_SCENARIOS_PREBUILT_TEXTS",
-    "SKILL_SCENARIOS_PREBUILT_LISTENER",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
-  ].map((name) => {
-    const value = process.env[name];
-    return [
-      name,
-      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
-        ? path.join(process.env.TEST_SRCDIR, value)
-        : value,
-    ];
-  })
-);
+const bazelPrebuilts = controllerP0Prebuilts(process.env);
+const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
 
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
@@ -89,8 +72,7 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
+let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
 
 const COLD_BUILD_ROOM = 12;
 
@@ -165,7 +147,7 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
-  if (missing.length > 0 || givenPrebuilt) return;
+  if (missing.length > 0 || bazelPrebuilts) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
@@ -238,7 +220,7 @@ exit "$status"
       ...process.env,
       ...prebuilt,
       SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: bazelPrebuilts ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,

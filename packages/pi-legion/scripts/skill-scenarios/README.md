@@ -23,9 +23,9 @@ T36 sends no prompt and keeps its 3000 ms startup cap.
 The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
 
 `:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
-The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for the checkout matching `SKILL_SCENARIOS_PREBUILT_KEY`.
-With no Bazel prebuilts, the test's existing build hook builds its programs and packs both plugins before the case deadlines start.
-The test keeps the checkout's tree-key checks; a changed checkout cannot use those prebuilts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
 
 ## Inspect a run's visible world
 

@@ -23,6 +23,7 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { controllerP0Prebuilts } from "./controller-p0-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -432,6 +433,92 @@ test("install-plugin-profile.sh --tarball installs without packing and refuses a
   expect(unpacked.code).toBe(9);
   expect(unpacked.stderr).toContain("pack-plugin.sh ran");
   expect(existsSync(unpacked.dest)).toBe(false);
+});
+
+test("rig.sh profile installs prebuilt plugins for the current checkout alone", () => {
+  const current = realpathSync(freshDir("profile-current"));
+  const historical = realpathSync(freshDir("profile-historical"));
+  for (const co of [current, historical]) {
+    for (const [file, text] of [
+      ["packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "echo tree-one\n"],
+      ["packages/daemon/docker/worker.Dockerfile", "ARG OMP_SHA256=digest\n"],
+      ["scripts/e2e/lib/install-plugin-profile.sh", `printf '%s\\n' "$*" >>"$RIG_INSTALLED"\n`],
+      ["scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1"; }\n'],
+      ["skills/one/SKILL.md", "one\n"],
+      [".omp-pin", "github:fixture/omp@1\n"],
+    ] as const) {
+      mkdirSync(path.dirname(path.join(co, file)), { recursive: true });
+      writeFileSync(path.join(co, file), text);
+    }
+  }
+  const plugins = freshDir("profile-plugins");
+  const profile = (co: string, env: Record<string, string>) => {
+    const dir = freshDir("profile-work");
+    const installed = path.join(dir, "installed");
+    writeFileSync(installed, "");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "on_exit",
+          "drop_unready_keys",
+          "worker_omp_digest",
+          "current_prebuilt",
+          "cmd_profile",
+        ].map(fn),
+        "label_dir() { :; }",
+        "checkout_commit() { echo fixture-commit; }",
+        "install_model_route() { :; }",
+        "route_model_line() { :; }",
+        'root=$1 work=$3 maps=$3/maps; cmd_profile base "$2"',
+      ].join("\n"),
+      [current, co, dir],
+      {
+        RIG_INSTALLED: installed,
+        SKILL_SCENARIOS_OMP: "",
+        SKILL_SCENARIOS_SUPERPOWERS: "",
+        SKILL_SCENARIOS_PREBUILT_KEY: "",
+        SKILL_SCENARIOS_PREBUILT_PLUGINS: "",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+        ...env,
+      }
+    );
+    const tarballs = readFileSync(installed, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((args): string | undefined => args.split(" --tarball ")[1]);
+    return { code: result.code, stderr: result.stderr, tarballs };
+  };
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
+  };
+  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined] };
+  expect(profile(historical, {})).toEqual(packsItsOwn);
+  expect(profile(historical, supplied)).toEqual(packsItsOwn);
+  expect(profile(current, supplied)).toEqual({
+    code: 0,
+    stderr: "",
+    tarballs: ["pi-envoy", "pi-legion"].map((name) => path.join(plugins, `${name}.tgz`)),
+  });
+  const unkeyed = profile(current, {});
+  expect(unkeyed.code).not.toBe(0);
+  expect(unkeyed.stderr).toContain("SKILL_SCENARIOS_PREBUILT_KEY is missing");
+  expect(unkeyed.tarballs).toEqual([]);
+});
+
+test("the controller-p0 cases take prebuilts from Bazel alone", () => {
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "another-tree",
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "_main/packages/pi-legion/rig_plugins",
+  };
+  expect(controllerP0Prebuilts(supplied)).toBeUndefined();
+  expect(controllerP0Prebuilts({ ...supplied, TEST_SRCDIR: "/runfiles" })).toMatchObject({
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "/runfiles/_main/packages/pi-legion/rig_plugins",
+  });
 });
 
 describe("safe_url", () => {
