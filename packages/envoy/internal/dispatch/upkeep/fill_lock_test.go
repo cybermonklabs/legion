@@ -51,9 +51,9 @@ func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
 
 // The activation's counts fill waits for its input tables past the role's default
 // statement_timeout, under its own bounds (upkeep.WholeInputTimeout, and 80 s for the wait): behind a
-// writer that holds a
-// table LockWaitPastTheDefault after the fill queued, on a connection that starts at a role default
-// of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill answers nil.
+// writer that holds a table LockWaitPastTheDefault after the fill queued, on a connection that starts
+// at a role default of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill
+// answers nil.
 //
 //nolint:paralleltest // it runs the fill under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {

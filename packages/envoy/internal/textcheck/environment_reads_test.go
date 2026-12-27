@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 const (
@@ -52,9 +50,6 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 			}
 		}
 		for _, importPath := range supports {
-			if tables.IsTestSupport(path.Join("packages/envoy/internal/textcheck", filepath.ToSlash(at))) {
-				break
-			}
 			if len(importNames(file, importPath)) > 0 {
 				supportImporters = append(supportImporters, at)
 				break

@@ -703,10 +703,11 @@
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition), the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
-// lock_timeout of 80 s (upkeep's inputsLockTimeout): only settings, which take no
-// snapshot, precede its input tables' lock, so the lock comes before its repeatable-read snapshot
-// (upkeep's fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// lock_timeout of 80 s (upkeep's inputsLockTimeout): only settings, which take no snapshot, precede
+// its input tables' lock, so the lock comes before its repeatable-read snapshot (upkeep's
+// fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner
+// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
+// once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

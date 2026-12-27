@@ -59,6 +59,7 @@ func TestAProcessRecountsSearchUpkeepAfterItsDrawnTimeThenDaily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
 	mustExec(t, hold, `lock table handoffs in access exclusive mode`)
 	fake.Set(second)
 	storetest.WaitForLockWaiters(t, hold, 1)
