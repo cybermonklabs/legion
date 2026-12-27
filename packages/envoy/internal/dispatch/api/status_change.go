@@ -83,7 +83,7 @@ type statusChange struct {
 func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
-		return statusChange{}, errorf(apicode.StatusChangeInput, "status is required")
+		return statusChange{}, inputErrorf("status", apicode.StatusChangeInput, "status is required")
 	}
 	if !model.IsIssueStatus(status) {
 		return statusChange{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")

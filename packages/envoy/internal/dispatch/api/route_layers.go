@@ -223,16 +223,17 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q queryer, caller rule
 		return layerJudgement{}, nil
 	}
 	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.project, caller.actor.ID, route, step.path, body)
-	switch {
-	case decodeErr != nil:
+	if decodeErr != nil {
 		return layerJudgement{inputRefusal: decodeErr}, nil
+	}
+	step.decoded = decoded
+	switch {
 	case err != nil:
 		return layerJudgement{refusal: err}, nil
 	case delivery != nil:
 		return layerJudgement{atCall: ruleAtCallOf(apicode.DelegationOnlyToken,
 			"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session")}, nil
 	}
-	step.decoded = decoded
 	return layerJudgement{}, nil
 }
 

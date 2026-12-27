@@ -422,14 +422,18 @@ func (s *server) delegatedReplyRefusal(ctx context.Context, q queryer, covers, s
 		return nil, delegatedTargetOutside(ctx, q, issueProject, covers, *message.IssueKey)
 	}
 	if !fitsIntegerColumn(attempt) {
-		return nil, delegationRefusal("the conversation reply names no delivery for this subject")
+		refusal := delegationRefusal("the conversation reply names no delivery for this subject")
+		refusal.input = "attempt"
+		return nil, refusal
 	}
 	delivery := delegatedDelivery{message: message, attempt: attempt}
 	err = q.QueryRow(ctx, `
 		select session_id, state from message_deliveries where message_id = $1 and attempt = $2
 	`, message.ID, attempt).Scan(&delivery.session, &delivery.state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, delegationRefusal("the conversation reply names no delivery for this subject")
+		refusal := delegationRefusal("the conversation reply names no delivery for this subject")
+		refusal.input = "attempt"
+		return nil, refusal
 	}
 	if err != nil {
 		return nil, err

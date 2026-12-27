@@ -1103,7 +1103,7 @@ func planReviewVersionRefusal(ctx context.Context, q queryer, artifactID string,
 		return errorf(apicode.NoVersion, "the document has no settled version to review yet")
 	}
 	if version < 1 || version > latest {
-		return errorf(apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+		return inputErrorf("version", apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
 	}
 	return nil
 }

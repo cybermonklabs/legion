@@ -242,7 +242,7 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 
 func refuseMissingNegativeControl(blockID string, input resultWrite) error {
 	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
-		return errorf(apicode.NegativeControlRequired,
+		return inputErrorf("negative_control", apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
@@ -857,17 +857,17 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 
 func (input checkResultInput) refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
-		return errorf(apicode.ResultInput, "check names the check block the result proves")
+		return inputErrorf("check", apicode.ResultInput, "check names the check block the result proves")
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(apicode.ResultInput,
 			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(apicode.ResultInput, "verdict is pass or fail")
+		return inputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
+		return inputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string

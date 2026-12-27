@@ -1532,6 +1532,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	s.readOnlyRefusal = readOnlyRefusalFor(routes)
+	s.publisherRefusal = legionPublisherRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -2218,6 +2219,7 @@ type apiError struct {
 	// from it, so a refusal a handler returns as an error is the same answer refuseMissingScope
 	// writes directly.
 	scope string
+	input string
 }
 
 func (e *apiError) Error() string { return e.message }
@@ -2230,6 +2232,10 @@ func (e *apiError) statusFor(r *http.Request) int {
 
 func errorf(code apicode.Code, format string, args ...any) *apiError {
 	return &apiError{code: code, message: fmt.Sprintf(format, args...)}
+}
+
+func inputErrorf(input string, code apicode.Code, format string, args ...any) *apiError {
+	return &apiError{code: code, message: fmt.Sprintf(format, args...), input: input}
 }
 
 // parseQueryInt reads one query parameter as an integer within [min, max]. present is false
@@ -2857,8 +2863,9 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads. Results, deploys and approve refusals also name the mounted caller-introspection
-// routes, because those credentials may use them without acquiring another scope.
+// reads. Results, deploys, approve, read-only and Legion publisher refusals also name the
+// mounted caller-introspection routes, because those credentials may use them without acquiring
+// another scope.
 //
 // The gate's work, the personal token's resolution included, is the request's time on
 // authentication (authTime), which ends before anything is answered or next runs.
@@ -2890,20 +2897,20 @@ func limitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 	if err := deploysScopeRefusal(actor.Credential, facts.deploysScope || facts.introspection, messages.deploys); err != nil {
 		return err
 	}
-	if err := limitedServiceRefusal(actor, facts, method, values); err != nil {
+	if err := limitedServiceRefusal(actor, facts, messages.publisher, method, values); err != nil {
 		return err
 	}
 	return limitedTokenRefusal(actor.Credential, facts, messages)
 }
 
-func limitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, method string, values pathValues) error {
+func limitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisherRefusal, method string, values pathValues) error {
 	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
 		(!facts.introspection && !servesDispatchJudge(facts.name, method, values))) {
 		return &apiError{code: apicode.Unauthorized, message: "invalid bearer token"}
 	}
 	if isLegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
-		(!facts.introspection && (method != http.MethodGet || facts.name != "GET /api/v2/merge-bot/staging"))) {
-		return &apiError{code: apicode.ReadOnlyToken, message: legionPublisherReadRefusal}
+		(!facts.introspection && (method != http.MethodGet || facts.name != legionPublisherStagingRoute))) {
+		return &apiError{code: apicode.ReadOnlyToken, message: publisherRefusal}
 	}
 	return nil
 }
@@ -2925,7 +2932,17 @@ func isLegionPublisher(actor model.Actor) bool {
 	return actor.Service != nil && *actor.Service == "legion-full-suite-publisher"
 }
 
-const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
+const (
+	legionPublisherStagingRoute = "GET /api/v2/merge-bot/staging"
+	legionPublisherStagingRepo  = "cybermonklabs/legion"
+	legionPublisherStagingBy    = "started"
+)
+
+func legionPublisherRefusalFor(routes []apiRoute) string {
+	return "this credential is Legion's staging publisher token, which must be read-only and may call only " +
+		legionPublisherStagingRoute + " (repo=" + legionPublisherStagingRepo + ", by=" + legionPublisherStagingBy + ")" +
+		callerIntrospectionRefusalSuffix(routes)
+}
 
 type limitedTokenFacts struct {
 	name                                                        string
@@ -2950,11 +2967,14 @@ func limitedTokenFactsNamed(name string, route *apiRoute) limitedTokenFacts {
 }
 
 type limitedTokenMessages struct {
-	results, approve, readOnly, deploys string
+	results, approve, readOnly, deploys, publisher string
 }
 
 func (s *server) limitedTokenMessages() limitedTokenMessages {
-	return limitedTokenMessages{results: s.resultsRefusal, approve: s.approveRefusal, readOnly: s.readOnlyRefusal, deploys: s.deploysRefusal}
+	return limitedTokenMessages{
+		results: s.resultsRefusal, approve: s.approveRefusal, readOnly: s.readOnlyRefusal,
+		deploys: s.deploysRefusal, publisher: s.publisherRefusal,
+	}
 }
 
 func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, messages limitedTokenMessages) error {

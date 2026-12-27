@@ -351,6 +351,26 @@ func TestAStaleStopIsReported(t *testing.T) {
 	)
 }
 
+func TestAJudgeOptionTheCensusDoesNotReadIsReported(t *testing.T) {
+	t.Parallel()
+	const declared = `declareCapabilityJudge("POST /api/v2/judgestep/step", (*server).judgeStepped`
+	dir := editedTree(t, "corpus/judgestep", census, "func declareCapabilityJudge(route string, judge any) {}\n\nfunc init() {\n\t"+declared+")\n",
+		"var judgeReadsTargets, judgeReadsRows = true, true\n\nfunc declareCapabilityJudge(route string, judge any, options ...bool) {}\n\n"+
+			"func init() {\n\t"+declared+", judgeReadsTargets, judgeReadsRows)\n")
+	pins, err := os.ReadFile(filepath.Join(dir, "stops_held.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, line := range linttest.Reported(t, dir, newAnalyzer(corpusTables["judgestep"].census(string(pins))), linttest.Unmatched, apiTree) {
+		if strings.Contains(line, judgeDeclarationName+": ") {
+			found = append(found, line)
+		}
+	}
+	linttest.Expect(t, found, reported(census, 89, checkInput, judgeDeclarationName,
+		"declareCapabilityJudge gives POST /api/v2/judgestep/step an option the census cannot read: write judgeReadsTargets"))
+}
+
 func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 	t.Parallel()
 	const (

@@ -306,7 +306,7 @@ func answerPreconditions(input answerAskInput) (*string, *time.Time, error) {
 		return nil, nil, err
 	}
 	if !provided {
-		return nil, nil, errorf(apicode.AskRevisionRequired, "expected_edited_at is required")
+		return nil, nil, inputErrorf("expected_edited_at", apicode.AskRevisionRequired, "expected_edited_at is required")
 	}
 	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
 	if err != nil {

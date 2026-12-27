@@ -53,13 +53,10 @@ func TestEachJudgeReadsTheBodyItsRouteDecodes(t *testing.T) {
 func TestTheJudgeBodyWalkFaultsEachReadItCannotMatch(t *testing.T) {
 	t.Parallel()
 	const (
-		judge      = "func (s *server) judgeOne(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n"
-		oneTargets = "func (s *server) oneTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {\n" +
-			"\t_, ok := step.decoded.body.(oneInput)\n\treturn ok, nil\n}\n"
+		judge = "func (s *server) judgeOne(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n"
 		check = "func (step ruleStep) check() error {\n\tif _, ok := step.decoded.body.(otherInput); !ok {\n\t\treturn errors.New(\"no\")\n\t}\n\treturn nil\n}\n"
 	)
 	one := []judgedBodyShape{{name: "POST /one", declared: []string{"oneInput"}, judge: "server.judgeOne"}}
-	targeted := []judgedBodyShape{{name: "POST /one", declared: []string{"oneInput"}, judge: "server.judgeOne", bodyTargets: "server.oneTargets"}}
 	rows := []struct {
 		name   string
 		source string
@@ -136,95 +133,20 @@ func TestTheJudgeBodyWalkFaultsEachReadItCannotMatch(t *testing.T) {
 			},
 		},
 		{
-			name: "a route's body-target read through judgedRoutes, which the walk follows",
-			source: judge + "\treturn nil, s.targets(ctx, q, caller, step)\n}\n" +
-				"func (s *server) targets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {\n" +
-				"\tif read := judgedRoutes[\"POST /one\"].bodyTargets; read != nil {\n\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn err\n\t}\n\treturn nil\n}\n" +
-				"func (s *server) oneTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {\n" +
-				"\t_, ok := step.decoded.body.(oneInput)\n\treturn ok, nil\n}\n",
-			shapes: []judgedBodyShape{{name: "POST /one", declared: []string{"oneInput"}, judge: "server.judgeOne", bodyTargets: "server.oneTargets"}},
+			name: "a method of the server handed a copy of the step, which the walk follows",
+			source: judge + "\t_ = step.decoded.body.(oneInput)\n\tother := step\n\treturn nil, s.readOther(other)\n}\n" +
+				"func (s *server) readOther(step ruleStep) error {\n\tif _, ok := step.decoded.body.(otherInput); !ok {\n\t\treturn errors.New(\"no\")\n\t}\n\treturn nil\n}\n",
+			shapes: one,
+			want:   []string{"POST /one: its judge tests its body for otherInput at judges.go:"},
 		},
 		{
-			name: "a route's body-target read keyed by its step's route, which the walk follows",
-			source: judge + "\troute := step.route.Method + \" \" + step.route.Pattern\n" +
-				"\tif read := judgedRoutes[route].bodyTargets; read != nil {\n\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-		},
-		{
-			name: "a copy of the step that keeps its route, keying the body-target read, which the walk follows",
-			source: judge + "\tother := step\n" +
-				"\tif read := judgedRoutes[other.route.Method + \" \" + other.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, other)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-		},
-		{
-			name: "the step's route read through another name, keying the body-target read, which the walk follows",
-			source: judge + "\troute := step.route\n\tif route == nil {\n\t\treturn nil, nil\n\t}\n" +
-				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-		},
-		{
-			name: "the step's route changed through another name, keying the body-target read",
-			source: judge + "\troute := step.route\n\troute.Pattern = \"/other\"\n" +
-				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want: []string{"server.judgeOne hands the step or its body to read, which holds " +
-				"judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
-		},
-		{
-			name: "the step's route changed through a copy of the step, keying the body-target read",
-			source: judge + "\tother := step\n\t*other.route = apiRoute{}\n" +
-				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want: []string{"server.judgeOne hands the step or its body to read, which holds " +
-				"judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
-		},
-		{
-			name: "a copy of the step given another route, keying the body-target read",
-			source: judge + "\tother := step\n\tother.route = &apiRoute{}\n" +
-				"\tif read := judgedRoutes[other.route.Method + \" \" + other.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, other)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want: []string{"server.judgeOne hands the step or its body to read, which holds " +
-				"judgedRoutes[other.route.Method + \" \" + other.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
-		},
-		{
-			name: "a helper handed a copy of the step given another route, keying the body-target read by its parameter's name",
-			source: judge + "\tother := step\n\tother.route = &apiRoute{}\n\treturn nil, s.targets(ctx, q, caller, other)\n}\n" +
-				"func (s *server) targets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {\n" +
-				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn err\n\t}\n\treturn nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want: []string{"server.targets hands the step or its body to read, which holds " +
-				"judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
-		},
-		{
-			name: "a local function value that shadows the body-target read",
-			source: judge + "\tif read := judgedRoutes[\"POST /one\"].bodyTargets; read != nil {\n" +
-				"\t\tif _, err := read(s, ctx, q, caller, step); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}\n" +
-				"\tread := func(body any) bool {\n\t\t_, ok := body.(otherInput)\n\t\treturn ok\n\t}\n" +
-				"\tif read(step.decoded.body) {\n\t\treturn nil, nil\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want:   []string{"server.judgeOne hands the step or its body to read, a local function value, which the walk cannot follow"},
-		},
-		{
-			name: "the body-target read assigned another function",
-			source: judge + "\tread := judgedRoutes[\"POST /one\"].bodyTargets\n\tread = otherTargets\n\t_, err := read(s, ctx, q, caller, step)\n\treturn nil, err\n}\n" +
-				"func otherTargets(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {\n" +
-				"\t_, ok := step.decoded.body.(otherInput)\n\treturn ok, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want:   []string{"server.judgeOne hands the step or its body to read, a local function value, which the walk cannot follow"},
-		},
-		{
-			name: "another route's body-target read",
-			source: judge + "\tif read := judgedRoutes[\"POST /other\"].bodyTargets; read != nil {\n" +
-				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
-			shapes: targeted,
-			want: []string{"server.judgeOne hands the step or its body to read, which holds judgedRoutes[\"POST /other\"].bodyTargets, " +
-				"a key the walk cannot tie to its route"},
+			name: "a local function value that shadows a function the walk follows",
+			source: judge + "\tif err := readOne(step.decoded.body); err != nil {\n\t\treturn nil, err\n\t}\n" +
+				"\treadOne := func(body any) bool {\n\t\t_, ok := body.(otherInput)\n\t\treturn ok\n\t}\n" +
+				"\tif readOne(step.decoded.body) {\n\t\treturn nil, nil\n\t}\n\treturn nil, nil\n}\n" +
+				"func readOne(body any) error {\n\tif _, ok := body.(oneInput); !ok {\n\t\treturn errors.New(\"no\")\n\t}\n\treturn nil\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne hands the step or its body to readOne, a local function value, which the walk cannot follow"},
 		},
 		{
 			name:   "a method value of the step",
@@ -363,7 +285,4 @@ func readJudgedBody(t *testing.T, rig *privateProjectRig, request *http.Request,
 		t.Logf("%s: the judge panicked on a zero body: %v", what, recovered)
 	}()
 	_, _ = declared.judge(rig.served, held, tx, caller, step)
-	if declared.bodyTargets != nil {
-		_, _ = declared.bodyTargets(rig.served, held, tx, caller, step)
-	}
 }

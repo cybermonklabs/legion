@@ -137,7 +137,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {
-		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers an address that decodes to no node, a missing node and one the caller may not see alike"},
+		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, which judgeLensInvocation reads at the call's place and turns into errStepTargetUnreadable through missingNodeUnreadable, answering an address that decodes to no node, a missing node and one the caller may not see alike"},
 	},
 	"api.writeDesignGates": {
 		"NOT_FOUND": {Count: 1, Code: "33305db593a346d4", Insert: "design_gate_publications", Upsert: true, Reason: "both forms of the statement its QueryRow builds INSERT one " +
@@ -678,15 +678,16 @@ var writerReads = map[string]WriterRead{
 }
 
 var judgeStepCalls = map[string]string{
-	"(*" + apiPath + ".server).handlerRefusalOf": "the read of the status, the code and the words the call answers a refusal with: a refusal is the step's denial, or from 500 up the check's own failure",
-	apiPath + ".deniedStep":                      "the verdict of a step a layer or the judge refuses",
-	apiPath + ".inputRefusedStep":                "the verdict of a step whose body the decoder refuses",
-	apiPath + ".unreadableTargetStep":            "the verdict of a step whose target is missing or one the caller cannot read",
-	apiPath + ".atCallStep":                      "the verdict of a step that meets a rule the check cannot judge",
-	apiPath + ".allowedStep":                     "the verdict of a step that no layer and not the judge refuses",
-	"errors.As":                                  "the read of the body member a refusal of the body names",
-	"errors.Is":                                  "the read of the judge's answer that a target is missing or unreadable (errStepTargetUnreadable)",
-	"fmt.Errorf":                                 "the check's own failure, where a judge answers both a rule at call and an error",
+	"(*" + apiPath + ".server).handlerRefusalOf":      "the read of the status, the code and the words the call answers a refusal with: a refusal is the step's denial, or from 500 up the check's own failure",
+	apiPath + ".deniedStep":                           "the verdict of a step a layer or the judge refuses",
+	apiPath + ".inputRefusedStep":                     "the verdict of a step whose body the decoder refuses",
+	apiPath + ".unreadableTargetStep":                 "the verdict of a step whose target is missing or one the caller cannot read",
+	apiPath + ".atCallStep":                           "the verdict of a step that meets a rule the check cannot judge",
+	apiPath + ".allowedStep":                          "the verdict of a step that no layer and not the judge refuses",
+	"(" + apiPath + ".ruleStep).leavesOutWhatRefuses": "whether a refusal rests on a body member the step's request leaves out, which makes it the step's at-call and not its denial",
+	"errors.As":  "the read of the body member a refusal of the body names",
+	"errors.Is":  "the read of the judge's answer that a target is missing or unreadable (errStepTargetUnreadable)",
+	"fmt.Errorf": "the check's own failure, where a judge answers both a rule at call and an error",
 }
 
 var layerVerdicts = map[string]string{

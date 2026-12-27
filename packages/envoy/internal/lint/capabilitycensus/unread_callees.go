@@ -52,8 +52,6 @@ func (w *walk) callees(n *node, c *call) []*node {
 	switch {
 	case s.quiet, w.judging && c.goes:
 		return nil
-	case s.bodyReads:
-		return r.unread.bodyReads
 	case !w.judging:
 		callees = slices.Clone(r.callees(c))
 	case s.settled:

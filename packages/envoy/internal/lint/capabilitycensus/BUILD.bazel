@@ -21,6 +21,7 @@ _JUDGES = [
     "TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported",
     "TestAnAtCallNamesTheRulesOfItsEntry",
     "TestAStaleStopIsReported",
+    "TestAJudgeOptionTheCensusDoesNotReadIsReported",
     "TestEachStopHoldsOnlyWhatItPins",
     "TestEachRuleWithNoStateInTheVerdictMatrixIsReported",
     "TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates",

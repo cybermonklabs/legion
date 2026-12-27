@@ -7,6 +7,7 @@ type serverRouteState struct {
 	deploysRefusal   string
 	approveRefusal   string
 	readOnlyRefusal  string
+	publisherRefusal string
 	routeIndex       []routeIndexEntry
 	routeIndexV2     []routeIndexV2Entry
 	openAPI          servedOpenAPI

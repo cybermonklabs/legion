@@ -525,7 +525,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "migration-function-writes", check: ckWrites},
 	{kind: "writes", form: "admitted-cte-column-list-after-comma", check: ckAdmitted},
 	{kind: "writes", form: "from-list-call-with-column-definitions", check: ckWrites},
-	{kind: "writes", form: "beneath-step-body-read", check: ckWrites},
+	{kind: "writes", form: "beneath-step-target-read", check: ckWrites},
 	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
 	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
 	{kind: "writes", form: "pgx-conn-execparams", check: ckWrites},

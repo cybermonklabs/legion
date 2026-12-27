@@ -390,7 +390,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 
 func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedType string, err error) {
 	if input.name == "" {
-		return "", "", errorf(apicode.InvalidArtifact, "artifact name is required")
+		return "", "", inputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
 	if len(input.content) > maxArtifactBlobSize {
 		return "", "", errUploadTooLarge

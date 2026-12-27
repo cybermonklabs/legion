@@ -164,26 +164,20 @@ func (r *run) readOriginsOnTx(facts *rowFacts) {
 	for _, each := range judges {
 		judged = append(judged, each.node)
 	}
-	reads := r.c.bodyReads()
-	judgeType, readType := r.c.apiType(judgeFuncType), r.c.apiType(bodyReadType)
+	judgeType := r.c.apiType(judgeFuncType)
 	for _, c := range step.calls {
 		if c.expr == nil {
 			continue
 		}
-		var runs []*node
-		switch value := info.TypeOf(c.expr.Fun); {
-		case value == nil:
-		case judgeType != nil && types.Identical(value, judgeType):
-			runs = judged
-		case readType != nil && types.Identical(value, readType):
-			runs = reads
+		if value := info.TypeOf(c.expr.Fun); value == nil || judgeType == nil || !types.Identical(value, judgeType) {
+			continue
 		}
 		for index, argument := range c.expr.Args {
 			sent := r.c.sentValue(step, argument, nil)
 			if sent.fn != step || !facts.origins[sent] {
 				continue
 			}
-			for _, fn := range runs {
+			for _, fn := range judged {
 				facts.origins[sentOn{fn, index - argumentShift(fn, len(c.expr.Args))}] = true
 			}
 		}

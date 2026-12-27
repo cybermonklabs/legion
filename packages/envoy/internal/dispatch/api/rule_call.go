@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -71,8 +75,26 @@ type ruleStep struct {
 }
 
 func (step ruleStep) memberSent(member string) bool {
-	_, sent := step.decoded.members[member]
+	parent, child, nested := strings.Cut(member, ".")
+	value, sent := step.decoded.members[parent]
+	if !sent || !nested {
+		return sent
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(value, &members) != nil {
+		return false
+	}
+	_, sent = members[child]
 	return sent
+}
+
+func (step ruleStep) leavesOutWhatRefuses(err error) bool {
+	var refusal *apiError
+	if !errors.As(err, &refusal) || refusal.input == "" || step.decoded == nil || step.decoded.body == nil || step.memberSent(refusal.input) {
+		return false
+	}
+	member, _, _ := strings.Cut(refusal.input, ".")
+	return declaresMember(membersDeclaredBy(reflect.TypeOf(step.decoded.body)), member)
 }
 
 func stepActingPerson(caller ruleCaller, step ruleStep) (model.Actor, error) {

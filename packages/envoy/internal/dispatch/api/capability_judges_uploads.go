@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var (
@@ -80,7 +81,8 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 		return ruleAtCallOf(apicode.InvalidMarkdown,
 			"the document service writes the upload's text, which the check does not send, into the live document"), nil
 	case (destination.created || destination.converted) && input.blank:
-		return nil, nil
+		_, err := docs.SeedRendering(string(input.content))
+		return nil, err
 	case destination.created || destination.converted:
 		return ruleAtCallOf(apicode.InvalidMarkdown,
 			"the document service seeds the upload's text into the live document, which only the call itself writes"), nil

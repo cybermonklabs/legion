@@ -38,9 +38,6 @@ func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	input := step.decoded.body.(createAgentMessageInput)
-	if !step.memberSent("delivery") {
-		input.Delivery = "btw"
-	}
 	return s.judgeMessageCreate(ctx, q, caller, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
 }
 

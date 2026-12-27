@@ -28,7 +28,7 @@ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, 
 	if !on || granted || writer.credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	var message string
+	var message, input string
 	switch {
 	case outage && !writer.credential.Holds(model.ScopeIssueCreate):
 		message = "the Legion daemon's credential holds no " + model.ScopeIssueCreate + " scope, so it opens project " +
@@ -39,11 +39,12 @@ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, 
 	case writer.callerProject != "" && writer.callerProject != project:
 		message = "this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
 			writer.callerProject + " and cannot create issues in another project"
+		input = "project"
 	default:
 		return nil
 	}
 	refusal := missingScopeError(model.ScopeIssueCreate, message)
-	refusal.code = apicode.IssueCreateScopeRequired
+	refusal.code, refusal.input = apicode.IssueCreateScopeRequired, input
 	return refusal
 }
 

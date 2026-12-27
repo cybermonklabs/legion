@@ -71,8 +71,6 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-var dispatchDatabaseVersions = []string{"POSTGRES_17", "POSTGRES_18"}
-
 const dispatchConnectionsPerPod = 138
 
 var (
@@ -1947,13 +1945,13 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
 		}
-		if !slices.Contains(dispatchDatabaseVersions, *args.DatabaseVersion) {
-			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q is none of %s. "+
-				"Dispatch ranks keyword search with the extension that cloudsql.enable_pg_textsearch loads, "+
-				"which the component sets on its instance and Cloud SQL offers on POSTGRES_17 and later, "+
-				"and Dispatch's capability check calls Postgres built-ins that were read against those majors alone. "+
-				"Set one of them (a major-version upgrade of an existing instance), or leave it unset for %s",
-				*args.DatabaseVersion, strings.Join(dispatchDatabaseVersions, " and "), defaultDispatchDatabaseVersion)
+		majorText, postgres := strings.CutPrefix(*args.DatabaseVersion, "POSTGRES_")
+		major, err := strconv.ParseUint(majorText, 10, 64)
+		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
+			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
+				"Dispatch ranks keyword search with the extension that this flag loads, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
+				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
 		}
 		s.databaseVersion = *args.DatabaseVersion
 	}

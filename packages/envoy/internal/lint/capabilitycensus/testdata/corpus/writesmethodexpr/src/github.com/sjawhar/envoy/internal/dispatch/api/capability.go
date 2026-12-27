@@ -27,30 +27,14 @@ type capabilityJudge func(s *server, ctx context.Context, q queryer, step ruleSt
 // capabilityJudges is the judge of each route a capability check judges, by route.
 var capabilityJudges = map[string]capabilityJudge{}
 
-// stepBodyTargetRead answers whether the rows a step's body names are held.
-type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, step ruleStep) (bool, error)
-
-// stepBodyTargets is the read of the body-named targets of each route that has them, by route.
-var stepBodyTargets = map[string]stepBodyTargetRead{}
-
 // sharedPool is the server's pool.
 var sharedPool = &pgxpool.Pool{}
 
 // readyPool is the server's pool once it is ready.
 func (s *server) readyPool() (*pgxpool.Pool, error) { return sharedPool, nil }
 
-// judgeStep judges step on q, the check's read-only transaction: the read of the step's
-// body-named targets, then the route's judge.
+// judgeStep judges step on q, the check's read-only transaction, by the route's judge.
 func (s *server) judgeStep(ctx context.Context, q queryer, step ruleStep, judge capabilityJudge) (*ruleAtCall, error) {
-	if read, declared := stepBodyTargets[step.route]; declared {
-		readable, err := read(s, ctx, q, step)
-		if err != nil {
-			return nil, err
-		}
-		if !readable {
-			return nil, nil
-		}
-	}
 	return judge(s, ctx, q, step)
 }
 

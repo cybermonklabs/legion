@@ -286,7 +286,7 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 			t.Run("later-negative-control-rule", func(t *testing.T) {
 				input := policy(newHeadCommit)
 				input["verdict"] = "pass"
-				pair(t, rig, input, wantDenied("NEGATIVE_CONTROL_REQUIRED"), http.StatusBadRequest, reader.staged, nil)
+				pair(t, rig, input, wantRuleAtCall("NEGATIVE_CONTROL_REQUIRED"), http.StatusBadRequest, reader.staged, nil)
 				requireStored(t, rig.check, newHeadCommit, 0)
 				requireStored(t, rig.call, newHeadCommit, 0)
 			})
@@ -964,7 +964,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "a-pinned-pass-with-no-negative-control",
 		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
 		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": headCommit},
-		want:       matrixRecordsWant(wantDenied("NEGATIVE_CONTROL_REQUIRED")),
+		want:       matrixRecordsWant(wantRuleAtCall("NEGATIVE_CONTROL_REQUIRED")),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "an-after-merge-pass-with-no-negative-control",
 		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
@@ -1215,14 +1215,13 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want:     matrixRecordsWant(wantDenied("ISSUE_CLOSED"), matrixAtBrowser)},
 	{tool: "dispatch_handoff_write", state: "body-of-no-object",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, policy: map[string]any{"phase": "implement", "body": "[1]"},
-		want:       matrixRecordsWant(wantDenied("HANDOFF_INPUT"), matrixAtBrowser),
-		restricted: matrixBodyBeforeTheTarget("HANDOFF_INPUT")},
+		want: matrixRecordsWant(wantDenied("HANDOFF_INPUT"), matrixAtBrowser)},
 	{tool: "dispatch_handoff_write", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, policy: map[string]any{"phase": "review", "actor": matrixOtherSession},
-		withheld: map[string]any{"body": `{"note": "A handoff naming another session."}`},
-		added:    map[string]any{"actor": matrixOtherSession},
-		want:     matrixRecordsWant(wantAllowed(), matrixAtBrowser, matrixProvingSession)},
-
+		withheld:   map[string]any{"body": `{"note": "A handoff naming another session."}`},
+		added:      map[string]any{"actor": matrixOtherSession},
+		want:       matrixRecordsWant(wantAllowed(), matrixAtBrowser, matrixProvingSession),
+		restricted: new(wantTargetWritable())},
 	{tool: "dispatch_lens", state: "on-the-spec",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
 		want: matrixRecordsWant(wantAllowed())},
@@ -1236,6 +1235,10 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": lensAddress(matrixMissingLens)},
 		want:    matrixRecordsWant(wantTargetNotReadable())},
+	{tool: "dispatch_lens", state: "trigger-of-no-lens",
+		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
+		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": matrixLensSpec},
+		want:    matrixRecordsWant(wantDenied("INVALID_POINTER"))},
 	{tool: "dispatch_lens", state: "gone-on",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": lensAddress(matrixGoneLens), "kind": "trade-off"},
 		want: matrixRecordsWant(wantDenied("NODE_GONE"))},

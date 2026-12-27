@@ -502,11 +502,6 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 			w.edge(judge, shifted(judge, call, len(x.Args)))
 		}
 		return
-	case w.readType != nil && types.Identical(value, w.readType):
-		for _, read := range w.reads {
-			w.edge(read, shifted(read, call, len(x.Args)))
-		}
-		return
 	}
 	_, arity, _ := w.c.callPlace(x)
 	if named, ok := types.Unalias(value).(*types.Named); ok && named.Obj().Pkg() != nil && !report.InModule(named.Obj().Pkg().Path()) &&
@@ -532,11 +527,6 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 	}
 	switch {
 	case s.quiet:
-		return
-	case s.bodyReads:
-		for _, read := range w.reads {
-			w.edge(read, shifted(read, call, arity))
-		}
 		return
 	case s.settled:
 		for _, fn := range r.callees(c) {

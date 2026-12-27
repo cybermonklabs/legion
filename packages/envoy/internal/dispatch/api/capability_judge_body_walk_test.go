@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -131,11 +130,10 @@ func sourceTypeName(typ reflect.Type) string {
 }
 
 type judgedBodyShape struct {
-	name        string
-	declared    []string
-	union       bool
-	judge       string
-	bodyTargets string
+	name     string
+	declared []string
+	union    bool
+	judge    string
 }
 
 func (each judgedBodyRoute) shape() judgedBodyShape {
@@ -145,17 +143,7 @@ func (each judgedBodyRoute) shape() judgedBodyShape {
 			shape.declared = append(shape.declared, name)
 		}
 	}
-	if each.judged.bodyTargets != nil {
-		shape.bodyTargets = judgeFuncKey(each.judged.bodyTargets)
-	}
 	return shape
-}
-
-func (shape judgedBodyShape) roots() []string {
-	if shape.bodyTargets == "" {
-		return []string{shape.judge}
-	}
-	return []string{shape.judge, shape.bodyTargets}
 }
 
 type judgedBodyRead struct {
@@ -169,14 +157,11 @@ func judgedBodyFaults(sources judgeBodySourceSet, shapes []judgedBodyShape) []st
 	reads := map[string][]judgedBodyRead{}
 	declaredAt := map[string]map[string]bool{}
 	for _, shape := range shapes {
-		walk := &judgedBodyWalk{sources: sources, route: shape.name, bodyTargets: shape.bodyTargets, seen: map[string]bool{}}
-		for _, root := range shape.roots() {
-			fn := sources.funcs[root]
-			if fn == nil {
-				faults = append(faults, shape.name+": its judge "+root+" is in none of the files the test reads (judgeBodySources)")
-				continue
-			}
-			walk.function(root, stepHoldersOf(fn))
+		walk := &judgedBodyWalk{sources: sources, seen: map[string]bool{}}
+		if fn := sources.funcs[shape.judge]; fn != nil {
+			walk.function(shape.judge, stepHoldersOf(fn))
+		} else {
+			faults = append(faults, shape.name+": its judge "+shape.judge+" is in none of the files the test reads (judgeBodySources)")
 		}
 		for _, fault := range walk.faults {
 			faults = append(faults, shape.name+": "+fault)
@@ -223,8 +208,8 @@ func judgedBodyFaults(sources judgeBodySourceSet, shapes []judgedBodyShape) []st
 }
 
 type judgedBodyHolders struct {
-	steps, decoded, bodies, routed map[string]bool
-	scoped                         []judgedBodyScope
+	steps, decoded, bodies map[string]bool
+	scoped                 []judgedBodyScope
 }
 
 type judgedBodyScope struct {
@@ -233,7 +218,7 @@ type judgedBodyScope struct {
 }
 
 func newJudgedBodyHolders() judgedBodyHolders {
-	return judgedBodyHolders{steps: map[string]bool{}, decoded: map[string]bool{}, bodies: map[string]bool{}, routed: map[string]bool{}}
+	return judgedBodyHolders{steps: map[string]bool{}, decoded: map[string]bool{}, bodies: map[string]bool{}}
 }
 
 func stepHoldersOf(fn *ast.FuncDecl) judgedBodyHolders {
@@ -243,7 +228,6 @@ func stepHoldersOf(fn *ast.FuncDecl) judgedBodyHolders {
 			switch typeNameOf(field.Type) {
 			case "ruleStep":
 				holders.steps[name.Name] = true
-				holders.routed[name.Name] = true
 			case "v2Request":
 				holders.decoded[name.Name] = true
 			}
@@ -253,13 +237,12 @@ func stepHoldersOf(fn *ast.FuncDecl) judgedBodyHolders {
 }
 
 func (h judgedBodyHolders) clone() judgedBodyHolders {
-	return judgedBodyHolders{steps: maps.Clone(h.steps), decoded: maps.Clone(h.decoded), bodies: maps.Clone(h.bodies), routed: maps.Clone(h.routed),
-		scoped: slices.Clone(h.scoped)}
+	return judgedBodyHolders{steps: maps.Clone(h.steps), decoded: maps.Clone(h.decoded), bodies: maps.Clone(h.bodies), scoped: slices.Clone(h.scoped)}
 }
 
 func (h judgedBodyHolders) signature() string {
 	var parts []string
-	for kind, names := range map[string]map[string]bool{"step": h.steps, "decoded": h.decoded, "body": h.bodies, "routed": h.routed} {
+	for kind, names := range map[string]map[string]bool{"step": h.steps, "decoded": h.decoded, "body": h.bodies} {
 		for name := range names {
 			parts = append(parts, kind+":"+name)
 		}
@@ -327,12 +310,10 @@ func (h judgedBodyHolders) handFrom(from judgedBodyHolders, name string, value a
 }
 
 type judgedBodyWalk struct {
-	sources     judgeBodySourceSet
-	route       string
-	bodyTargets string
-	seen        map[string]bool
-	reads       []judgedBodyRead
-	faults      []string
+	sources judgeBodySourceSet
+	seen    map[string]bool
+	reads   []judgedBodyRead
+	faults  []string
 }
 
 func (w *judgedBodyWalk) function(key string, given judgedBodyHolders) {
@@ -472,27 +453,14 @@ func parentAt(parents []ast.Node, depth int) ast.Node {
 func (w *judgedBodyWalk) call(caller string, call *ast.CallExpr, holders judgedBodyHolders, locals judgedBodyLocals) {
 	fn := w.sources.funcs[caller]
 	handed := fmt.Sprintf("%s: %s hands the step or its body to %s", w.sources.files.Position(call.Pos()), caller, types.ExprString(call.Fun))
-	args := call.Args
 	var key string
 	var receiver ast.Expr
-	throughValue := false
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		binding := locals.of(fun)
 		switch {
-		case binding != nil:
-			routeKey, holdsTargets := bodyTargetsKeyOf(locals.once(binding), locals)
-			switch {
-			case !holdsTargets:
-				w.fault(handed + ", a local function value, which the walk cannot follow")
-				return
-			case !w.isRouteKey(routeKey, holders, locals):
-				w.fault(handed + ", which holds judgedRoutes[" + types.ExprString(routeKey) + "].bodyTargets, a key the walk cannot tie to its route")
-				return
-			case w.bodyTargets == "":
-				return
-			}
-			key, throughValue = w.bodyTargets, true
+		case locals.of(fun) != nil:
+			w.fault(handed + ", a local function value, which the walk cannot follow")
+			return
 		case types.Universe.Lookup(fun.Name) != nil:
 			w.fault(handed + ", a builtin, which the walk cannot follow")
 			return
@@ -517,25 +485,16 @@ func (w *judgedBodyWalk) call(caller string, call *ast.CallExpr, holders judgedB
 		w.fault(handed + ", which is in none of the files the test reads (judgeBodySources)")
 		return
 	}
-	if throughValue && callee.Recv != nil && len(args) > 0 {
-		receiver, args = args[0], args[1:]
-	}
 	given := newJudgedBodyHolders()
-	hand := func(name string, value ast.Expr) {
-		given.handFrom(holders, name, value)
-		if w.routedStep(value, holders, locals) {
-			given.routed[name] = true
-		}
-	}
 	params := paramNamesOf(callee)
-	for index, arg := range args {
+	for index, arg := range call.Args {
 		if len(params) == 0 {
 			break
 		}
-		hand(params[min(index, len(params)-1)], arg)
+		given.handFrom(holders, params[min(index, len(params)-1)], arg)
 	}
 	if receiver != nil && callee.Recv != nil && len(callee.Recv.List) > 0 && len(callee.Recv.List[0].Names) > 0 {
-		hand(callee.Recv.List[0].Names[0].Name, receiver)
+		given.handFrom(holders, callee.Recv.List[0].Names[0].Name, receiver)
 	}
 	if !given.empty() {
 		w.function(key, given)
@@ -571,70 +530,6 @@ func fieldNamesOf(fields *ast.StructType) map[string]bool {
 		}
 	}
 	return names
-}
-
-func bodyTargetsKeyOf(expr ast.Expr, locals judgedBodyLocals) (ast.Expr, bool) {
-	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "bodyTargets" {
-		return nil, false
-	}
-	index, ok := ast.Unparen(selector.X).(*ast.IndexExpr)
-	if !ok {
-		return nil, false
-	}
-	routes, ok := ast.Unparen(index.X).(*ast.Ident)
-	if !ok || routes.Name != "judgedRoutes" || locals.of(routes) != nil {
-		return nil, false
-	}
-	return index.Index, true
-}
-
-func (w *judgedBodyWalk) isRouteKey(key ast.Expr, holders judgedBodyHolders, locals judgedBodyLocals) bool {
-	switch key := ast.Unparen(key).(type) {
-	case *ast.BasicLit:
-		name, err := strconv.Unquote(key.Value)
-		return key.Kind == token.STRING && err == nil && name == w.route
-	case *ast.Ident:
-		binding := locals.of(key)
-		return binding != nil && w.isRouteKey(locals.once(binding), holders, locals)
-	case *ast.BinaryExpr:
-		method, ok := ast.Unparen(key.X).(*ast.BinaryExpr)
-		if key.Op != token.ADD || !ok || method.Op != token.ADD {
-			return false
-		}
-		space, ok := ast.Unparen(method.Y).(*ast.BasicLit)
-		return ok && space.Value == `" "` && w.isStepRouteField(method.X, "Method", holders, locals) && w.isStepRouteField(key.Y, "Pattern", holders, locals)
-	}
-	return false
-}
-
-func (w *judgedBodyWalk) isStepRouteField(expr ast.Expr, field string, holders judgedBodyHolders, locals judgedBodyLocals) bool {
-	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != field {
-		return false
-	}
-	route, ok := ast.Unparen(selector.X).(*ast.SelectorExpr)
-	return ok && route.Sel.Name == "route" && w.routedStep(route.X, holders, locals)
-}
-
-func (w *judgedBodyWalk) routedStep(expr ast.Expr, holders judgedBodyHolders, locals judgedBodyLocals) bool {
-	switch expr := ast.Unparen(expr).(type) {
-	case *ast.UnaryExpr:
-		return expr.Op == token.AND && w.routedStep(expr.X, holders, locals)
-	case *ast.StarExpr:
-		return w.routedStep(expr.X, holders, locals)
-	case *ast.Ident:
-		binding := locals.of(expr)
-		switch {
-		case binding == nil || locals.routeChanged || locals.writes[binding] != 1 || locals.routeWrites[binding]:
-			return false
-		case locals.params[binding]:
-			return holders.routed[binding.Name]
-		}
-		value := locals.values[binding]
-		return value != nil && w.routedStep(value, holders, locals)
-	}
-	return false
 }
 
 func isReceiverIdent(expr ast.Expr, fn *ast.FuncDecl, locals judgedBodyLocals) bool {
@@ -689,15 +584,7 @@ func paramNamesOf(fn *ast.FuncDecl) []string {
 	return names
 }
 
-type judgedBodyLocals struct {
-	bindings     map[*ast.Ident]*ast.Ident
-	values       map[*ast.Ident]ast.Expr
-	writes       map[*ast.Ident]int
-	params       map[*ast.Ident]bool
-	routeWrites  map[*ast.Ident]bool
-	routeAliases map[*ast.Ident]bool
-	routeChanged bool
-}
+type judgedBodyLocals map[*ast.Ident]*ast.Ident
 
 type judgedBodyBlock struct {
 	from, to token.Pos
@@ -710,8 +597,7 @@ type judgedBodyName struct {
 }
 
 func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
-	locals := judgedBodyLocals{bindings: map[*ast.Ident]*ast.Ident{}, values: map[*ast.Ident]ast.Expr{}, writes: map[*ast.Ident]int{},
-		params: map[*ast.Ident]bool{}, routeWrites: map[*ast.Ident]bool{}, routeAliases: map[*ast.Ident]bool{}}
+	locals := judgedBodyLocals{}
 	var blocks []*judgedBodyBlock
 	opened := map[*ast.BlockStmt]bool{}
 	open := func(node ast.Node) {
@@ -727,16 +613,12 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 		}
 		return found
 	}
-	declare := func(ident *ast.Ident, at, from token.Pos, value ast.Expr) {
+	declare := func(ident *ast.Ident, at, from token.Pos) {
 		if ident.Name == "_" {
 			return
 		}
 		innermost(at, "").names[ident.Name] = judgedBodyName{binding: ident, from: from}
-		locals.bindings[ident] = ident
-		locals.writes[ident]++
-		if value != nil {
-			locals.values[ident] = value
-		}
+		locals[ident] = ident
 	}
 	params := func(body *ast.BlockStmt, lists ...*ast.FieldList) {
 		open(body)
@@ -747,22 +629,12 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 			}
 			for _, field := range list.List {
 				for _, name := range field.Names {
-					declare(name, body.Pos(), body.Pos(), nil)
+					declare(name, body.Pos(), body.Pos())
 				}
 			}
 		}
 	}
 	params(fn.Body, fn.Recv, fn.Type.Params, fn.Type.Results)
-	for _, list := range []*ast.FieldList{fn.Recv, fn.Type.Params} {
-		if list == nil {
-			continue
-		}
-		for _, field := range list.List {
-			for _, name := range field.Names {
-				locals.params[name] = true
-			}
-		}
-	}
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncLit:
@@ -776,7 +648,7 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 			if node.Tok == token.DEFINE {
 				for _, bound := range []ast.Expr{node.Key, node.Value} {
 					if name, ok := bound.(*ast.Ident); ok {
-						declare(name, node.Pos(), node.X.End(), nil)
+						declare(name, node.Pos(), node.X.End())
 					}
 				}
 			}
@@ -787,32 +659,23 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 				return true
 			}
 			block := innermost(node.Pos(), "")
-			for index, lhs := range node.Lhs {
+			for _, lhs := range node.Lhs {
 				name, ok := lhs.(*ast.Ident)
 				if !ok || name.Name == "_" {
 					continue
 				}
 				if declared, held := block.names[name.Name]; held {
-					locals.bindings[name] = declared.binding
-					locals.writes[declared.binding]++
+					locals[name] = declared.binding
 					continue
 				}
-				var value ast.Expr
-				if len(node.Lhs) == len(node.Rhs) {
-					value = node.Rhs[index]
-				}
-				declare(name, node.Pos(), node.End(), value)
+				declare(name, node.Pos(), node.End())
 			}
 		case *ast.ValueSpec:
-			for index, name := range node.Names {
-				var value ast.Expr
-				if len(node.Names) == len(node.Values) {
-					value = node.Values[index]
-				}
-				declare(name, node.Pos(), node.End(), value)
+			for _, name := range node.Names {
+				declare(name, node.Pos(), node.End())
 			}
 		case *ast.TypeSpec:
-			declare(node.Name, node.Pos(), node.Name.Pos(), nil)
+			declare(node.Name, node.Pos(), node.Name.Pos())
 		}
 		return true
 	})
@@ -840,116 +703,16 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 				named[name] = true
 			}
 		case *ast.Ident:
-			if named[node] || locals.bindings[node] != nil {
+			if named[node] || locals[node] != nil {
 				return true
 			}
 			if block := innermost(node.Pos(), node.Name); block != nil {
-				locals.bindings[node] = block.names[node.Name].binding
+				locals[node] = block.names[node.Name].binding
 			}
-		}
-		return true
-	})
-	alias := func(name, value ast.Expr) {
-		if binding := locals.of(name); binding != nil && locals.holdsRoute(value) {
-			locals.routeAliases[binding] = true
-		}
-	}
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			if len(node.Lhs) == len(node.Rhs) {
-				for index, lhs := range node.Lhs {
-					alias(lhs, node.Rhs[index])
-				}
-			}
-		case *ast.ValueSpec:
-			if len(node.Names) == len(node.Values) {
-				for index, name := range node.Names {
-					alias(name, node.Values[index])
-				}
-			}
-		}
-		return true
-	})
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		var written []ast.Expr
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			if node.Tok != token.DEFINE {
-				written = node.Lhs
-			}
-		case *ast.IncDecStmt:
-			written = []ast.Expr{node.X}
-		case *ast.UnaryExpr:
-			if node.Op == token.AND {
-				written = []ast.Expr{node.X}
-			}
-		case *ast.RangeStmt:
-			if node.Tok == token.ASSIGN {
-				written = []ast.Expr{node.Key, node.Value}
-			}
-		}
-		for _, expr := range written {
-			if binding := locals.of(expr); binding != nil {
-				locals.writes[binding]++
-			}
-			if root, throughRoute := routeWriteRoot(expr); throughRoute {
-				if binding := locals.of(root); binding != nil {
-					locals.routeWrites[binding] = true
-				}
-			}
-			locals.routeChanged = locals.routeChanged || locals.writesThroughRoute(expr)
 		}
 		return true
 	})
 	return locals
-}
-
-func routeWriteRoot(expr ast.Expr) (*ast.Ident, bool) {
-	throughRoute := false
-	for {
-		switch written := ast.Unparen(expr).(type) {
-		case *ast.SelectorExpr:
-			throughRoute = throughRoute || written.Sel.Name == "route"
-			expr = written.X
-		case *ast.StarExpr:
-			expr = written.X
-		case *ast.IndexExpr:
-			expr = written.X
-		case *ast.Ident:
-			return written, throughRoute
-		default:
-			return nil, false
-		}
-	}
-}
-
-func (locals judgedBodyLocals) holdsRoute(expr ast.Expr) bool {
-	switch held := ast.Unparen(expr).(type) {
-	case *ast.SelectorExpr:
-		return held.Sel.Name == "route"
-	case *ast.Ident:
-		return locals.routeAliases[locals.of(held)]
-	}
-	return false
-}
-
-func (locals judgedBodyLocals) writesThroughRoute(written ast.Expr) bool {
-	for {
-		switch through := ast.Unparen(written).(type) {
-		case *ast.SelectorExpr:
-			written = through.X
-		case *ast.StarExpr:
-			written = through.X
-		case *ast.IndexExpr:
-			written = through.X
-		default:
-			return false
-		}
-		if locals.holdsRoute(written) {
-			return true
-		}
-	}
 }
 
 func (locals judgedBodyLocals) of(expr ast.Expr) *ast.Ident {
@@ -957,12 +720,5 @@ func (locals judgedBodyLocals) of(expr ast.Expr) *ast.Ident {
 	if !ok {
 		return nil
 	}
-	return locals.bindings[ident]
-}
-
-func (locals judgedBodyLocals) once(binding *ast.Ident) ast.Expr {
-	if locals.writes[binding] != 1 {
-		return nil
-	}
-	return locals.values[binding]
+	return locals[ident]
 }

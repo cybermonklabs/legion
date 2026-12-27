@@ -66,10 +66,10 @@ func (input carryCheckResultInput) resultWrite(raw []byte) (resultWrite, error) 
 		return resultWrite{}, errorf(apicode.ResultInput, "the carry does not take: %s", strings.Join(unknown, ", "))
 	}
 	if !commitid.Valid(input.CarriedFrom) || input.CarriedFrom == input.Commit {
-		return resultWrite{}, errorf(apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
+		return resultWrite{}, inputErrorf("carried_from", apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
 	}
 	if strings.TrimSpace(input.Reason) == "" || strings.ContainsAny(input.Reason, "\r\n\u0085\u2028\u2029") || utf8.RuneCountInString(input.Reason) > contracts.ResultCarryReasonMax {
-		return resultWrite{}, errorf(apicode.ResultInput, "reason must be one nonblank line of at most %d characters", contracts.ResultCarryReasonMax)
+		return resultWrite{}, inputErrorf("reason", apicode.ResultInput, "reason must be one nonblank line of at most %d characters", contracts.ResultCarryReasonMax)
 	}
 	return resultWrite{
 		checkResultInput: checkResultInput{Actor: input.Actor, Check: input.Check, Commit: input.Commit, Verdict: "pass", Screenshots: input.Screenshots},

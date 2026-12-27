@@ -76,14 +76,9 @@ var judgedRoutes = map[string]judgedRoute{}
 
 type judgeOption struct {
 	readsTargets bool
-	bodyTargets  stepBodyTargetRead
 }
 
 var judgeReadsTargets = judgeOption{readsTargets: true}
-
-func readsBodyTargets(read stepBodyTargetRead) judgeOption {
-	return judgeOption{bodyTargets: read}
-}
 
 func declareCapabilityJudge(route string, judge capabilityJudge, options ...judgeOption) bool {
 	if _, declared := judgedRoutes[route]; declared {
@@ -93,9 +88,6 @@ func declareCapabilityJudge(route string, judge capabilityJudge, options ...judg
 	for _, option := range options {
 		if option.readsTargets {
 			declared.readsTargets = true
-		}
-		if option.bodyTargets != nil {
-			declared.bodyTargets = option.bodyTargets
 		}
 	}
 	judgedRoutes[route] = declared
@@ -153,10 +145,17 @@ func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
 	route := planned.route
 	step := ruleStep{route: route, path: planned.values}
+	unread := false
 	refused := func(err error) (capabilityStepAnswer, error) {
 		refusal := s.handlerRefusalOf(r, err)
 		if refusal.status >= http.StatusInternalServerError {
 			return capabilityStepAnswer{}, err
+		}
+		if step.leavesOutWhatRefuses(err) {
+			if unread {
+				return unreadableTargetStep(), nil
+			}
+			return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonRuleAtCall, Code: refusal.code, Message: refusal.message}, nil
 		}
 		return deniedStep(refusal), nil
 	}
@@ -172,7 +171,6 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		}
 		return inputRefusedStep(refusal, input), nil
 	}
-	unread := false
 	for _, layer := range routeLayerTable {
 		if !layer.applies(route) {
 			continue
@@ -250,7 +248,6 @@ const (
 )
 
 func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (stepTargetRead, error) {
-	route := step.route.Method + " " + step.route.Pattern
 	document := documentRowOf(*step.route)
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
@@ -275,11 +272,6 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			return unread, err
 		}
 	}
-	if read := judgedRoutes[route].bodyTargets; read != nil && step.decoded != nil {
-		if readable, err := read(s, ctx, q, caller, step); err != nil || !readable {
-			return targetUnread, err
-		}
-	}
 	if step.route.Scope != scopeProjectInBody || step.decoded == nil {
 		return targetsRead, nil
 	}
@@ -302,8 +294,6 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	}
 	return targetUnread, nil
 }
-
-type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error)
 
 func (s *server) stepTargetHeld(ctx context.Context, q queryer, of projectPath, value string) (bool, error) {
 	switch of {

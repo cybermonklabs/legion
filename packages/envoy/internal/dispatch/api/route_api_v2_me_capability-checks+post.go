@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,13 +25,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"its reason: TARGET_NOT_READABLE for a target that is missing or that the caller cannot read (the step " +
 			"then names no path, code or message), INPUT_REFUSED for a body the step's decoder refuses, naming the " +
 			"input, and RULE_AT_CALL, with that rule's code, for a rule only the write itself or an outside read " +
-			"decides. Each gap is a part of the call no step covers: NO_DECLARATION for a command no declaration " +
+			"decides, and for one that reads a value the request leaves out. Each gap is a part of the call no " +
+			"step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step reads, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
 			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
 			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
 			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +
-			"comment, a message or a handoff may be left out: the verdict then assumes the call gives a valid one. " +
+			"comment, a message, an edit or a handoff, an ask's question, the reason of an ask's resolution or of a " +
+			"retraction, a project's name, an issue's spec, and an upload's content may be left out: the verdict then " +
+			"assumes the call gives valid prose or file bytes. " +
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: s.postCapabilityCheck,
@@ -47,4 +52,11 @@ type capabilityCheckRequest struct {
 	Command string            `json:"command" required:"true"`
 	Targets map[string]string `json:"targets,omitempty" nullable:"false"`
 	Policy  map[string]any    `json:"policy,omitempty" nullable:"false"`
+}
+
+func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
+	type plain capabilityCheckRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode((*plain)(request))
 }

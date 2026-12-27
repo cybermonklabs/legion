@@ -691,20 +691,6 @@ func judgeFaultMessage(fault routes.JudgeFault) string {
 	case routes.JudgeSecond:
 		return "declareCapabilityJudge names a second judge for " + fault.Route
 	default:
-		return "declareCapabilityJudge gives " + fault.Route + " an option the census cannot read: write judgeReadsTargets, or readsBodyTargets((*server).<read>)"
+		return "declareCapabilityJudge gives " + fault.Route + " an option the census cannot read: write judgeReadsTargets, the one option it reads"
 	}
-}
-
-func (c *checker) bodyReads() []*node {
-	declared, _ := routes.ReadJudges(c.pass, c.files)
-	var reads []*node
-	for _, each := range declared {
-		if each.BodyTargets == nil {
-			continue
-		}
-		if read := c.nodeOf(each.BodyTargets); !slices.Contains(reads, read) {
-			reads = append(reads, read)
-		}
-	}
-	return reads
 }

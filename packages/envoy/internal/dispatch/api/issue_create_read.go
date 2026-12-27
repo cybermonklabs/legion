@@ -55,7 +55,7 @@ func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWri
 	}
 	if input.External != "" {
 		if input.Project == "" {
-			return issueCreate{}, errorf(apicode.InvalidIssue, "project is required when external is set")
+			return issueCreate{}, inputErrorf("project", apicode.InvalidIssue, "project is required when external is set")
 		}
 		if create.externalRepo, create.externalNumber, err = externalRef(input.External); err != nil {
 			return issueCreate{}, err
@@ -116,10 +116,10 @@ func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWri
 		}
 	}
 	if !projectKeyPattern.MatchString(input.Project) {
-		return issueCreate{}, errorf(apicode.InvalidIssue, "%s", projectKeyProblem("project", input.Project))
+		return issueCreate{}, inputErrorf("project", apicode.InvalidIssue, "%s", projectKeyProblem("project", input.Project))
 	}
 	if create.title == "" {
-		return issueCreate{}, errorf(apicode.InvalidIssue, "title is required")
+		return issueCreate{}, inputErrorf("title", apicode.InvalidIssue, "title is required")
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
 		return issueCreate{}, capExceededError("title", length, contracts.IssueTitleMax)

@@ -87,11 +87,7 @@ func ruleAtCallOf(code apicode.Code, detail string, rule any) *ruleAtCall {
 	return &ruleAtCall{code: code, rule: rule}
 }
 
-func declareCapabilityJudge(route string, judge any, options ...stepBodyTargetRead) {
-	for _, read := range options {
-		stepBodyTargets[route] = read
-	}
-}
+func declareCapabilityJudge(route string, judge any) {}
 
 func init() {
 	declareCapabilityJudge("POST /api/v2/writes/param", (*server).judgeParam)

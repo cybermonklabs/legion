@@ -245,7 +245,7 @@ func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string
 }
 
 func handoffPhaseError(phase string) *apiError {
-	return errorf(apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
+	return inputErrorf("phase", apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
 }
 
 func handoffPhaseRefusal(phase string) error {

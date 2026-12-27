@@ -378,7 +378,7 @@ var issuePatchCommitStop = RouteStop{Kind: Holds, Reason: "the ledger's commit o
 
 var issueCreateCommitStop = RouteStop{Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it " +
 	"cannot refuse, and for one whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit " +
-	"(judgeIssueCreateWrite, which names docs.Service.SeedText and docs.Ledger.CommitReading); createIssueFrom constructs its CommitReading " +
+	"(judgeIssueCreateWrite, which names docs.WriteDocumentText and docs.Ledger.CommitReading); createIssueFrom constructs its CommitReading " +
 	"callback as a local literal only for a non-nil command-run mutation, and the literal calls goingIssueCommit with the commit transaction, " +
 	"so an ordinary step passes nil and adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
 	Facts: ledgerPublishFacts}

@@ -72,14 +72,18 @@ func deployWriterOf(actor model.Actor) model.Actor {
 func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
-		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
+		return "", inputErrorf("repo", apicode.DeployInput, "repo must be owner/repo")
 	}
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
 func deployBuildRefusal(program, commit string) error {
-	if !deployProgram.MatchString(program) || !commitid.Valid(commit) {
-		return errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	const message = "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be " + commitid.Words
+	if !deployProgram.MatchString(program) {
+		return inputErrorf("program", apicode.DeployInput, message)
+	}
+	if !commitid.Valid(commit) {
+		return inputErrorf("commit", apicode.DeployInput, message)
 	}
 	return nil
 }

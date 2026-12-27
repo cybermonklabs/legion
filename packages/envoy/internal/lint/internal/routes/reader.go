@@ -98,9 +98,6 @@ func (r *reader) table() {
 	judged, faults := ReadJudges(r.pass, files)
 	for _, each := range judged {
 		r.result.Table.Judges = append(r.result.Table.Judges, each.Judge.Origin().FullName())
-		if each.BodyTargets != nil {
-			r.result.Table.Judges = append(r.result.Table.Judges, each.BodyTargets.Origin().FullName())
-		}
 	}
 	r.result.Table.JudgeUnread = len(faults) > 0
 	r.result.Table.Bindings = importedGoingBindings(r.pass)
@@ -183,12 +180,11 @@ func ReadBindings(pass *analysis.Pass, literal *ast.CompositeLit) ([]Binding, []
 }
 
 // Judged is what one declareCapabilityJudge call declares: the route it judges ("<METHOD>
-// /api/v2<pattern>"), its judge, the read of a step's body-named targets its readsBodyTargets
-// option gives (nil for none), and where.
+// /api/v2<pattern>"), its judge, and where.
 type Judged struct {
-	Route              string
-	Judge, BodyTargets *types.Func
-	At                 token.Pos
+	Route string
+	Judge *types.Func
+	At    token.Pos
 }
 
 // JudgeFault is what ReadJudges cannot read of a declareCapabilityJudge call, or a second
@@ -212,16 +208,15 @@ const (
 	JudgeFunc
 	// JudgeSecond is a second declaration of Route.
 	JudgeSecond
-	// JudgeOption is an option of Route that is neither judgeReadsTargets nor
-	// readsBodyTargets((*server).<read>).
+	// JudgeOption is an option of Route other than judgeReadsTargets.
 	JudgeOption
 )
 
 // ReadJudges reads each declareCapabilityJudge("<METHOD> /api/v2<pattern>", (*server).<judge>,
 // <option>…) call of files, package api's non-test files, in source order, with each call or
 // option it cannot read and each second declaration of a route. An option is judgeReadsTargets,
-// which gives no function, or readsBodyTargets((*server).<read>); any other one is a fault, since
-// it could give a read of a body's targets that no walk of the census would start from.
+// which gives no function; any other one is a fault, since it could give a function that no walk
+// of the census would start from.
 func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault) {
 	scope := pass.Pkg.Scope()
 	declare, _ := scope.Lookup("declareCapabilityJudge").(*types.Func)
@@ -229,7 +224,6 @@ func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault)
 		return nil, nil
 	}
 	readsTargets := scope.Lookup("judgeReadsTargets")
-	bodyTargets, _ := scope.Lookup("readsBodyTargets").(*types.Func)
 	var judged []Judged
 	var faults []JudgeFault
 	declared := map[string]bool{}
@@ -260,22 +254,13 @@ func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault)
 				return true
 			}
 			declared[route] = true
-			each := Judged{Route: route, Judge: judge, At: call.Pos()}
+			judged = append(judged, Judged{Route: route, Judge: judge, At: call.Pos()})
 			for _, option := range call.Args[2:] {
 				if named, ok := ast.Unparen(option).(*ast.Ident); ok && readsTargets != nil && pass.TypesInfo.Uses[named] == readsTargets {
 					continue
 				}
-				var read *types.Func
-				if given, ok := ast.Unparen(option).(*ast.CallExpr); ok && bodyTargets != nil && funcValue(pass, given.Fun) == bodyTargets && len(given.Args) == 1 {
-					read = funcValue(pass, given.Args[0])
-				}
-				if read == nil {
-					fault(JudgeOption, route)
-					continue
-				}
-				each.BodyTargets = read
+				fault(JudgeOption, route)
 			}
-			judged = append(judged, each)
 			return true
 		})
 	}

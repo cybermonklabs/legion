@@ -18,7 +18,6 @@ const (
 	checkWrites     = "writes"
 	capabilityRoute = "POST /api/v2/me/capability-checks"
 	judgeFuncType   = "capabilityJudge"
-	bodyReadType    = "stepBodyTargetRead"
 	depsType        = "Deps"
 	docsPath        = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath  = report.ModulePath + "/internal/dispatch/graphstore"
@@ -151,39 +150,39 @@ type writeFinding struct {
 }
 
 type writesWalk struct {
-	c                   *checker
-	table               Census
-	mode                walkMode
-	sql                 *sqltext.Result
-	tx                  *types.Var
-	begin               *ast.CallExpr
-	judgeType, readType types.Type
-	judges, reads       []*node
-	reached             map[*node]bool
-	judged              map[*node]bool
-	judging             bool
-	sites               map[*node][]writeSite
-	statements          []writeStatement
-	findings            []writeFinding
-	items               map[string]int
-	resolved            map[int]bool
-	called              map[SiteKey]bool
-	builtMet            map[SiteKey]bool
-	paramMet            map[string]bool
-	unkept              map[program.Ref][]outsideCall
-	idle                map[program.Ref]bool
-	assignedVars        map[string]bool
-	gate                typeGate[heldCall]
-	rowReads            []*rowRead
-	reach               *walk
-	useSites            map[*call]writeUse
-	ran                 map[string]bool
-	scanned             map[string]sqlRead
-	valueMet            map[string]bool
-	handed              map[string]bool
-	forwards            map[*node][]forwardUse
-	windowed            *node
-	from, to            token.Pos
+	c            *checker
+	table        Census
+	mode         walkMode
+	sql          *sqltext.Result
+	tx           *types.Var
+	begin        *ast.CallExpr
+	judgeType    types.Type
+	judges       []*node
+	reached      map[*node]bool
+	judged       map[*node]bool
+	judging      bool
+	sites        map[*node][]writeSite
+	statements   []writeStatement
+	findings     []writeFinding
+	items        map[string]int
+	resolved     map[int]bool
+	called       map[SiteKey]bool
+	builtMet     map[SiteKey]bool
+	paramMet     map[string]bool
+	unkept       map[program.Ref][]outsideCall
+	idle         map[program.Ref]bool
+	assignedVars map[string]bool
+	gate         typeGate[heldCall]
+	rowReads     []*rowRead
+	reach        *walk
+	useSites     map[*call]writeUse
+	ran          map[string]bool
+	scanned      map[string]sqlRead
+	valueMet     map[string]bool
+	handed       map[string]bool
+	forwards     map[*node][]forwardUse
+	windowed     *node
+	from, to     token.Pos
 }
 
 type writeTables struct {
@@ -214,10 +213,9 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w.judges = append(w.judges, judges[route].node)
 	}
-	w.reads = c.bodyReads()
 	w.judging = true
 	w.visit(c.apiNode(judgeStepName))
-	for _, origin := range append(slices.Clone(w.judges), w.reads...) {
+	for _, origin := range w.judges {
 		w.visit(origin)
 	}
 	w.judging = false
@@ -335,7 +333,6 @@ func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk
 	}
 	if mode == routeWalk {
 		w.judgeType = c.apiType(judgeFuncType)
-		w.readType = c.apiType(bodyReadType)
 	}
 	return w
 }

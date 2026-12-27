@@ -110,6 +110,7 @@ func judgeVerdict(t *testing.T, served *server, r *http.Request, judged layerJud
 func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	t.Parallel()
 	served := &server{}
+	served.publisherRefusal = legionPublisherRefusalFor(served.routes())
 	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
 		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
@@ -122,7 +123,7 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	publisherNamedAccount := model.Actor{Service: &publisherService,
 		Credential: &model.Credential{ServiceAccount: true, ServiceAccountIssuer: "https://issuer.example"}}
 	unauthorized := layerVerdict{refusal: handlerRefusal{status: http.StatusUnauthorized, code: apicode.Unauthorized.Name(), message: "invalid bearer token"}}
-	publisherRefused := layerVerdict{refusal: handlerRefusal{status: http.StatusForbidden, code: apicode.ReadOnlyToken.Name(), message: legionPublisherReadRefusal}}
+	publisherRefused := layerVerdict{refusal: handlerRefusal{status: http.StatusForbidden, code: apicode.ReadOnlyToken.Name(), message: served.publisherRefusal}}
 	for _, row := range []struct {
 		name, route, path string
 		actor             model.Actor

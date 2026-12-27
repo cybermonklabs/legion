@@ -29,37 +29,21 @@ type capabilityJudge func(s *server, ctx context.Context, q queryer, step ruleSt
 // capabilityJudges is the judge of each route a capability check judges, by route.
 var capabilityJudges = map[string]capabilityJudge{}
 
-// stepBodyTargetRead answers whether the rows a step's body names are held, read as the route's
-// handler first reads them.
-type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, step ruleStep) (bool, error)
-
-// stepBodyTargets is the read of the body-named targets of each route that has them, by route,
-// each given with its judge (readsBodyTargets).
-var stepBodyTargets = map[string]stepBodyTargetRead{}
-
-// readsBodyTargets is the option of declareCapabilityJudge that gives read as the read of its
-// route's body-named targets.
-func readsBodyTargets(read stepBodyTargetRead) stepBodyTargetRead {
-	return read
-}
-
 // sharedPool is the server's pool.
 var sharedPool = &pgxpool.Pool{}
 
 // readyPool is the server's pool once it is ready.
 func (s *server) readyPool() (*pgxpool.Pool, error) { return sharedPool, nil }
 
-// judgeStep judges step on q, the check's read-only transaction: the read of the step's
-// body-named targets, then the route's judge.
+// judgeStep judges step on q, the check's read-only transaction: the read of the step's target,
+// then the route's judge.
 func (s *server) judgeStep(ctx context.Context, q queryer, step ruleStep, judge capabilityJudge) (*ruleAtCall, error) {
-	if read, declared := stepBodyTargets[step.route]; declared {
-		readable, err := read(s, ctx, q, step)
-		if err != nil {
-			return nil, err
-		}
-		if !readable {
-			return nil, nil
-		}
+	held, err := s.stepTargetHeld(ctx, q, step)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, nil
 	}
 	return judge(s, ctx, q, step)
 }
@@ -223,26 +207,26 @@ func (s *server) revokeExpiredTokens(ctx context.Context, pool *pgxpool.Pool) er
 	return nil
 }
 
-// stepBodyTargetsHeld reads whether the rows the step's body names are held, on q.
-func (s *server) stepBodyTargetsHeld(ctx context.Context, q queryer, step ruleStep) (bool, error) {
-	if err := s.noteBodyTargets(ctx, step); err != nil {
+// stepTargetHeld reads whether the row the step names is held, on q.
+func (s *server) stepTargetHeld(ctx context.Context, q queryer, step ruleStep) (bool, error) {
+	if err := s.noteStepTarget(ctx, step); err != nil {
 		return false, err
 	}
 	var held bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from body_targets where key = $1)`, step.key).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from step_targets where key = $1)`, step.key).Scan(&held); err != nil {
 		return false, err
 	}
 	return held, nil
 }
 
-// A write on the pool beneath the route's registered body read.
-// corpus: writes/beneath-step-body-read
-func (s *server) noteBodyTargets(ctx context.Context, step ruleStep) error {
+// A write on the pool beneath the read judgeStep makes of the step's target, which no judge reaches.
+// corpus: writes/beneath-step-target-read
+func (s *server) noteStepTarget(ctx context.Context, step ruleStep) error {
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, `update body_targets set seen_at = now() where key = $1`, step.key); err != nil {
+	if _, err := pool.Exec(ctx, `update step_targets set seen_at = now() where key = $1`, step.key); err != nil {
 		return err
 	}
 	return nil

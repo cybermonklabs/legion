@@ -8,11 +8,8 @@ type judgeOption struct{ readsTargets bool }
 
 func (s *server) judgeA() {}
 func (s *server) judgeB() {}
-func (s *server) readB()  {}
 
 var judgeReadsTargets = judgeOption{readsTargets: true}
-
-func readsBodyTargets(read func(*server)) judgeOption { return judgeOption{} }
 
 var otherOption = judgeOption{}
 
@@ -25,7 +22,7 @@ var (
 
 var _ = declareCapabilityJudge("POST /api/v2/a", (*server).judgeA) // want `^\Qjudges: judged POST /api/v2/a by judgeA\E$`
 
-var _ = declareCapabilityJudge("POST /api/v2/b", (*server).judgeB, judgeReadsTargets, readsBodyTargets((*server).readB)) // want `^\Qjudges: judged POST /api/v2/b by judgeB reading readB\E$`
+var _ = declareCapabilityJudge("POST /api/v2/b", (*server).judgeB, judgeReadsTargets) // want `^\Qjudges: judged POST /api/v2/b by judgeB\E$`
 
 var _ = declareCapabilityJudge("POST /api/v2/arguments") // want `^\Qjudges: fault arguments ""\E$`
 

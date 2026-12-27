@@ -809,10 +809,7 @@ var atCalls = map[SiteKey][]string{
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseResultOnClosedIssue", "api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordNewDeploy"},
-	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
-	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
-	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
-	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write", "graphstore.InvalidPointerError.NamedAt"},
+	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"graphstore.Write", "graphstore.InvalidPointerError.NamedAt"},
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         judgeUploadAtCall,
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         judgeUploadAtCall,
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 3}:         judgeUploadAtCall,
@@ -867,13 +864,10 @@ var atCallReasons = map[string]string{
 		"projects the comment, which only the call reads",
 	"api.delegatedReplierRefusal": "the delivery names another session, and only the Envoy listener says at the call whether this subject " +
 		"holds the message's role or replaced that session",
-	"api.findWrittenNode":       "on names the node the lens is invoked on, which the check leaves out",
-	"api.heldProjectKeyRefusal": "key names the project, which the check leaves out",
 	"api.insertCheckResult": "its insert refuses only on the result row the write itself inserts under the owner locks the call takes, " +
 		"which no step inserts",
 	"api.issuesOpenForResult": "it reads whether the recording issue and the check's issue are open under the owner locks the call " +
 		"takes (lockIssueOwners), which no step takes",
-	"api.lensKindNamed":   "kind names the lens's kind, which the check leaves out, and only the call reads the lens_kind node it names",
 	"api.nearCopyRefusal": "the near-copy gate searches the project in a read of its own, which the call alone makes",
 	"api.parentStatusConflictOf": "each step of a status change checks the parent-status rule on what the steps before it wrote, which " +
 		"only the call writes",

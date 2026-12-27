@@ -186,7 +186,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 
 func projectKeyRefusal(key string) error {
 	if !projectKeyPattern.MatchString(key) {
-		return errorf(apicode.InvalidProject, "%s", projectKeyProblem("key", key))
+		return inputErrorf("key", apicode.InvalidProject, "%s", projectKeyProblem("key", key))
 	}
 	return nil
 }

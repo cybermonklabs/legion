@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,33 +18,26 @@ import (
 )
 
 const (
-	gcpDatabasePin     = "infra/gcp/dispatch.go"
-	gcpDatabaseName    = "dispatchDatabaseVersions"
-	gcpDatabaseDefault = "defaultDispatchDatabaseVersion"
-	awsDatabasePin     = "infra/aws/aurora.go"
-	awsDatabaseName    = "auroraEngineVersion"
+	gcpDatabasePin  = "infra/gcp/dispatch.go"
+	gcpDatabaseName = "defaultDispatchDatabaseVersion"
+	awsDatabasePin  = "infra/aws/aurora.go"
+	awsDatabaseName = "auroraEngineVersion"
 )
 
 func TestEachBuiltinIsReadForThePostgresDispatchRuns(t *testing.T) {
 	t.Parallel()
-	accepted := stringList(t, gcpDatabasePin, gcpDatabaseName)
-	if fallback := stringConstant(t, gcpDatabasePin, gcpDatabaseDefault); !slices.Contains(accepted, fallback) {
-		t.Errorf("%s makes %s where databaseVersion is unset (%s), which %s does not list: default to a version it lists", gcpDatabasePin, fallback,
-			gcpDatabaseDefault, gcpDatabaseName)
+	version := stringConstant(t, gcpDatabasePin, gcpDatabaseName)
+	cloudSQL, ok := strings.CutPrefix(version, "POSTGRES_")
+	if !ok {
+		t.Fatalf("%s sets %s to %q, which names no Cloud SQL version of Postgres", gcpDatabasePin, gcpDatabaseName, version)
 	}
-	var runs []string
-	for _, version := range accepted {
-		major, ok := strings.CutPrefix(version, "POSTGRES_")
-		if !ok {
-			t.Fatalf("%s lists %q in %s, which names no Cloud SQL version of Postgres", gcpDatabasePin, version, gcpDatabaseName)
-		}
-		runs = append(runs, major)
-	}
-	runs = append(runs, strings.Split(stringConstant(t, awsDatabasePin, awsDatabaseName), ".")[0])
-	runs = slices.Compact(slices.Sorted(slices.Values(runs)))
+	aurora, _, _ := strings.Cut(stringConstant(t, awsDatabasePin, awsDatabaseName), ".")
+	runs := []string{cloudSQL, aurora}
+	slices.Sort(runs)
+	runs = slices.Compact(runs)
 	if !slices.Equal(runs, postgresMajors) {
-		t.Errorf("readOnlyBuiltins was read against Postgres %s, and the Dispatch server's database can run %s: read each entry against the documentation of each "+
-			"major it can run, and set postgresMajors to them", strings.Join(postgresMajors, " and "), strings.Join(runs, " and "))
+		t.Errorf("readOnlyBuiltins was read against Postgres %s, and the databases the Dispatch components make run %s by default: read each entry against the "+
+			"documentation of each of those majors, and set postgresMajors to them", strings.Join(postgresMajors, " and "), strings.Join(runs, " and "))
 	}
 }
 
@@ -172,31 +164,14 @@ func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 
 func stringConstant(t *testing.T, path, name string) string {
 	t.Helper()
-	if text, ok := stringLiteral(declaredValue(t, path, token.CONST, name)); ok {
+	if text, ok := stringLiteral(declaredValue(t, path, name)); ok {
 		return text
 	}
 	t.Fatalf("%s declares %s other than as a string literal", path, name)
 	return ""
 }
 
-func stringList(t *testing.T, path, name string) []string {
-	t.Helper()
-	literal, ok := declaredValue(t, path, token.VAR, name).(*ast.CompositeLit)
-	if !ok {
-		t.Fatalf("%s declares %s other than as a composite literal", path, name)
-	}
-	var list []string
-	for _, element := range literal.Elts {
-		text, ok := stringLiteral(element)
-		if !ok {
-			t.Fatalf("%s lists %s in %s, which is no string literal", path, types.ExprString(element), name)
-		}
-		list = append(list, text)
-	}
-	return list
-}
-
-func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.Expr {
+func declaredValue(t *testing.T, path, name string) ast.Expr {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), testcheckout.In(t, filepath.Join("../../..", path)), nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -204,7 +179,7 @@ func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.
 	}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != tok {
+		if !ok || gen.Tok != token.CONST {
 			continue
 		}
 		for _, spec := range gen.Specs {
@@ -216,7 +191,7 @@ func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.
 			}
 		}
 	}
-	t.Fatalf("%s declares no %s %s", path, tok, name)
+	t.Fatalf("%s declares no const %s", path, name)
 	return nil
 }
 

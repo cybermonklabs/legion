@@ -953,6 +953,106 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	requirePairedWithCall(t, "a comment with no body", step, rig.makeCall(t, writer, "dispatch_comment", arguments, nil))
 }
 
+func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	missingLens := lensAddress(capabilityMissingID)
+	otherActor := map[string]any{"kind": "session", "id": "ses-another-lens-writer"}
+	for _, row := range []struct {
+		name, class, code string
+		policy, added     map[string]any
+	}{
+		{
+			name:   "blank finding with missing on",
+			class:  "person-broker",
+			code:   "LENS_INPUT",
+			policy: map[string]any{"on": missingLens, "kind": "trade-off", "findings": []any{"   "}},
+		},
+		{
+			name:   "blank finding with missing triggered_by",
+			class:  "person-broker",
+			code:   "LENS_INPUT",
+			policy: map[string]any{"on": "dispatch://" + capabilityTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}},
+		},
+		{
+			name:   "actor mismatch with missing on",
+			class:  "person-broker",
+			code:   "ACTOR_SESSION_MISMATCH",
+			policy: map[string]any{"on": missingLens, "kind": "trade-off", "actor": otherActor},
+			added:  map[string]any{"actor": otherActor},
+		},
+		{
+			name:   "author visibility with no person and missing on",
+			class:  "shared-agent",
+			code:   "AUTHOR_NAMES_NOBODY",
+			policy: map[string]any{"on": missingLens, "kind": "botec", "visibility": "author"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			caller := rig.class(t, row.class)
+			targets := map[string]string{"issue": capabilityTitled}
+			answer := rig.ask(t, caller, "dispatch_lens", targets, row.policy).answer
+			step := oneStep(t, row.name, answer)
+			if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
+				t.Errorf("%s answered %+v, want denied %s", row.name, answer, row.code)
+			}
+			args := callArguments(targets, row.policy)
+			delete(args, "actor")
+			requirePairedWithCall(t, row.name, step, rig.makeCall(t, caller, "dispatch_lens", args, row.added))
+		})
+	}
+}
+
+func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	writer := rig.class(t, "person-broker")
+	blankTooLarge := strings.Repeat("\u00a0\n\n", 16385)
+	for _, row := range []struct {
+		name    string
+		targets map[string]string
+	}{
+		{name: "issue-upload", targets: map[string]string{"issue": capabilityTitled}},
+		{name: "project-upload", targets: map[string]string{"project": brokerTestProject}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			policy := map[string]any{"name": "blank-large-" + row.name + ".md", "content": blankTooLarge}
+			answer := rig.ask(t, writer, "dispatch_artifact", row.targets, policy).answer
+			step := oneStep(t, row.name, answer)
+			call := rig.makeCall(t, writer, "dispatch_artifact", callArguments(row.targets, policy), nil)
+			if call.status != http.StatusRequestEntityTooLarge || call.code != "REQUEST_TOO_LARGE" {
+				t.Errorf("%s call answered %d %s, want 413 REQUEST_TOO_LARGE", row.name, call.status, call.body)
+			}
+			if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != "REQUEST_TOO_LARGE" {
+				t.Errorf("%s answered %+v, want denied REQUEST_TOO_LARGE", row.name, answer)
+			}
+			requirePairedWithCall(t, row.name, step, call)
+		})
+	}
+}
+
+func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	writer := rig.class(t, "person-broker")
+	create := `"project":"` + brokerTestProject + `","title":"Numbered","force":true,"priority":`
+	for _, row := range []struct{ name, check, method, path, call string }{
+		{"priority 1.0", `{"command":"dispatch_issue","policy":{` + create + `1.0}}`, http.MethodPost, "/api/v2/issues", `{` + create + `1.0}`},
+		{"priority 1e0", `{"command":"dispatch_issue","policy":{` + create + `1e0}}`, http.MethodPost, "/api/v2/issues", `{` + create + `1e0}`},
+		{"expected_sequence 1.0", `{"command":"dispatch_issue_update","targets":{"issue":"` + capabilityTitled + `"},"policy":{"title":"Numbered","expected_sequence":1.0}}`,
+			http.MethodPatch, "/api/v2/issues/" + capabilityTitled, `{"title":"Numbered","expected_sequence":1.0}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checked := rig.check.serve(writer.request(t, http.MethodPost, capabilityChecksPath, json.RawMessage(row.check)))
+			step := oneStep(t, row.name, decodeBody[capabilityAnswerForTest](t, checked))
+			call := rig.call.serve(writer.request(t, row.method, row.path, json.RawMessage(row.call)))
+			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != responseCode(t, call) {
+				t.Errorf("the check answered %+v, and its call %d %s, want the refusal of a number that is no whole one", step, call.Code, call.Body)
+			}
+		})
+	}
+}
+
 func TestACreatesProjectIsReadAsTheCreateTrimsIt(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})

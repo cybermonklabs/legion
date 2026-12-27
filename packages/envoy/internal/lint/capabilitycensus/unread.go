@@ -35,15 +35,15 @@ func because(reasons []string) string {
 }
 
 type shape struct {
-	through                   bool
-	fns                       []*node
-	params                    []paramKey
-	stored                    []*node
-	unkept                    []string
-	settled, bodyReads, quiet bool
-	faults                    []callFault
-	strict                    string
-	group, carried            bool
+	through        bool
+	fns            []*node
+	params         []paramKey
+	stored         []*node
+	unkept         []string
+	settled, quiet bool
+	faults         []callFault
+	strict         string
+	group, carried bool
 }
 
 type callFault struct {
@@ -63,18 +63,15 @@ type unreading struct {
 	params     map[paramKey]bool
 	unresolved []unresolved
 	met        map[string]bool
-	bodyReads  []*node
 	judgeType  types.Type
-	readType   types.Type
 }
 
 func (r *run) readUnread(table Census) {
-	reads := r.c.bodyReads()
 	r.unread = &unreading{
 		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, reported: map[*call]bool{}, passed: map[*call]bool{},
 		params:    map[paramKey]bool{},
 		met:       map[string]bool{},
-		bodyReads: reads, judgeType: r.c.apiType(judgeFuncType), readType: r.c.apiType(bodyReadType),
+		judgeType: r.c.apiType(judgeFuncType),
 	}
 }
 
@@ -138,9 +135,6 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 		case value == nil:
 		case n.name == judgeStepName && paramsOnly(through) && (r.unread.judgeType == nil || types.Identical(value, r.unread.judgeType)):
 			s.settled = true
-			return s
-		case r.unread.readType != nil && types.Identical(value, r.unread.readType):
-			s.bodyReads = true
 			return s
 		}
 	}

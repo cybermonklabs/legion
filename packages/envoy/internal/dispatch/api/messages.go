@@ -583,6 +583,9 @@ func messageBody(body string, blank apicode.Code) (string, error) {
 func validateMessageRouting(input *createMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
+		if input.Target != nil && strings.TrimSpace(*input.Target) != "" && (input.Delivery == nil || !validDelivery(*input.Delivery)) {
+			return "", inputErrorf("delivery", apicode.MessageInput, "%s", err)
+		}
 		return "", errorf(apicode.MessageInput, "%s", err)
 	}
 	input.Target = target

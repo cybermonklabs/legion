@@ -18,8 +18,8 @@ var (
 	_ = declareCapabilityJudge("POST /api/v2/deploys", (*server).judgeDeploy)
 	_ = declareCapabilityJudge("POST /api/v2/projects", (*server).judgeProjectCreate)
 	_ = declareCapabilityJudge("POST /api/v2/projects/{key}/architecture-syncs", (*server).judgeArchitectureSync)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", (*server).judgeIssueHandoff)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation, readsBodyTargets((*server).lensBodyTargetsHeld))
+	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", (*server).judgeIssueHandoff, judgeReadsTargets)
+	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation)
 )
 
 func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
@@ -246,10 +246,8 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 		return nil, err
 	}
 	input = input.trimmed()
-	if step.memberSent("key") {
-		if err := projectKeyRefusal(input.Key); err != nil {
-			return nil, err
-		}
+	if err := projectKeyRefusal(input.Key); err != nil {
+		return nil, err
 	}
 	if step.memberSent("name") {
 		if err := projectNameRefusal(input.Name); err != nil {
@@ -259,9 +257,6 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	candidate, err := projectDefaultAssigneeCandidate(writer.actor, input.DefaultAssignee)
 	if err != nil {
 		return nil, err
-	}
-	if !step.memberSent("key") {
-		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out"), nil
 	}
 	if err := heldProjectKeyRefusal(ctx, q, input.Key); err != nil {
 		return nil, err
@@ -284,11 +279,12 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 	if err := handoffCallerRefusal(caller.human); err != nil {
 		return nil, err
 	}
+	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
+		return nil, err
+	}
 	input := step.decoded.body.(createHandoffV2Input)
-	if step.memberSent("phase") {
-		if err := handoffPhaseRefusal(input.Phase); err != nil {
-			return nil, err
-		}
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
+		return nil, err
 	}
 	author, err := sessionActorOf(caller.actor, input.Actor)
 	if err != nil {
@@ -311,32 +307,16 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	if _, err := issueWriterOf(caller, input.Actor); err != nil {
 		return nil, err
 	}
-	var kind, on *string
-	if step.memberSent("kind") {
-		kind = &input.Kind
-	}
-	if step.memberSent("on") {
-		on = &input.On
-	}
-	if err := lensInvocationRefusal(kind, on, input.Findings, apiV2); err != nil {
+	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, apiV2); err != nil {
 		return nil, err
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.actor); err != nil {
 		return nil, err
 	}
 	key, reader := step.path.PathValue("key"), caller.actor.Recorded()
-	if on == nil {
-		return ruleAtCallOf(apicode.NodeGone, "on names the node the lens is invoked on, which the check leaves out"), nil
-	}
-	if kind == nil {
-		if _, _, err := findWrittenNode(ctx, q, reader, key, input.On); err != nil {
-			return nil, err
-		}
-		return ruleAtCallOf(apicode.InvalidPointer, "kind names the lens's kind, which the check leaves out"), nil
-	}
 	invocation, err := readLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
-		return nil, err
+		return nil, missingNodeUnreadable(err)
 	}
 	visibility, err := graphstore.VisibilityFor(invocation.visibility, caller.actor)
 	if err != nil {
@@ -345,6 +325,11 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	if err := reasoningWriteRefusal(ctx, q, reasoningWrite{issue: key, nodes: invocation.nodes, farEnds: invocation.farEnds}); err != nil {
 		return nil, err
 	}
+	for _, tuple := range invocation.nodes[0].tuples {
+		if err := graphstore.CheckTupleEnds(tuple); err != nil {
+			return nil, err
+		}
+	}
 	if invocation.on.Visibility == graphstore.VisibilityAuthor && visibility != graphstore.VisibilityAuthor {
 		return ruleAtCallOf(apicode.VisibilityWiderThanParent,
 			"the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it"), nil
@@ -352,26 +337,10 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	return nil, nil
 }
 
-func (s *server) lensBodyTargetsHeld(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {
-	input := step.decoded.body.(lensInvocationInput)
-	key, reader := step.path.PathValue("key"), caller.actor.Recorded()
-	if !blankText(input.On) {
-		_, _, err := findWrittenNode(ctx, q, reader, key, input.On)
-		if held, err := bodyNodeHeld(err); err != nil || !held {
-			return false, err
-		}
-	}
-	if input.TriggeredBy != nil {
-		_, _, err := findEndUnderIssue(ctx, q, reader, key, *input.TriggeredBy)
-		return bodyNodeHeld(err)
-	}
-	return true, nil
-}
-
-func bodyNodeHeld(err error) (bool, error) {
+func missingNodeUnreadable(err error) error {
 	var refusal *apiError
-	if errors.As(err, &refusal) {
-		return refusal.code.Status() != http.StatusNotFound, nil
+	if errors.As(err, &refusal) && refusal.code.Status() == http.StatusNotFound {
+		return errStepTargetUnreadable
 	}
-	return err == nil, err
+	return err
 }

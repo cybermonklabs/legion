@@ -74,7 +74,7 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 func (s *server) anchorDocument(ctx context.Context, q queryer, owner owner, input *model.AnchorInput) (model.Artifact, error) {
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {
-		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor artifact is required")
+		return model.Artifact{}, inputErrorf("anchor.artifact", apicode.InvalidAnchor, "anchor artifact is required")
 	}
 	quotePath := input.Quote != nil && input.MarkID == nil
 	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil

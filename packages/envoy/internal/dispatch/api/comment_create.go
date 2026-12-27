@@ -204,7 +204,7 @@ func commentTurnRefusal(turn *string, askThread bool) error {
 		return nil
 	}
 	if !askThread {
-		return errorf(apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+		return inputErrorf("ask_id", apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
 	}
 	if *turn != "human" && *turn != "agent" {
 		return errorf(apicode.InvalidComment, "turn must be human or agent")

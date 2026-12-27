@@ -913,8 +913,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 }
 
 func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
-	if actor.Kind != "session" || attempt < 1 || body == failure {
+	if actor.Kind != "session" || body == failure {
 		return errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	}
+	if attempt < 1 {
+		return inputErrorf("attempt", apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
 	}
 	return nil
 }

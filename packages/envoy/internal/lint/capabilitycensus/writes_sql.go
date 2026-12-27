@@ -418,7 +418,7 @@ func (w *writesWalk) fromHandler(n *node, seen map[*node]bool) bool {
 	if !w.judged[n] {
 		return w.reached[n]
 	}
-	if seen[n] || n == w.c.apiNode(judgeStepName) || slices.Contains(w.judges, n) || slices.Contains(w.reads, n) {
+	if seen[n] || n == w.c.apiNode(judgeStepName) || slices.Contains(w.judges, n) {
 		return false
 	}
 	seen[n] = true

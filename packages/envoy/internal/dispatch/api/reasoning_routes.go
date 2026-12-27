@@ -293,7 +293,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	for index, text := range input.Findings {
 		input.Findings[index] = pmdoc.LineFeeds(text)
 	}
-	if err := lensInvocationRefusal(&input.Kind, &input.On, input.Findings, requestAPIVersion(r)); err != nil {
+	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, requestAPIVersion(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -345,13 +345,13 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-func lensInvocationRefusal(kind, on *string, findings []string, version apiVersion) error {
-	if kind != nil && blankText(*kind) {
-		return errorf(apicode.LensKindRequired,
+func lensInvocationRefusal(kind, on string, findings []string, version apiVersion) error {
+	if blankText(kind) {
+		return inputErrorf("kind", apicode.LensKindRequired,
 			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", lensCatalogueRead(version))
 	}
-	if on != nil && blankText(*on) {
-		return errorf(apicode.LensInput,
+	if blankText(on) {
+		return inputErrorf("on", apicode.LensInput,
 			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
 	}
 	for index, text := range findings {

@@ -588,7 +588,7 @@ func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
 
 func rewordInputRefusal(input editAskInput) error {
 	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		return errorf(apicode.InvalidAsk, "ask edit requires at least one field")
+		return inputErrorf("question", apicode.InvalidAsk, "ask edit requires at least one field")
 	}
 	return nil
 }

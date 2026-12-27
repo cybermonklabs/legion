@@ -312,14 +312,20 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		restricted: matrixBodyBeforeTheTarget("DECISION_BLOCK_IN_BODY")},
 	{tool: "dispatch_message", state: "delivery-reply",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, withheld: matrixPostBody,
-		want:       matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil),
+		added: map[string]any{"attempt": 1},
+		want: matrixMessagesWant(matrixIssuesGate, wantRuleAtCall("REPLY_FORBIDDEN"), map[string]matrixWant{
+			"browser": wantDenied("REPLY_FORBIDDEN"),
+		}),
 		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_message", state: "delivery-reply-in-its-sessions-conversation",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixSessionConversationMessage)}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), map[string]matrixWant{
-			"writing-personal": wantTargetNotReadable(), "shared-agent": wantTargetNotReadable(), "service-token": wantTargetNotReadable(),
+		added: map[string]any{"attempt": 1},
+		want: matrixMessagesWant(matrixIssuesGate, wantRuleAtCall("REPLY_FORBIDDEN"), map[string]matrixWant{
+			"browser": wantDenied("REPLY_FORBIDDEN"), "writing-personal": wantTargetNotReadable(),
+			"shared-agent": wantTargetNotReadable(), "service-token": wantTargetNotReadable(),
 		}),
-		restricted: new(wantDenied("REPLY_FORBIDDEN"))},
+		delegated:  new(wantRuleAtCall("DELEGATION_ONLY_TOKEN")),
+		restricted: new(wantRuleAtCall("REPLY_FORBIDDEN"))},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")}),
@@ -438,19 +444,19 @@ var _ = capabilityMatrixStates{
 		"names a project), and no statement of this server deletes a message, so the message it reads exists"},
 
 	"api.server.deliveredMessage": {noInput: "dispatch_message declares no attempt, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"api.deliveryAttemptOf": {noInput: "dispatch_message declares no attempt, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"api.commandOutcomeRefusal": {noInput: "dispatch_message declares no attempt and no command_outcome, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"api.followUpBlockRefusal": {noInput: "dispatch_message declares no attempt and no in_reply_to_block, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"api.commandOutcomeFollowUpRefusal": {noInput: "dispatch_message declares no attempt and no command_outcome, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"POST /api/v2/messages/{id}/replies api.scanMessage": {noInput: "dispatch_message declares no attempt, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"POST /api/v2/messages/{id}/replies api.scanMessageDelivery": {noInput: "dispatch_message declares no attempt, so its binding of " +
-		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+		"POST /api/v2/messages/{id}/replies answers at-call REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 
 	"api.server.planReplyBlock":   {noInput: "no tool spec declares in_reply_to_block or reply_to_block, the block planReplyBlock reads"},
 	"api.namedBlock.setQuote":     {noInput: "no tool spec declares in_reply_to_block or reply_to_block, the block whose quote it reads"},
