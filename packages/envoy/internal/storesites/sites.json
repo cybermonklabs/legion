@@ -1888,6 +1888,26 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).sendStored",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_GITHUB_CI_COPIES": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).sendStored",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_CI_EVENTS",
       "ordinal": 0,
       "verbs": [
@@ -1901,6 +1921,33 @@
             "ENVOY_WEBHOOKS": "github,slack"
           },
           "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).sendStored",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_GITHUB_CI_COPIES": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "event:ci-copy-webhook-delivery",
+          "probe": {
+            "absent": "no-stream retries stop unless the subject assignment lookup succeeds and names the expected stream; failed delivery remains failed while the listener serves",
+            "refused": "the diagnostic is unresolved and publication retries under its existing context; a failed delivery remains failed while the listener serves",
+            "production": true
+          }
         }
       ]
     },
@@ -2276,10 +2323,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "read"
         },
         {
@@ -2418,10 +2462,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "read"
         },
         {
@@ -2609,8 +2650,7 @@
           "process": "dispatch",
           "settings": {
             "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>",
-            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+            "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
         },
@@ -3687,6 +3727,28 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "openKeyValue",
       "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
+            "ENVOY_STREAMS_OPERATOR_MADE": "",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ],
+      "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
       "store": "KV_envoy_dpop_proofs",
       "ordinal": 0,
       "verbs": [
@@ -3696,6 +3758,14 @@
         {
           "process": "dispatch-listener",
           "settings": {
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
@@ -3719,6 +3789,14 @@
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
         }
       ],
       "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
@@ -3737,6 +3815,36 @@
           "process": "dispatch-listener",
           "settings": {
             "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
+        }
+      ],
+      "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "openKeyValue",
+      "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
+            "ENVOY_STREAMS_OPERATOR_MADE": "",
+            "ENVOY_WEBHOOKS": "github,slack"
           },
           "use": "read"
         }
@@ -3759,6 +3867,14 @@
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
         }
       ],
       "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
@@ -3776,6 +3892,14 @@
         {
           "process": "dispatch-listener",
           "settings": {
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
@@ -3818,6 +3942,14 @@
         {
           "process": "dispatch-listener",
           "settings": {
+            "ENVOY_STREAMS_OPERATOR_MADE": ""
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_NATS_REPLICAS": "3",
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
@@ -4336,6 +4468,23 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "sentAgainOn",
       "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "sentAgainOn",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
       "store": "KV_envoy_roles",
       "ordinal": 0,
       "verbs": [
@@ -4636,7 +4785,7 @@
           "use": "read"
         }
       ],
-      "gate": "(*bus.Client).startKeeper starts no keeper on a client with ENVOY_STREAMS_OPERATOR_MADE=1 (keepBuckets)"
+      "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset; (*bus.Client).startKeeper starts no keeper on a client with ENVOY_STREAMS_OPERATOR_MADE=1 (keepBuckets)"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -4756,7 +4905,7 @@
           "use": "read"
         }
       ],
-      "gate": "(*bus.Client).startKeeper starts no keeper on a client with ENVOY_STREAMS_OPERATOR_MADE=1 (keepBuckets); bus.setKeyValueMaxAge (SetKeyValueMaxAge, ClearKeyValueMaxAge) answers the age the bucket carries and sends no update on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1"
+      "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset; (*bus.Client).startKeeper starts no keeper on a client with ENVOY_STREAMS_OPERATOR_MADE=1 (keepBuckets); bus.setKeyValueMaxAge (SetKeyValueMaxAge, ClearKeyValueMaxAge) answers the age the bucket carries and sends no update on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -5243,10 +5392,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "open",
           "when": "start",
           "by": "loop:intake-takeover"
@@ -7133,6 +7279,10 @@
   "events": [
     {
       "name": "ci-copy-reference",
+      "process": "webhook-listener"
+    },
+    {
+      "name": "ci-copy-webhook-delivery",
       "process": "webhook-listener"
     },
     {

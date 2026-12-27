@@ -530,6 +530,15 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if generation <= attached || after != before {
 		t.Fatalf("the watch attached again at generation %d with version %s; want past %d with %s, since no record changed", generation, after, attached, before)
 	}
+	testwait.Until(t, "the watch to log its second attachment after the reconnect", func() (int, bool) {
+		count := 0
+		for _, record := range logs.Records() {
+			if record.Message == "cistore: the CI record revision watch attached" {
+				count++
+			}
+		}
+		return count, count == 2
+	})
 }
 
 func TestRecordRevisionsAskAgainForAMissingBucketWithinTheLastRetry(t *testing.T) {
@@ -567,12 +576,82 @@ func TestRecordRevisionsAskAgainForAMissingBucketWithinTheLastRetry(t *testing.T
 				if got := armed[0].Sub(fake.Now()); len(armed) != 1 || got != want {
 					t.Fatalf("retry %d waits %s with %d timers armed, want %s with 1 armed", i+1, got, len(armed), want)
 				}
+				if err := conn.FlushWithContext(ctx); err != nil {
+					t.Fatalf("flush before retry %d: %v", i+1, err)
+				}
+				if queued, _, err := opens.Pending(); err != nil || queued != 0 {
+					t.Fatalf("before advancing retry %d, %d unexpected opens were queued (%v)", i+1, queued, err)
+				}
 				fake.Advance(want)
 				if _, err := opens.NextMsgWithContext(ctx); err != nil {
 					t.Fatalf("receive the open of retry %d: %v", i+1, err)
 				}
 			}
 		})
+	}
+}
+
+func TestRecordRevisionsKeepTheirProbeAndCacheWindowsWithALastRetry(t *testing.T) {
+	t.Parallel()
+	const (
+		wantProbeWindow  = 2 * time.Second
+		wantForgetWindow = time.Hour
+	)
+	url := testnats.URL(t)
+	conn := bustest.Connect(t, url)
+	s := openStore(t, conn)
+	run := suiteRun("build", 7, contracts.GithubActionsAppID, "100")
+	if err := s.Record(context.Background(), run); err != nil {
+		t.Fatalf("record %s/%s#%s: %v", run.Owner, run.Repo, run.Number, err)
+	}
+	_, putAt := bucketEntry(t, conn, Key(run.Owner, run.Repo, run.Number, run.SHA))
+	fake := clocktest.New(putAt.Add(45 * time.Minute))
+	client := bustest.Client(t, url)
+	revisions := runRevisions(t, NewRecordRevisions(client, fake, WithRevisionsLastRetry(5*time.Second)))
+	key := RevisionKey(run.Owner, run.Repo, run.Number, run.SHA)
+	testwait.Until(t, "the watch to attach", func() (struct{}, bool) {
+		_, _, watched := revisions.Revisions([]string{key})
+		return struct{}{}, watched
+	})
+	armed := fake.AwaitArmed(t, "the watch's probe and forget timers", 2)
+	if len(armed) != 2 || armed[0].Sub(fake.Now()) != wantProbeWindow || armed[1].Sub(fake.Now()) != wantForgetWindow {
+		t.Fatalf("armed timers at %v from %s, want %s and %s", armed, fake.Now(), wantProbeWindow, wantForgetWindow)
+	}
+	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(fake))
+	if err != nil {
+		t.Fatalf("open the settler's reader: %v", err)
+	}
+	fake.Advance(wantProbeWindow - time.Nanosecond)
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || !held {
+		t.Fatalf("before the probe the settler's read answered held %t (%v), want the record under 1h MaxAge", held, err)
+	}
+	setMaxAge(t, conn, 30*time.Minute)
+	if _, _, watched := revisions.Revisions([]string{key}); !watched {
+		t.Fatal("a nanosecond before the 2s probe the watch already stopped reading watched")
+	}
+	fake.Advance(time.Nanosecond)
+	probedMaxAge(t, revisions, 30*time.Minute, 0)
+	afterProbe := fake.AwaitArmed(t, "the re-armed probe timer", 2)
+	if len(afterProbe) != 2 || afterProbe[0].Sub(fake.Now()) != wantProbeWindow {
+		t.Fatalf("after the probe, armed timers at %v from %s, want next probe in %s", afterProbe, fake.Now(), wantProbeWindow)
+	}
+	if _, _, watched := revisions.Revisions([]string{key}); watched {
+		t.Fatal("right after the MaxAge probe the watch answered watched, want unwatched for 2s")
+	}
+	fake.Advance(wantProbeWindow - 2*time.Nanosecond)
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || !held {
+		t.Fatalf("within 2s of priming under 1h, the settler's read answered held %t (%v), want the cached 1h MaxAge", held, err)
+	}
+	fake.Advance(time.Nanosecond)
+	if _, _, watched := revisions.Revisions([]string{key}); watched {
+		t.Fatal("a nanosecond short of 2s after the MaxAge probe the watch answered watched, want unwatched")
+	}
+	fake.Advance(time.Nanosecond)
+	if _, _, watched := revisions.Revisions([]string{key}); !watched {
+		t.Fatal("2s after the MaxAge probe the watch still answered unwatched, want watched")
+	}
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || held {
+		t.Fatalf("2s after the reader primed under 1h, its read answered held %t (%v), want no record under 30m MaxAge", held, err)
 	}
 }
 

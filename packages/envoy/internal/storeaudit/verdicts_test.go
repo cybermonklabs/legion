@@ -56,7 +56,8 @@ const (
 // name; a control needs a create or update a listed site of its process sends, in each source its
 // grant can show one in; the first hub's Apply is held to each key of a configuration as the server
 // answers it; a readiness read that waits for its answer delays no read after it; a driven session's
-// consumer is no bind of the process; and the stored reports of two builds are compared on their
+// consumer is no bind of the process; an event that only probes a store is driven where the run's
+// settings reach the probe; and the stored reports of two builds are compared on their
 // bound identities, complete runs, hub constraints, timing, phase evidence and least windows the
 // register requires of each run, whatever both reports claim, and whole sets of requests, never
 // repetition counts. One row starts a nats-server of its own, for the lines a real server writes.
@@ -1170,6 +1171,30 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			})
 		}
 	})
+	t.Run("an event that only probes a store is driven where the run's settings reach the probe", func(t *testing.T) {
+		list := register(t)
+		for _, row := range []struct {
+			name, process string
+			over          storesites.Settings
+			want          []string
+		}{
+			{"CI copies on with the webhooks open", storesites.WebhookListener, storesites.Settings{"ENVOY_GITHUB_CI_COPIES": "on"},
+				[]string{"ci-copy-reference", "ci-copy-webhook-delivery", "reconnect"}},
+			{"CI copies off", storesites.WebhookListener, storesites.Settings{"ENVOY_GITHUB_CI_COPIES": ""},
+				[]string{"ci-copy-reference", "reconnect"}},
+			{"CI copies on with no webhook open", storesites.WebhookListener, storesites.Settings{"ENVOY_GITHUB_CI_COPIES": "on", "ENVOY_WEBHOOKS": ""},
+				[]string{"ci-copy-reference", "reconnect"}},
+			{"an event that opens a store, under settings no reach of it has", storesites.Dispatch, storesites.Settings{"DISPATCH_APP_CLIENT_ID": "", "DISPATCH_APP_PEM_B64": ""},
+				[]string{"ci-state-recreated", "ci-verification-read", "role-routed-outbox"}},
+		} {
+			p := processNamed(t, list, row.process)
+			selected := audit.RunSelection{Scenario: audit.ScenarioOwn, Process: p.Name, Settings: audit.ProductionSettings(p, true).With(row.over)}
+			required, err := audit.Requirements(list, p, selected)
+			if err != nil || !slices.Equal(required.Events, row.want) {
+				t.Errorf("%s: the run drives %q (%v), want %q", row.name, required.Events, err, row.want)
+			}
+		}
+	})
 	t.Run("an event whose driver failed fails the run and is not driven", func(t *testing.T) {
 		r := run{process: storesites.Process{Name: storesites.WebhookListener}, build: untagged, hub: firstHub}
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no store", http.StatusServiceUnavailable) }))
@@ -1185,6 +1210,11 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		judged = &errorsOf{TB: t}
 		if driven := droveEvent(judged, r, "RUN01", nil, "ci-copy-reference", "resolved", nil); len(judged.errors) != 0 || !slices.Equal(driven, []string{"ci-copy-reference: resolved"}) {
 			t.Fatalf("the driven event left %q driven and the judgment %q", driven, judged.errors)
+		}
+		steps, err = (&cluster{}).ciCopyWebhookDelivery(t, &runAccount{}, &launch{}, &started{port: target.Listener.Addr().(*net.TCPAddr).Port})
+		judged = &errorsOf{TB: t}
+		if driven := droveEvent(judged, r, "RUN01", nil, "ci-copy-webhook-delivery", steps, err); len(judged.errors) != 1 || len(driven) != 0 {
+			t.Fatalf("a listener that answers the webhook 503 left %q driven and the judgment %q, want one failure", driven, judged.errors)
 		}
 	})
 	t.Run("the run without the added settings is held to the tasks the run with them showed", func(t *testing.T) {
@@ -1401,6 +1431,9 @@ func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity,
 	}
 	if start.ServedAfter != "" {
 		report.Events = slices.Clone(storedEvents[run.Process])
+		if run.Process == storesites.WebhookListener && run.Variant == "ENVOY_GITHUB_CI_COPIES=on" {
+			report.Events = append(report.Events, "ci-copy-webhook-delivery: POST /webhook/github 200")
+		}
 		report.Starts[0].Observation.Barrier = audit.BarrierEvents
 		report.Starts[0].EventsCompleted = reached
 	}
@@ -1455,6 +1488,7 @@ func boundStoredReports(t *testing.T) {
 		empty   = "empty/dispatch/release"
 		control = "control/dispatch-listener/release"
 		own     = "own/dispatch/production/less-absent"
+		copies  = "own/webhook-listener/ENVOY_GITHUB_CI_COPIES=on/release"
 		missing = "missing/dispatch/KV_envoy_sessions/release"
 		waits   = "missing/dispatch/KV_envoy_merge_state/release"
 		stops   = "missing/webhook-listener/ENVOY_NOTIFICATIONS/release"
@@ -1629,6 +1663,14 @@ func boundStoredReports(t *testing.T) {
 			report.Events = report.Events[:1]
 		}, `the run drove the events ["ci-copy-reference"]`},
 		{"the events in another order", list, func(r stored) { slices.Reverse(r.report(first, storeaudit).Events) }, "drove other events"},
+		{"the webhook delivery left out of both builds of a run with CI copies on", list, func(r stored) {
+			both(r, copies, func(report *audit.Report) { report.Events = slices.Clone(storedEvents[storesites.WebhookListener]) })
+		}, `the run drove the events ["ci-copy-reference" "reconnect"], want ["ci-copy-reference" "ci-copy-webhook-delivery" "reconnect"]`},
+		{"the webhook delivery driven in both builds of a run with CI copies off", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				report.Events = append(report.Events, "ci-copy-webhook-delivery: POST /webhook/github 200")
+			})
+		}, `the run drove the events ["ci-copy-reference" "ci-copy-webhook-delivery" "reconnect"], want ["ci-copy-reference" "reconnect"]`},
 		{"a run with no restart", list, func(r stored) {
 			both(r, first, func(report *audit.Report) { report.Starts = report.Starts[:1] })
 		}, "the run has 1 starts"},

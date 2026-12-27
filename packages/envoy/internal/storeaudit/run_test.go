@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -29,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -725,6 +729,8 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 			if registered {
 				drove.sessions = append(drove.sessions, ciFollower)
 			}
+		case "ci-copy-webhook-delivery":
+			steps, err = c.ciCopyWebhookDelivery(t, acc, l, s)
 		case "role-routed-outbox":
 			var claimed, routed string
 			if claimed, err = c.claimRole(t, acc); err == nil {
@@ -823,6 +829,45 @@ func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *s
 		return strings.Join(out, ", "), true, fmt.Errorf("the relay logged no line of the reference %s within %s", reference.Topic, eventSettle)
 	}
 	return strings.Join(append(out, "resolved: "+resolved), ", "), true, nil
+}
+
+func (c *cluster) ciCopyWebhookDelivery(t testing.TB, acc *runAccount, l *launch, s *started) (string, error) {
+	t.Helper()
+	const body = `{"action":"completed","workflow_job":{"id":1000001,"run_id":1000002,"run_attempt":1,` +
+		`"head_sha":"3484a3fb816e0859fd6e1cea078d76385ff50625","head_branch":"main","status":"completed","conclusion":"success",` +
+		`"started_at":"2021-08-05T10:34:58Z","created_at":"2021-08-05T10:33:58Z","completed_at":"2021-08-05T10:38:16Z",` +
+		`"name":"linters","labels":["ubuntu-latest"],"workflow_name":"CodeQL"},` +
+		`"repository":{"id":1000005,"name":"webhook","full_name":"storeaudit/webhook","private":false,` +
+		`"owner":{"login":"storeaudit","id":1000006,"type":"Organization"},"default_branch":"main"},` +
+		`"sender":{"login":"storeaudit","id":1000007,"type":"User"}}`
+	mac := hmac.New(sha256.New, []byte(l.env["ENVOY_GITHUB_WEBHOOK_SECRET"]))
+	mac.Write([]byte(body))
+	status, answer := s.call(t, http.MethodPost, "/webhook/github", body, map[string]string{
+		"X-GitHub-Delivery":   "10dc29af-4aa0-4c49-aaa4-e9856ae38605",
+		"X-GitHub-Event":      contracts.GithubWorkflowJob,
+		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
+	})
+	steps := fmt.Sprintf("POST /webhook/github %d", status)
+	if status != http.StatusOK {
+		return steps, fmt.Errorf("deliver the signed workflow_job: %d %s, want 200", status, answer)
+	}
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stored := range []struct{ stream, subject string }{
+		{topology.CICopiesStream, "envoy.ci.copies.storeaudit.webhook.workflow_job.completed"},
+		{topology.CIReceiptsStream, "envoy.ci.receipts.storeaudit.webhook.workflow_job.completed"},
+	} {
+		msg, err := js.GetLastMsg(stored.stream, stored.subject)
+		if err != nil {
+			return steps, fmt.Errorf("read %s of %s after the delivery: %w", stored.subject, stored.stream, err)
+		}
+		steps += fmt.Sprintf(", %s holds %s at sequence %d", stored.stream, stored.subject, msg.Sequence)
+	}
+	return steps, nil
 }
 
 const eventSettle = 30 * time.Second

@@ -25,7 +25,7 @@ const startRetry = 2 * time.Second
 
 var loopRetry = map[string]time.Duration{
 	"merge-state-open":        2 * time.Second,
-	"intake-takeover":         2 * time.Second,
+	"intake-takeover":         min(30*time.Second, PeriodCap),
 	"ci-intake-bind":          2 * time.Second,
 	"ci-record-revisions":     min(30*time.Second, PeriodCap),
 	"merge-state-reader":      min(5*time.Second, PeriodCap),
@@ -242,14 +242,31 @@ func eventsReaching(list storesites.List, process string, run storesites.Setting
 	return events
 }
 
+func opensOrProbesUnder(list storesites.List, event storesites.Event, run storesites.Settings) bool {
+	probes := false
+	for _, site := range list.Sites {
+		for _, reach := range site.Reached {
+			if reach.Process != event.Process || reach.By != storesites.ByEvent+event.Name {
+				continue
+			}
+			if reach.Use == storesites.UseOpen || reach.Settings.Satisfied(run) {
+				return true
+			}
+			probes = true
+		}
+	}
+	return !probes
+}
+
 func drivenEvents(list storesites.List, run RunSelection) []string {
-	reaching := map[string]bool{}
+	drives := func(event storesites.Event) bool { return opensOrProbesUnder(list, event, run.Settings) }
 	if run.Scenario == ScenarioMissing {
-		reaching = eventsReaching(list, run.Process, run.Settings, run.Variant)
+		reaching := eventsReaching(list, run.Process, run.Settings, run.Variant)
+		drives = func(event storesites.Event) bool { return reaching[event.Name] }
 	}
 	var events []string
 	for _, event := range list.Events {
-		if event.Process == run.Process && (run.Scenario != ScenarioMissing || reaching[event.Name]) {
+		if event.Process == run.Process && drives(event) {
 			events = append(events, event.Name)
 		}
 	}
