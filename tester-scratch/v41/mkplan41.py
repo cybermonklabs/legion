@@ -44,7 +44,8 @@ S = ['-timeout','300s']; cases = {
  'c28': (OX,['TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing','TestAnEarlierTakeThatLandsLateEndsTheTurn']),
  'x01': (OX,['TestAnEventWhoseSinglePublishWentUnansweredGoesAlone']), 'x02': (OX,['TestABatchAnsweredAfterATakeOverMarksNothing','TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing']),
  'x03': (OX,['TestAnEarlierTakeThatLandsLateEndsTheTurn','TestAPausedHolderReadsNothingOnceItsHoldIsAnothers']), 'x04': (OX,['TestEveryEventCommittedBeforeATakeGoesAlone','TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile']),
- 'w1': (OX,['TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond'])}
+ 'w1': (OX,['TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond']),
+ 's1': (BUS,['TestAnUpdateOfTheStreamKeepsAllowBatched','TestTheKeeperKeepsAllowBatched','TestTheSwitchOfRetentionKeepsAllowBatched','TestAStreamOfTheGenerationBeforeKeepsAllowBatched']), 's2': (BUS,['TestTheListenerSetsNoAllowBatchedOfItsOwn']), 's3': (BUS,['TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt'])}
 bodies = lambda ref, name: {p: (re.search(r'^func '+name+r'\(.*?^\}', subprocess.run(['git','-C',C,'show',f'{ref}:{p}'],capture_output=True,text=True).stdout, re.S|re.M) or [''])[0] for p in idx.get(name,[])}
 bad = []
 for p in pos:

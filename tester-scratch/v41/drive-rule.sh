@@ -31,8 +31,8 @@ psql "$DBURL" -Atqc "create database $NAME" || exit 1
 q() { psql "$DB" -Atq -v ON_ERROR_STOP=1 -c "$1"; }
 start() { # name -> sets PID_<name>, URL_<name>
   local port; port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
-  env -i "${ENV2[@]}" DISPATCH_SERVER_URL="http://127.0.0.1:$port" DATABASE_URL="$DB" ENVOY_MACHINE_ID="tester-$1" DISPATCH_PORT="$port" "$R/bin/dispatch" >"$R/$1.log" 2>&1 &
-  PIDS+=($!); declare -g "PID_$1=$!" "URL_$1=http://127.0.0.1:$port"
+  set -m; env -i "${ENV2[@]}" DISPATCH_SERVER_URL="http://127.0.0.1:$port" DATABASE_URL="$DB" ENVOY_MACHINE_ID="tester-$1" DISPATCH_DEV_SIGNIN_SHARED_KEY=tester-rule-shared DISPATCH_PORT="$port" "$R/bin/dispatch" >"$R/$1.log" 2>&1 &
+  PIDS+=($!); set +m; declare -g "PID_$1=$!" "URL_$1=http://127.0.0.1:$port"
   for _ in $(seq 1 1200); do curl -sS -o /dev/null -m 1 "http://127.0.0.1:$port/livez" 2>/dev/null && return; kill -0 "${PIDS[-1]}" 2>/dev/null || { log "$1 exited"; tail -5 "$R/$1.log"; exit 1; }; sleep 0.1; done
 }
 metrics() { curl -sS -m 5 "$1/metrics" | awk '/^envoy_dispatch_outbox_windows_total/{gsub(/.*outcome="|"}/," ");w=w" "$1"="$2} /^envoy_dispatch_outbox_send_seconds_count/{c=$2} END{print "windows["w" ] acknowledged_sends="c+0}'; }
@@ -66,9 +66,9 @@ commit 30 "new, in two's turn"; for _ in $(seq 1 100); do [ "$(q 'select count(*
 echo "two, after a new commit: $(metrics "$URL_two")"; stream
 log "B. a second process, and the holder stopped past its hold"
 start three; sleep 3; echo "three took the hold $(took three) times while two holds it"; b2=$(metrics "$URL_two"); base=$(wc -l <"$R/dump.txt")
-kill -STOP "$PID_two"; for _ in $(seq 1 150); do [ "$(took three)" -ge 1 ] && break; sleep 0.2; done; echo "three took the hold $(took three) times once two is stopped"
+kill -STOP "$PID_two"; sleep 1; echo "two is $(ps -o stat= -p "$PID_two") after SIGSTOP"; for _ in $(seq 1 150); do [ "$(took three)" -ge 1 ] && break; sleep 0.2; done; echo "three took the hold $(took three) times once two is stopped"
 block; commit 30 "while two is stopped"; wait_stream $((base+60)); echo "three, record held: $(metrics "$URL_three")"
-kill -CONT "$PID_two"; sleep 12; echo "two before: $b2"; echo "two after : $(metrics "$URL_two")"; stream
+echo "two is $(ps -o stat= -p "$PID_two") before SIGCONT"; kill -CONT "$PID_two"; sleep 12; echo "two before: $b2"; echo "two after : $(metrics "$URL_two")"; stream
 grep -E "no longer this turn|hold lost|gave up|stopped publishing" "$R/two.log" | tail -4 | cut -c1-260
 unblock; for _ in $(seq 1 150); do [ "$(q 'select count(*) from events where published_at is null')" = 0 ] && break; sleep 0.2; done
 echo "three, once its record goes on: $(metrics "$URL_three")"; echo "two  : $(metrics "$URL_two")"; stream
