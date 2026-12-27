@@ -521,11 +521,11 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 		case !marked:
 			return runtime.Declined, nil
 		case err != nil:
-			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, podUID))
+			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod))
 		}
 		mark = runtime.Marked
 	}
-	if err := r.stopPodRoles(ctx, podUID); err != nil {
+	if err := r.stopPodRoles(ctx, s, v.pod); err != nil {
 		return mark, fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
 	}
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
@@ -533,14 +533,47 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 	return mark, nil
 }
 
-func (r *Runtime) stopPodRoles(ctx context.Context, podUID string) error {
+// stopPodRoles stops every role that runs in the pod and answers an error where a role the pod is
+// bound to holds no connected launcher, so that nothing reads the pod as one whose roles are
+// stopped while a role of it may run on: the round stays open, and no launch evicts the pod on its
+// mark alone.
+func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
+	podUID := string(pod.UID)
 	var stopped []error
 	for token, generation := range r.launchers.running(podUID) {
 		if err := r.launchers.stop(ctx, token, podUID, r.stopFrame(generation)); err != nil {
 			stopped = append(stopped, fmt.Errorf("stop %s's generation %d: %w", token, generation, err))
 		}
 	}
+	silent, err := r.boundRolesWithNoLauncher(ctx, s, podUID)
+	if err != nil {
+		stopped = append(stopped, err)
+	}
+	if len(silent) > 0 {
+		stopped = append(stopped, fmt.Errorf("no launcher of %s is connected, and the pod's role secrets bind it, so no stop reaches a role that may run in it",
+			runtime.JoinRoles(silent)))
+	}
 	return errors.Join(stopped...)
+}
+
+func (r *Runtime) boundRolesWithNoLauncher(ctx context.Context, s *sandbox, podUID string) ([]claim.Role, error) {
+	connected := r.launchers.connectedRoles(podUID)
+	var silent []claim.Role
+	for _, role := range templateRoles(s) {
+		if connected[role] {
+			continue
+		}
+		name := roleSecretName(s.Name, role)
+		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
+		case err != nil:
+			return silent, fmt.Errorf("read launcher secret %s: %w", name, err)
+		case ownedBySandbox(secret.OwnerReferences, s.UID) && secret.Annotations[launcherPodUIDAnnotation] == podUID:
+			silent = append(silent, role)
+		}
+	}
+	return silent, nil
 }
 
 func podKindFor(role claim.Role) podKind {
@@ -571,18 +604,21 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 		return nil, nil
 	}
 	if decidedPod(s, pod, string(pod.UID)) {
-		return nil, runtime.ErrPodDecided
+		return pod, runtime.ErrPodDecided
 	}
 	return pod, nil
 }
 
 func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runtime.DriftReasons, error) {
 	pod, err := r.livePodOf(issue)
+	if pod == nil || string(pod.UID) != podUID {
+		if err != nil && !errors.Is(err, runtime.ErrPodDecided) {
+			return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
-	}
-	if pod == nil || string(pod.UID) != podUID {
-		return nil, nil
 	}
 	agents, err := r.store.PlanAgents(ctx, r.project, issue)
 	if err != nil {
@@ -612,8 +648,8 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 }
 
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	pod, _ := r.livePodOf(issue)
-	if pod == nil {
+	pod, err := r.livePodOf(issue)
+	if pod == nil || err != nil {
 		return "", runtime.PodLack{}
 	}
 	lack := podLack(pod, slot, role)

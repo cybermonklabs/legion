@@ -234,6 +234,30 @@ func (d *launchers) running(podUID string) map[claim.Token]uint64 {
 	return running
 }
 
+func (d *launchers) connectedRoles(podUID string) map[claim.Role]bool {
+	d.mu.Lock()
+	sessions := make(map[claim.Token]*launcherSession, len(d.sessions))
+	for token, session := range d.sessions {
+		if session.podUID == podUID {
+			sessions[token] = session
+		}
+	}
+	d.mu.Unlock()
+	roles := map[claim.Role]bool{}
+	for token, session := range sessions {
+		session.mu.Lock()
+		closed := session.closed
+		session.mu.Unlock()
+		if closed {
+			continue
+		}
+		if slot, named := token.Slot(); named {
+			roles[claim.Role(slot)] = true
+		}
+	}
+	return roles
+}
+
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	d.mu.Lock()
 	session := d.sessions[token]

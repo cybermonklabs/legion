@@ -369,8 +369,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		var ending types.UID
 		old := map[types.UID]bool{}
 		if covered {
+			if replacement != "" {
+				if err := r.guardSessionVolumeReap(bounded, s); err != nil {
+					return fail("replace its sandbox ("+string(replacement)+")", err)
+				}
+			}
 			if !resumed && ownedBy(pod, s.UID) {
 				ending = pod.UID
+			}
+			if ending != "" && live && kind == roundReplacement {
+				if err := r.stopPodRoles(bounded, s, pod); err != nil {
+					return fail("stop the roles of the pod its update round decided to replace", err)
+				}
 			}
 			if s, err = r.recordEnding(bounded, s, pod, live, kind); err != nil {
 				return fail("record the end of its previous pod on its sandbox", err)
