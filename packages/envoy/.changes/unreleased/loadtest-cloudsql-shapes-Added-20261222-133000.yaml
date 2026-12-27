@@ -135,9 +135,8 @@ body: |-
   set the upkeep's tables it says that the check does not show R20's "at a chosen multiple of
   today's" for the index upkeep, since no copy starts with the work the upkeep owes. None of it
   changes a verdict, a limit or a price.
-  Harness test targets compile shared helpers independently, run neighbour schema/profile cases
-  once, and separate the recall test's real build from campaign simulations without extending
-  their time limits.
+  Harness test targets compile shared helpers independently and run neighbour schema/profile cases
+  once without extending their time limits.
   The cluster sampler stops its descendant role loops, pod lookups and exec streams on heartbeat
   loss or TERM, including calls in another process group. Drive sampling uses the same shutdown.
   A named run's pre-window open-documents drive connects to its own Dispatch Service.

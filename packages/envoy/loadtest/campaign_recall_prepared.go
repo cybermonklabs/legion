@@ -75,11 +75,8 @@ func checkPreparedRecallConfig(cfg campaignConfig, state string) error {
 	if !recallDispositionIssue.MatchString(cfg.Issue) || cfg.Issue == cfg.RecallRootIssue {
 		return errors.New("-recall-launcher requires -issue, the campaign's own issue key, which is not its root issue")
 	}
-	if cfg.RecallCommand == "" || cfg.RecallTestPackage != "" || cfg.RecallGOARCH == "" || cfg.RecallBuildLock == "" {
-		return errors.New("-recall-launcher requires -recall-command, its three -recall-input files, -recall-goarch and -recall-build-lock, and takes no -recall-test-package")
-	}
-	if cfg.RecallTestRun != "" || len(cfg.RecallTestFiles) != 0 {
-		return errors.New("-recall-launcher stages the original two Go files; it takes no -recall-test-run or -recall-test-file")
+	if cfg.RecallCommand == "" || cfg.RecallGOARCH == "" || cfg.RecallBuildLock == "" {
+		return errors.New("-recall-launcher requires -recall-command, its three -recall-input files, -recall-goarch and -recall-build-lock")
 	}
 	if cfg.RecallGOARCH != "amd64" && cfg.RecallGOARCH != "arm64" {
 		return errors.New("-recall-goarch must be amd64 or arm64 for the prepared launcher")
@@ -314,7 +311,7 @@ func (c *campaign) preparedRecallArgs(ctx context.Context, args []string, d *cam
 		"CB_RECALL_MAIN_SHA": cfg.BaseCommit, "CB_RECALL_COPY_MULTIPLE": strconv.Itoa(cp.Multiple), "CB_RECALL_OUT": "/work/recall-private/output",
 		"CB_RECALL_FILES": source, "CB_RECALL_BINARY_SHA256": binary}
 	for name, value := range vars {
-		env[campaignGoTestEnv+strings.ToUpper(name)] = value
+		env[campaignRecallEnv+strings.ToUpper(name)] = value
 	}
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		args = append(args, "--check-env", name+"="+env[name])

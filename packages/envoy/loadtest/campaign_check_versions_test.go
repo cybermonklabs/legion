@@ -67,26 +67,6 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 	}
 }
 
-func TestCampaignVersionsTheGoTestByItsOwnFilesNotTheServerCommit(t *testing.T) {
-	const dryRunAt = "dddddddddddddddddddddddddddddddddddddddd"
-	tc := newTestGoTestCampaign(t, nil, dryRunAt)
-	if err := tc.run(tc.start...); err != nil {
-		t.Fatalf("the campaign at %s with the test files the dry run at %s ran ended with %v; it printed:\n%s", testGoTestServer, dryRunAt, err, &tc.out)
-	}
-	if v := tc.stateNow().RecallVersions[0]; v.Commit != testGoTestServer || len(v.Files) != len(testRecallTestFiles) {
-		t.Errorf("the campaign's check version is %+v, want the test's files at %s", v, testGoTestServer)
-	}
-	changed := newTestGoTestCampaign(t, nil, dryRunAt)
-	changed.tools.testFiles[testGoTestServer] = map[string]string{campaignRecallTestFiles[0]: "func TestMeaningRecallCheck(t *testing.T) { t.Log(\"v2\") }\n",
-		campaignRecallTestFiles[1] + "queries.json": "[]\n"}
-	if err := changed.run(changed.start...); err == nil || !strings.Contains(err.Error(), "no dry run ran this check version") {
-		t.Errorf("the campaign whose test files differ from the dry run's ended with %v, want it refused", err)
-	}
-	if len(changed.cluster.creates) != 0 {
-		t.Errorf("the refused campaign made %v", changed.cluster.creates)
-	}
-}
-
 func TestCampaignSendsAFailedRecallPartDryRunToTheChecksOwnerAsInvalid(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	_ = tc.run(tc.start...)
@@ -115,24 +95,5 @@ func TestCampaignSendsAFailedRecallPartDryRunToTheChecksOwnerAsInvalid(t *testin
 		t.Errorf("the copy's record after the failed dry run has outcome %s and fault %s, want invalid and none", rec["outcome"], rec["fault"])
 	case !strings.Contains(tc.out.String(), "post it for the check's owner"):
 		t.Errorf("the failed dry run was not posted for the check's owner; it printed:\n%s", &tc.out)
-	}
-}
-
-func TestCampaignTakesAGoTestTimeOtherThanItsDryRunsByTheFitRule(t *testing.T) {
-	tc := newTestGoTestCampaign(t, nil, testGoTestServer)
-	tc.start[slices.Index(tc.start, "-recall-time")+1] = "30m"
-	if err := tc.run(tc.start...); err != nil {
-		t.Fatalf("the Go test campaign of 30 minutes, its dry run's 20, ended with %v; it printed:\n%s", err, &tc.out)
-	}
-	if a := tc.stateNow().Dumps[0].Copies[0].Recall.Attempts[0]; argAfter(tc.cluster.jobs[a.Job].args, "--deadline") != "3600s" {
-		t.Errorf("the check is bounded at %q, want its 30 minutes and 30 more", argAfter(tc.cluster.jobs[a.Job].args, "--deadline"))
-	}
-	if a := tc.stateNow().Dumps[0].Copies[0].Recall.Attempts[0]; !slices.Contains(checkArgs(tc.cluster.jobs[a.Job].args, "--check-arg"), "-test.timeout=1800s") {
-		t.Errorf("the check took %q, want its given 30-minute test timeout, not the dry run's 20 minutes", checkArgs(tc.cluster.jobs[a.Job].args, "--check-arg"))
-	}
-	unfit := newTestGoTestCampaign(t, nil, testGoTestServer)
-	unfit.start[slices.Index(unfit.start, "-recall-time")+1] = "16h"
-	if err := unfit.run(unfit.start...); err == nil || !strings.Contains(err.Error(), "does not fit") {
-		t.Errorf("the Go test campaign of 16 hours ended with %v, want it refused by the fit rule", err)
 	}
 }

@@ -129,7 +129,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.Config.Repo = filepath.Join(root, "repository")
 	c.st.Config.Namespace = "example"
 	c.st.Config.Image = "example.invalid/loadtest@sha256:" + strings.Repeat("0", 64)
-	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testGoTestServer, testBaseCommit
+	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testFullServerCommit, testBaseCommit
 	c.st.Config.InstancePrefix, c.st.Config.ProdAddress = "example-scratch-", "192.0.2.9"
 	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: map[string][]byte{}}
 	version := &campaignRecallVersion{Files: map[string]string{}, Commit: testRecallCommit, Time: campaignDuration(time.Minute)}
@@ -145,11 +145,11 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.Config.RecallCommand = version.Command
 	c.st.RecallVersions = []*campaignRecallVersion{version}
 	binary := []byte("synthetic retained executable\n")
-	f.identity = recallEvidenceIdentity{Head: testGoTestServer, Main: testBaseCommit, Version: version.ContentVersion,
+	f.identity = recallEvidenceIdentity{Head: testFullServerCommit, Main: testBaseCommit, Version: version.ContentVersion,
 		BinarySHA256: recallRetentionHash(binary), Hashes: version.Files}
 	for name, data := range map[string]string{
 		"executable/meaning-recall.test":  string(binary),
-		"executable/recall-head.txt":      testGoTestServer + "\n",
+		"executable/recall-head.txt":      testFullServerCommit + "\n",
 		"executable/recall-main.txt":      testBaseCommit + "\n",
 		"executable/recall-version.txt":   version.ContentVersion + "  -\n",
 		"executable/recall-binary.sha256": f.identity.BinarySHA256 + "  /synthetic/stage/meaning-recall.test\n",
@@ -164,18 +164,18 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	}
 	f.files["output/evidence.jsonl"] = recallRetentionEvidence(t, f.identity, "")
 	cp := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Instance: "example-scratch-copy", Ready: &at, FrozenAt: &at, Multiple: 1,
-		Recall: &campaignCopyRecall{ServerCommit: testGoTestServer}}
-	c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, ServerCommit: testGoTestServer, Copies: []*campaignCopy{cp}}}
+		Recall: &campaignCopyRecall{ServerCommit: testFullServerCommit}}
+	c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, ServerCommit: testFullServerCommit, Copies: []*campaignCopy{cp}}}
 	f.host = &campaignJob{Name: "c-retain-host", Role: campaignRoleShape, Dump: 1, Wave: 1, Shape: "alone-32", Kind: shapeKindFirst,
 		State: jobSucceeded, Fetched: true, Resumed: true, CreatedAt: at, Dir: c.path("runs", "c-retain-host"),
 		Planned: &campaignPlannedRun{Shape: "alone-32", Kind: shapeKindFirst, Fleet: "sized", Job: "c-retain-host"}}
 	f.attempt = &campaignJob{Name: "c-retain-rc1", Role: campaignRoleRecall, Dump: 1, Copy: cp.Key, Host: f.host.Name,
 		State: jobCreating, CreatedAt: at, Dir: c.path("runs", "c-retain-rc1"), Args: []string{campaignRoleRecall,
-			"--instance", "example-scratch-host", "--deadline", "300s", "--check-commit", testGoTestServer, "--command-file", version.Command,
+			"--instance", "example-scratch-host", "--deadline", "300s", "--check-commit", testFullServerCommit, "--command-file", version.Command,
 			"--check-stage", "/synthetic/stage",
 			"--check-claim", f.claim, "--check-claim-bytes", "3221225472", "--check-evidence-bytes", "1073741824",
 			"--check-version", version.ContentVersion, "--check-file-version", version.Hash, "--check-binary-sha", f.identity.BinarySHA256,
-			"--check-env", "CB_RECALL_HEAD_SHA=" + testGoTestServer, "--check-env", "CB_RECALL_MAIN_SHA=" + testBaseCommit}}
+			"--check-env", "CB_RECALL_HEAD_SHA=" + testFullServerCommit, "--check-env", "CB_RECALL_MAIN_SHA=" + testBaseCommit}}
 	cp.Recall.Attempts = []*campaignRecallAttempt{{Host: f.host.Name, Job: f.attempt.Name, Instance: "example-scratch-host", Claim: f.claim, Version: version.Hash}}
 	c.st.Jobs = []*campaignJob{f.host, f.attempt}
 	f.record = fakeRecallRecord("pass", f.attempt.Args)
@@ -676,10 +676,10 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := filepath.Join(parent, testGoTestServer+"-"+v.Hash+"-amd64")
+	stage := filepath.Join(parent, testFullServerCommit+"-"+v.Hash+"-amd64")
 	binary := []byte("synthetic staged executable\n")
 	for name, data := range map[string]string{
-		"recall-head.txt":      testGoTestServer + "\n",
+		"recall-head.txt":      testFullServerCommit + "\n",
 		"recall-main.txt":      testBaseCommit + "\n",
 		"recall-version.txt":   v.ContentVersion + "  -\n",
 		"meaning-recall.test":  string(binary),
@@ -835,7 +835,7 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	if proof.IncompleteAtLimit == "" || proof.Failure != "" || proof.SetupStop != "" {
 		t.Errorf("dry-run-check.json is %+v, want it incomplete at the limit, with no failure", proof)
 	}
-	if err := checkProof(proof, false, c.version()); err == nil || !strings.Contains(err.Error(), "limit") {
+	if err := checkProof(proof, c.version()); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("a campaign could start from the dry run incomplete at its limit: %v", err)
 	}
 	if post := filepath.Join(f.attempt.Dir, "recall-record.json"); !strings.Contains(f.log.String(), "post in "+post) {

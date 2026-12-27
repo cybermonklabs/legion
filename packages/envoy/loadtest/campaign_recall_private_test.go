@@ -42,8 +42,8 @@ func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
 		t.Fatal("ordered content identity was replaced by the filename-map identity")
 	}
 	v := &campaignRecallVersion{Files: files, ContentVersion: content}
-	proof := campaignCheckProof{Version: files, ContentVersion: content, Inputs: recallVersionInputs(false, v)}
-	if err := checkProof(proof, false, v); err != nil {
+	proof := campaignCheckProof{Version: files, ContentVersion: content, Inputs: recallVersionInputs(v)}
+	if err := checkProof(proof, v); err != nil {
 		t.Fatal(err)
 	}
 	testRecallWrite(t, inputs[0], []byte("mutated original bytes\n"), 0o600)
@@ -51,7 +51,7 @@ func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
 	if err != nil || changed == content || recallVersionHash(changedFiles) == recallVersionHash(files) {
 		t.Fatal("mutating an original did not change both source identities")
 	}
-	if err := checkProof(proof, false, &campaignRecallVersion{Files: changedFiles, ContentVersion: changed}); err == nil {
+	if err := checkProof(proof, &campaignRecallVersion{Files: changedFiles, ContentVersion: changed}); err == nil {
 		t.Fatal("the original dry run proved mutated source")
 	}
 	for _, bad := range [][]string{inputs[:2], append(append([]string{}, inputs...), inputs[0])} {
@@ -60,7 +60,7 @@ func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
 		}
 	}
 	proof.ContentVersion = recallVersionHash(files)
-	if err := checkProof(proof, false, v); err == nil {
+	if err := checkProof(proof, v); err == nil {
 		t.Fatal("accepted the campaign map hash as the ordered content version")
 	}
 	moved := append([]string{}, inputs...)

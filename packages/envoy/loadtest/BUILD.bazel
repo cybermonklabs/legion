@@ -1779,7 +1779,6 @@ go_test(
 # gazelle:exclude campaign_load_test.go
 # gazelle:exclude campaign_marked_recall_test.go
 # gazelle:exclude campaign_plan_test.go
-# gazelle:exclude campaign_recall_build_test.go
 # gazelle:exclude campaign_recall_fixes_test.go
 # gazelle:exclude campaign_recall_inputs_test.go
 # gazelle:exclude campaign_recall_private_test.go
@@ -1910,7 +1909,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -1981,18 +1979,6 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "@org_golang_x_oauth2//:oauth2",
-    ],
-)
-
-# keep
-go_test(
-    name = "loadtest_campaign_recall_build_test",
-    size = "small",
-    srcs = ["campaign_recall_build_test.go"],
-    embed = [":loadtest_lib"],
-    tools = [
-        "git",
-        "go",
     ],
 )
 
