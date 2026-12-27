@@ -204,3 +204,49 @@ func lastNumber(key string) int {
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)
 	return number
 }
+
+func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
+	t.Parallel()
+	const words = "who owns the broadcast order"
+	given := func(t *testing.T, search *reads) string {
+		t.Helper()
+		model := goingtest.NewModel(t, answer("The closest item says who reviews it."))
+		stream := &answerStream{}
+		if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request(words, stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		stream.ended(t)
+		var asked string
+		for _, message := range model.Requests()[0].Messages {
+			if message.Role == "user" {
+				asked += message.Content
+			}
+		}
+		return asked
+	}
+	for _, row := range []struct {
+		name  string
+		reads func() *reads
+	}{
+		{"with items", testReads},
+		{"with no item", func() *reads { return &reads{} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			complete := given(t, row.reads())
+			search := row.reads()
+			search.incomplete = true
+			incomplete := given(t, search)
+			if incomplete == complete {
+				t.Fatalf("an incomplete search gives the model what a complete one does:\n%s", complete)
+			}
+			question, items, found := strings.Cut(complete, "\n--- item\n")
+			if !found {
+				return
+			}
+			if told, rest, _ := strings.Cut(incomplete, "\n--- item\n"); rest != items || len(told) <= len(question) {
+				t.Errorf("an incomplete search is not told before the first item, or changes the items:\n%s", incomplete)
+			}
+		})
+	}
+}

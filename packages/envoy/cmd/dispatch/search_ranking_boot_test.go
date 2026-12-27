@@ -159,20 +159,6 @@ const (
 		"restart Dispatch"
 )
 
-const builtinRankingVersion = 20261225134546
-
-func rollBackBuiltinRanking(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
-	migrations, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == builtinRankingVersion })
-	if _, err := conn.Exec(testwait.Context(t), migrations[at].Down); err != nil {
-		t.Fatalf("run %s: %v", migrations[at].DownName, err)
-	}
-}
-
 func (p *dispatchProcess) seedOfEveryKind(t *testing.T, databaseURL string) []rankedItem {
 	t.Helper()
 	return p.seedRankedItems(t, databaseURL, "Lantern on the harbor wall", "The lantern burns whale oil.",
@@ -229,7 +215,7 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	process.waitHealthy(t)
 	items := process.seedOfEveryKind(t, databaseURL)
 	process.stopped(t)
-	const pending int64 = builtinRankingVersion
+	const pending = 20261225134546
 	conn := connectEventStoreDatabase(t, databaseURL)
 	requirePending := func(after string) {
 		t.Helper()
@@ -245,7 +231,14 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	}
 	leavePending := func(when string) {
 		t.Helper()
-		rollBackBuiltinRanking(t, conn)
+		migrations, err := store.EmbeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == pending })
+		if _, err := conn.Exec(ctx, migrations[at].Down); err != nil {
+			t.Fatalf("run %s: %v", migrations[at].DownName, err)
+		}
 		requirePending(when)
 	}
 

@@ -149,17 +149,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 func (w *numericSnapshotWorld) timedAnswer(t *testing.T, arm numericSnapshotArm, mark int, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	if arm.hedge {
-		meaning, early := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, w.meaning, answered)
-		if early != nil {
-			t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
-		}
-		testwait.Until(t, "the hedge's keyword statement to end", func() (string, bool) {
-			return "it has not ended", statementTraceAt(w.trace.recorded()[mark:], w.keyword, true) >= 0
-		})
-		var cancelled bool
-		if err := w.database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(meaning)).Scan(&cancelled); err != nil || !cancelled {
-			t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", meaning, cancelled, err)
-		}
+		endHeldMeaningStatement(t, w.database, w.trace, mark, w.meaning, w.keyword, true, answered)
 	}
 	return testwait.Receive(t, "the search to answer", answered)
 }

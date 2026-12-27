@@ -16,10 +16,8 @@ import (
 type Ranker int
 
 const (
-	// RankerUndecided is the ranker of the zero SearchRanking.
-	RankerUndecided Ranker = iota
 	// RankerBM25 ranks with the bm25 indexes of the extension pg_textsearch.
-	RankerBM25
+	RankerBM25 Ranker = iota + 1
 	// RankerBuiltin ranks with PostgreSQL's built-in text search.
 	RankerBuiltin
 )
@@ -137,7 +135,7 @@ func createTextsearchWhereLoaded(ctx context.Context, tx pgx.Tx) (SearchRanking,
 
 type transaction func(ctx context.Context, fn func(context.Context, pgx.Tx) error) error
 
-func (s *Store) decideSearchRanking(ctx context.Context, in transaction) (SearchRanking, error) {
+func (s *Store) decideSearchRanking(ctx context.Context, in transaction) error {
 	var ranking SearchRanking
 	attempt := func(ctx context.Context, decide func(context.Context, pgx.Tx) (SearchRanking, error)) error {
 		return in(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -157,17 +155,17 @@ func (s *Store) decideSearchRanking(ctx context.Context, in transaction) (Search
 		})
 	}
 	if err != nil {
-		return SearchRanking{}, err
+		return err
 	}
 	s.ranking.Store(&ranking)
-	return ranking, nil
+	return nil
 }
 
 // DecideSearchRanking decides how keyword search ranks for a serving process whose migrations a
 // separate run applied, and creates the extension pg_textsearch where the server loads its
 // library. It waits for no migration key, which the next release's migrate run can hold for a
 // whole index build while this server restarts.
-func (s *Store) DecideSearchRanking(ctx context.Context) (SearchRanking, error) {
+func (s *Store) DecideSearchRanking(ctx context.Context) error {
 	return s.decideSearchRanking(ctx, func(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return fn(ctx, tx) })
 	})

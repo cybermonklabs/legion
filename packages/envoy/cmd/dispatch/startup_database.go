@@ -70,7 +70,7 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
-		if _, err := database.DecideSearchRanking(ctx); err != nil {
+		if err := database.DecideSearchRanking(ctx); err != nil {
 			slog.Error("dispatch: decide how keyword search ranks", "error", err)
 			startup.exitBoot()
 		}
