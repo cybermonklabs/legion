@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -187,7 +186,7 @@ func (r *BusNativeRemoval) Transfer(ctx context.Context, sessionID string) (Tran
 // Remove asks catch-up once, under a fresh attempt id and the record's stable change id.
 func (r *BusNativeRemoval) Remove(ctx context.Context, request NativeRemovalRequest) (NativeRemovalResult, error) {
 	answer, err := r.conn.DispatchUnfollow(ctx, r.identity, listenerwire.CatchupDispatchUnfollowRequest{
-		RequestID: id.New(), SessionID: request.SessionID, Topics: request.Topics, Change: request.Change,
+		SessionID: request.SessionID, Topics: request.Topics, Change: request.Change,
 		Asker: listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupDispatchAskerKind(request.Asker.Kind.Wire()), ID: request.Asker.ID},
 	})
 	switch {

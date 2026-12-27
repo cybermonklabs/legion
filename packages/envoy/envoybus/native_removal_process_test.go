@@ -60,25 +60,23 @@ func TestDispatchUnfollowAnswersEachOutcome(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, answer.Result)
 	require.Equal(t, uint64(1), answer.Result.Contexts)
-	removal.RequestID = id.New()
 	repeated, err := client.DispatchUnfollow(testnats.Context(t), nativeRemovalIdentity, removal)
 	require.NoError(t, err)
 	require.Equal(t, answer.Result, repeated.Result)
-	removal.RequestID = id.New()
 	removal.Change = id.New()
-	removal.SessionID = "not-native"
+	removal.SessionID = "ses.invalid"
 	notNative, err := client.DispatchUnfollow(testnats.Context(t), nativeRemovalIdentity, removal)
 	require.NoError(t, err)
+	require.NotNil(t, notNative.Refusal)
 	require.Equal(t, listenerwire.CatchupRefusalNotNative, notNative.Refusal.Code)
 	removal.SessionID = sid
 	removal.Change = "probe"
-	removal.RequestID = id.New()
 	refused, err := client.DispatchUnfollow(testnats.Context(t), nativeRemovalIdentity, removal)
 	require.NoError(t, err)
+	require.NotNil(t, refused.Refusal)
 	require.Equal(t, listenerwire.CatchupRefusalBadRequest, refused.Refusal.Code)
 	wrong := nativeRemovalConnection(t, cluster.URLs()[0], cluster.Operator.Seed, "_INBOX")
 	removal.Change = id.New()
-	removal.RequestID = id.New()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	_, err = wrong.DispatchUnfollow(ctx, nativeRemovalIdentity, removal)
 	cancel()

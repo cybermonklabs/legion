@@ -121,7 +121,6 @@ go_library(
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
-        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

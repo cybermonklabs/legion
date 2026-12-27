@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -30,12 +31,14 @@ func ConnectNativeRemoval(urls []string, options ...ConnectOption) (*NativeRemov
 // Close closes the native removal connection.
 func (c *NativeRemovalClient) Close() { c.client.Close() }
 
-// DispatchUnfollow sends the request without validating it and decodes catch-up's answer.
+// DispatchUnfollow sends the request under a fresh request id, without validating it, and decodes
+// catch-up's answer.
 func (c *NativeRemovalClient) DispatchUnfollow(ctx context.Context, identity string, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, error) {
 	subject, err := listenerwire.CatchupDispatchUnfollowSubject(identity)
 	if err != nil {
 		return listenerwire.CatchupDispatchUnfollowAnswer{}, err
 	}
+	request.RequestID = id.New()
 	data, err := json.Marshal(request)
 	if err != nil {
 		return listenerwire.CatchupDispatchUnfollowAnswer{}, err

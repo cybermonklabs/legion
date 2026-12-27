@@ -35,7 +35,8 @@ func ConnectNativeRemoval(name string, urls []string, environment func(string) (
 	return &NativeRemovalClient{client: client}, nil
 }
 
-// DispatchUnfollow sends one request without validating it and returns its decoded answer.
+// DispatchUnfollow sends one request under a request id it draws, without validating it, and returns
+// its decoded answer.
 func (c *NativeRemovalClient) DispatchUnfollow(ctx context.Context, identity string, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, error) {
 	return c.client.DispatchUnfollow(ctx, identity, request)
 }

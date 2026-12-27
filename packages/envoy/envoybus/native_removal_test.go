@@ -34,7 +34,7 @@ func nativeRemovalConnection(t *testing.T, uri, seed, prefix string) *envoybus.N
 
 func unfollowRequest() listenerwire.CatchupDispatchUnfollowRequest {
 	return listenerwire.CatchupDispatchUnfollowRequest{
-		RequestID: strings.Repeat("1", 32), SessionID: "ses_adapter", Topics: []string{"notifications.dispatch.issue.TEST-1.>"}, Change: strings.Repeat("2", 32),
+		SessionID: "ses_adapter", Topics: []string{"notifications.dispatch.issue.TEST-1.>"}, Change: strings.Repeat("2", 32),
 		Asker: listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerPerson, ID: "person"},
 	}
 }
@@ -47,6 +47,7 @@ func TestDispatchUnfollowMapsEachAnswer(t *testing.T) {
 	require.NoError(t, err)
 	client := nativeRemovalConnection(t, uri, "", nativeRemovalPrefix)
 	retry := uint64(17)
+	drawn := map[string]bool{}
 	for _, row := range []struct {
 		name                                       string
 		refusal                                    *listenerwire.CatchupRefusal
@@ -121,7 +122,12 @@ func TestDispatchUnfollowMapsEachAnswer(t *testing.T) {
 					require.Equal(t, uint64(9), *answer.Result.Seq)
 				}
 			}
-			require.Equal(t, request, testwait.Receive(t, "the unfollow request", heard))
+			sent := testwait.Receive(t, "the unfollow request", heard)
+			require.Regexp(t, "^[0-9a-f]{32}$", sent.RequestID)
+			require.False(t, drawn[sent.RequestID], "two attempts share a request id")
+			drawn[sent.RequestID] = true
+			request.RequestID = sent.RequestID
+			require.Equal(t, request, sent)
 		})
 	}
 	require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
