@@ -251,7 +251,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the waiting boot runs on a pool at the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements past.
+//nolint:paralleltest // its boots run under contexts of 10 s and of a minute, wall-clock bounds parallel tests' load could push them past.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -285,9 +285,9 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
 	defer cancelOwed()
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds := &waitBounds{}
-	traced := storetest.TracedStore(t, atRoleDefault(t, database, storetest.LockWaitRoleDefault), bounds)
-	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", storetest.LockWaitRoleDefault)
+	bounds := &waitBounds{wait: &lockWaitBounds{lock: `select pg_advisory_lock($1)`}}
+	traced := storetest.TracedStore(t, database, bounds)
+	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
 	booted := make(chan error, 1)
 	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
@@ -310,13 +310,6 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
-	storetest.HoldPastTheDefault(t)
-	select {
-	case err := <-booted:
-		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock %s past the role's default of %s, want it to wait for the lock: the wait lifts that default",
-			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
-	default:
-	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
@@ -324,6 +317,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
+	bounds.wait.requireNone(t, "the boot's wait for the step's lock")
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
 	}
