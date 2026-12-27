@@ -20,6 +20,13 @@ func TestOne(t *testing.T) {
 }
 
 func TestTwo(t *testing.T) { t.Run("elsewhere", func(t *testing.T) {}) }
+
+func TestThree(t *testing.T) {
+	t.Run("named", helper)
+	{
+		t.Run("below", func(t *testing.T) {})
+	}
+}
 GO
 git -C "$T/repo" init -q && git -C "$T/repo" add . &&
 	git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm fixture || exit 70
@@ -69,7 +76,15 @@ expect "the same in a row that does not pass" 0 "0 of them passing,    1 site(s)
 world PASS elsewhere
 expect "a computed name whose text is a literal of another test" 0 "computed, and the literal of that text is in another test"
 world PASS inner
-expect "a computed name whose text is a literal of its own test" 1 "WRONG unproven"
+expect "a computed name whose text is a literal of another subtest" 0 "computed, and the literal of that text is in another subtest"
+world PASS "a:_b"
+sed -i.was '/TestOne\/a:_b/d' "$T/w/inventory/$R.subtests"
+keyed ""
+expect "a computed name whose text is a literal right below its test" 1 "WRONG unproven"
+world PASS "a:_b"
+printf 'd\t?TestThree\ta_test.go:9\ta loop decides how often it runs: c.name\tcomputed\n' >>"$T/w/inventory/$R.subtests"
+printf '{"Action": "pass", "Test": "TestThree/below"}\n' >>"$T/w/inventory/$R.run.jsonl"
+expect "a literal after a call that names its function" 1 "WRONG unproven: ${C:0:12} ./$P plain TestThree/below"
 world PASS "a:_b"
 printf 'd\tTestOne\n' >"$T/w/inventory/$R.subtests"
 keyed ""

@@ -12,8 +12,8 @@ Where they do not, the name is let go, and it must be in a class that says why:
   inside         the code computes a subtest it is in, so it runs with its parent
   computed       the code computes its last part, and the literal of that text is not its source:
                  the code computes a subtest around it too, so its whole name is computed; or the
-                 literal is in another test; or it is in a function that this test's file does not
-                 name. A literal in this test, or in a function its file names, is `unproven`
+                 literal is in another test, in another subtest, or in a function that this test's
+                 file does not name
   unproven       its last part may come from that literal, so its row may not pass
   unsettled      the source does not settle it, so its row may not pass
   unknown        none of these: the judge has no reading of it
@@ -30,7 +30,10 @@ import sys
 
 import names
 
-RUN = re.compile(rb"\.Run\(\s*(\"(?:[^\"\\\n]|\\.)*\"|`[^`]*`)\s*,")
+# The tokens that say in which call of Run a piece of code stands. Strings and comments are read
+# whole, so that a brace in one is none.
+TOKEN = re.compile(rb"\.Run\(\s*(?P<name>\"(?:[^\"\\\n]|\\.)*\"|`[^`]*`)\s*,|(?P<run>\.Run\()|(?P<open>\{)|(?P<close>\})|"
+                   rb"\"(?:[^\"\\\n]|\\.)*\"|`[^`]*`|'(?:[^'\\\n]|\\.)+'|//[^\n]*|/\*.*?\*/", re.S)
 ROW = re.compile(r"(FAIL|INCOMPLETE|PASS) +([0-9a-f]{40}) +(\S+) +(\S+) ")
 KEY = re.compile(r"[0-9a-f]{64}")
 TEST = re.compile(r"(Test|Fuzz|Example|Benchmark)")
@@ -38,8 +41,40 @@ WORD = re.compile(rb"\w+")
 FUNC = re.compile(rb"^func (?:\([^)]*\) )?(\w+)", re.M)
 
 
+def inside_call(code):
+    """Whether code that follows `.Run(` is still between the parentheses of that call."""
+    depth = 1
+    for c in code:
+        depth += (c == 40) - (c == 41)
+        if not depth:
+            return False
+    return True
+
+
+def calls_of(body):
+    """[(name, line, the function around it, the subtest around it)] for each call of Run that a
+    string literal names. The subtest is None where no call of Run is around it, and "" where the
+    code computes the name of the one that is."""
+    starts = [(m.start(), m.group(1).decode()) for m in FUNC.finditer(body)]
+    found, braces, waiting, since = [], [], None, 0
+    for m in TOKEN.finditer(body):
+        if m["name"] or m["run"]:
+            waiting, since = names.spelled(m["name"].decode()) or "" if m["name"] else "", m.end()
+            if m["name"]:
+                function = [name for at, name in starts if at < m.start()]
+                around = [run for run in braces if run is not None]
+                found.append((waiting, body.count(b"\n", 0, m.start()) + 1, function[-1] if function else "", around[-1] if around else None))
+        elif m["open"]:
+            # A call given a function by its name has no body here, and the next brace is not its.
+            braces.append(waiting if waiting is not None and inside_call(body[since:m.start()]) else None)
+            waiting = None
+        elif m["close"] and braces:
+            braces.pop()
+    return found
+
+
 def literals_at(clone, commit, cache):
-    """{path: [(name, line, the function around it)]} for each Go file of packages/envoy."""
+    """{path: (its calls_of, its tests, the words of a file that holds tests)} for each Go file."""
     listing = subprocess.check_output(["git", "-C", clone, "ls-tree", "-r", commit, "packages/envoy"], text=True)
     files = {}
     for line in listing.splitlines():
@@ -55,11 +90,7 @@ def literals_at(clone, commit, cache):
             body = batch.stdout.read(size)
             batch.stdout.read(1)
             starts = [(m.start(), m.group(1).decode()) for m in FUNC.finditer(body)]
-            found = []
-            for m in RUN.finditer(body):
-                around = [name for at, name in starts if at < m.start()]
-                found.append((names.spelled(m.group(1).decode()), body.count(b"\n", 0, m.start()) + 1, around[-1] if around else ""))
-            cache[blob] = found, {name for _, name in starts if TEST.match(name)}, {w.decode() for w in WORD.findall(body)} if any(TEST.match(n) for _, n in starts) else set()
+            cache[blob] = calls_of(body), {name for _, name in starts if TEST.match(name)}, {w.decode() for w in WORD.findall(body)} if any(TEST.match(n) for _, n in starts) else set()
     return {path: cache[blob] for path, blob in files.items()}
 
 
@@ -90,8 +121,8 @@ def main(workdir, commits, programs, judged, clone, results=None):
                         found, tests, words = tree.get(directory + "/" + name, ((), (), ()))
                         for test in tests:
                             callers[test] = words
-                        for literal, line, function in found:
-                            spelled[literal].append(("%s/%s:%d" % (directory, name, line), function))
+                        for literal, line, function, around in found:
+                            spelled[literal].append(("%s/%s:%d" % (directory, name, line), function, around))
             kept, fresh = keys("%s/%s.kept.keys" % (results, row)), keys("%s/%s.fresh.keys" % (results, row))
             scanned, refusals = set(), []
             for line in lines("%s/inventory/%s.subtests" % (workdir, row)):
@@ -118,14 +149,19 @@ def main(workdir, commits, programs, judged, clone, results=None):
                     parent = "/".join(parts[:-1])
                     while "/" in parent and parent not in settled:
                         parent = parent.rpartition("/")[0]
-                    near = [s for s in at if s[1] == parts[0] or not TEST.match(s[1]) and s[1] in callers.get(parts[0], ())]
+                    # The calls that can give a subtest of this parent this name: one in a subtest
+                    # of the parent's own name, or one in no subtest, which is right below the test
+                    # it is in, or below any that calls the function it is in.
+                    last = names.unnumbered(parent.rpartition("/")[2])
+                    mine = [s for s in at if s[1] == parts[0] or not TEST.match(s[1]) and s[1] in callers.get(parts[0], ())]
+                    near = [s for s in mine if s[2] == last or s[2] is None and (s[1] != parts[0] or "/" not in parent)]
                     if settled.get(parent, ("",))[0] in ("computed", "inside"):
                         says = "computed, in a subtest whose name the code computes too"
                     elif near:
                         says, at = "unproven", near
                     else:
                         says = "computed, and the literal of that text is in %s" % (
-                            "another test" if all(TEST.match(s[1]) for s in at) else "a function its file does not name")
+                            "another subtest" if mine else "another test" if all(TEST.match(s[1]) for s in at) else "a function its file does not name")
                 count[says] += 1
                 rows[says].add((commit, program, variant))
                 sites[says].add((at[0][0].rsplit(":", 1)[0], at[0][1], parts[-1]))
