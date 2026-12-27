@@ -1389,7 +1389,7 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 	}
 	pass()
 	wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer"))
-	copies := publisher.all()[2:]
+	copies := publisher.all()[1:]
 	if len(copies) != 1 || copies[0].Topic != sessionTopic || copies[0].DedupeKey != wantKey {
 		t.Fatalf("the passes after the outage published %#v, want s1's copy once, to %s keyed %q",
 			copies, sessionTopic, wantKey)

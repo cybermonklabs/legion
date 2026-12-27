@@ -153,7 +153,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 	refusal := errors.Join(decodeErr, kindErr)
 	switch {
 	case refusal != nil:
-	case !envoybus.ValidRole(body.Role):
+	case !envoybus.ValidRoleClaimKey(body.Role):
 		refusal = fmt.Errorf("its role %q is no role name", body.Role)
 	case notice.Subject != envoybus.KeptExpiredSubject(body.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", notice.Subject, body.Role)

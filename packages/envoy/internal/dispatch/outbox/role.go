@@ -783,7 +783,7 @@ func forwardOf(role string, item contracts.Envelope, resolution envoybus.RoleRes
 // the listener's own keep follows (keepForNextHolder), which the two writers of a role's kept
 // lane must agree on. resolvedAt is the resolution's time, which the forward carries (forwardOf).
 func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
-	if !envoybus.ValidRole(role) {
+	if !envoybus.ValidRoleClaimKey(role) {
 		return &roleForward{skip: skipped, resolvedAt: resolvedAt}
 	}
 	return &roleForward{keptFor: role, resolvedAt: resolvedAt}

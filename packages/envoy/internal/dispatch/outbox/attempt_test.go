@@ -128,7 +128,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
-	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
+	waitFor(t, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
 	atRest("the holder to rest after the failing record write")
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
@@ -162,8 +162,8 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	waitFor(t, "the event published once the store records again", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 4 || attempts != 0 {
-		t.Fatalf("published_destinations = %v and attempt_count %d, want the four destinations and no attempt", destinations, attempts)
+	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 3 || attempts != 0 {
+		t.Fatalf("published_destinations = %v and attempt_count %d, want the three destinations and no attempt", destinations, attempts)
 	}
 	stop()
 	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {

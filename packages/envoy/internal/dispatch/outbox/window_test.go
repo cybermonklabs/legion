@@ -199,10 +199,8 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	defer stop()
 	publisher.waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
 	publisher.accept(0, 3)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
-	publisher.accept(3, 4)
-	publisher.waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
-	publisher.waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
+	publisher.waitFor(t, "the second event's project subject and role route sent", func() bool { return len(publisher.sent()) == 5 })
+	publisher.waitFor(t, "the batch to read the first event's three answers", func() bool { return publisher.taken(0, 3) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {

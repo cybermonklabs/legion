@@ -49,6 +49,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		{sessionForms[1], graphstore.KindSession, namedSession},
 		{contracts.RoleTopicPrefix + namedLegion, graphstore.KindRole, namedLegion},
 		{contracts.RoleSubject("TEST", namedLegion), graphstore.KindRole, namedLegion},
+		{contracts.RoleTopicPrefix + namedFreeForm, graphstore.KindRole, namedFreeForm},
+		{contracts.RoleSubject(contracts.NoProject, namedFreeForm), graphstore.KindRole, namedFreeForm},
 		{contracts.RoleSubject("PRIV", namedFreeForm), graphstore.KindRole, "PRIV." + namedFreeForm},
 	}
 	at := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
@@ -109,12 +111,55 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Run("a fallback copy of a role topic forwards to the role's claim", func(t *testing.T) {
 		t.Parallel()
 		deps := Deps{Roles: resolving(unclaimedRoles, unclaimedRoles)}
-		for _, form := range []string{contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion)} {
+		for _, row := range []struct{ form, claim string }{
+			{contracts.RoleTopicPrefix + namedLegion, namedLegion},
+			{contracts.RoleSubject("TEST", namedLegion), namedLegion},
+			{contracts.RoleTopicPrefix + namedFreeForm, namedFreeForm},
+			{contracts.RoleSubject(contracts.NoProject, namedFreeForm), namedFreeForm},
+			{contracts.RoleSubject("PRIV", namedFreeForm), "PRIV." + namedFreeForm},
+		} {
+			form, want := row.form, row.claim
 			forward := fallbackRoleForward(context.Background(), deps, contracts.Envelope{Topic: form}, form)
-			if forward == nil || forward.keptFor != namedLegion {
+			if forward == nil || forward.keptFor != want {
 				t.Errorf("a fallback copy of %s forwards as %+v, want it kept for %s, the role's claim, which no session holds",
-					form, forward, namedLegion)
+					form, forward, want)
 			}
+		}
+	})
+
+	t.Run("a private role fallback copy is kept again on its claim lane", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		rig := newRoleRig(t)
+		event := rig.routedEvent(t, "T-1", namedFreeForm, model.Actor{Kind: "user", ID: "alice"})
+		const claim = "PRIV.lead-reviewer"
+		form := contracts.RoleSubject("PRIV", namedFreeForm)
+		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now(), published_destinations = array[$2::text] where id = $1`, event.ID, form); err != nil {
+			t.Fatal(err)
+		}
+		item, _, err := Envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.Topic = form
+		outbox := holding(t, rig.deps())
+		forward := fallbackRoleForward(ctx, outbox.deps, item, form)
+		if forward == nil || forward.keptFor != claim {
+			t.Fatalf("private fallback forward = %+v, want claim %s", forward, claim)
+		}
+		if err := <-forward.send(ctx, outbox.deps, outbox.deps.WindowUntil(nil), item, newKeptHandovers()); err != nil {
+			t.Fatal(err)
+		}
+		lane := keptLane(t, rig.client, claim)
+		if len(lane) != 1 {
+			t.Fatalf("private claim lane has %d copies, want one", len(lane))
+		}
+		expire(t, rig.client, claim, lane[0])
+		outbox.passKeptExpiries(ctx, unfenced{})
+		lane = keptLane(t, rig.client, claim)
+		wantID := envoybus.KeptAttemptMsgID(item.DedupeKey, claim, 2)
+		if len(lane) != 2 || lane[1].MsgID != wantID {
+			t.Fatalf("private claim lane after expiry = %+v, want its second copy under %s", lane, wantID)
 		}
 	})
 

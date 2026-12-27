@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -23,10 +24,12 @@ import (
 const providerRollbackRelease = "5e8059887bc096d81b6c372e959e47a5f677b0d1"
 
 func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
+	t.Parallel()
 	build := openPinnedBuild(t, "DISPATCH_PROVIDER_ROLLBACK_BUILD", providerRollbackRelease, "provider rollback", "providerRollbackRelease")
 	for _, previousFirst := range []bool{true, false} {
-		for _, role := range []string{"", "legion-pp-x-reviewer", "lead-reviewer"} {
+		for _, role := range []string{"", "legion-qq-x-reviewer", "lead-reviewer"} {
 			t.Run(fmt.Sprintf("previous-first=%t/role=%s", previousFirst, role), func(t *testing.T) {
+				t.Parallel()
 				dispatchSlots.reserve(t, 2)
 				builds := newTwoBuildsOf(t, build)
 				publisher := publishertest.Connect(t, []string{builds.nats}, nil, envoybus.PublisherClocks{})
@@ -56,6 +59,24 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 					publishing, err := storedTwoBuildPublishing(holder)
 					return publishing, err == nil && publishing
 				})
+				settled := appendMessage(t, builds.database, "PP-1")
+				awaitProviderMarked(t, builds, []model.Event{settled})
+				settledCopies := stream.StoredMessages(t, ctx, recipient)
+				if len(settledCopies) != 1 {
+					t.Fatalf("settled control has %d recipient copies, want one", len(settledCopies))
+				}
+				canonical := contracts.DispatchIssueSubject("PP", "PP-1", "message.created")
+				legacy := contracts.LegacyDispatchIssueSubject("PP-1", "message.created")
+				if role != "" {
+					wantDestination := contracts.RoleSubject(contracts.RoleProject(role), role)
+					if previousFirst {
+						wantDestination = contracts.RoleTopicPrefix + role
+					}
+					var destinations []string
+					if err := builds.database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, settled.ID).Scan(&destinations); err != nil || !slices.Contains(destinations, wantDestination) {
+						t.Fatalf("first build recorded %v (%v), want its own role destination %s", destinations, err, wantDestination)
+					}
+				}
 				gate, err := builds.database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -78,11 +99,9 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 					t.Fatal(err)
 				}
 				written := appendProviderPair(t, builds)
-				canonical := contracts.DispatchIssueSubject("PP", "PP-1", "message.created")
-				legacy := contracts.LegacyDispatchIssueSubject("PP-1", "message.created")
 				before := testwait.Until(t, "both copies stored before their settlement", func() ([]envoybus.StoredMessage, bool) {
 					copies := stream.StoredMessages(t, ctx, recipient)
-					return copies, len(copies) == 2 && stream.StoredCount(t, canonical) == 2
+					return copies, len(copies) == 3 && stream.StoredCount(t, canonical) == 3
 				})
 				var markPID int32
 				testwait.Until(t, "the stored batch waiting before its database mark", func() (int32, bool) {
@@ -101,7 +120,7 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 				}
 				holder.WaitExit(t, "SIGKILL after it stored both copies")
 				var terminated bool
-				if err := builds.database.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, markPID).Scan(&terminated); err != nil || !terminated {
+				if err := builds.database.Pool.QueryRow(ctx, `select coalesce((select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = current_database() and pid = $1), true)`, markPID).Scan(&terminated); err != nil || !terminated {
 					t.Fatalf("terminate the dead writer's backend: %v, %v", terminated, err)
 				}
 				if err := gate.Rollback(ctx); err != nil && err != pgx.ErrTxClosed {
@@ -114,19 +133,23 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 				retrier := next(t, nil)
 				awaitProviderMarked(t, builds, written)
 				after := stream.StoredMessages(t, ctx, recipient)
-				if len(after) != 2 || after[0].Sequence != before[0].Sequence || after[1].Sequence != before[1].Sequence {
-					t.Fatalf("retry copies = %+v, before = %+v; want the same two sequences", after, before)
+				if len(after) != 3 || after[0].Sequence != before[0].Sequence || after[1].Sequence != before[1].Sequence || after[2].Sequence != before[2].Sequence {
+					t.Fatalf("retry copies = %+v, before = %+v; want the same three sequences", after, before)
 				}
-				if got := stream.StoredCount(t, canonical); got != 2 {
-					t.Fatalf("project subject has %d copies, want two across the retry", got)
+				if got := stream.StoredCount(t, canonical); got != 3 {
+					t.Fatalf("project subject has %d copies, want three across the retry", got)
 				}
-				if got := stream.StoredCount(t, legacy); got != 2 {
-					t.Fatalf("old-form issue subject has %d copies, want the rollback build's distinct two", got)
+				wantLegacy := uint64(2)
+				if previousFirst {
+					wantLegacy = 3
+				}
+				if got := stream.StoredCount(t, legacy); got != wantLegacy {
+					t.Fatalf("old-form issue subject has %d copies, want the rollback build's distinct %d", got, wantLegacy)
 				}
 				later := appendMessage(t, builds.database, "PP-1")
 				awaitProviderMarked(t, builds, []model.Event{later})
 				copies := stream.StoredMessages(t, ctx, recipient)
-				want := []int64{written[0].ID, written[1].ID, later.ID}
+				want := []int64{settled.ID, written[0].ID, written[1].ID, later.ID}
 				var got []int64
 				for _, copy := range copies {
 					var item contracts.Envelope
@@ -151,7 +174,7 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 					t.Fatalf("recipient history = %v, want %v", got, want)
 				}
 				if role != "" {
-					assertProviderKeepAgain(t, builds, stream, role, copies[0], written[0].ID)
+					assertProviderKeepAgain(t, builds, stream, role, settledCopies[0], settled.ID)
 				}
 				stop(t, retrier)
 			})
@@ -171,7 +194,7 @@ func appendProviderPair(t *testing.T, builds *twoBuilds) []model.Event {
 	var written []model.Event
 	for _, body := range []string{"first", "second"} {
 		event, err := broker.Append(ctx, tx, model.Event{IssueKey: new("PP-1"), Type: "message.created",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.Message{IssueKey: new("PP-1"), Body: body}})
+			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.Message{ID: uuid.NewString(), IssueKey: new("PP-1"), Body: body}})
 		if err != nil {
 			t.Fatal(err)
 		}
