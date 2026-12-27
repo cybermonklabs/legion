@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -85,6 +86,11 @@ const (
 )
 
 var taskSlotReadStatement = statementOf(`\bfrom\s+workflow_task_slots\s+s\s+where\s+s\.issue_key\s*=\s*\$1\b`)
+
+const reportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.issue_key\s*=\s*\$1\s+and\s+r\.run_id\s*=\s*\$2\b`
+
+var commentMentionsAtCutRead = statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+` +
+	regexp.QuoteMeta(inboxsql.CommentMentionAtCut) + `\s+union\s+all\s+select\s+ids\.id::text\b`)
 
 var readRowDrives = map[string]rowDrive{
 	"GET /api/v1":               {target: "/api/v1", fromMemory: "the route index is built in memory when the table is registered"},
@@ -195,12 +201,12 @@ var readRowDrives = map[string]rowDrive{
 	},
 	runReportReadRow: {
 		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/report",
-		statement:     statementOf(`\bfrom\s+workflow_run_reports\s+r\b.*\br\.run_id\s*=\s*\$2\s+order\s+by\s+\(r\.state\s*=\s*'historical'\),\s*r\.seq\s+desc\s+limit\s+1\b`),
+		statement:     statementOf(reportReadIssueScope + `\s+order\s+by\s+\(r\.state\s*=\s*'historical'\),\s*r\.seq\s+desc\s+limit\s+1\b`),
 		provenSession: true,
 	},
 	receiptReadRow: {
 		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/reports/$workflowReceipt",
-		statement:     statementOf(`\bfrom\s+workflow_run_reports\s+r\b.*\br\.run_id\s*=\s*\$2\s+and\s+r\.id\s*=\s*\$3\b`),
+		statement:     statementOf(reportReadIssueScope + `\s+and\s+r\.id\s*=\s*\$3\b`),
 		provenSession: true,
 	},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
@@ -316,7 +322,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v1/issues/{key}/comments":     {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+\([^)]*\badded_at\s*<=\s*\$2\)\s+union\s+all\s+select\s+ids\.id::text\b`)},
+	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: commentMentionsAtCutRead},
 	"GET /api/v1/comments/{id}/blocks":      {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},

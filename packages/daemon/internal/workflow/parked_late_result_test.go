@@ -191,7 +191,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
 		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
 		{name: "its last look ended, then a person's retro", kind: "issue.updated", status: "retro", parks: lastLookEnded},
-		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying),
+		{name: "its last look ended, then a person's todo, which stands in Dispatch", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying),
 			parks: lastLookEnded},
 		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
@@ -199,7 +199,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			parks: lastLookEnded},
 		{name: "its last look ended, then a retro of a session that claims no tree", kind: "issue.updated", status: "retro", session: "ses-outside",
 			parks: lastLookEnded},
-		{name: "its last look ended, then a todo of a session that claims no tree", kind: "issue.updated", status: "todo", session: "ses-outside",
+		{name: "its last look ended, then a todo of a session that claims no tree, which stands in Dispatch", kind: "issue.updated", status: "todo", session: "ses-outside",
 			standsAfter: PhaseStatus(phase.Verifying), parks: lastLookEnded},
 		{name: "control: its last look ended, then an in_progress of a session that claims the tree", kind: "issue.updated", status: "in_progress",
 			session: "ses-claimed", claimed: true, parks: lastLookEnded},
@@ -247,7 +247,8 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 					waitChild, got, looks+1, rig.check(waitChild))
 			}
 			if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
-				t.Fatalf("%s status rows after %s = %d, want %d", waitChild, tc.name, got, statusRows)
+				t.Fatalf("%s status rows after %s = %d, want %d: the daemon writes no status over the person's or session's write",
+					waitChild, tc.name, got, statusRows)
 			}
 		})
 	}

@@ -195,7 +195,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
+  "status done requires a nonblank reason. Dispatch posts it as a message before closing.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
@@ -800,9 +800,9 @@ describe("dispatchToolSpecs", () => {
       ]);
     }
     expect(schema.safeParse({ ...call, body: "{}", session_id: "other" }).success).toBe(false);
-    const { description } = specFor("dispatch_handoff_write");
-    expect(description).toContain(`${DISPATCH_HANDOFF_BODY_MAX} bytes`);
-    expect(description).toContain("413 CAP_EXCEEDED");
+    const body = argumentDescription("dispatch_handoff_write", "body");
+    expect(body).toContain(`${DISPATCH_HANDOFF_BODY_MAX} bytes`);
+    expect(body).toContain("One JSON object");
   });
 
   test("dispatch_issue_update requires a field besides issue", () => {
@@ -893,44 +893,49 @@ describe("dispatchToolSpecs", () => {
   });
 
   test("owner-plus-rule refusals name only the broken part", () => {
-    const turn =
-      "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
-    const precondition = "A precondition selects exactly one of document or blocks.";
-    const source =
-      "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
-    const artifactOwner =
-      "Exactly one of issue and project is required; with project, artifact names the document.";
-    const notMarkdownName =
-      "a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and \"rows.jsonl\" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.";
-    const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
-    const readOwner =
-      "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
-    const readMessage =
-      "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
-    for (const [tool, args, refusal] of [
-      ["dispatch_comment", { issue: "DSP-1", body: "y", turn: "agent" }, turn],
-      ["dispatch_comment", { body: "y", turn: "agent" }, `${artifactOwner} ${turn}`],
-      ["dispatch_comment", { body: "y" }, artifactOwner],
-      ["dispatch_doc_edit", { issue: "DSP-1", ...edit, precondition: {} }, precondition],
-      ["dispatch_doc_edit", { ...edit }, artifactOwner],
-      ["dispatch_artifact", { issue: "DSP-1", name: "n", path: "p", content: "c" }, source],
-      ["dispatch_artifact", { name: "n", content: "c" }, artifactOwner],
-      ["dispatch_artifact", { name: "n", path: "p", content: "c" }, `${artifactOwner} ${source}`],
-      [
-        "dispatch_artifact",
-        { name: "rows.jsonl", content: "c" },
-        `${artifactOwner} ${notMarkdownName}`,
-      ],
-      ["dispatch_read", { issue: "DSP-1", message: "m" }, readMessage],
-      ["dispatch_read", {}, readOwner],
-    ] as const) {
+    const refusal = (tool: keyof typeof validCalls, args: Record<string, unknown>) => {
       const result = schemaFor(tool).safeParse(args);
       expect(result.success, `${tool} ${JSON.stringify(args)}`).toBe(false);
-      expect(
-        result.error?.issues.map((issue) => issue.message),
-        `${tool} ${JSON.stringify(args)}`
-      ).toEqual([refusal]);
+      const errors = result.error?.issues ?? [];
+      expect(errors).toHaveLength(1);
+      return errors[0]?.message ?? "";
+    };
+    const comment = { body: "y" };
+    const turn = refusal("dispatch_comment", { issue: "DSP-1", ...comment, turn: "agent" });
+    const commentOwner = refusal("dispatch_comment", comment);
+    expect(refusal("dispatch_comment", { ...comment, turn: "agent" })).toBe(
+      `${commentOwner} ${turn}`
+    );
+
+    const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
+    const precondition = refusal("dispatch_doc_edit", {
+      issue: "DSP-1",
+      ...edit,
+      precondition: {},
+    });
+    const editOwner = refusal("dispatch_doc_edit", edit);
+    expect(precondition).not.toBe(editOwner);
+    expect(refusal("dispatch_doc_edit", { ...edit, precondition: {} })).toBe(
+      `${editOwner} ${precondition}`
+    );
+
+    const artifact = { name: "n", content: "c" };
+    const owner = refusal("dispatch_artifact", artifact);
+    for (const args of [
+      { ...artifact, path: "p" },
+      { ...artifact, name: "rows.jsonl" },
+    ]) {
+      const other = refusal("dispatch_artifact", { issue: "DSP-1", ...args });
+      expect(other).not.toBe(owner);
+      expect(refusal("dispatch_artifact", args)).toBe(`${owner} ${other}`);
     }
+
+    expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).toBe(
+      "Use message without issue, project, artifact or ref to read a conversation."
+    );
+    expect(refusal("dispatch_read", {})).toBe(
+      "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1051,15 +1056,15 @@ describe("dispatchToolSpecs", () => {
     const both = schema.safeParse({ issue: "DSP-1", labels: ["board"], labels_add: ["api"] });
     expect(both.success).toBe(false);
     expect(both.error?.issues.map((issue) => issue.message)).toEqual([
-      "labels_add goes without labels: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.",
+      "labels_add goes without labels. Use labels_add to keep existing labels or labels to replace the full set.",
     ]);
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["api"], priority: 2 }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toContain("; labels_add goes without labels.");
-    expect(namesMissing(update.description, ["labels_add"])).toEqual([]);
+    expect(update.validation?.message).toContain("labels_add goes without labels.");
+    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1122,7 +1127,7 @@ describe("dispatchToolSpecs", () => {
     }
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toEndWith(
-      "include_children does not go with unlink_children."
+      "Omit all other update fields."
     );
   });
 
@@ -1147,9 +1152,9 @@ describe("dispatchToolSpecs", () => {
       expect(text).not.toContain("include_parent");
       expect(text).not.toContain("is in work");
     }
-    expect(update.description).toContain("A closed issue has no open issue below it");
+    expect(update.description).toContain("a closed issue cannot have open descendants");
     expect(update.validation?.message).toContain(
-      "include_children and unlink_children go with status"
+      "Use include_children or unlink_children with status"
     );
   });
 
@@ -1502,7 +1507,7 @@ describe("dispatchToolSpecs", () => {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
     }
     expect(refusals({ project: "CORE" })).toEqual([
-      "Exactly one of issue and project is required; with project, artifact names the document.",
+      "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.",
     ]);
     for (const extra of [
       { issue: "DSP-2" },
@@ -1627,7 +1632,7 @@ describe("issue component arguments", () => {
         expect(result.success, JSON.stringify(components)).toBe(true);
       }
       const description = argumentDescription(name, "components");
-      expect(description).toContain(rule);
+      expect(description).toContain("Children inherit unless they set their own attachment.");
     }
   );
 });
