@@ -295,7 +295,7 @@ type racer struct {
 
 func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBucket func(natsgo.JetStreamContext) error) *racer {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, uri, "", natsgo.CustomInboxPrefix(racerInbox))
+	conn, err := testnats.ConnectSeed(t, row448RacerURL(t, uri), "", natsgo.CustomInboxPrefix(racerInbox))
 	if err != nil {
 		t.Fatalf("connect the racer: %v", err)
 	}
