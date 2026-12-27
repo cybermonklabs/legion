@@ -2,12 +2,6 @@ package api
 
 import "context"
 
-// The statements and calls the facts of the forwards census's stop of keep hold: the one deleter
-// and the one inserter of kept_rows that the stop names, and the two callers of keepGate it names;
-// one of each that it does not name (strayKept); a delete of asks, which Census.Undeleted lists
-// (dropAsk); and two deletes of a table named at run time, one Census.UnreadDeletes lists
-// (sweepKept) and one it does not (sweepAny).
-
 func addKept(ctx context.Context, key string) error {
 	_, err := rowPool.Exec(ctx, "insert into kept_rows (key) values ($1)", key)
 	return keepGate(err)
@@ -31,14 +25,10 @@ func dropAsk(ctx context.Context, id string) error {
 	return err
 }
 
-// keepGate returns err as it is given.
 func keepGate(err error) error { return err }
 
-// sweptTables are the tables sweepKept empties.
 var sweptTables = []string{"kept_rows"}
 
-// sweepKept deletes the rows of each table of sweptTables, a name it takes at run time, which its
-// entry of Census.UnreadDeletes holds to sweptTables' own.
 func sweepKept(ctx context.Context) error {
 	for _, table := range sweptTables {
 		if _, err := rowPool.Exec(ctx, "delete from "+table); err != nil {
@@ -48,8 +38,30 @@ func sweepKept(ctx context.Context) error {
 	return nil
 }
 
-// sweepAny deletes from the table its caller names, which no entry holds.
 func sweepAny(ctx context.Context, table string) error {
 	_, err := rowPool.Exec(ctx, "delete from "+table+" where key = $1", "")
 	return err
+}
+
+func writeOtherDatabases(ctx context.Context, table string) {
+	rowPool.Exec(ctx, "truncate table asks.timeline_changes sync")
+	rowPool.Exec(ctx, "truncate table asks."+table+" sync")
+	rowPool.Exec(ctx, "truncate table kept_rows.timeline_changes sync")
+	rowPool.Exec(ctx, "truncate table kept_rows."+table+" sync")
+	rowPool.Exec(ctx, "insert into kept_rows.git_merges (key) values ($1)", "")
+	rowPool.Exec(ctx, "insert into kept_rows."+table+" (key) values ($1)", "")
+	rowPool.Exec(ctx, `truncate table "asks".timeline_changes sync`)
+	rowPool.Exec(ctx, `truncate table "kept_rows".timeline_changes sync`)
+	rowPool.Exec(ctx, `insert into "kept_rows".git_merges (key) values ($1)`, "")
+}
+
+func writeClaimedTables(ctx context.Context, id string) {
+	rowPool.Exec(ctx, "truncate table public.asks")
+	rowPool.Exec(ctx, `truncate "asks"`)
+	rowPool.Exec(ctx, `truncate table "public"."asks"`)
+	rowPool.Exec(ctx, "delete from only asks where id = $1", id)
+	rowPool.Exec(ctx, "truncate kept_rows, asks")
+	rowPool.Exec(ctx, "insert into public.kept_rows (key) values ($1)", id)
+	rowPool.Exec(ctx, `insert into "kept_rows" (key) values ($1)`, id)
+	rowPool.Exec(ctx, `insert into "public"."kept_rows" (key) values ($1)`, id)
 }

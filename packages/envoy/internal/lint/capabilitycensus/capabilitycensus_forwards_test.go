@@ -209,14 +209,28 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	cut := "the stop of api.keep on POST /api/v2/forwards/cut claims that only "
 	pins := "its stop on POST /api/v2/forwards/cut pins the code of "
 	linttest.Expect(t, got,
-		reported(facts, 22, checkStop, "api.strayKept", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
-		reported(facts, 25, checkStop, "api.strayKept", "it deletes rows of kept_rows, and "+cut+"api.dropKept may delete its rows"),
-		reported(facts, 26, checkStop, "api.strayKept", "it calls api.keepGate, and "+cut+"api.addKept and api.dropKept may call it"),
-		reported(facts, 30, checkStop, "api.dropAsk", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+		reported(facts, 16, checkStop, "api.strayKept", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
+		reported(facts, 19, checkStop, "api.strayKept", "it deletes rows of kept_rows, and "+cut+"api.dropKept may delete its rows"),
+		reported(facts, 20, checkStop, "api.strayKept", "it calls api.keepGate, and "+cut+"api.addKept and api.dropKept may call it"),
+		reported(facts, 24, checkStop, "api.dropAsk", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
 			"of the module deleting a row of it (Census.Undeleted)"),
-		reported(facts, 42, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweptTables as 0000000000000000, "+
+		reported(facts, 32, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweptTables as 0000000000000000, "+
 			"and that code now hashes to 18c5ff95c23bce5a"),
-		reported(facts, 53, checkStop, "api.sweepAny", "it deletes rows of a table it names at run time, which the census cannot read"),
+		reported(facts, 42, checkStop, "api.sweepAny", "it deletes rows of a table it names at run time, which the census cannot read"),
+		reported(facts, 59, checkStop, "api.writeClaimedTables", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 60, checkStop, "api.writeClaimedTables", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 61, checkStop, "api.writeClaimedTables", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 62, checkStop, "api.writeClaimedTables", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 63, checkStop, "api.writeClaimedTables", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 63, checkStop, "api.writeClaimedTables", "it deletes rows of kept_rows, and "+cut+"api.dropKept may delete its rows"),
+		reported(facts, 64, checkStop, "api.writeClaimedTables", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
+		reported(facts, 65, checkStop, "api.writeClaimedTables", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
+		reported(facts, 66, checkStop, "api.writeClaimedTables", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
 		reported(rows, 54, checkStop, "api.keep", pins+"api.dropKept as 0000000000000000, and that code now hashes to ab04d322a6191f87"),
 		reported(rows, 54, checkStop, "api.keep", pins+"api.noSuchCode, which is no one function or package-level declaration of the program"),
 	)

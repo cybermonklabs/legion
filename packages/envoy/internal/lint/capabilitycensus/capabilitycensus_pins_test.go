@@ -119,6 +119,16 @@ func TestAnEditOfASQLHelperBeneathAWriterReadsEntryMovesItsBeneathPin(t *testing
 
 func TestBuiltReadFunctionsPinReturnedDeclarationsBehindACallback(t *testing.T) {
 	t.Parallel()
+	testBuiltReadFunctionsBehindACallback(t, false)
+}
+
+func TestBuiltReadFunctionsPinReturnedCollectionsBehindACallback(t *testing.T) {
+	t.Parallel()
+	testBuiltReadFunctionsBehindACallback(t, true)
+}
+
+func testBuiltReadFunctionsBehindACallback(t *testing.T, collections bool) {
+	t.Helper()
 	const rows = "internal/dispatch/api/rows_callback.go"
 	const source = `package api
 
@@ -346,6 +356,9 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			extra: "\nconst callbackLock = \"pg_try_advisory_lock(1) and true\"\nfunc callbackPair() (string, string) { return \"true\", callbackLock }\n",
 			want:  "pg_try_advisory_lock"},
 	} {
+		if strings.HasPrefix(row.name, "collection-") != collections {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			dir := copiedTree(t, tree)
 			changed := source

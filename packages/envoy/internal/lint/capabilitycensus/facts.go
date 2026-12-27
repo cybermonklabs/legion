@@ -102,8 +102,12 @@ var deleteHead = regexp.MustCompile(`\b(?:delete from|truncate(?: table)?)(?: on
 
 var tableWord = regexp.MustCompile(`^\s*"?[a-z_]`)
 
+func factTablePattern(table string) string {
+	return sqltext.TablePattern(table) + `(?:[^.]|$)`
+}
+
 func deletePattern(table string) string {
-	return `\b(?:delete from (?:only )?|truncate (?:table )?(?:only )?(?:[a-z0-9_."]+(?: \*)?, ?)*)` + sqltext.TablePattern(table)
+	return `\b(?:delete from (?:only )?|truncate (?:table )?(?:only )?(?:[a-z0-9_."]+(?: \*)?, ?)*)` + factTablePattern(table)
 }
 
 func writes(table Census) []tableWrite {
@@ -120,7 +124,7 @@ func writes(table Census) []tableWrite {
 					claim: "the stop of " + function + " on " + route + " claims that only " + strings.Join(facts.Deleters[name], " and ") + " may delete its rows"})
 			}
 			for _, name := range slices.Sorted(maps.Keys(facts.Inserters)) {
-				found = append(found, tableWrite{verb: "insert", table: name, pattern: regexp.MustCompile(`\binsert into ` + sqltext.TablePattern(name)),
+				found = append(found, tableWrite{verb: "insert", table: name, pattern: regexp.MustCompile(`\binsert into ` + factTablePattern(name)),
 					allowed: facts.Inserters[name],
 					claim:   "the stop of " + function + " on " + route + " claims that only " + strings.Join(facts.Inserters[name], " and ") + " may insert its rows"})
 			}
