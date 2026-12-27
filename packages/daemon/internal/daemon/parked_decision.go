@@ -206,20 +206,6 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	return nil
 }
 
-func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || told {
-			return err
-		}
-		_, err = r.records.MarkProcessed(ctx, tx, record.KeptApprovalWithheldSource, key)
-		return err
-	}); err != nil {
-		return fmt.Errorf("record that the catch-up of %s withholds the kept approval it claims: %w", root, err)
-	}
-	return nil
-}
-
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil
