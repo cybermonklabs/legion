@@ -89,7 +89,7 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	}
 	var keys []string
 	if route.Query != nil {
-		keys = declaredQueryKeys(route.Query)
+		keys = declaredQueryKeys(route)
 	}
 	for _, key := range keys {
 		if value, takes := f.sightQueryValue(key, of); takes {

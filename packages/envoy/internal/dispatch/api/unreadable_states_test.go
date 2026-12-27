@@ -126,6 +126,11 @@ var unreadableAtCallStates = map[string][]string{
 		"dispatch_resolve_comment/reply-in-an-anchored-thread"},
 }
 
+const unreadableStateLocalCase = "dispatch_result/a-pinned-ci-check-with-no-legacy-listener"
+
+const unreadableStateLocalReason = "TestCapabilityResultCIAbsenceStoredState builds it on a staged server with no CI bucket, which no family's options give, " +
+	"and its route, POST /api/v2/issues/{key}/results, names an issue and no row by its id"
+
 func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
 	return matrixRowsHiddenAtTheGate[each.tool] || each.tool == "dispatch_result" && each.targets["issue"] == ""
 }
@@ -145,6 +150,7 @@ func unreadableStateCases(t *testing.T, states map[string][]string) map[string][
 	byFamily := map[string][]*unreadableStateCase{}
 	held := map[string]*unreadableStateCase{}
 	reached := map[string]bool{}
+	local := false
 	for _, rule := range slices.Sorted(maps.Keys(states)) {
 		for _, listed := range states[rule] {
 			tool, _, _ := strings.Cut(listed, "/")
@@ -164,6 +170,14 @@ func unreadableStateCases(t *testing.T, states map[string][]string) map[string][
 					}
 				}
 			}
+			if listed == unreadableStateLocalCase {
+				local = true
+				if len(found) == 0 {
+					t.Logf("the census state of %s lists %s, which no family holds: %s", rule, listed, unreadableStateLocalReason)
+					continue
+				}
+				t.Errorf("the %s family holds %s, which this test names as a case no family holds: remove unreadableStateLocalCase", family, listed)
+			}
 			if len(found) != 1 {
 				t.Errorf("the census state of %s lists %s, which %d cases of the families hold, want one: the test cannot build it", rule, listed, len(found))
 				continue
@@ -176,6 +190,9 @@ func unreadableStateCases(t *testing.T, states map[string][]string) map[string][
 			byFamily[family] = append(byFamily[family], state)
 			reached[tool] = true
 		}
+	}
+	if !local {
+		t.Errorf("no census state lists %s, which this test names as a case no family holds: remove unreadableStateLocalCase", unreadableStateLocalCase)
 	}
 	for _, tool := range append(slices.Sorted(maps.Keys(matrixRowsHiddenAtTheGate)), "dispatch_result") {
 		if !reached[tool] {
