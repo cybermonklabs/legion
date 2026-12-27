@@ -3,9 +3,10 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners --listener-pins <pins> | --clients [--dotfiles <dir>]] <commit>" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners --listener-pins <pins> | --clients --session-pin <file> [--dotfiles <dir>]] <commit>" >&2
   echo "  <owner/repo> is the deployment repository whose files pin the readers' images" >&2
   echo "  <pins> is the operator's JSON list of the deployment's listener pins, which --listeners reads: each pin's name, file and fully qualified setting, and the program that may declare a VM hub" >&2
+  echo "  --session-pin names the JSON file with the deployment repository and the sessions image pin for --clients" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
   exit 2
@@ -19,6 +20,8 @@ listeners=0
 listener_pins=""
 listener_pins_given=0
 clients=0
+session_pin=""
+session_pin_given=0
 while [ "$#" -gt 1 ]; do
   case "$1" in
     --listeners) listeners=1; shift ;;
@@ -27,6 +30,8 @@ while [ "$#" -gt 1 ]; do
     --deployment=*) deployment=${1#--deployment=}; shift ;;
     --listener-pins) listener_pins=$2; listener_pins_given=1; shift 2 ;;
     --listener-pins=*) listener_pins=${1#--listener-pins=}; listener_pins_given=1; shift ;;
+    --session-pin) session_pin=$2; session_pin_given=1; shift 2 ;;
+    --session-pin=*) session_pin=${1#--session-pin=}; session_pin_given=1; shift ;;
     --dotfiles) dotfiles=$2; dotfiles_given=1; shift 2 ;;
     --dotfiles=*) dotfiles=${1#--dotfiles=}; dotfiles_given=1; shift ;;
     *) break ;;
@@ -39,10 +44,12 @@ done
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
 [ "$listener_pins_given" = 0 ] || [ "$listeners" = 1 ] || usage "--listener-pins is read only by --listeners"
+[ "$session_pin_given" = 0 ] || [ "$clients" = 1 ] || usage "--session-pin is read only by --clients"
 [ "$listeners" = 0 ] || [ -n "$listener_pins" ] || usage "--listeners needs --listener-pins <pins>: the deployment's listener pins, which the gate does not guess"
+[ "$clients" = 0 ] || [ -n "$session_pin" ] || usage "--clients needs --session-pin <file> for the session image"
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
-readonly commit=$1 deployment dotfiles mode listener_pins
+readonly commit=$1 deployment dotfiles mode listener_pins session_pin
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -400,7 +407,7 @@ load_entries() {
   fi
   entries_state=unread
   mkdir -p "$work/projects"
-  if ! names=$(gh api "repos/${deployment}/contents/legion/projects" --jq '.[] | [.type, (if .download_url == null then "none" else "url" end), .name] | @tsv' 2>"$work/err"); then
+  if ! names=$(gh api "repos/${deployment}/contents/legion/projects${deployment_head:+?ref=$deployment_head}" --jq '.[] | [.type, (if .download_url == null then "none" else "url" end), .name] | @tsv' 2>"$work/err"); then
     if ! [[ $(tail -n 1 "$work/err") =~ ^gh:\ .*\(HTTP\ 404\)$ ]]; then
       entries_state=failed
       entries_error="cannot list ${deployment} legion/projects: $(first_line "$work/err")"
@@ -747,8 +754,8 @@ compare_revision() {
 
 deployment_head=""
 
-read_listener_pins() {
-  gate_python "$work/listener-pins" "$listener_pins" "$deployment" <<'PY'
+read_image_pins() {
+  gate_python "$work/image-pins" "$1" "$deployment" "$mode" <<'PY'
 import json
 import re
 import sys
@@ -799,7 +806,7 @@ def pin(where, value):
     return [name, path, setting]
 
 
-manifest, deployment = sys.argv[1:3]
+manifest, deployment, mode = sys.argv[1:4]
 try:
     with open(manifest, "rb") as handle:
         text = handle.read().decode("utf-8")
@@ -813,10 +820,16 @@ except json.JSONDecodeError as error:
     sys.exit(f"it is not JSON: {error}")
 except ValueError as error:
     sys.exit(str(error))
-fields("it", document, ("repository", "listeners"), ("vmHub",))
+if mode == "clients":
+    fields("it", document, ("repository", "sessions"))
+else:
+    fields("it", document, ("repository", "listeners"), ("vmHub",))
 repository = document["repository"]
 if not (isinstance(repository, str) and repository.lower() == deployment.lower()):
     sys.exit(f"its repository {json.dumps(repository)} is not the deployment {deployment}")
+if mode == "clients":
+    print("\t".join(["SESSION", *pin("its sessions pin", document["sessions"])]))
+    sys.exit(0)
 listeners = document["listeners"]
 if not (isinstance(listeners, list) and listeners):
     sys.exit("its listeners is no list of one pin or more, and a gate that reads no pin reads nothing")
@@ -837,21 +850,21 @@ for row in rows:
 PY
 }
 
-listener_head() {
+resolve_deployment_head() {
   local answer
-  head_error=""
+  deployment_error=""
   if ! answer=$(gh api "repos/${deployment}/commits/HEAD" --jq .sha 2>"$work/err"); then
-    head_error="cannot read the head of ${deployment}: $(first_line "$work/err")"
+    deployment_error="cannot read the head of ${deployment}: $(first_line "$work/err")"
     return 1
   fi
   if ! [[ $answer =~ ^[0-9a-f]{40}$ ]]; then
-    head_error="GitHub answered $(printable "$answer") for the head of ${deployment}, which is no commit id"
+    deployment_error="GitHub answered $(printable "$answer") for the head of ${deployment}, which is no commit id"
     return 1
   fi
   deployment_head=$answer
 }
 
-listener_pin() {
+image_pin() {
   local name=$1 path=$2 setting=$3
   pin=""
   if ! fetch "$path" "$work/stack.yaml"; then
@@ -878,7 +891,7 @@ listener_pin() {
 }
 
 listener() {
-  if listener_pin "$@"; then
+  if image_pin "$@"; then
     judge "$1" "$pin"
   fi
 }
@@ -895,31 +908,29 @@ vm_listener() {
   fi
 }
 
+load_image_pins() {
+  local label=$1 manifest=$2 name
+  if ! read_image_pins "$manifest"; then
+    printf 'UNKNOWN: %s %s: %s\n' "$label" "$(printable "$manifest")" "$(first_line "$work/err")"
+    return 1
+  fi
+  if ! resolve_deployment_head; then
+    while IFS=$'\t' read -r _ name _; do
+      printf 'UNKNOWN: %s: %s\n' "$name" "$deployment_error"
+    done <"$work/image-pins"
+    return 1
+  fi
+}
+
 listener_census() {
-  local row kind name path setting program
-  local -a rows
-  if ! read_listener_pins; then
-    printf 'UNKNOWN: listener pins %s: %s\n' "$(printable "$listener_pins")" "$(first_line "$work/err")"
-    unknown=$((unknown + 1))
-    return
-  fi
-  mapfile -t rows <"$work/listener-pins"
-  if ! listener_head; then
-    for row in "${rows[@]}"; do
-      IFS=$'\t' read -r kind name _ <<<"$row"
-      printf 'UNKNOWN: %s: %s\n' "$name" "$head_error"
-      unknown=$((unknown + 1))
-    done
-    return
-  fi
-  for row in "${rows[@]}"; do
-    IFS=$'\t' read -r kind name path setting program <<<"$row"
+  local kind name path setting program
+  while IFS=$'\t' read -r kind name path setting program; do
     if [ "$kind" = HUB ]; then
       vm_listener "$name" "$path" "$setting" "$program"
     else
       listener "$name" "$path" "$setting"
     fi
-  done
+  done <"$work/image-pins"
 }
 
 gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -932,6 +943,11 @@ source "${gate_lib}/daemon-release-gate-read-image-clients.sh"
 source "${gate_lib}/daemon-release-gate-read-developer-box.sh"
 
 gate_reader_start || :
+
+case "$mode" in
+  listeners) load_image_pins "listener pins" "$listener_pins" || { echo UNKNOWN; exit 3; } ;;
+  clients) load_image_pins "session pin" "$session_pin" || { echo UNKNOWN; exit 3; } ;;
+esac
 
 if [ "$mode" = listeners ]; then
   listener_census

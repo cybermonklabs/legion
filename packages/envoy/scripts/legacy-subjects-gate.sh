@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
-  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--listener-pins <pins>] [--publisher <identity>=<pin name>]... [--broker <namespace>/<deployment>]" >&2
+  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> --session-pin <file> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--listener-pins <pins>] [--publisher <identity>=<pin name>]... [--broker <namespace>/<deployment>]" >&2
   echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
@@ -15,6 +15,7 @@ usage() {
   echo "  at a second reading, for the five facts:" >&2
   echo "  <owner/repo> is the deployment repository daemon-release-gate.sh reads the pins of: --clients for (a1), --listeners for (a3)" >&2
   echo "  <commit> is the full commit from which every client writes only new-form names (a1, a2, a3)" >&2
+  echo "  --session-pin names the JSON file that daemon-release-gate.sh --clients reads for the session image (a1)" >&2
   echo "  --hub-statefulset names the hub's StatefulSet in LEGACY_SUBJECTS_NAMESPACE, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
   echo "  <pins> is the JSON list of the deployment's listener pins that daemon-release-gate.sh --listeners --listener-pins reads (a3)" >&2
   echo "  <identity>=<pin name> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the name of the listener pin it runs in <pins> (a3)" >&2
@@ -35,6 +36,7 @@ dotfiles=""
 hub_statefulset=""
 broker=""
 listener_pins=""
+session_pin=""
 outside=()
 aliases=()
 hub_servers=()
@@ -56,6 +58,7 @@ while [ "$#" -gt 0 ]; do
     --hub-server) [ "$#" -ge 2 ] || usage "--hub-server takes a value"; hub_servers+=("$2"); shift 2 ;;
     --publisher) [ "$#" -ge 2 ] || usage "--publisher takes a value"; publishers+=("$2"); shift 2 ;;
     --listener-pins) [ "$#" -ge 2 ] || usage "--listener-pins takes a value"; listener_pins=$2; shift 2 ;;
+    --session-pin) [ "$#" -ge 2 ] || usage "--session-pin takes a value"; session_pin=$2; shift 2 ;;
     --broker) [ "$#" -ge 2 ] || usage "--broker takes a value"; broker=$2; shift 2 ;;
     *) usage "unknown argument $1" ;;
   esac
@@ -321,12 +324,13 @@ if [ -n "$since" ]; then
   a1_missing=()
   [ -n "$deployment" ] || a1_missing+=("--deployment <owner/repo>")
   [ -n "$new_form_commit" ] || a1_missing+=("--new-form-commit <commit>")
+  [ -n "$session_pin" ] || a1_missing+=("--session-pin <file>")
   a1_error=""
   a1_rc=null
   : >"$work/a1.out"
   if [ "${#a1_missing[@]}" = 0 ]; then
     set +e
-    "$release_gate" --deployment "$deployment" --clients ${dotfiles:+--dotfiles "$dotfiles"} "$new_form_commit" >"$work/a1.out" 2>"$work/a1.err"
+    "$release_gate" --deployment "$deployment" --clients --session-pin "$session_pin" ${dotfiles:+--dotfiles "$dotfiles"} "$new_form_commit" >"$work/a1.out" 2>"$work/a1.err"
     a1_rc=$?
     set -e
     if [ "$a1_rc" = 2 ]; then

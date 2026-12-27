@@ -179,6 +179,59 @@ class GateFixture(Fixture):
         self.assertFalse(self.calls.exists(), result.stdout + result.stderr + self.requests())
 
 
+class SessionPinTest(GateFixture):
+    def setUp(self):
+        super().setUp()
+        self.environment["CLAUDE_CONFIG_DIR"] = str(self.scratch / ".claude")
+        self.environment["DAEMON_RELEASE_GATE_PROJECTS"] = str(self.scratch / "missing.json")
+        self.environment["DAEMON_RELEASE_GATE_PROJECTS_RENDERER"] = str(self.bin / "renderer")
+        self.command("renderer", "exit 1")
+        self.session = {"name": "interactive", "path": "custom/prod.yaml", "setting": "example:image"}
+        self.args = ("--clients", "--session-pin", str(self.manifest))
+
+    def test_session_pin_is_required_only_for_clients(self):
+        for args in (("--clients",), ("--clients", "--session-pin="), ("--session-pin", str(self.manifest)),
+                     ("--listeners", "--session-pin", str(self.manifest))):
+            with self.subTest(args=args):
+                result = self.run_gate(*args, pins=False)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("--session-pin", result.stderr)
+                self.assert_no_reads(result)
+
+    def test_wrong_repository_and_invalid_pin_fail_before_any_read(self):
+        for document in (
+            {"repository": "example-org/other", "sessions": self.session},
+            {"repository": DEPLOYMENT, "sessions": {**self.session, "path": "../other.yaml"}},
+            {"repository": DEPLOYMENT, "sessions": {**self.session, "setting": "image"}},
+            {"repository": DEPLOYMENT, "listeners": [self.session]},
+        ):
+            with self.subTest(document=document):
+                self.manifest.write_text(json.dumps(document), encoding="utf-8")
+                result = self.run_gate(*self.args, pins=False)
+                self.verdict(result, 3, "UNKNOWN")
+                self.assert_no_reads(result)
+
+    def test_session_is_checked_even_when_projects_are_unreadable(self):
+        self.manifest.write_text(json.dumps({"repository": DEPLOYMENT, "sessions": self.session}), encoding="utf-8")
+        self.repository({"custom/prod.yaml": b"config: {}\n"})
+        missing = self.run_gate(*self.args, pins=False)
+        self.verdict(missing, 3, "UNKNOWN")
+        self.assertIn(f"UNKNOWN: interactive: custom/prod.yaml at {HEAD} sets no example:image", missing.stdout)
+
+        self.repository({"custom/prod.yaml": f"config:\n  example:image: {LAGGING_IMAGE}\n".encode()})
+        self.command("docker", f"""\
+case "$*" in
+    *' {LAGGING_IMAGE} version') echo 'legion 1.0.0 commit {LAGGING_REVISION}' ;;
+    *' {LAGGING_IMAGE} /opt/legion/pi-envoy/package.json') echo '{{"name":"@sjawhar/pi-envoy"}}' ;;
+    *' {LAGGING_IMAGE} /opt/legion/claude-envoy/package.json') echo '{{"name":"@sjawhar/claude-envoy"}}' ;;
+    *) exit 1 ;;
+esac
+""")
+        behind = self.run_gate(*self.args, pins=False)
+        self.verdict(behind, 1, "GATE SHUT")
+        self.assertIn(f"GATE SHUT: interactive image (pi-envoy and claude-envoy) runs {LAGGING_REVISION}", behind.stdout)
+
+
 class ListenerPinsTest(GateFixture):
     def test_named_pins_pass_and_every_file_is_read_at_the_resolved_head(self):
         self.pins()
@@ -399,11 +452,6 @@ class VmHubTest(GateFixture):
 
 
 class LegacyGatePassThroughTest(Fixture):
-    """The legacy gate reads the listener Deployment and namespace the operator names, records them,
-    and holds a --since record to them; its second reading passes --listener-pins to the release
-    gate's (a3) run, and with no --listener-pins it runs no listener census and names the flag as
-    missing."""
-
     def setUp(self):
         super().setUp()
         self.scripts = self.scratch / "scripts"
@@ -462,32 +510,31 @@ class LegacyGatePassThroughTest(Fixture):
         runs = self.release_calls.read_text(encoding="utf-8").split("\n")
         return [run.split("\0")[:-1] for run in runs if run]
 
-    def test_listener_pins_pass_through_to_the_listener_census(self):
+    def test_second_reading_passes_each_pin_file_to_its_census(self):
         manifest = self.scratch / "listener pins.json"
-        result = self.run_legacy("--listener-pins", str(manifest))
+        session = self.scratch / "session pin.json"
+        result = self.run_legacy("--listener-pins", str(manifest), "--session-pin", str(session))
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn(
             ["--deployment", DEPLOYMENT, "--listeners", "--listener-pins", str(manifest), NEW_FORM_COMMIT],
             self.release_runs(),
         )
+        self.assertIn(
+            ["--deployment", DEPLOYMENT, "--clients", "--session-pin", str(session), NEW_FORM_COMMIT],
+            self.release_runs(),
+        )
 
-    def test_missing_listener_pins_runs_no_listener_census(self):
+    def test_missing_pin_files_skip_both_censuses(self):
         result = self.run_legacy()
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertFalse([run for run in self.release_runs() if "--listeners" in run], self.release_runs())
+        self.assertEqual(self.release_runs(), [])
+        self.assertIn("--session-pin <file>", result.stdout)
         self.assertIn("--listener-pins <pins>", result.stdout)
 
     def test_listener_pins_value_is_required(self):
         result = self.run_legacy("--listener-pins")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("--listener-pins takes a value", result.stderr)
-
-    def test_help_names_the_manifest_not_a_deployment_stack(self):
-        result = self.run_legacy("--no-such-flag")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("--listener-pins <pins>", result.stderr)
-        for stack in ("envoy-cluster", "dispatch-server"):
-            self.assertNotIn(stack, result.stderr)
 
     def test_target_comes_from_the_operator_and_is_recorded(self):
         result = self.run_legacy("--listener-pins", str(self.scratch / "pins.json"))

@@ -147,7 +147,13 @@ client_daemon() {
 }
 
 sessions_image() {
-  local key="sessions image"
-  stack_pin "$key" sessions image || return 0
-  client_image "$key" "$pin"
+  local name path setting
+  if ! IFS=$'\t' read -r _ name path setting <"$work/image-pins"; then
+    echo "UNKNOWN: no session image pin was read"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if image_pin "$name" "$path" "$setting"; then
+    client_image "$name image" "$pin"
+  fi
 }

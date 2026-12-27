@@ -1405,14 +1405,12 @@ producer that moves first stops the fleet's workflow in silence.
 ```bash
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners --listener-pins <file> <commit>
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
+packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients --session-pin <file> [--dotfiles <dir>] <commit>
 ```
 
-`--deployment` names the deployment repository whose Pulumi stacks pin the readers' images; it is
-required, and the gate compiles in no deployment's name. Each stack's config keys are under its
-Pulumi project's name, which the gate reads from that stack's own `Pulumi.yaml` (`name:`): a stack
-whose `Pulumi.yaml` is missing, declares no name, or declares one Pulumi refuses (anything but
-letters, digits, `_`, `.` and `-`) prints `UNKNOWN` by name, and no name is guessed.
+`--deployment` names the repository that pins the readers' images.
+The project reader gets the Pulumi project name from `Pulumi.yaml`.
+The listener and session inputs supply fully qualified settings directly.
 
 The deployment's Legion projects are the files of its `legion/projects/` (`<nn>-<KEY>.yaml`, one
 mapping of a project's settings each, in file-name order), as the deployment's legion program reads
@@ -1475,21 +1473,30 @@ A declared hub requires its listener pin.
 The gate skips that pin only when it can read the source and find no hub declaration.
 An incomplete archive, unreadable source or module input, or declared hub without a readable pin returns `UNKNOWN`.
 
+For `--clients`, pass the session image pin in a separate JSON file with `--session-pin`.
+Use the same repository as `--deployment` and the same pin fields as a listener.
+
+```json
+{
+  "repository": "example/deployment",
+  "sessions": {"name": "sessions", "path": "custom/prod.yaml", "setting": "example:image"}
+}
+```
+
+The gate resolves the deployment head once and reads the session file at that commit.
+If it cannot read the file or the named image setting, it reports `UNKNOWN`.
+
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
 
-- In each `image` a running project names (each read once however many projects name it), and in
-  the agent-session image the deployment's `sessions/` stack pins (`sessions/Pulumi.prod.yaml`
-  `<project>:image`, `<project>` the name `sessions/Pulumi.yaml` declares; that image is built FROM
-  the worker image and links its `/opt/legion/pi-envoy`), the two clients the worker build puts at
-  `/opt/legion`: `/opt/legion/pi-envoy/package.json` and `/opt/legion/claude-envoy/package.json`
-  must both be there, each the package it should be, and the image is judged by the commit its
+- The gate checks each running project's `image` and the session image once per distinct pin.
+  Both `/opt/legion/pi-envoy/package.json` and `/opt/legion/claude-envoy/package.json`
+  must name the corresponding packages. The gate judges each image by the commit its
   build ran at, which `/opt/legion/bin/legion version` in the same image prints (`legion <version>
   commit <sha>`). A manifest's version names no build: claude-envoy's keeps its source's static
-  version, and pi-envoy's names a release only when a release build sets it. A `sessions/` stack
-  or pin the gate cannot read prints `UNKNOWN` by name. The gate reads pins, not running pods: a
-  session launched with an image of its own (a per-launch `--image`) runs clients outside them, and
+  version, and pi-envoy's names a release only when a release build sets it.
+  A session launched with an image of its own (a per-launch `--image`) runs clients outside these pins, and
   a pod keeps the image it started with until it is rolled or repinned, so right after a pin moves,
   `GATE OPEN` speaks for the pins while running sessions may still load the older pi-envoy.
 - For each running project's daemon, its `daemonImage`, else its `image`. No session loads the
@@ -1588,7 +1595,7 @@ the first, so each listener's counter line at the second is newer than the one t
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
-  --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
+  --deployment <owner/repo> --new-form-commit <commit> --session-pin <file> --hub-statefulset <name> [--hub-server <name>]... \
   --listener-pins <file> --publisher <identity>=<pin name>... [--broker <namespace>/<deployment>]
 # once the second reading prints (a1), (a2), (a3) and (b) true and (c) false:
 packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json
@@ -1620,7 +1627,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `unknown`, never `true`.
 
 - **(a1) The pins**, for the clients that start later: `daemon-release-gate.sh --deployment
-  <owner/repo> --clients [--dotfiles <dir>] <commit>`, run beside the gate, where `<commit>` is
+  <owner/repo> --clients --session-pin <file> [--dotfiles <dir>] <commit>`, run beside the gate, where `<commit>` is
   `--new-form-commit`, the full commit from which every client writes only new-form names. It is
   true when that gate prints `GATE OPEN` having read at least one pin, false on any of its
   `GATE SHUT` lines, and unknown otherwise.
