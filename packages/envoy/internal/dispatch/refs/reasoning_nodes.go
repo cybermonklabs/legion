@@ -487,7 +487,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		`+placementJoins("held", placing)+`
 		cross join lateral (
 			select pinned.version is not null
-				or (placed_parent.state_held is distinct from $3 and `+placing.parentHeld(`placed.to_kind`, `placed.to_id`)+`) as kept
+				or (placed_parent.state_held is distinct from $3) as kept
 			offset 0
 		) placed_kept
 		left join lateral (
