@@ -861,10 +861,11 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		if judged.held != "" {
 			return
 		}
-		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
+		var stamped bool
+		stamped, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 		if unanswered == nil {
 			decided = true
-			resultOf(ctx).answered = true
+			resultOf(ctx).answered = stamped
 			r.forgetFailure(&r.verifyFailed, key)
 		}
 	})
@@ -1048,8 +1049,11 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
+	ctx = githubapp.WithRequestObserver(ctx, func(githubapp.RequestAnswer) {
+		evidence.readAt = r.clock()
+	})
 	body, status, header, err := r.GitHub.Read(githubapp.Unconditional(ctx), pull.token, path)
-	evidence.readAt, evidence.status = r.clock(), status
+	evidence.status = status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil
 	}

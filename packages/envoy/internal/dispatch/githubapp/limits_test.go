@@ -1546,7 +1546,7 @@ func TestAHoldTheLedgerHasNotTakenStopsItsClientsReadsAtTheirRESTTurn(t *testing
 				turnBefore, before := waitForRESTTurn(t, read("/repos/acme/web/issues/1"))
 				limited := make(chan error, 1)
 				go func() { limited <- read(limitedPath)(t.Context()) }()
-				t.Cleanup(func() { <-limited })
+				t.Cleanup(func() { _ = <-limited })
 				synctest.Sleep(row.passed)
 				if ended := len(limited) == 1; ended != row.failed || fake.count(limitedPath) != 1 {
 					t.Fatalf("GitHub's limit was answered %d times and its ledger write had ended: %v; want one answer and %v", fake.count(limitedPath), ended, row.failed)

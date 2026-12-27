@@ -215,6 +215,85 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 	}
 }
 
+func TestRunningSuiteCurrentnessRetriesAnUnsentNamedReadOnTheNextPass(t *testing.T) {
+	t.Parallel()
+	for _, gate := range []string{"hold", "budget"} {
+		t.Run(gate+" during the REST turn", func(t *testing.T) {
+			t.Parallel()
+			h, settlements, writes := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+			request := h.waitForRequest(0)
+			token, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName)
+			if err != nil {
+				t.Fatalf("prime the real installation client: %v", err)
+			}
+			turns := clocktest.New(h.ciClock.Now())
+			h.reconciler.passClock = turns
+			pace := VerifyRequestPace
+			if gate == "budget" {
+				pace = 20 * time.Second
+			}
+			h.reconciler.VerifyPace = pace
+			started := turns.Now()
+			resume := started.Add(2 * pace)
+			if gate == "budget" {
+				resume = started.Add(25 * time.Second)
+			}
+			ctx, cancel := context.WithCancel(h.ctx)
+			defer cancel()
+			ended := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				testwait.ReceiveInCleanup(t, "the verify pass after its blocked REST turn", ended)
+			})
+			go func() {
+				defer close(ended)
+				h.reconciler.Verify(ctx)
+			}()
+			turns.AwaitArmedAt(t, "the check-suite REST turn", started.Add(pace))
+			turns.Advance(pace)
+			turns.AwaitArmedAt(t, "the named-pull REST turn", started.Add(2*pace))
+			if gate == "hold" {
+				path := "/repos/" + gitHubRepository
+				h.github.rateLimitNext(path)
+				_, status, header, err := h.reconciler.GitHub.Read(h.ctx, token, path)
+				if err != nil || status != http.StatusForbidden || header.Get("X-RateLimit-Remaining") != "0" {
+					t.Fatalf("the same client's concurrent read answered HTTP %d, headers %v, error %v, want a newly learned installation hold", status, header, err)
+				}
+			}
+			turns.Set(resume)
+			testwait.Receive(t, "the verify pass whose named read sent nothing", ended)
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("the outer pass context ended before the next pass: %v", err)
+			}
+			h.requireProofReads(1, 0)
+			h.requireProofHold(request)
+			h.noSettlement(settlements, "after currentness was stopped before its HTTP request")
+
+			if gate == "hold" {
+				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
+					t.Fatalf("end the learned installation hold: %v", err)
+				}
+				h.github.clock.Advance(91 * time.Second)
+			}
+			h.advanceSummaryTo(h.ciClock.Now().Add(time.Minute))
+			h.reconciler.VerifyPace = 0
+			h.verifyPass()
+			if got := h.github.countPath(namedPullPath); got != 1 {
+				t.Fatalf("the next pass sent %d named-pull reads after the %s ended, want one without waiting thirty minutes", got, gate)
+			}
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+			h.noSettlement(settlements, "after the next pass retired the obsolete episode")
+			h.requireNoProofErrors()
+			h.requireProofReads(2, 1)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the same episode throughout the blocked turn and retry", got)
+			}
+		})
+	}
+}
+
 func TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

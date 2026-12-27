@@ -22,6 +22,7 @@ import (
 const (
 	hungHeads     int64 = 50000
 	answeredHeads int64 = 60000
+	stampedHeads  int64 = 62000
 	heldHeads     int64 = 65000
 	cleanupHeads  int64 = 70000
 )
@@ -178,6 +179,21 @@ func (s *verifySim) askCleanups(at time.Time, first int64) {
 	s.askReadsAt(at, closed)
 }
 
+func (s *verifySim) stampedBefore(first int64, count int) {
+	s.t.Helper()
+	for _, asked := range s.opened(first, count, "open", openKind) {
+		request := s.h.waitListed(asked.head, asked.revision)
+		s.h.putRecordAt(gitHubOwner, gitHubName, asked.pull, s.h.completedRecord())
+		writer, err := s.h.openWriter(s.clock.Now)()
+		if err != nil {
+			s.t.Fatalf("bind the writer that stamps the request of #%d before the pass: %v", asked.pull.number, err)
+		}
+		if stamped, err := writer.MarkVerified(s.h.ctx, request.Head, request.Revision, request.Stream); err != nil || !stamped {
+			s.t.Fatalf("stamp the request of #%d before the pass: stamped %t, %v; the state needs its stamp written", asked.pull.number, stamped, err)
+		}
+	}
+}
+
 func TestRequestsAreAnsweredWithinTheBoundWhileTheOtherProcessOnTheLeaseFails(t *testing.T) {
 	t.Parallel()
 	const (
@@ -267,9 +283,9 @@ func (w slowThenFailedStop) RetireVerify(context.Context, contracts.CIVerifyRequ
 }
 
 type leasedPass struct {
-	name                           string
-	hung, answered, held, cleanups int
-	arrange                        func(t *testing.T, s *verifySim)
+	name                                    string
+	hung, answered, stamped, held, cleanups int
+	arrange                                 func(t *testing.T, s *verifySim)
 }
 
 func (p leasedPass) run(t *testing.T) (began, ended, due time.Time) {
@@ -278,6 +294,7 @@ func (p leasedPass) run(t *testing.T) (began, ended, due time.Time) {
 	s.sends.fault = hangsHungHeads
 	s.opened(hungHeads, p.hung, "open", openKind)
 	s.opened(answeredHeads, p.answered, "open", openKind)
+	s.stampedBefore(stampedHeads, p.stamped)
 	s.heldThroughout(heldHeads, p.held, "open", openHeldKind)
 	for i := range int64(p.cleanups) {
 		s.askCleanups(s.clock.Now(), cleanupHeads+2*i)
@@ -334,6 +351,15 @@ func TestAVerifyPassThatFailsAtLeastAsOftenAsGitHubAnswersRestsAnIntervalAfterIt
 				return slowThenFailedStop{Writer: writer, slow: slow}, err
 			}
 		}},
+		{name: "the request an earlier answer left is not deleted after six seconds", stamped: 1, arrange: func(_ *testing.T, s *verifySim) {
+			r := s.processes[0]
+			opened, slow := r.Open, &slowThenDropped{bound: s.clock.Fake, delay: 6 * time.Second}
+			r.Open = func() (Writer, error) {
+				writer, err := opened()
+				return slowThenFailedDelete{Writer: writer, slow: slow}, err
+			}
+		}},
+		{name: "one read hangs beside one answer and the request an earlier answer left", hung: 1, answered: 1, stamped: 1},
 	} {
 		t.Run(pass.name, func(t *testing.T) {
 			t.Parallel()
@@ -350,6 +376,7 @@ func TestAVerifyPassKeepsItsCadenceWhereItAnsweredMoreThanFailedOrNothingFailed(
 	t.Parallel()
 	for _, pass := range []leasedPass{
 		{name: "one read hangs beside one answer and one held answer", hung: 1, answered: 1, held: 1},
+		{name: "the request an earlier answer left is deleted", stamped: 1},
 		{name: "GitHub's rate limit stops the only read", answered: 1, arrange: func(_ *testing.T, s *verifySim) {
 			s.h.github.rateLimitNext(runsOf(head(answeredHeads)))
 		}},
