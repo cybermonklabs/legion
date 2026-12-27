@@ -642,8 +642,7 @@ func accessCaseSharedPrefixRow() accessCaseRow {
 		}}
 }
 
-func accessCaseCommentPostRow(number, request, body, invalidCode string) accessCaseRow {
-	const pattern = "/api/v1/issues/{issue}/comments"
+func accessCaseCommentPostRow(number, request, pattern, body, invalidCode string, controlStatus int, controlCode string) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: unlistedPerson,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
 			t.Helper()
@@ -661,6 +660,11 @@ func accessCaseCommentPostRow(number, request, body, invalidCode string) accessC
 						t.Errorf("%s / %s: %s on %s answered %d %s, want 400 %s before any issue refusal",
 							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()), invalidCode)
 					}
+				case control && controlCode != "":
+					if answer.Code != controlStatus || gateRefusalOf(answer).Code != controlCode {
+						t.Errorf("%s / %s: %s on %s answered %d %s, want %d %s",
+							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()), controlStatus, controlCode)
+					}
 				case control:
 					var comment struct {
 						ID       string `json:"id"`
@@ -668,10 +672,10 @@ func accessCaseCommentPostRow(number, request, body, invalidCode string) accessC
 						Body     string `json:"body"`
 					}
 					if err := json.Unmarshal(answer.Body.Bytes(), &comment); err != nil ||
-						answer.Code != http.StatusCreated || comment.ID == "" || comment.IssueKey != place.issue ||
+						answer.Code != controlStatus || comment.ID == "" || comment.IssueKey != place.issue ||
 						comment.Body != accessCaseCommentBody {
-						t.Errorf("%s / %s: %s on %s answered %d %s, want 201 with the new comment on that issue",
-							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()))
+						t.Errorf("%s / %s: %s on %s answered %d %s, want %d with the new comment on that issue",
+							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()), controlStatus)
 					}
 				case answer.Code != http.StatusNotFound:
 					t.Errorf("%s / %s: %s on %s answered %d %s with a valid body, want 404",
@@ -711,11 +715,17 @@ func accessCaseItemRows() []accessCaseRow {
 		accessCaseTwin("2", "GET /api/v1/asks/{id}", bob, accessCaseBob, http.MethodGet, "/api/v1/asks/{ask}", ""),
 		accessCaseTwin("2", "GET /api/v1/comments/{id}", bob, accessCaseBob, http.MethodGet, "/api/v1/comments/{comment}", ""),
 		accessCaseTwin("2", "GET /api/v1/messages/{id}", bob, accessCaseBob, http.MethodGet, "/api/v1/messages/{message}", ""),
-		accessCaseCommentPostRow("2", "POST /api/v1/issues/{key}/comments", `{"body":`+strconv.Quote(accessCaseCommentBody)+`}`, ""),
+		accessCaseCommentPostRow("2", "POST /api/v1/issues/{key}/comments", "/api/v1/issues/{issue}/comments",
+			`{"body":`+strconv.Quote(accessCaseCommentBody)+`}`, "", http.StatusCreated, ""),
+		accessCaseCommentPostRow("2", "POST /api/v2/issues/{key}/notice-comments", "/api/v2/issues/{issue}/notice-comments",
+			`{"body":"A notice from the unlisted person.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`,
+			"", http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"),
 		accessCaseTwin("2a", "GET /api/v1/issues/{key} (a query the read refuses)", bob, accessCaseBob, http.MethodGet,
 			"/api/v1/issues/{issue}"+accessCaseQuery, ""),
-		accessCaseCommentPostRow("2a", "POST /api/v1/issues/{key}/comments (an empty object)", `{}`, "INVALID_COMMENT"),
-		accessCaseCommentPostRow("2a", "POST /api/v1/issues/{key}/comments (malformed JSON)", `{`, "INVALID_JSON"),
+		accessCaseCommentPostRow("2a", "POST /api/v1/issues/{key}/comments (an empty object)", "/api/v1/issues/{issue}/comments",
+			`{}`, "INVALID_COMMENT", http.StatusBadRequest, "INVALID_COMMENT"),
+		accessCaseCommentPostRow("2a", "POST /api/v1/issues/{key}/comments (malformed JSON)", "/api/v1/issues/{issue}/comments",
+			`{`, "INVALID_JSON", http.StatusBadRequest, "INVALID_JSON"),
 		accessCaseTwin("2b", "GET /api/v1/issues/{key}/comments (the comment list and its ETag)", bob, accessCaseBob,
 			http.MethodGet, "/api/v1/issues/{issue}/comments", ""),
 		accessCaseStatementsRow("2c", "GET /api/v1/issues/{key}/messages/{id} (the statements its handler sends)",

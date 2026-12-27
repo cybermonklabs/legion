@@ -22,7 +22,7 @@ var _ = declareRoute(routeDecl{
 		"error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 " +
 		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. This PATCH " +
 		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
-		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
+		"/api/v2/comments/{id}/body holds the edit to the body its editor read." + noticeEditDescription,
 	Handler:    (*server).editComment,
 	Successor:  successorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: scopeProject,
