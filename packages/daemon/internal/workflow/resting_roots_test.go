@@ -230,7 +230,8 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
 		message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
+			"A parent closes after its children: each child holds the close until Dispatch shows it done, in icebox or on the backlog too, released or not. " +
+			"A cancel closes a child the same way, as done with its reason. Close the tree again once none of them is open. " +
 			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
@@ -239,8 +240,10 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		}
 
 		mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
+		refusedWith(t, closeRootNow(t, pool, "close-held-in-icebox", basisAncestor), signOffChildOpen, "LEGION-303 (icebox)")
+		mirrorChild(t, pool, restingNeverLet, basisAncestor, record.DoneStatus, 3)
 		if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the close once the real child is in icebox = %+v, want it accepted with the other root still running", result.Refusal)
+			t.Fatalf("the close once the real child is done = %+v, want it accepted with the other root still running", result.Refusal)
 		}
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
 			t.Fatalf("P = %s after the close, want done", got)

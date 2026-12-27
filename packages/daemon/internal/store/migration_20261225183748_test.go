@@ -6,31 +6,34 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
 const issueStoppedByRelease = "the release before the stop marks"
 
 const (
-	stoppedClaim     = "legion-legion-legion-3-implementer"
-	stoppedChecker   = "legion-legion-legion-3-tester"
-	stopMarkSnapshot = `select 'issue ' || key || ' ' || status || ' ' || stopped_by from issues
-		union all select 'claim ' || token || ' ' || last_start_row || ' ' || stopped_start_row from claims
+	stoppedClaim   = "legion-legion-legion-3-implementer"
+	stoppedChecker = "legion-legion-legion-3-tester"
+	lookWorker     = "legion-legion-legion-3-tester-2"
+	stopMarkRows   = `select 'issue ' || key || ' ' || status || ' ' || dispatch_status || ' ' || stopped_by from issues
+		union all select 'claim ' || token || ' ' || state || ' ' || last_start_row || ' ' || stopped_start_row from claims
 		union all select 'start ' || id || ' ' || payload::text from outbox
-		union all select 'version ' || version from schema_version where version = 20261225183748
+		union all select 'version ' || version from schema_version where version >= 20261225183748
 		order by 1`
 	stopMarkStartPayload = `{"op": "start", "tree": "LEGION-1", "role": "implementer", "generation": 1}`
-	stopMarkLookPayload  = `{"op": "start", "tree": "LEGION-1", "role": "tester", "claim": "legion-legion-legion-3-tester-2", "generation": 1, "checkLook": 1}`
+	stopMarkLookPayload  = `{"op": "start", "tree": "LEGION-1", "role": "tester", "claim": "` + lookWorker + `", "generation": 1, "checkLook": 1}`
 )
 
-func stopMarkIssue(key, status, stoppedBy string) string {
-	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
-		values ('%[1]s', 'LEGION-1', 'LEGION', '%[1]s', 'implementing', 1, '%[2]s', '%[1]s', 1, '%[3]s')`, key, status, stoppedBy)
+func stopMarkIssue(key, status, shown, stoppedBy string) string {
+	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq, stopped_by)
+		values ('%[1]s', 'LEGION-1', 'LEGION', '%[1]s', 'implementing', 1, '%[2]s', '%[3]s', '%[1]s', 1, '%[4]s')`, key, status, shown, stoppedBy)
 }
 
-func stopMarkClaim(issue, token, role string, lastStart, stoppedStart int) string {
+func stopMarkClaim(issue, token, role, state string, lastStart, stoppedStart int) string {
 	return fmt.Sprintf(`insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_start_row, stopped_start_row)
-		values ('%s', 'legion', 'LEGION-1', '%s', '%s', 1, 'queued', 'ses', '', 0, 0, 0, 0, %d, %d)`, token, issue, role, lastStart, stoppedStart)
+		values ('%s', 'legion', 'LEGION-1', '%s', '%s', 1, '%s', 'ses', '', 0, 0, 0, 0, %d, %d)`, token, issue, role, state, lastStart, stoppedStart)
 }
 
 func stopMarkStart(id int, issue, payload string) string {
@@ -38,65 +41,91 @@ func stopMarkStart(id int, issue, payload string) string {
 		values (%d, 'supervise', '%s', '%s', 0, now(), '', '')`, id, issue, payload)
 }
 
-// A rollback past the stop marks cannot keep a stop, so its way back refuses while one is held and
-// leaves the store as it found it, read back after the refusal. It reads only columns no newer way back
-// removes, so it gives the same answer at its own version, after every newer way back, and with its
-// begin and commit lines taken off inside one transaction, as `legion store downgrade` runs it.
+// stopMarkSnapshot reads what the stop marks' way back and the ways back before it change, the
+// replay table of 20261226203747_issue_stops_seen included where the store holds it.
+func stopMarkSnapshot(t *testing.T, st *Store) []string {
+	t.Helper()
+	snapshot := rowsAsText(t, st, stopMarkRows)
+	if held := rowsAsText(t, st, `select 'table issue_stops_seen' where to_regclass('issue_stops_seen') is not null`); len(held) != 0 {
+		snapshot = append(append(snapshot, held...),
+			rowsAsText(t, st, `select 'seen ' || issue || ' ' || by_key || ' ' || by_seq from issue_stops_seen order by 1`)...)
+	}
+	return snapshot
+}
+
+// A rollback past the stop marks cannot keep a stop, so its way back refuses while a stop holds work
+// the release before would start again, and a refusal leaves the store as it was before any way back
+// ran. On a store of this release the newer ways back run first, in the one transaction its header
+// asks for; the control runs them each on its own, as the guide's default does, and shows what the
+// refusal then could not keep. Each case that refuses names what would end it in the course of the
+// work, and the cases after it show that end.
 func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 	t.Parallel()
+	const (
+		ownVersion = "at its own version"
+		grouped    = "grouped with every newer way back"
+		separately = "control: after every newer way back, each run on its own"
+	)
 	for _, tc := range []struct {
 		name    string
 		seed    []string
 		refused string
 	}{
 		{name: "a live stopped issue", refused: "a stop holds LEGION-2,",
-			seed: []string{stopMarkIssue("LEGION-1", "in_progress", ""), stopMarkIssue("LEGION-2", "in_progress", "LEGION-1")}},
+			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "in_progress", "in_progress", "LEGION-1")}},
+		{name: "an issue a person stopped in icebox", refused: "a stop holds LEGION-2,",
+			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "icebox", "icebox", "LEGION-2")}},
+		{name: "a stopped issue closed and reopened in Dispatch, its own status still done", refused: "a stop holds LEGION-2,",
+			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "done", "in_progress", "LEGION-2")}},
 		{name: "a queued start at or before the stop that released its claim", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", ""), stopMarkStart(40, "LEGION-3", stopMarkStartPayload),
-				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", 90, 40)}},
+			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(40, "LEGION-3", stopMarkStartPayload),
+				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 90, 40)}},
 		{name: "a relaunch from a last start at or before the stop", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", 39, 40)}},
+			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
 		{name: "a queued look of a closed issue's production check, its worker named again since", refused: "a stop released " + stoppedChecker + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "done", ""), stopMarkStart(40, "LEGION-3", stopMarkLookPayload),
-				stopMarkClaim("LEGION-3", stoppedChecker, "tester", 90, 40)}},
+			seed: []string{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkStart(40, "LEGION-3", stopMarkLookPayload),
+				stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 90, 40)}},
+		{name: "a claim still launching from its last start, its issue closed since", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
+			seed: []string{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "launching", 39, 40)}},
+		{name: "another claim that took over the stopped claim's work", refused: "a stop released " + stoppedChecker + " of LEGION-3,",
+			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
+				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
 		{name: "a newer authorized start, the older work gone",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", ""), stopMarkStart(41, "LEGION-3", stopMarkStartPayload),
-				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", 41, 40)}},
-		{name: "a stop's mark and last start on an issue closed since",
-			seed: []string{stopMarkIssue("LEGION-3", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", 39, 40)}},
+			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(41, "LEGION-3", stopMarkStartPayload),
+				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 41, 40)}},
+		{name: "a stop's mark and a queued claim's last start on an issue closed since",
+			seed: []string{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
+		{name: "another claim that took over the stopped claim's work, its issue closed since",
+			seed: []string{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
+				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
 	} {
-		for _, at := range []string{"at its own version", "after every newer way back", "stripped into one transaction"} {
+		for _, at := range []string{ownVersion, grouped, separately} {
+			if at == separately && tc.refused == "" {
+				continue
+			}
 			t.Run(tc.name+"/"+at, func(t *testing.T) {
 				t.Parallel()
 				st := emptyStore(t)
-				if at == "after every newer way back" {
-					if _, err := st.Migrate(context.Background()); err != nil {
-						t.Fatalf("migrate: %v", err)
-					}
-				} else {
+				if at == ownVersion {
 					migrateThrough(t, st, IssueStoppedByVersion)
+				} else if _, err := st.Migrate(context.Background()); err != nil {
+					t.Fatalf("migrate: %v", err)
 				}
 				execAll(t, st, tc.seed...)
-				conn := openWayBackConn(t, st)
-				if at == "after every newer way back" {
-					runTheWaysBack(t, conn, IssueStoppedByVersion, 0, "LEGION")
+				if at != ownVersion {
+					execAll(t, st, `insert into issue_stops_seen (issue, by_key, by_seq) select key, 'OTHER-1', 5 from issues order by key limit 1`)
 				}
-				before := rowsAsText(t, st, stopMarkSnapshot)
-				block := wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease)
+				before := stopMarkSnapshot(t, st)
+				conn := openWayBackConn(t, st)
 				var err error
-				if at == "stripped into one transaction" {
-					var kept []string
-					for _, line := range strings.Split(block, "\n") {
-						if line != "begin;" && line != "commit;" {
-							kept = append(kept, line)
-						}
-					}
-					if len(kept) != len(strings.Split(block, "\n"))-2 {
-						t.Fatalf("the way back has no begin and commit lines of their own to take off:\n%s", block)
-					}
-					_, err = conn.run(t, "begin;\n"+strings.Join(kept, "\n")+"\ncommit;", "")
-				} else {
-					_, err = conn.run(t, block, "")
+				switch at {
+				case ownVersion:
+					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
+				case grouped:
+					_, err = conn.run(t, testrollback.Grouped(t, IssueStoppedByVersion-1, 0, []string{"LEGION"}), "")
+				case separately:
+					runTheWaysBack(t, conn, IssueStoppedByVersion, 0, "LEGION")
+					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
 				}
 				columns := rowsAsText(t, st, `select table_name || '.' || column_name from information_schema.columns
 					where table_schema = current_schema() and column_name in ('stopped_by', 'stopped_start_row') order by 1`)
@@ -109,11 +138,19 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.refused) {
 					t.Fatalf("the way back while a stop is held = %v, want a refusal naming %q", err, tc.refused)
 				}
-				if after := rowsAsText(t, st, stopMarkSnapshot); !reflect.DeepEqual(after, before) {
-					t.Fatalf("the store after the refusal = %q, want it as it was, %q", after, before)
-				}
 				if want := []string{"claims.stopped_start_row", "issues.stopped_by"}; !reflect.DeepEqual(columns, want) {
 					t.Fatalf("the columns after the refusal = %q, want %q", columns, want)
+				}
+				after := stopMarkSnapshot(t, st)
+				if at == separately {
+					if reflect.DeepEqual(after, before) {
+						t.Fatalf("the store after the newer ways back ran on their own and this one refused = %q, the same as before them; "+
+							"want the replay table and the newer version rows gone, which the grouped transaction keeps", after)
+					}
+					return
+				}
+				if !reflect.DeepEqual(after, before) {
+					t.Fatalf("the store after the refusal = %q, want it as it was before any way back ran, %q", after, before)
 				}
 			})
 		}

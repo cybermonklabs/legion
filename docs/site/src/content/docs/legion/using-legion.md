@@ -159,7 +159,7 @@ your behalf and changes nobody's right to merge.
 The merge does not close the issue by itself.
 Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
 While another pull request of the issue holds its close, it waits in `merging` instead.
-It closes when each check of its Verification document passes at a basis that counts for the recorded merge, each eligible merge's production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
+It closes when each check of its Verification document passes at a basis that counts for the recorded merge, each eligible merge's production check passes where your project runs one, no issue beneath it is in the workflow, Dispatch shows each of its children `done` (a child in `icebox` or on the backlog holds the close, and a cancel is `done` with its reason), no defect waits and no next change is open.
 So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
 The issue's document `close-wait.md` says what its close waits for: Legion writes it again at each change of the wait, and its last version says when the issue closed.
 A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself, without another design approval.

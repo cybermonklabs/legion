@@ -93,23 +93,44 @@ func (r *waitRig) mergeRoot() {
 
 func TestTheCloseJudgeWaitsForAnOpenChildAfterItsOwnStop(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.seedChild(waitChild, phase.Implementing, "in_progress")
-	rig.mergeRoot()
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog",
-		Title: waitChild, Parent: waitRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true})
-	if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
-		t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", got.Key, got.Phase, got.StoppedBy)
-	}
-	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
-	if got := rig.issue(waitRoot); got.Phase != phase.Verifying {
-		t.Fatalf("passing checks closed %s at %s with stopped child %s still on the backlog; want verifying", waitRoot, got.Phase, waitChild)
+	for _, tc := range []struct {
+		name   string
+		shows  string
+		closes bool
+	}{
+		{name: "Dispatch shows it on the backlog", shows: "backlog"},
+		{name: "Dispatch shows it in icebox", shows: "icebox"},
+		{name: "control: Dispatch shows it done", shows: record.DoneStatus, closes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			rig.mergeRoot()
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog",
+				Title: waitChild, Parent: waitRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true})
+			if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
+				t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", got.Key, got.Phase, got.StoppedBy)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: tc.shows}}, passing("c-after", waitRootMerge)))
+			if tc.closes {
+				closedOnChecks(t, rig, waitRoot)
+				return
+			}
+			if got := rig.issue(waitRoot); got.Phase != phase.Verifying {
+				t.Fatalf("passing checks closed %s at %s with stopped child %s shown %s; want verifying", waitRoot, got.Phase, waitChild, tc.shows)
+			}
+			if stored := rig.stored(waitRoot); len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild {
+				t.Fatalf("the stored wait's open children = %+v, want %s", stored.OpenChildren, waitChild)
+			}
+		})
 	}
 }
 
 // close_root is the other close of a parent, so it waits as the close judge above does. A stop
-// leaves the child at done; Dispatch's status, not that phase, says whether the child is open.
+// leaves the child at done; Dispatch's status, not that phase, says whether the child is open, and
+// Dispatch counts each status but done open, icebox too.
 func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -119,7 +140,7 @@ func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 	}{
 		{name: "a child its own backlog stopped", refused: true},
 		{name: "a stopped child Dispatch shows in progress again", moves: []string{"in_progress"}, refused: true},
-		{name: "control: a stopped child Dispatch shows in icebox", moves: []string{"icebox"}},
+		{name: "a stopped child Dispatch shows in icebox", moves: []string{"icebox"}, refused: true},
 		{name: "control: a stopped child Dispatch shows done", moves: []string{record.DoneStatus}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -521,6 +542,12 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 		t.Fatalf("the root's close_read rows after its child left = %d, want one", got)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if stored := rig.stored(waitRoot); len(stored.Beneath) != 0 || len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild {
+		t.Fatalf("the stored wait after the child left the workflow for the backlog = %+v beneath, %+v open; want %s open in Dispatch alone",
+			stored.Beneath, stored.OpenChildren, waitChild)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 
@@ -545,6 +572,11 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 		t.Fatalf("the stored wait's open children = %+v, want LEGION-300", stored.OpenChildren)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if stored := rig.stored(waitRoot); len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-300" || stored.OpenChildren[0].Status != "icebox" {
+		t.Fatalf("the stored wait's open children after the move to icebox = %+v, want LEGION-300 in icebox: Dispatch counts it open", stored.OpenChildren)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: record.DoneStatus}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 

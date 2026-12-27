@@ -986,7 +986,8 @@ It stays there until all of these hold:
   Dispatch's answer: one the answer leaves out holds the close, and the owning architect is told of
   it once while it stays missing;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
-- no issue beneath it is in the workflow, and no open child beneath it;
+- no issue beneath it is in the workflow, and Dispatch shows each child of it `done`: a child in
+  `icebox` or on the backlog holds the close too, and a cancel is `done` with its reason;
 - each task's passed commit is held by a merged pull request of the issue's set.
   Legion gives any missing commit to the architect as an input to the next change.
   A cherry-pick or a rebase makes another commit and does not count.

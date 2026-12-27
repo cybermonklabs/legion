@@ -319,6 +319,6 @@ var acceptanceHolds = map[string]holdTexts{
 		close: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 	},
 	signOffChildOpen: {
-		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children: each child holds the close until Dispatch shows it done, in icebox or on the backlog too, released or not. A cancel closes a child the same way, as done with its reason. Close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 	},
 }

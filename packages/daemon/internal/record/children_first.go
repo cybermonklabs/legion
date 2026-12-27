@@ -66,7 +66,7 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, err
 	}
-	waits, err := judgeChildren(ctx, tx, store, project, pass, children, ChildOpen)
+	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -83,14 +83,11 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 	return picked
 }
 
-// OpenChildWaits judges each issue's Dispatch children with childOpen, the predicate of the
-// question its caller asks: ChildOpen for the holds on the parent's work, ChildOpenForClose for
-// its close.
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
-	above map[string]Issue, childOpen func(DispatchIssueRow, *Issue) bool,
+	above map[string]Issue,
 ) (map[string]ChildWait, error) {
 	pass := &passChain{issues: issues, above: above}
-	return judgeChildren(ctx, tx, store, project, pass, children, childOpen)
+	return judgeChildren(ctx, tx, store, project, pass, children)
 }
 
 // ChildOpen says whether an open child holds its parent's work: the children-first wait, the
@@ -98,17 +95,12 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // stop holds the child's work, and the parent's other work goes on. Its close still waits for the
 // child (ChildOpenForClose).
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
-	return (recorded == nil || recorded.StoppedBy == "") && ChildOpenForClose(child, recorded)
-}
-
-func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
+	if recorded != nil && recorded.StoppedBy != "" {
+		return false
+	}
 	switch child.Status {
 	case "done", "icebox":
 		return false
-	}
-	// A stop holds work without closing the issue.
-	if recorded != nil && recorded.StoppedBy != "" {
-		return true
 	}
 	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false
@@ -130,6 +122,22 @@ func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
 	}
 }
 
+// ChildOpenForClose says whether a child holds its parent's close: each child that Dispatch shows at
+// a status but done does, as Dispatch's parent rule counts it, whatever work this daemon holds for
+// the child. Dispatch has no cancelled status: a cancel is done with a reason. The mirror's row says
+// what Dispatch shows unless the record took a newer Dispatch event than the row carries; a row read
+// with no sequence is Dispatch's own answer.
+func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
+	return ChildShownStatus(child, recorded) != DoneStatus
+}
+
+func ChildShownStatus(child DispatchIssueRow, recorded *Issue) string {
+	if recorded != nil && child.Seq > 0 && child.Seq < recorded.LastDispatchSeq {
+		return recorded.DispatchStatus
+	}
+	return child.Status
+}
+
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 	return child != nil && OutOfWorkflow(child.Status) && !ClosedMemberTodo(*child, row.Status, row.Seq) &&
 		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
@@ -140,9 +148,7 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
-func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow,
-	childOpen func(DispatchIssueRow, *Issue) bool,
-) map[string]ChildWait {
+func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
@@ -158,7 +164,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			} else if found, ok := own[row.Key]; ok {
 				child = &found
 			}
-			if closedByRecord(row, child) || !childOpen(row, child) {
+			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
 			var cycle string
@@ -205,7 +211,7 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 }
 
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
-	children map[string][]DispatchIssueRow, childOpen func(DispatchIssueRow, *Issue) bool,
+	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
 	var linked []string
@@ -238,7 +244,7 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			blockers[row.Key] = row
 		}
 	}
-	return childWaits(pass, children, byKey(rows), blockers, childOpen), nil
+	return childWaits(pass, children, byKey(rows), blockers), nil
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {

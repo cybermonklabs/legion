@@ -39,8 +39,9 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `SIGNOFF_CHILD_IN_WORKFLOW` and in this order: `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, while a root
 // whose step rests on the issue's approval is still in the workflow, and `SIGNOFF_CHILD_OPEN`,
 // while a Dispatch child of the issue is open (`record.ChildOpen` for the sign-off,
-// `record.ChildOpenForClose` for the close, which counts a stopped child too). Each names the
-// issues that hold it; the refusal's shape is the one every refusal has.
+// `record.ChildOpenForClose` for the close, which counts every child Dispatch shows open, a stopped
+// child or one in icebox too). Each names the issues that hold it; the refusal's shape is the one
+// every refusal has.
 // `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` serve a caller below this entry's contract — one
 // that states a contract below it in `Legion-Plugin-Contract`, or else one from a pod whose
 // claims record one — the shape its own contract describes, by 193's serving rule, and this

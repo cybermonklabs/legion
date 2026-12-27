@@ -76,9 +76,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 				return closeView{}, err
 			}
 			view.facts.Merges = scoped.Merges
-			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
-				return closeView{}, err
-			}
+			view.facts.OpenChildren = openChildren(answer.Children, view.facts.Beneath)
 			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
 				view.facts.Unmerged = answer.Unmerged
 			}
@@ -88,32 +86,17 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
-	byKey := make(map[string]record.Issue, len(members))
-	for _, member := range members {
-		byKey[member.Key] = member
-	}
+// openChildren names each child of the read that holds the close and that the issues beneath it do
+// not name already. The read is Dispatch's own answer, so no record speaks over it.
+func openChildren(children []dispatch.IssueChild, beneath []string) []string {
 	var open []string
 	for _, child := range children {
-		member, beneath := byKey[child.Key]
-		recorded := &member
-		if !beneath {
-			read, err := e.store.Issue(ctx, tx, child.Key)
-			if err != nil {
-				return nil, err
-			}
-			recorded = read
+		if !slices.Contains(beneath, child.Key) && record.ChildOpenForClose(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, nil) {
+			open = append(open, child.Key)
 		}
-		if !record.ChildOpenForClose(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, recorded) {
-			continue
-		}
-		if beneath && record.InWorkflow(member) {
-			continue
-		}
-		open = append(open, child.Key)
 	}
 	slices.Sort(open)
-	return open, nil
+	return open
 }
 
 func storedWaitOf(issue record.Issue) (record.StoredWait, error) {

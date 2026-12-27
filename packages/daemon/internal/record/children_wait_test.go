@@ -98,7 +98,7 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 			t.Helper()
 			children, err := store.DispatchChildren(ctx, tx, []string{parent})
 			must(t, err)
-			waits, err := OpenChildWaits(ctx, tx, store, project, []Issue{ancestor}, children, nil, ChildOpen)
+			waits, err := OpenChildWaits(ctx, tx, store, project, []Issue{ancestor}, children, nil)
 			must(t, err)
 			open := waits[parent].Open
 			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {

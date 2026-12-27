@@ -66,20 +66,48 @@ func (e *Engine) closeHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
 	}
-	children, err := e.childrenOpenBy(ctx, tx, issue, members, record.ChildOpenForClose)
+	children, err := e.childrenOpenForClose(ctx, tx, issue)
 	if err != nil || len(children) == 0 {
 		return acceptanceHold{}, err
 	}
 	return acceptanceHold{code: signOffChildOpen, names: openChildNames(children)}, nil
 }
 
-func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
-	return e.childrenOpenBy(ctx, tx, issue, members, record.ChildOpen)
+func (e *Engine) childrenOpenForClose(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
+	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	rows := mirrored[issue.Key]
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(rows))
+	for at, row := range rows {
+		keys[at] = row.Key
+	}
+	read, err := e.store.IssuesByKey(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	recorded := make(map[string]record.Issue, len(read))
+	for _, child := range read {
+		recorded[child.Key] = child
+	}
+	var open []record.OpenChild
+	for _, row := range rows {
+		var child *record.Issue
+		if found, ok := recorded[row.Key]; ok {
+			child = &found
+		}
+		if record.ChildOpenForClose(row, child) {
+			open = append(open, record.OpenChild{Key: row.Key, Status: record.ChildShownStatus(row, child)})
+		}
+	}
+	return open, nil
 }
 
-func (e *Engine) childrenOpenBy(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue,
-	childOpen func(record.DispatchIssueRow, *record.Issue) bool,
-) ([]record.OpenChild, error) {
+func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -93,7 +121,7 @@ func (e *Engine) childrenOpenBy(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return nil, err
 		}
 	}
-	waits, err := record.OpenChildWaits(ctx, tx, e.store, e.cfg.Project, members, map[string][]record.DispatchIssueRow{issue.Key: rows}, nil, childOpen)
+	waits, err := record.OpenChildWaits(ctx, tx, e.store, e.cfg.Project, members, map[string][]record.DispatchIssueRow{issue.Key: rows}, nil)
 	return waits[issue.Key].Open, err
 }
 

@@ -22,22 +22,48 @@
 -- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's stop
 -- queues end_session rows carrying release: true, which ends the process through the runtime's
 -- release. That release cannot keep a stop, so the way back, the last paragraph of this header
--- (migrations.WayBack), run with every daemon of the database stopped, refuses while a stop is held:
--- while an issue that is not done has stopped_by set (a close keeps the mark of an earlier stop and
--- holds nothing), and while a claim a stop released has a start the fence refuses and the release
--- before would launch: a queued supervise start row at or before its stopped_start_row (for a
--- production-check look, a row of the claim's role, since the look names its worker again when it
--- runs), or, unless the claim's issue is done, in triage or in icebox, a last_start_row at or before
--- it. The refusal names each and changes nothing. With the daemon running, have a person move each
--- named issue to todo or close it, and let each named claim's newer start run or its issue close;
--- then stop every daemon of the database and run the way back again. The refusal reads only columns
--- that no newer migration's way back removes or rewrites, so it answers the same before and after
--- those ways back. Once no stop is held, the way back drops the two columns, takes release off each
--- queued supervise row, so the release before ends that process with a plain stop, and deletes this
--- migration's version row, so a roll forward runs this file again.
+-- (migrations.WayBack), run with every daemon of the database stopped, refuses while a stop holds
+-- work that the release before would start again. The refusal names each issue and claim it finds and
+-- changes nothing:
+--
+-- - An issue with stopped_by set that Dispatch shows open: its dispatch_status is not done. Its
+--   status column does not say, because a stopped issue closed and then reopened in Dispatch without
+--   its own todo keeps status done while Dispatch shows it open. The refusal for the issue ends when
+--   Dispatch shows it done, or when its own todo clears the stop.
+-- - A claim a stop released (stopped_start_row above 0) that the release before could launch from a
+--   start at or before that stop: a queued supervise start row at or before stopped_start_row (for a
+--   production-check look, a row of the claim's role, since the look names its worker again when it
+--   runs), or a last_start_row at or before it while the claim is live. The release before launches
+--   no retired claim, and it reads as retired each claim retired already and each claim queued with
+--   its issue at status done, triage or icebox (this release marks such a claim over, and the way back
+--   of 20261225235304_claims_over turns that mark into state retired). The refusal for the claim ends
+--   once it has started again after the stop or is retired so, and this release has run each such
+--   queued start, which its stop fence finishes without launching. Another claim that takes over
+--   the stopped claim's work ends none of it by itself: that claim's start is not the stopped
+--   claim's, and the stopped claim stays live until one of those holds, so the release before could
+--   still launch it from its old start.
+--
+-- No step of the rollback ends a refusal: a status written so that the way back can run would start or
+-- end work for the rollback's sake. Keep this release running, and run the way back again once each
+-- refusal ends in the course of the work.
+--
+-- The refusal reads issues.dispatch_status and issues.status, which no newer migration's way back
+-- touches, and claims.state as the newer ways back leave it, which is how the release before reads it.
+-- Those ways back run before this one and drop and rewrite what this release added since, such as the
+-- table issue_stops_seen, so a refusal after they committed would leave the store changed. This way back
+-- therefore runs in one grouped transaction with each way back printed before it ("The ways back a
+-- rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md): put every printed way back from
+-- the first through this one in a temporary SQL file, in the printed order, each block's own begin;
+-- and commit; lines taken off, with BEGIN; before the first block and COMMIT; after the last, and run
+-- it once with ON_ERROR_STOP. A refusal then rolls back every block of the group. Rerun the whole
+-- group after a failure, and run none of its blocks again at its separate printed position.
+--
+-- Once no stop is held, the way back drops the two columns, takes release off each queued supervise
+-- row, so the release before ends that process with a plain stop, and deletes this migration's
+-- version row, so a roll forward runs this file again.
 --
 -- begin;
--- do $$ begin if exists (select 1 from issues where stopped_by <> '' and status <> 'done') then raise exception 'a stop holds %, which the release before cannot read: with the daemon running, have a person move each to todo or close it, then stop every daemon of the database and run this way back again', (select string_agg(key, ', ' order by key) from issues where stopped_by <> '' and status <> 'done'); end if; if exists (select 1 from claims c where c.stopped_start_row > 0 and ((c.last_start_row <= c.stopped_start_row and not exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox'))) or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))))) then raise exception 'a stop released %, each with a start at or before that stop which the release before would launch: with the daemon running, let each claim''s newer start run or its issue close, then stop every daemon of the database and run this way back again', (select string_agg(c.token || ' of ' || c.issue, ', ' order by c.token) from claims c where c.stopped_start_row > 0 and ((c.last_start_row <= c.stopped_start_row and not exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox'))) or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))))); end if; end $$;
+-- do $$ begin if exists (select 1 from issues where stopped_by <> '' and dispatch_status <> 'done') then raise exception 'a stop holds %, each open in Dispatch, and the release before cannot keep a stop: it would start that work again. Keep this release running. The refusal ends for an issue when Dispatch shows it done or its own todo clears its stop in the course of its work, and no step of the rollback is either', (select string_agg(key, ', ' order by key) from issues where stopped_by <> '' and dispatch_status <> 'done'); end if; if exists (select 1 from claims c where c.stopped_start_row > 0 and ((c.last_start_row <= c.stopped_start_row and c.state <> 'retired' and not (c.state = 'queued' and exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox')))) or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))))) then raise exception 'a stop released %, each with a start at or before that stop that the release before could launch. Keep this release running. The refusal ends for a claim once it has started again after the stop or is retired or queued with its issue done, in triage or in icebox, and this release has run each of its queued starts at or before the stop, which it finishes without launching; another claim that takes over its work ends none of it', (select string_agg(c.token || ' of ' || c.issue, ', ' order by c.token) from claims c where c.stopped_start_row > 0 and ((c.last_start_row <= c.stopped_start_row and c.state <> 'retired' and not (c.state = 'queued' and exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox')))) or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))))); end if; end $$;
 -- alter table issues drop column if exists stopped_by;
 -- alter table claims drop column if exists stopped_start_row;
 -- update outbox set payload = payload - 'release' where kind = 'supervise' and payload ? 'release';
