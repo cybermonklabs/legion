@@ -994,6 +994,17 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed map line does not count as one of an opening's two successful reads", func(t *testing.T) {
+		lines := slices.Clone(page)
+		first := slices.IndexFunc(lines, func(l pageLogLine) bool { return l.client == "client-00" && l.k == 0 && l.key == mapKey })
+		if first < 0 {
+			t.Fatal("the fixture has no question-map line for client-00 opening k=0")
+		}
+		lines[first].text = withFields(lines[first].text, "status", "500")
+		r := over(t, logOf(lines), sum)
+		r.wantFail(t, "client-00: opening k=0 has 1 successful question-map request line, want 2")
+	})
+
 	t.Run("the scenario's requests are reported in their own rows and the polls' in theirs", func(t *testing.T) {
 		r := over(t, logOf(page), sum)
 		r.wantPass(t)
