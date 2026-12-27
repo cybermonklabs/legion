@@ -407,7 +407,20 @@ func (r *leftReadsProof) oneRowClimbs(held leftReadsHeld, fold loggedRecord, fir
 		until = quietUntil
 	}
 	r.note("the first read after the fold ended at %s; watching the daemon and the front until %s", leftReadsStamp(firstEnd), leftReadsStamp(until))
-	testwait.Holds(time.Until(until), leftReadsPoll, func() bool { return false })
+	testwait.Holds(time.Until(until), leftReadsPoll, func() bool {
+		asked := r.daemonLog.matching(func(line loggedRecord) bool {
+			return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2 && line.at.After(held.ended)
+		})
+		if len(asked) > 0 {
+			return true
+		}
+		for _, arrival := range r.front.arrivals(held.path) {
+			if arrival.Arrived.After(firstEnd) && !arrival.Arrived.After(quietUntil) {
+				return true
+			}
+		}
+		return false
+	})
 
 	others := r.daemonLog.matching(func(line loggedRecord) bool {
 		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2 && line.at.After(held.ended) && !line.at.After(until)
