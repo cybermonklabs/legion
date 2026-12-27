@@ -9,15 +9,36 @@ namespace SafeReuse
 
 variable {Entry Note Question Answer Reason Result : Type}
 
-/-- Where each answer of a run is still given, a run gives the same result and asks the same. -/
-theorem Task.rerun (before world : Question → Answer) :
-    ∀ task : Task Question Answer Result, (∀ asked ∈ (task.run before).2, world asked.1 = asked.2) →
-      task.run world = task.run before
-  | .done _, _ => rfl
-  | .ask question next, h => by
-    have first : world question = before question := h (question, before question) (List.mem_cons_self ..)
-    simp only [Task.run, first]
-    rw [(next (before question)).rerun before world fun asked hasked => h asked (List.mem_cons_of_mem _ hasked)]
+/-- Where each answer that a run got is what the world holds, a run in that world gives the same result. -/
+theorem Task.Ran.rerun {task : Task Question Answer Result} {asked : List (Question × Answer)} {result : Result}
+    (ran : task.Ran asked result) (world : Question → Answer) (same : ∀ one ∈ asked, world one.1 = one.2) :
+    task.run world = result := by
+  induction ran with
+  | done => rfl
+  | ask question next answer asked result _ ih =>
+    have first : world question = answer := same (question, answer) (List.mem_cons_self ..)
+    rw [Task.run, first]
+    exact ih fun one h => same one (List.mem_cons_of_mem _ h)
+
+theorem listed_some [DecidableEq Question] {found : List (Question × Option Answer)} {question : Question}
+    {answer : Answer} (h : listed found question = some answer) : (question, some answer) ∈ found := by
+  obtain ⟨p, hp, ha⟩ := Option.bind_eq_some_iff.mp h
+  have hq := List.find?_some hp
+  have hm := List.mem_of_find?_eq_some hp
+  simp only [decide_eq_true_eq] at hq
+  obtain ⟨q, a⟩ := p
+  cases hq; cases ha
+  exact hm
+
+theorem listed_mem [DecidableEq Question] {found : List (Question × Option Answer)} (one : OneAnswer found)
+    {question : Question} {answer : Option Answer} (h : (question, answer) ∈ found) : listed found question = answer := by
+  unfold listed
+  cases hf : found.find? (·.1 = question) with
+  | none => simpa using List.find?_eq_none.mp hf _ h
+  | some p =>
+    have hq := List.find?_some hf
+    simp only [decide_eq_true_eq] at hq
+    exact one p (List.mem_of_find?_eq_some hf) _ h hq
 
 section
 variable [DecidableEq Answer] (tool : Tool Entry Note Question Answer Reason) (today : Question → Option Answer)
@@ -144,15 +165,47 @@ theorem changed_exact : ChangedExact := by
 theorem safe : Safe := by
   intro _ _ _ _ _ _ _ tool result task entries today world found came i reuse
   obtain ⟨⟨entry, at_i, usable⟩, _⟩ := (reuse_exact tool today entries i).mp reuse
-  obtain ⟨before, gave, noted⟩ := came entry (List.mem_of_getElem? at_i) usable.1
-  refine ⟨entry, at_i, ?_⟩
-  rw [task.rerun before world fun asked hasked => ?_, gave]
-  obtain ⟨k, hk, question, answer⟩ := noted asked hasked
+  obtain ⟨asked, ran, noted⟩ := came entry (List.mem_of_getElem? at_i) usable.1
+  refine ⟨entry, at_i, ran.rerun world fun one hone => ?_⟩
+  obtain ⟨k, hk, question, answer⟩ := noted one hone
   obtain ⟨a, ha, ht⟩ := (tool.holds_iff today _).mp (usable.2 k hk)
   rw [question] at ht
   rw [answer] at ha
   cases ha
   exact found _ _ ht
+
+theorem list_safe : ListSafe := by
+  intro _ _ _ _ _ _ _ _ tool result task entries found world true_today came i reuse
+  unfold Tool.check at reuse
+  split at reuse
+  · exact safe tool result task entries (listed found) world (fun q a h => true_today q a (listed_some h)) came i
+      (Option.some.inj reuse)
+  · cases reuse
+
+theorem refused_exact : RefusedExact := by
+  intro _ _ _ _ _ _ _ tool found entries
+  unfold Tool.check
+  split
+  · next one =>
+    simp only [reduceCtorEq, false_iff]
+    rintro ⟨question, a, b, ha, hb, ne⟩
+    exact ne (one _ ha _ hb rfl)
+  · next many =>
+    simp only [true_iff]
+    refine Classical.byContradiction fun none => many fun p hp q hq same => Classical.byContradiction fun ne => none ?_
+    obtain ⟨question, a⟩ := p
+    obtain ⟨_, b⟩ := q
+    cases same
+    exact ⟨question, a, b, hp, hq, ne⟩
+
+theorem duty_can_be_done : DutyCanBeDone := by
+  intro _ _ _ _ _ _ _ some_answer tool found entries taken
+  obtain ⟨other⟩ := some_answer
+  refine ⟨fun question => (listed found question).getD other, fun question answer h => ?_⟩
+  unfold Tool.check at taken
+  split at taken
+  · next one => simp [listed_mem one h]
+  · exact absurd rfl taken
 
 theorem recorder_needed : RecorderNeeded :=
   ⟨{ excluded := fun _ => none, count := fun _ => 0, note := fun _ _ _ => (), question := id, answer := fun _ => none },

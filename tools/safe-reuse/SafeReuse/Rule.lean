@@ -83,6 +83,28 @@ def Tool.decide [DecidableEq Answer] (tool : Tool Entry Note Question Answer Rea
     (today : Question → Option Answer) (entries : List Entry) : Verdict Note Reason :=
   tool.decideFrom today 0 none entries
 
+/-! ## A caller that lists what it finds
+
+A list can say two things of one question, and then it has no meaning. The rule refuses it, so that no caller gets a
+reuse from a list that no world fits. -/
+
+/-- The list has one answer to each question. -/
+def OneAnswer (found : List (Question × Option Answer)) : Prop :=
+  ∀ p ∈ found, ∀ q ∈ found, p.1 = q.1 → p.2 = q.2
+
+instance [DecidableEq Question] [DecidableEq Answer] (found : List (Question × Option Answer)) :
+    Decidable (OneAnswer found) :=
+  inferInstanceAs (Decidable (∀ p ∈ found, ∀ q ∈ found, p.1 = q.1 → p.2 = q.2))
+
+/-- What the list says of a question. What it does not list is not known. -/
+def listed [DecidableEq Question] (found : List (Question × Option Answer)) (question : Question) : Option Answer :=
+  (found.find? (·.1 = question)).bind (·.2)
+
+/-- **The rule for a list.** `none` refuses the list, and the caller then runs the work. -/
+def Tool.check [DecidableEq Question] [DecidableEq Answer] (tool : Tool Entry Note Question Answer Reason)
+    (found : List (Question × Option Answer)) (entries : List Entry) : Option (Verdict Note Reason) :=
+  if OneAnswer found then some (tool.decide (listed found) entries) else none
+
 /-! ## What the rule relies on -/
 
 /-- Work that looks at the world only by asking questions: it is done, or it asks one and goes on with the answer. The
@@ -91,25 +113,30 @@ inductive Task (Question Answer Result : Type) where
   | done (result : Result)
   | ask (question : Question) (next : Answer → Task Question Answer Result)
 
-/-- The result of the work in a world, and each question it asks there with the answer it gets. -/
-def Task.run (world : Question → Answer) : Task Question Answer Result → Result × List (Question × Answer)
-  | .done result => (result, [])
-  | .ask question next =>
-    let rest := (next (world question)).run world
-    (rest.1, (question, world question) :: rest.2)
+/-- The result of the work in a world that stays as it is. -/
+def Task.run (world : Question → Answer) : Task Question Answer Result → Result
+  | .done result => result
+  | .ask question next => (next (world question)).run world
+
+/-- A run of the work asked these questions, got these answers and gave this result. The world may have changed while
+it ran. -/
+inductive Task.Ran : Task Question Answer Result → List (Question × Answer) → Result → Prop where
+  | done (result : Result) : Ran (.done result) [] result
+  | ask (question : Question) (next : Answer → Task Question Answer Result) (answer : Answer)
+      (asked : List (Question × Answer)) (result : Result) :
+      Ran (next answer) asked result → Ran (.ask question next) ((question, answer) :: asked) result
 
 /-- **The caller's duty today.** Whatever it says it finds is what the world holds. It may always say that it does not
 know. -/
 def FoundIn (world : Question → Answer) (today : Question → Option Answer) : Prop :=
   ∀ question answer, today question = some answer → world question = answer
 
-/-- **The recorder's duty.** The entry's result came from a run of this task, in some earlier world, and each question
-that the run asked is in the notes with the answer it got. More notes do no harm. -/
+/-- **The recorder's duty.** The entry's result came from a run of this task, and each question that the run asked is in
+the notes with the answer it got. More notes do no harm. -/
 def Tool.CameFrom (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (entry : Entry)
     (task : Task Question Answer Result) : Prop :=
-  ∃ before : Question → Answer, (task.run before).1 = result entry ∧
-    ∀ asked ∈ (task.run before).2, ∃ i h,
-      tool.question (tool.note entry i h) = asked.1 ∧ tool.answer (tool.note entry i h) = some asked.2
+  ∃ asked, task.Ran asked (result entry) ∧ ∀ one ∈ asked, ∃ i h,
+    tool.question (tool.note entry i h) = one.1 ∧ tool.answer (tool.note entry i h) = some one.2
 
 /-! ## What is proved -/
 
@@ -119,7 +146,31 @@ def Safe : Prop :=
     (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
     (entries : List Entry) (today : Question → Option Answer) (world : Question → Answer),
     FoundIn world today → (∀ entry ∈ entries, tool.excluded entry = none → tool.CameFrom result entry task) →
-    ∀ i, tool.decide today entries = .reuse i → ∃ entry, entries[i]? = some entry ∧ (task.run world).1 = result entry
+    ∀ i, tool.decide today entries = .reuse i → ∃ entry, entries[i]? = some entry ∧ task.run world = result entry
+
+/-- **The same for a list.** The caller's duty is now about the list, and nothing is assumed of two answers to one
+question. -/
+def ListSafe : Prop :=
+  ∀ {Entry Note Question Answer Reason Result : Type} [DecidableEq Question] [DecidableEq Answer]
+    (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
+    (entries : List Entry) (found : List (Question × Option Answer)) (world : Question → Answer),
+    (∀ question answer, (question, some answer) ∈ found → world question = answer) →
+    (∀ entry ∈ entries, tool.excluded entry = none → tool.CameFrom result entry task) →
+    ∀ i, tool.check found entries = some (.reuse i) → ∃ entry, entries[i]? = some entry ∧ task.run world = result entry
+
+/-- A list is refused exactly when it has two different answers to one question. -/
+def RefusedExact : Prop :=
+  ∀ {Entry Note Question Answer Reason : Type} [DecidableEq Question] [DecidableEq Answer]
+    (tool : Tool Entry Note Question Answer Reason) (found : List (Question × Option Answer)) (entries : List Entry),
+    tool.check found entries = none ↔ ∃ question a b, (question, a) ∈ found ∧ (question, b) ∈ found ∧ a ≠ b
+
+/-- For each list that is not refused there is a world in which the caller does its duty. So `ListSafe` says something
+of every list that the rule takes. -/
+def DutyCanBeDone : Prop :=
+  ∀ {Entry Note Question Answer Reason : Type} [DecidableEq Question] [DecidableEq Answer] [Nonempty Answer]
+    (tool : Tool Entry Note Question Answer Reason) (found : List (Question × Option Answer)) (entries : List Entry),
+    tool.check found entries ≠ none →
+      ∃ world : Question → Answer, ∀ question answer, (question, some answer) ∈ found → world question = answer
 
 /-- An entry that nothing excludes and whose notes all hold. -/
 def Tool.Usable [DecidableEq Answer] (tool : Tool Entry Note Question Answer Reason) (today : Question → Option Answer)
