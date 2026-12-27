@@ -285,6 +285,7 @@ check_built() {
     fi
     if [[ $member == legion/* ]] && ! {
       [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
+        [[ $member == legion/codex-role-server.js || $member == legion/THIRD_PARTY_NOTICES ]] ||
         [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
         [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
         [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
@@ -305,7 +306,7 @@ check_built() {
     fi
   done
   for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES; do
+    dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi
