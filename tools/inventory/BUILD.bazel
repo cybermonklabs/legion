@@ -33,6 +33,7 @@ _CASECAP = [
 
 _DATA = _SOURCES + _CASECAP + [
     "collect.test.sh",
+    "testrun.py",
     "//bazel/casecap/census",
     "//packages/envoy/scripts:reads_inventory",
     "//tools/inventory/cases:census_testdata",

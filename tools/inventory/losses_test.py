@@ -295,7 +295,7 @@ class Scene:
     documents of the others are made once."""
 
     def __init__(self, root):
-        self.root, self.count = root, 0
+        self.root, self.written = root, {}
         self.lists = root / "lists"
         self.lists.mkdir()
         for label, names in DECLARED.items():
@@ -303,11 +303,19 @@ class Scene:
         self.files = {name: left_by(whole_run(f"{name}-invocation")) for name in RUNS}
         self.documents = {name: self.document(name, files) for name, files in self.files.items()}
 
+    def laid_out(self, name, files):
+        """The directory of a run, in which only what differs from its last state is written."""
+        root, held = self.root / name, self.written.get(name, {})
+        for path in held.keys() - files.reports.keys():
+            (root / "testlogs" / path).unlink()
+        write_run(root, files.events, {path: text for path, text in files.reports.items()
+                                       if held.get(path) != text}, files.invocation)
+        self.written[name] = files.reports
+        return root
+
     def document(self, name, files):
         """The inventory of the evidence run, or the observations of one of the other two."""
-        self.count += 1
-        root = self.root / str(self.count)
-        write_run(root, files.events, files.reports, files.invocation)
+        root = self.laid_out(name, files)
         if name == "evidence":
             return build.build(
                 plan(), commit=COMMIT, bep=root / "bep.json", testlogs_dir=root / "testlogs",
