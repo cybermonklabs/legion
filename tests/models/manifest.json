@@ -656,7 +656,7 @@
             }
           ],
           "simulate": { "samples": 200000, "steps": 40, "timeout": "60m" },
-          "exhaustive": { "main": "role_epoch.qnt", "module": "role_epoch", "workers": 2, "heap": "4G" }
+          "exhaustive": { "main": "role_epoch_bounded.qnt", "module": "role_epoch_bounded", "workers": 2, "heap": "4G" }
         }
       },
       "inputs": []
