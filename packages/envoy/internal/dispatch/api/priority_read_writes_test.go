@@ -86,8 +86,11 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 		seedPriorityIssue(t, handler, item.project, item.title, item.status, "", []string{item.id})
 	}
 	seedPriorityIssue(t, handler, "CORE", "Compiler in review", "needs_review", root, nil)
-	old := seedPriorityIssue(t, handler, "CORE", "Compiler finished long ago", "done", root, nil)
-	ageSeededIssue(t, database, old, time.Now().Add(-9*24*time.Hour))
+	old, longAgo := seedPriorityIssue(t, handler, "CORE", "Compiler finished long ago", "", "", nil), time.Now().Add(-9*24*time.Hour)
+	ageSeededIssue(t, database, old, longAgo)
+	mustPriorityWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+old, map[string]any{"parent": root}, http.StatusOK)
+	moveTestIssue(t, handler, old, "done", "alice")
+	ageSeededIssue(t, database, old, longAgo)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{}, http.StatusOK)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/asks", map[string]any{"question": "Which compiler?"}, http.StatusCreated)
 	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/retired", nil, http.StatusNoContent)
