@@ -1027,17 +1027,17 @@ def public_write(step: Mapping) -> bool:
     return False
 
 
-def commit_image_write(job: Mapping, step: Mapping) -> bool:
+def commit_image_write(job: Mapping, step: Mapping, *, postgres: bool = False) -> bool:
     try:
         terms = top_level_conjuncts(step.get("if"))
     except ConditionError:
         return False
     if terms is None:
         return False
-    postgres = "inputs.postgres_digest != ''" in terms
     if postgres:
         env = job.get("env") or {}
-        if (env.get("POSTGRES_IMAGE") != "ghcr.io/cybermonklabs/legion/ci"
+        if ("inputs.postgres_digest != ''" not in terms
+                or env.get("POSTGRES_IMAGE") != "ghcr.io/cybermonklabs/legion/ci"
                 or env.get("POSTGRES_DIGEST") != "${{ inputs.postgres_digest }}"
                 or step.get("env") or "steps.postgres.outcome == 'success'" not in terms):
             return False
@@ -1093,6 +1093,28 @@ def requires_source(raw, output: str, *, commit_only: bool = False) -> bool:
         except ConditionError:
             pass
     return False
+
+
+def check_postgres_signer() -> None:
+    name = "publish_postgres"
+    target = required_job(INFRA, name, "publishes the PostgreSQL fixture independently")
+    if target is None:
+        return
+    job, line = target
+    check_job_guard(INFRA, name, job, line, (PRODUCTION, "github.ref == 'refs/heads/main'", "inputs.postgres_digest != ''"))
+    if job.get("concurrency") != PRODUCTION_QUEUE:
+        problem(INFRA, line, f"job '{name}' must reacquire release-production with cancel-in-progress: false and queue: max")
+    scopes = {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}
+    if (job.get("permissions") != scopes or job.get("cache-mode") != "none"
+            or job.get("environment") != {"name": "release", "deployment": False}):
+        problem(INFRA, line, f"job '{name}' must retain the release environment, image signing scopes and no cache")
+    steps = job.get("steps") or []
+    if (needs_of(job) or "continue-on-error" in job
+            or any(isinstance(step, Mapping) and "continue-on-error" in step for step in steps)):
+        problem(INFRA, line, f"job '{name}' must fail independently of the other publications")
+    for index, step in enumerate(steps):
+        if isinstance(step, Mapping) and public_write(step) and not commit_image_write(job, step, postgres=True):
+            problem(INFRA, line_of(step, line), f"job '{name}' {describe(step, index)} must only publish or attest the checked PostgreSQL fixture")
 
 
 def check_signer(path: Path) -> None:
@@ -1206,6 +1228,8 @@ def check_production() -> None:
                         f"the {signer_label[path]} must require its named release secrets")
         if path in signer_secrets:
             check_signer(path)
+        if path == INFRA:
+            check_postgres_signer()
 
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
@@ -1286,7 +1310,8 @@ def check_production() -> None:
             if "release-production" in str(job.get("concurrency", "")):
                 if job.get("concurrency") != PRODUCTION_QUEUE:
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must retain release-production with cancel-in-progress: false and queue: max")
-                if not ((path in signer_secrets and name == "publish") or (path == PROVIDER and name == "reserve")):
+                if not ((path in signer_secrets and name == "publish") or (path == INFRA and name == "publish_postgres")
+                        or (path == PROVIDER and name == "reserve")):
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
             for signer, names in signer_secrets.items():
                 if not uses.lower().endswith(f"/{signer}"):

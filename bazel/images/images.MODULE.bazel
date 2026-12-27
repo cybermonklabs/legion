@@ -153,42 +153,60 @@ http_file(
     name = "postgres_entrypoint_license",
     downloaded_file_path = "docker-entrypoint.LICENSE",
     sha256 = "87ffd2c45e3f90cfa3407b5c40ef8333e87c3e875e4895f8b64df758198deafc",
-    urls = ["https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/LICENSE"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/docker-library/postgres@5f4fd2610c1a678ef1bc7ec2962e39f32d895387/LICENSE",
+        "https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/LICENSE",
+    ],
 )
 
 http_file(
     name = "postgres_entrypoint_authors",
     downloaded_file_path = "AUTHORS",
     sha256 = "a016549e5373f5fd36b698ac4d73a894e7818b50a0c0837f18788cccd6a6da1a",
-    urls = ["https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/AUTHORS"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/docker-library/postgres@5f4fd2610c1a678ef1bc7ec2962e39f32d895387/AUTHORS",
+        "https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/AUTHORS",
+    ],
 )
 
 http_file(
     name = "postgres_gosu_license",
     downloaded_file_path = "gosu-and-moby-sys-user.LICENSE",
     sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    urls = ["https://raw.githubusercontent.com/tianon/gosu/6456aaa0f3c854d199d0f037f068eb97515b7513/LICENSE"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/tianon/gosu@6456aaa0f3c854d199d0f037f068eb97515b7513/LICENSE",
+        "https://raw.githubusercontent.com/tianon/gosu/6456aaa0f3c854d199d0f037f068eb97515b7513/LICENSE",
+    ],
 )
 
 http_file(
     name = "postgres_gosu_x_sys_license",
     downloaded_file_path = "golang-x-sys.LICENSE",
     sha256 = "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
-    urls = ["https://raw.githubusercontent.com/golang/sys/95e765b1cc43ac521bd4fd501e00774e34401449/LICENSE"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/golang/sys@95e765b1cc43ac521bd4fd501e00774e34401449/LICENSE",
+        "https://raw.githubusercontent.com/golang/sys/95e765b1cc43ac521bd4fd501e00774e34401449/LICENSE",
+    ],
 )
 
 http_file(
     name = "postgres_archive_license",
     downloaded_file_path = "theseus-postgresql-binaries.LICENSE",
     sha256 = "4566087334ddb7b09c646223790543cf64c4a9aa1b2a2f934b842bef070e6068",
-    urls = ["https://raw.githubusercontent.com/theseus-rs/postgresql-binaries/37a2683dfc8293d6a82df271a2edc8a0e78c57cf/LICENSE"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/theseus-rs/postgresql-binaries@37a2683dfc8293d6a82df271a2edc8a0e78c57cf/LICENSE",
+        "https://raw.githubusercontent.com/theseus-rs/postgresql-binaries/37a2683dfc8293d6a82df271a2edc8a0e78c57cf/LICENSE",
+    ],
 )
 
 http_file(
     name = "postgres_server_copyright",
     downloaded_file_path = "postgresql.COPYRIGHT",
     sha256 = "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
-    urls = ["https://raw.githubusercontent.com/postgres/postgres/f5c41f6681c910b3f69951bf6fb97c6d74605d25/COPYRIGHT"],
+    urls = [
+        "https://cdn.jsdelivr.net/gh/postgres/postgres@f5c41f6681c910b3f69951bf6fb97c6d74605d25/COPYRIGHT",
+        "https://raw.githubusercontent.com/postgres/postgres/f5c41f6681c910b3f69951bf6fb97c6d74605d25/COPYRIGHT",
+    ],
 )
 
 nss_wrapper = use_repo_rule("//bazel/images/postgres:nss_wrapper.bzl", "nss_wrapper")
