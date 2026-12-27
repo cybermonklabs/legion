@@ -90,7 +90,10 @@ Beside `"by_asker": true` give the answer for all: what every module of the proj
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
 Say for both answers what they rest on, or the engine has to ask the asker each time.
 If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
+Such an answer is asked for again after each unit that ends.
+If most of these units change nothing, let the answers for all rest on one more question of your own, which covers all that they are read from, and let only that one rest on `made`.
 A unit has ended when you have written its `ran` line, so let your answers change only after that.
+An asker is asked in the order of the record, and no further than an answer that differs, so put first in `asked` what changes most often.
 The records of units with a standpoint are written together, once a minute at the latest, so an engine that is killed can lose the results of a minute.
 
 ### `run`: do this work
@@ -172,6 +175,10 @@ See to it that what your program started ends with it.
 
 - `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
   `asked` can then hold those numbers.
+
+- With `"askers": true` in your first line, one request can hold the questions of several askers: `{"answer_many": [{"asker": "A", "questions": […]}, …]}`.
+  Give all answers in one `answers` line, those for the first asker first.
+  You can then find them side by side.
 
 ## See what the engine sees
 

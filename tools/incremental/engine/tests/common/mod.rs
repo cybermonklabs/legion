@@ -5,7 +5,7 @@ use incremental::Result;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Why,
+    Answer, Asked, Asker, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Why,
 };
 use incremental::plugin::{Event, Plugin};
 use incremental::store::{Maker, Store};
@@ -85,6 +85,8 @@ pub struct Closures<'a> {
     pub shared: Vec<Asked>,
     /// Each question that was asked, with the asker.
     pub asked: RefCell<Vec<(Option<String>, Question)>>,
+    /// For each request for several askers: who asks, and how many questions.
+    pub many: RefCell<Vec<Vec<(String, usize)>>>,
     /// Each value that the engine handed back.
     pub handed: RefCell<Vec<Handed>>,
     /// Each request to run units.
@@ -107,6 +109,7 @@ impl<'a> Closures<'a> {
             run: Box::new(run),
             shared: Vec::new(),
             asked: RefCell::default(),
+            many: RefCell::default(),
             handed: RefCell::default(),
             started: RefCell::default(),
             ended: Cell::new(0),
@@ -148,6 +151,12 @@ impl Plugin for Closures<'_> {
             });
         }
         Ok(given)
+    }
+
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        let sizes = asks.iter().map(|one| (one.asker.clone(), one.questions.len()));
+        self.many.borrow_mut().push(sizes.collect());
+        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {

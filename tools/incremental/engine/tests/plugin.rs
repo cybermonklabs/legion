@@ -909,3 +909,59 @@ fn the_answers_for_all_are_asked_once_for_many_records() {
     assert_eq!(plugin.times(&question), 1);
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1);
 }
+
+#[test]
+fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
+    let scratch = Scratch::new();
+    let view = Cell::new("old");
+    // `A` gets another third answer and nothing it knows behind that, `B` another 101st, and `C` the same as before.
+    let sees = |asker: &str, place: usize| match (asker, place) {
+        ("A", 2) | ("B", 100) => Answer::Found(view.get().to_owned()),
+        ("A", 3..) if view.get() == "new" => Answer::Unknown,
+        _ => Answer::Found("same".to_owned()),
+    };
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
+        (Question::Own(..), None) => by_asker(),
+        (Question::Own(_, place), Some(asker)) => Given::Answer(sees(asker, place.parse().unwrap())),
+        _ => yes(question),
+    };
+    let run = |name: &str| {
+        let asked = (0..200).map(|place| Asked::Got(own("q", &place.to_string()), sees(name, place)));
+        done(name, asked.collect())
+    };
+    let one = |name: &str| Unit { standpoint: Some(own("view", name)), ..asker(name, name) };
+    let mut plugin = Closures::new(["A", "B", "C"].map(one).into(), answer, run);
+    scratch.drive(&mut plugin);
+    view.set("new");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["A"], &own("q", "2")), "{ends:?}");
+    assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
+    assert_eq!(ends["C"], KEPT);
+    let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
+    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+}
+
+#[test]
+fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
+    let scratch = Scratch::new();
+    let all = Cell::new("x y");
+    let answer = |asker: Option<&str>, question: &Question| match question {
+        Question::Own(kind, _) if kind == "view" => found("the same"),
+        Question::Own(_, of) => {
+            let text = if of == "moves" && asker.is_none() { all.get() } else { "x" };
+            let (answer, rests_on) = (Some(Answer::Found(text.to_owned())), vec![Question::Made(())]);
+            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, ["moves", "stays"].map(|of| got(own("q", of), "x")).into());
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    all.set("x y z");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(asked_for_an_asker(&plugin), 1, "only the one that changed for all");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answers for all since it was kept");
+}
