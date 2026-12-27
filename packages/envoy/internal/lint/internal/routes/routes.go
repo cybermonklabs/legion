@@ -89,6 +89,7 @@ var Unmodelled = map[string]map[string]string{
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
+		"GitHubCaller":        "the caller kind its handler's GitHub calls count under (routeContext), which only envoy_dispatch_github_requests_total reads",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -132,6 +133,7 @@ var Unmodelled = map[string]map[string]string{
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"GitHubCaller":            "the caller kind its handler's GitHub calls count under (routeContext), which only envoy_dispatch_github_requests_total reads",
 	},
 }
 
