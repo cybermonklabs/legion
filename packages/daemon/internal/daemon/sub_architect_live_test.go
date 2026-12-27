@@ -935,8 +935,10 @@ func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write(read.Body.Bytes())
 		return
 	}
+	unmet := d.unmet(key)
 	issue["blocked_by"] = blockers
-	issue["unmet_blockers"] = d.unmet(key)
+	issue["unmet_blockers"] = unmet
+	issue["eligible"] = len(unmet) == 0
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(issue); err != nil {
 		d.board.t.Errorf("write the Dispatch issue %s: %v", key, err)
