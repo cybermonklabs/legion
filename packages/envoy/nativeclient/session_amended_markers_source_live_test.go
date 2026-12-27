@@ -4,7 +4,6 @@ package nativeclient_test
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -361,44 +360,39 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 
 			durable := r.durableHost()
 			host := newAmendedMarkerHost(durable.run(nil))
+			var entered []<-chan struct{}
+			var release []chan struct{}
 			if tc.waitFirst {
 				for _, kind := range kinds {
 					host.waitOnce[kind] = true
+					e, r := host.gateReport(kind)
+					entered, release = append(entered, e), append(release, r)
 				}
 			}
 			tap := newWireTap()
-			periods := sessionPeriods
-			if tc.waitFirst {
-				periods.Retry = periods.Heartbeat + 30*time.Minute
-			}
 			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 				tap.on(cfg)
 				cfg.Host = host
-				cfg.Periods = periods
 			})
 
 			tails := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
-			if tc.waitFirst {
-				for i, kind := range kinds {
-					r.until(fmt.Sprintf("predecessor marker %s waited", kind), func() bool {
-						return slices.ContainsFunc(host.gaps.all(), func(g nativeclient.Gap) bool {
-							if kind == native.GapKindContextUnknown {
-								return g.Kind == nativeclient.GapContextUnknown && g.RecordKey == wantKey
-							}
-							return g.Kind == kind && g.MailboxSeq == markerSeqs[i]
-						})
-					})
-					r.awaitView(s, "the host's wait for "+kind, func(v nativeclient.ContextView) bool { return v.HostWaiting })
-					checked := len(sentOn(tap.carried.all(), tails))
-					r.clock.Advance(periods.Heartbeat)
-					r.until("a tail check while the host waits", func() bool { return len(sentOn(tap.carried.all(), tails)) > checked })
-					inheritedReportedPast(t, tap, r.ctx, inheritedP, markerSeqs[i])
-					if prog := inheritedProgress(t, r, inheritedP).Progress; prog >= markerSeqs[i] {
-						t.Fatalf("predecessor progress %d passed waited marker %s at %d", prog, kind, markerSeqs[i])
+			for i := range entered {
+				r.until("predecessor marker "+kinds[i]+" at the host", func() bool {
+					select {
+					case <-entered[i]:
+						return true
+					default:
+						return false
 					}
-					r.settled()
-					r.clock.Advance(periods.Retry - periods.Heartbeat)
+				})
+				checked := len(sentOn(tap.carried.all(), tails))
+				r.clock.Advance(sessionPeriods.Heartbeat)
+				r.until("a tail check while the host has the marker", func() bool { return len(sentOn(tap.carried.all(), tails)) > checked })
+				inheritedReportedPast(t, tap, r.ctx, inheritedP, markerSeqs[i])
+				if prog := inheritedProgress(t, r, inheritedP).Progress; prog >= markerSeqs[i] {
+					t.Fatalf("predecessor progress %d passed marker %s at %d before the host's answer", prog, kinds[i], markerSeqs[i])
 				}
+				close(release[i])
 			}
 
 			r.inheritedReadsEnded(s, "ended session markers read")
