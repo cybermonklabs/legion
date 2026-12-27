@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,13 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -138,8 +132,13 @@ type configurationBoot struct {
 
 func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, string) {
 	t.Helper()
-	st, secretStore := storetest.Open(t), loaderSecrets()
-	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(appSecret)))
+	return bootPolicy(t, cfg, loaderSecrets(), policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(appSecret))))
+}
+
+// bootPolicy boots cfg over a database of its own, with the secrets of secretStore and profiles.
+func bootPolicy(t *testing.T, cfg config.Config, secretStore *memory.Store, profiles policy.Profiles) (configurationBoot, string) {
+	t.Helper()
+	st := storetest.Open(t)
 	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil, secrets.GitHubApp{}), time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -195,31 +194,21 @@ func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprint(err)
 }
 
-func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
+// askGitHubAppField asks b's request route for app with the github_app field, as a session of person.
+func askGitHubAppField(t *testing.T, b configurationBoot, app, person string, narrowing requests.GitHubAppNarrowing) (requests.Request, error) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential, enrollment := uuid.NewString(), uuid.NewString()
-	if _, err := b.st.Pool.Exec(t.Context(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,'devbox-test',$3,'{}'::jsonb, now() + interval '30 days')`, credential, loaderPerson, uuid.NewString()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.st.Pool.Exec(t.Context(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1,'session',$2,$3,$4,$5, now() + interval '1 hour')`, enrollment, "box-"+enrollment, loaderPerson, thumbprint, credential); err != nil {
-		t.Fatal(err)
-	}
-	compact, err := record.Sign(key, b.cfg.PublicURL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: appSecret, Actions: []string{"inject"}}},
+	enrollment, key := ciphertest.InsertSession(t, b.st.Pool, person)
+	compact, err := record.Sign(key, b.cfg.PublicURL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: app, Actions: []string{"inject"}}},
 		"release the App an earlier client names", "", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := b.machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, b.machine, enrollment), compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+	return b.machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, b.machine, enrollment), compact, "", narrowing, "")
+}
+
+func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
+	t.Helper()
+	req, err := askGitHubAppField(t, b, appSecret, loaderPerson, requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
 	switch {
 	case err == nil && req.State == "granted":
 		return "granted"

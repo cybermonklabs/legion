@@ -1,10 +1,7 @@
 package cedarconvert
 
 import (
-	"errors"
-	"maps"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -109,94 +106,6 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 				} else if ok || seconds != 0 {
 					t.Fatalf("a dead or absent judge tag produced a converted bound: %d, %t", seconds, ok)
 				}
-			}
-		})
-	}
-}
-
-// TestConvertedFieldAgreesWithTheRequestMachine asks the broker's own request route, with the github_app
-// field, for one App the route serves untagged, one it serves with the proxy tag alone, and the four
-// kinds it refuses: tagged proxy-narrowed, tagged project-channels, served by its own name with no
-// profile, and superseded by another App whose profile has its name. The converted policy must answer
-// each as that route does.
-func TestConvertedFieldAgreesWithTheRequestMachine(t *testing.T) {
-	const owner = "ada@example.com"
-	const audience = "https://broker.example.com"
-	const github = `"github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}`
-	const profile = `{"name": "EXAMPLE_READ", "source": "EXAMPLE_APP", ` + github
-	const unservable = testApp + " is no github-app profile the field may narrow"
-	for _, tc := range []struct {
-		name     string
-		profiles []string
-		tags     map[string]string
-		ownName  bool
-		refusal  string // "" where the route serves the field
-	}{
-		{name: "untagged", profiles: []string{profile + `}`}},
-		{name: "proxy tag alone", profiles: []string{profile + `}`}, tags: map[string]string{policy.TagProxy: "github"}},
-		{name: "proxy-narrowed", profiles: []string{profile + `, "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/acme/"}]}`},
-			tags: map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, refusal: unservable},
-		{name: "project-channels", profiles: []string{profile + `}`}, tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, refusal: unservable},
-		{name: "served by its own name", profiles: []string{`{"name": "EXAMPLE_LOGIN", "source": "EXAMPLE_APP", "loginAlias": true}`}, ownName: true, refusal: unservable},
-		{name: "superseded", profiles: []string{profile + `}`, `{"name": "EXAMPLE_APP", "source": "OTHER_APP", ` + github + `}`},
-			tags: map[string]string{policy.TagSupersededBy: "OTHER_APP"}, refusal: testApp + " is a profile of OTHER_APP"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := storetest.Open(t)
-			var stored []memory.Secret
-			for _, name := range []string{testApp, "OTHER_APP"} {
-				raw := policytest.Secret(name, owner, policy.TierAgent, kmsValue)
-				raw.Tags[policy.TagType] = policy.TypeGitHubAppKMS
-				raw.Tags[policy.TagGitHubOwners] = "acme"
-				stored = append(stored, raw)
-			}
-			maps.Copy(stored[0].Tags, tc.tags)
-			local := memory.New(stored...)
-			file := policytest.KindsFile(tc.profiles...)
-			profiles := policytest.Profiles(t, file)
-			current := policytest.BoundProfiled(t, local, db, file)
-			loader := policytest.Loader(local)
-			loader.Profiles = profiles
-			listed, err := loader.Load(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			sources, unserved := listed.GitHubAppConversionSources(policytest.Prefix, current.Get())
-			name := "EXAMPLE_READ"
-			if tc.ownName {
-				name = testApp
-			}
-			entry, listedByName := current.Get().Secrets[name]
-			if _, known := sources[testApp]; !known || unserved[testApp] != "" || !listedByName || (entry.Profile == nil) != tc.ownName {
-				t.Fatalf("the policy does not serve the App as %s: %q, refused %+v", name, unserved[testApp], current.Get().Refused)
-			}
-			enr := &enroll.Service{Store: db}
-			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, GitHubAppFieldSecrets: []string{testApp}}
-			machine.Chain = requests.NewChainVerifier(db, audience, time.Minute, current)
-			enrollment, key := ciphertest.InsertSession(t, db.Pool, owner)
-			compact, err := record.Sign(key, audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: testApp, Actions: []string{"inject"}}}, "ask with the github_app field", "", nil, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			reply, err := machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, machine, enrollment), compact, "", requests.GitHubAppNarrowing{Owner: "acme", Repositories: []string{"widgets"}}, "")
-			served := err == nil && reply.State == "granted"
-			refused := tc.refusal != "" && errors.Is(err, requests.ErrGitHubAppFieldRefused) && strings.Contains(err.Error(), tc.refusal)
-			if served != (tc.refusal == "") || served == refused {
-				t.Fatalf("the broker answered the field with state %q and error %v; want the refusal %q, or the field served where that is empty", reply.State, err, tc.refusal)
-			}
-
-			in := Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Unserved: unserved, Owners: make(map[string]string), AppIDs: make(map[string]string)}
-			for name := range sources {
-				in.Owners[name], in.AppIDs[name] = owner, testAppID
-			}
-			in.Legacy.FieldSecrets = []string{testApp}
-			snapshot, err := cedarpolicy.NewSnapshot(1, converted(t, in))
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := snapshot.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionAppField, Name: testApp, Requester: policy.Requester{Holder: enrollment, Operator: owner}, Groups: administrationTestGroups{}, Decision: policy.Automatic})
-			if answer.Err != nil || len(answer.Errors) != 0 || (answer.Kind == policy.Automatic) != served {
-				t.Fatalf("the converted policy answers the field %+v; the broker served it: %t", answer, served)
 			}
 		})
 	}

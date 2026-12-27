@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policygate"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -385,6 +388,115 @@ func TestPolicyGateTellsNoHistoryFromAnUnreadInput(t *testing.T) {
 				named := slices.ContainsFunc(report.Unknown, func(u string) bool { return tc.unread != "" && strings.HasPrefix(u, tc.unread) })
 				if named != (tc.unread != "") || tc.unread == "" && len(report.Unknown) != 0 {
 					t.Fatalf("recorded history %t: unknown %q, want one that begins %q, or none where that is empty", recorded, report.Unknown, tc.unread)
+				}
+			}
+		})
+	}
+}
+
+// The answers to the github_app field are the specification's and are written out here. They come from
+// neither side of the comparison: a condition that the comparison and the conversion both missed would
+// leave the two in agreement. For each case a broker's own request route must give the answer. The
+// command must then agree on the real conversion, and must name the case once the conversion is changed
+// for it alone, on a database with no history and on one with a recorded request.
+func TestPolicyGateHoldsTheAppFieldToItsSpecifiedAnswers(t *testing.T) {
+	t.Parallel()
+	const ada = "ada@example.com"
+	const github = `"github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"}}`
+	const own, second = `{"name":"WIDGETS_APP",` + github, `{"name":"OTHER_APP",` + github + `}`
+	const unservable = "WIDGETS_APP is no github-app profile the field may narrow"
+	plain := []string{own + `}`, second}
+	for _, tc := range []struct {
+		name     string
+		app      string // asked for; WIDGETS_APP, the one App the setting lists, if empty
+		person   string // who asks; ada if empty
+		owner    string // of WIDGETS_APP; ada if empty
+		tags     map[string]string
+		profiles []string
+		refusal  string // what the broker's refusal says, "" where the field is served
+		exit     int    // the command's, on the real conversion
+	}{
+		{name: "its owner", profiles: plain},
+		{name: "not its owner", person: "eve@example.com", profiles: plain, refusal: "it does not own WIDGETS_APP"},
+		{name: "a member of the group that owns it", owner: "group:reviewers@example.com", profiles: plain, refusal: "it does not own WIDGETS_APP"},
+		{name: "the owner of an App not listed", app: "OTHER_APP", profiles: plain, refusal: "BROKER_GITHUB_APP_FIELD_SECRETS does not name OTHER_APP"},
+		{name: "proxy tag alone", tags: map[string]string{policy.TagProxy: "github"}, profiles: plain},
+		{name: "proxy-narrowed", tags: map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue},
+			profiles: []string{own + `,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`, second}, refusal: unservable},
+		{name: "project-channels", tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, profiles: plain, refusal: unservable},
+		// The conversion gives such an App no permit for use by its name, so that access is a real difference.
+		{name: "served by its own name", profiles: []string{`{"name":"WIDGETS_LOGIN","source":"WIDGETS_APP","loginAlias":true}`, second}, refusal: unservable, exit: 1},
+		{name: "superseded", tags: map[string]string{policy.TagSupersededBy: "OTHER_APP"},
+			profiles: []string{`{"name":"WIDGETS_READ","source":"WIDGETS_APP",` + github + `}`, `{"name":"WIDGETS_APP","source":"OTHER_APP",` + github + `}`}, refusal: "WIDGETS_APP is a profile of OTHER_APP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, person, owner := cmp.Or(tc.app, "WIDGETS_APP"), cmp.Or(tc.person, ada), cmp.Or(tc.owner, ada)
+			widgets := policytest.TypeSecret("WIDGETS_APP", owner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+			maps.Copy(widgets.Tags, tc.tags)
+			stored := []memory.Secret{widgets, policytest.TypeSecret("OTHER_APP", ada, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))}
+			file := `{"generation":1,` + strings.TrimPrefix(policytest.KindsFile(tc.profiles...), "{")
+			f := policyGateFixture(t)
+			f.directory(t, answerMembers)
+			f.secrets(t, stored...)
+			f.owners(t, fmt.Sprintf(`{"WIDGETS_APP":%q,"OTHER_APP":%q}`, owner, ada))
+			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			delete(f.env, "BROKER_GITHUB_APP_OPERATIONS")
+			delete(f.env, "BROKER_GITHUB_APP_REPOSITORIES")
+			f.env["BROKER_GITHUB_APP_FIELD_SECRETS"] = "WIDGETS_APP"
+
+			settings := map[string]string{
+				"BROKER_DATABASE_URL": "postgres://unused", "BROKER_PUBLIC_URL": "http://127.0.0.1:0", "BROKER_SIGNIN": "off",
+				"BROKER_SECRETS_STORE": memory.Name, "BROKER_SECRETS_PREFIX": policytest.Prefix, "BROKER_MEMORY_SECRETS_FILE": f.env["BROKER_MEMORY_SECRETS_FILE"],
+				"BROKER_GITHUB_APP_FIELD_SECRETS": f.env["BROKER_GITHUB_APP_FIELD_SECRETS"],
+			}
+			cfg, err := config.Load(func(name string) string { return settings[name] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			broker, _ := bootPolicy(t, cfg, memory.New(stored...), policytest.Profiles(t, file))
+			reply, err := askGitHubAppField(t, broker, app, person, requests.GitHubAppNarrowing{Owner: "acme", Repositories: []string{"widgets"}})
+			served := err == nil && reply.State == "granted"
+			refused := tc.refusal != "" && errors.Is(err, requests.ErrGitHubAppFieldRefused) && strings.Contains(err.Error(), tc.refusal)
+			if served != (tc.refusal == "") || served == refused {
+				t.Fatalf("the broker answered with state %q and error %v; want the refusal %q, or the field served where that is empty", reply.State, err, tc.refusal)
+			}
+
+			before, after := policy.Automatic, policy.Deny
+			change := func(rows []policyrev.PolicyRow) []policyrev.PolicyRow {
+				return slices.DeleteFunc(rows, func(row policyrev.PolicyRow) bool { return strings.Contains(row.ID, "/app-field/") })
+			}
+			if tc.refusal != "" {
+				before, after = policy.Deny, policy.Automatic
+				change = func(rows []policyrev.PolicyRow) []policyrev.PolicyRow {
+					return append(rows, policyrev.PolicyRow{ID: "changed/app-field", Effect: "permit", Credentials: []string{app},
+						Text: `permit (principal in Person::"` + person + `", action == Action::"app-field", resource == Credential::"` + app + `") when { context.decision == "automatic" };`})
+				}
+			}
+			changed := func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+				converted, err := cedarconvert.Convert(in)
+				converted.Put.Policies = change(converted.Put.Policies)
+				return converted, err
+			}
+			for _, recorded := range []bool{false, true} {
+				if recorded {
+					f.record(t)
+				}
+				f.deps.convert = nil
+				report := fullReport(t, f.run(t, tc.exit))
+				if len(report.Unknown) != 0 || slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+					return d.Case.Credential != "WIDGETS_APP" || d.Case.Operation != string(policy.ActionUse)
+				}) {
+					t.Fatalf("recorded history %t: the real conversion gave unknown %q and differences %+v", recorded, report.Unknown, report.Differences)
+				}
+				f.deps.convert = changed
+				report = fullReport(t, f.run(t, 1))
+				if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && strings.HasSuffix(d.Case.Principal, person) && d.Before == before && d.After == after
+				}) {
+					t.Fatalf("recorded history %t: the changed conversion of %s for %s is not named: %+v", recorded, app, person, report.Differences)
 				}
 			}
 		})
