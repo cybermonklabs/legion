@@ -1,6 +1,4 @@
-import { jest } from "bun:test";
 import { parentPort } from "node:worker_threads";
-import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   createWorkerDirectReplyLink,
   recordEnvoySession,
@@ -17,12 +15,6 @@ export type WorkerTask =
   | {
       readonly kind: "record";
       readonly sessionFile: string | undefined;
-      readonly sessionID: string;
-    }
-  | {
-      readonly kind: "clock-expire";
-      readonly barrier: string;
-      readonly transcript: string;
       readonly sessionID: string;
     }
   | { readonly kind: "reset" };
@@ -101,34 +93,6 @@ async function answer(request: WorkerRequest): Promise<string> {
         owner: instance,
       });
       return "";
-    case "clock-expire": {
-      const barrier = new BroadcastChannel(request.barrier);
-      const answered = Promise.withResolvers<void>();
-      let complete = false;
-      const finish = (): void => {
-        complete = true;
-      };
-      try {
-        jest.useFakeTimers();
-        const resolution = resolveEnvoySession(request.transcript, request.sessionID);
-        void resolution.then(finish, finish);
-        barrier.addEventListener("message", () => answered.resolve(), { once: true });
-        barrier.postMessage("");
-        await answered.promise;
-        await turn();
-        for (let elapsed = 0; !complete && elapsed < 2_000; elapsed++) {
-          jest.advanceTimersByTime(1);
-          await turn();
-        }
-        if (!complete) {
-          throw new Error("The worker resolution did not settle within 2000 ms of virtual time");
-        }
-        return await resolution;
-      } finally {
-        barrier.close();
-        jest.useRealTimers();
-      }
-    }
     case "reset":
       resetEnvoySessionsForTests();
       return "";

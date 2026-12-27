@@ -1,8 +1,7 @@
-import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { WorkerReply, WorkerRequest, WorkerTask } from "../test/envoy-session-worker";
@@ -185,79 +184,27 @@ function recordOnMainThread(
 
 let sentToWorker = 0;
 
-async function onWorkerThread(task: WorkerTask, target: Worker = worker): Promise<string> {
+function onWorkerThread(task: WorkerTask): Promise<string> {
   const request: WorkerRequest = { ...task, id: ++sentToWorker };
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const answered = (message: WorkerReply): void => {
     if (message.id !== request.id) return;
+    stop();
     if ("error" in message) reject(new Error(message.error));
     else resolve(message.address);
   };
-  try {
-    target.on("message", answered);
-    target.on("error", reject);
-    target.postMessage(request);
-    return await settledInRealTime(`the worker thread's reply to ${task.kind}`, promise);
-  } finally {
-    target.off("message", answered);
-    target.off("error", reject);
-  }
-}
-
-const MAIN_THREAD_ANSWER_MS = 2_000;
-
-async function expireWorkerClock(
-  target: Worker,
-  request: Extract<WorkerTask, { readonly kind: "resolve" }>
-): Promise<string> {
-  const barrier = new BroadcastChannel(`envoy-session-clock-${crypto.randomUUID()}`);
-  barrier.addEventListener("message", (event) => {
-    jest.advanceTimersByTime(MAIN_THREAD_ANSWER_MS);
-    barrier.postMessage(event.data);
-  });
-  jest.useFakeTimers();
-  try {
-    return await onWorkerThread(
-      {
-        ...request,
-        kind: "clock-expire",
-        barrier: barrier.name,
-      },
-      target
-    );
-  } finally {
-    jest.useRealTimers();
-    barrier.close();
-  }
-}
-
-async function resetExpiryWorker(target: Worker, failures: unknown[]): Promise<void> {
-  try {
-    await onWorkerThread({ kind: "reset" }, target);
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length === 0) return;
-  try {
-    await target.terminate();
-  } catch (error) {
-    failures.push(error);
-  }
-  if (worker === target) {
-    try {
-      worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  throw new AggregateError(
-    failures,
-    "The worker session row failed with additional cleanup errors",
-    {
-      cause: failures[0],
-    }
-  );
+  const failed = (error: Error): void => {
+    stop();
+    reject(error);
+  };
+  const stop = (): void => {
+    worker.off("message", answered);
+    worker.off("error", failed);
+  };
+  worker.on("message", answered);
+  worker.on("error", failed);
+  worker.postMessage(request);
+  return settled(`the worker thread's reply to ${task.kind}`, promise);
 }
 
 interface Case {
@@ -475,33 +422,21 @@ test("on a worker thread, a subagent reports no session when the main thread kee
   resetEnvoySessionsForTests();
   roster = [mainEntry("Main", A), subEntry("Scout", scout, ["Main"], A.id)];
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
-  const target = worker;
-  const failures: unknown[] = [];
-  try {
-    const address = await expireWorkerClock(target, request);
-    expect(address).toBe("");
-  } catch (error) {
-    failures.push(error);
-  }
-  await resetExpiryWorker(target, failures);
+  expect(await onWorkerThread(request)).toBe("");
 });
 
 test("on a worker thread, no thread but the main one answers, whatever a worker recorded", async () => {
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
-  const target = worker;
-  const failures: unknown[] = [];
   try {
     recordOnMainThread([], twoRunning);
-    await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" }, target);
-    expect(await onWorkerThread(request, target)).toBe(A.id);
+    await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" });
+    expect(await onWorkerThread(request)).toBe(A.id);
     resetEnvoySessionsForTests();
-    await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id }, target);
-    const address = await expireWorkerClock(target, request);
-    expect(address).toBe("");
-  } catch (error) {
-    failures.push(error);
+    await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
+    expect(await onWorkerThread(request)).toBe("");
+  } finally {
+    await onWorkerThread({ kind: "reset" });
   }
-  await resetExpiryWorker(target, failures);
 });
 
 test("on a worker thread, a subagent gives the main thread 2 s to answer", async () => {
