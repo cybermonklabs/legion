@@ -462,14 +462,20 @@ check "filtered: a run with no such argument says nothing of the kind" \
 
 rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
 equals_status=0
+# An earlier gather left its rules here, of another commit, and these rules say none.
+mkdir -p "$work/out-equals"
+echo earlier-commit > "$work/out-equals/rules.jsonl.commit"
+cp "$root/rules.jsonl" "$work/unstamped.jsonl"
 STUB_FAULT=complete PATH=$stubs:$PATH \
-  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$root/rules.jsonl" \
+  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$work/unstamped.jsonl" \
   --test-arg=-test.v --run-id=fixture-run //demo:alpha_test //demo:beta_test \
   > "$work/equals.log" 2>&1 || equals_status=$?
 check "one-word flags: exit 0" "$(is "$equals_status" 0)"
 [ "$equals_status" = 0 ] || cat "$work/equals.log" >&2
 check "one-word flags: the inventory is written" \
   "$(test -f "$work/out-equals/inventory.json" && echo true || echo false)"
+check "rules of no commit: the commit of an earlier gather's rules is not theirs" \
+  "$(is "$(cat "$work/out-equals/rules.jsonl.commit" 2> /dev/null)" "")"
 check "one-word flags: --test-arg reaches the run" \
   "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
 check "one-word flags: the run identifier reaches the observations" \

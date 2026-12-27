@@ -451,6 +451,9 @@ def _bun_target(target, *, bun_rows, run, skips, skips_path, hand):
         unknown.extend(f"{label}: {path}: run {number} of the evidence reports no case of it, so "
                        "nothing says which cases it computes"
                        for path in computing if path not in loaded)
+        unknown.extend(f"{label}: {path}: run {number} of the evidence reports cases of it, and "
+                       "the plan does not hold it among the files of the target"
+                       for path in sorted(loaded - set(section["files"])))
     # A Bun case's identity is a JSON array, which no Go test's name is.
     run_cases = {name for name in _reported(found) if name.startswith("[")}
     hand_cases = {case for case in _hand_cases(label, hand) if case.startswith("[")}

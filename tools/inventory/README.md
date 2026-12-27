@@ -42,6 +42,7 @@ A Bun file names its cases while it loads. Bun 1.4.4 writes nothing of a file th
 So a Bun file whose scan says that it computes a name, or names no case at all, and of which the report holds nothing, is UNKNOWN too, whatever else the run says.
 A scan of the sources cannot stand in for the run here: a test can name its subtests in a helper of another package.
 Two references that failed at one place name the same short list, so neither proves it.
+A Bun file that the report holds and the plan does not is UNKNOWN as well.
 The run under test is held to the list instead, and a failed test of it ran.
 
 `losses_test.py` makes every single loss of a complete run, one at a time, in each of the three runs of a comparison, and fails if one of them passes or is not named.
@@ -62,6 +63,7 @@ python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json 
 
 It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`), with the commit of the tree at `--root` in `<file>.commit`.
 The plan records that commit, and refuses a saved graph of another commit, or of none: a target added since is in no rule of it, and the plan would name nothing left out.
+A tree that holds a change is no commit, also where the change is a file git does not track and does not ignore, since the `glob` of a BUILD file takes it. Its plan is UNKNOWN, and the graph it saves stays without a commit.
 `build` refuses a plan of another commit than its `--commit`, and `observe` one of another commit than the run.
 
 `--executables` names the answer of the configured graph that `collect.sh` gathers: one `<label><tab><path of the file Bazel runs, in the runfiles tree>` a line.

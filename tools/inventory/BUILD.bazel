@@ -11,9 +11,9 @@ _MODULES = [
     "plan",
 ]
 
-# build_test runs the pinned TypeScript syntax tree reader, so it is a tool_harness_test below.
+# build_test runs the pinned TypeScript syntax tree reader and cli_test runs git, so each is a
+# tool_harness_test below.
 _TEST_MODULES = [
-    "cli",
     "compare",
     "evidence",
     "losses",
@@ -67,6 +67,20 @@ exports_files(
     )
     for module in _TEST_MODULES
 ]
+
+# It asks git which commit a tree is.
+tool_harness_test(
+    name = "cli_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools",
+        "inventory.cli_test",
+    ],
+    data = _DATA + ["cli_test.py"],
+    env = _ENV,
+    tools = ["git"],
+)
 
 # Its Bun fixture is held to the parser that wrote it, which reads two texts of the test with the
 # pinned TypeScript syntax tree reader, under node.

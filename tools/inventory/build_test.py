@@ -1192,6 +1192,15 @@ class BunLoadTests(unittest.TestCase):
                 self.assertEqual(any("reports no case of it, so nothing says which cases it "
                                      "computes" in line for line in target["unknown"]), unknown)
 
+    def test_a_file_the_plan_does_not_hold_is_unknown_and_named(self):
+        """Bun ran it, so the plan's reading of the command or of the rule is wrong, and the
+        source of a file that the plan leaves out is scanned for no case."""
+        target = self.built((self.FILES[0], "one", "pass"), (self.FILES[1], "two", "pass"),
+                            ("b/unplanned.test.ts", "three", "pass"))
+        line, = target["unknown"]
+        self.assertIn("b/unplanned.test.ts: run 1 of the evidence reports cases of it, and the plan "
+                      "does not hold it", line)
+
     def test_a_file_that_loaded_in_part_is_unknown_though_another_test_explains_the_failure(self):
         """Both files are in the report, and one of them lacks the cases of its group."""
         target = self.built((self.FILES[0], "one", "fail"), (self.FILES[1], "beside", "pass"))
