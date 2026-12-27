@@ -66,6 +66,7 @@ The three share one module, which pins their dependency versions, and one image;
   The storage adapter's fence-free leader absence proof serves only missed owner-wake recovery: it clears older wake debt, never none-waits answers or role-taking decisions.
   Owed none-waits answers retire silently on confirmed absence only behind the ordinary reader's standing marks fence; a concurrently learned mark retains its new debt.
   The role service qualifies marks against the marks bucket's actual identity and ended reconciliation generation; the fan-out identity in the reconciliation record is diagnostic for this reader.
+  A program that only reads a mark record ignores a key that it does not know, so a writer of a newer release can add one; a program that writes the record back refuses the key, since its write would drop it.
   Startup discovers held and marked sessions; later discovery walks mark-record sequences so rewriting an existing key is not hidden by an unchanged subject list.
   Marks-durable deliveries schedule fresh reads rather than supplying decision evidence, and the service's wake key belongs to the role lease bucket, not the fan-out bucket.
   A replaced marks history preserves owed decisions but discards the old history's observation minima and mark bindings; delayed work carries its history token, so it cannot reintroduce them.

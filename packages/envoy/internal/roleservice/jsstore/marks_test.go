@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -834,6 +835,67 @@ func TestMarksReaderFullBucketRefusesTheFreshFenceAlone(t *testing.T) {
 	got, err = f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: MarkReadCached})
 	if err != nil || !got.Absent || got.Origin.Fence != 2 || *fences != 1 {
 		t.Fatalf("the cached read at a full bucket = %+v, %v, %d fences", got, err, *fences)
+	}
+}
+
+func (f marksFixture) addKeys(t *testing.T, bucket, key string, paths ...string) {
+	t.Helper()
+	entry, err := f.stream(t, bucket).GetLastMsgForSubject(t.Context(), "$KV."+bucket+"."+key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(entry.Data, &record); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		object := record
+		for name := range strings.FieldsSeq(path) {
+			nested, held := object[name].(map[string]any)
+			if !held {
+				t.Fatalf("%s holds no object %q of %q: %s", key, name, path, entry.Data)
+			}
+			object = nested
+		}
+		object["added_by_a_newer_writer"] = strings.Repeat("x", native.MarksReconciledMaxBytes)
+	}
+	value, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, bucket, key, value, nil)
+}
+
+func TestMarksReaderIgnoresAKeyThatANewerWriterAdds(t *testing.T) {
+	for name, add := range map[string]func(*testing.T, marksFixture){
+		"mark": func(t *testing.T, f marksFixture) { f.addKeys(t, native.MarksBucket, marksTestMark, "") },
+		"mark's nested objects": func(t *testing.T, f marksFixture) {
+			f.addKeys(t, native.MarksBucket, marksTestMark, "source", "term", "state", "state ended", "state ended applied")
+		},
+		"reconcile-gen":    func(t *testing.T, f marksFixture) { f.addKeys(t, native.MarksBucket, native.ReconcileGenKey, "") },
+		"marks-reconciled": func(t *testing.T, f marksFixture) { f.addKeys(t, native.FanoutBucket, native.MarksReconciledKey, "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			f.mark(t, true)
+			want, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			if err != nil || want.Record == nil || want.Record.Ended == nil {
+				t.Fatalf("the mark before the added key = %+v, %v", want, err)
+			}
+			add(t, f)
+			for reader, read := range map[string]func() (MarkEvidence, error){
+				"Read": func() (MarkEvidence, error) { return f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{}) },
+				"ReadForWakeRecovery": func() (MarkEvidence, error) {
+					return f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+				},
+			} {
+				got, err := read()
+				if err != nil || !reflect.DeepEqual(got.Record, want.Record) {
+					t.Errorf("%s with the added key = %+v, %v; want the record %+v", reader, got.Record, err, want.Record)
+				}
+			}
+		})
 	}
 }
 

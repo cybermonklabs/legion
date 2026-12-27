@@ -219,7 +219,7 @@ func (r *MarksReader) evidence(ctx context.Context, sid string, confirmMark bool
 	var err error
 	generation := native.ReconcileGen{Ended: true}
 	if entry, found := entries[native.ReconcileGenKey]; found {
-		if generation, err = decodeMarksEntry(entry, native.DecodeReconcileGen); err != nil {
+		if generation, err = decodeMarksEntry(entry, native.ReadReconcileGen); err != nil {
 			return MarkEvidence{}, false, err
 		}
 		origin.ReconcileSequence = entry.Revision
@@ -233,7 +233,7 @@ func (r *MarksReader) evidence(ctx context.Context, sid string, confirmMark bool
 		return MarkEvidence{}, true, err
 	}
 	if entry, found := entries[markKey]; found {
-		record, err := decodeMarksEntry(entry, native.DecodeMarkRecord)
+		record, err := decodeMarksEntry(entry, native.ReadMarkRecord)
 		if err != nil {
 			return MarkEvidence{}, false, err
 		}
@@ -331,7 +331,7 @@ func (r *MarksReader) reconciled(ctx context.Context) (native.MarksReconciled, u
 		return native.MarksReconciled{}, 0, err
 	}
 	entry := rolelease.Entry{Key: native.MarksReconciledKey, Value: answer.Data, Revision: sequence, Deleted: deleted}
-	reconciled, err := decodeMarksEntry(entry, native.DecodeMarksReconciled)
+	reconciled, err := decodeMarksEntry(entry, native.ReadMarksReconciled)
 	return reconciled, sequence, err
 }
 

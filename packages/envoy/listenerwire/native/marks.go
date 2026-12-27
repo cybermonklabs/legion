@@ -386,6 +386,12 @@ func readMark(what string, raw []byte, maxBytes int) *recordReader {
 	return readRecord(what, raw, maxBytes)
 }
 
+func readOnlyMark(what string, raw []byte) *recordReader {
+	r := readRecord(what, raw, 0)
+	r.ignoreUnknown = true
+	return r
+}
+
 func (r *recordReader) untouched(restored uint64) uint64 {
 	untouched := r.integer("untouched", JSONSequenceMax)
 	if r.failed() == nil && untouched > restored {
@@ -876,9 +882,20 @@ func EncodeMarkSource(m MarkSource) ([]byte, error) {
 	return checked(o.bytes(), func(body []byte) (MarkSource, error) { return DecodeMarkSource(subject, body) })
 }
 
-// DecodeMarkRecord decodes the value of mark.<sid>.
+// DecodeMarkRecord decodes the value of mark.<sid> for a program that writes it back. It refuses
+// an unknown key at any depth, which that write would drop.
 func DecodeMarkRecord(raw []byte) (MarkRecord, error) {
-	r := readMark("mark record", raw, MarkRecordMaxBytes)
+	return decodeMarkRecord(readMark("mark record", raw, MarkRecordMaxBytes))
+}
+
+// ReadMarkRecord decodes the value of mark.<sid> for a program that never writes it. It ignores an
+// unknown key at any depth and holds the value to no size, so a writer of a newer release can add a
+// key.
+func ReadMarkRecord(raw []byte) (MarkRecord, error) {
+	return decodeMarkRecord(readOnlyMark("mark record", raw))
+}
+
+func decodeMarkRecord(r *recordReader) (MarkRecord, error) {
 	rec := r.markRecord()
 	if err := r.failed(); err != nil {
 		return MarkRecord{}, err
@@ -1349,9 +1366,17 @@ func EncodeFanoutIdentityRecord(rec FanoutIdentityRecord) ([]byte, error) {
 	return checked(o.bytes(), DecodeFanoutIdentityRecord)
 }
 
-// DecodeMarksReconciled decodes the value of marks-reconciled.
+// DecodeMarksReconciled decodes the value of marks-reconciled as DecodeMarkRecord does a mark's.
 func DecodeMarksReconciled(raw []byte) (MarksReconciled, error) {
-	r := readMark("marks-reconciled", raw, MarksReconciledMaxBytes)
+	return decodeMarksReconciled(readMark("marks-reconciled", raw, MarksReconciledMaxBytes))
+}
+
+// ReadMarksReconciled decodes the value of marks-reconciled as ReadMarkRecord does a mark's.
+func ReadMarksReconciled(raw []byte) (MarksReconciled, error) {
+	return decodeMarksReconciled(readOnlyMark("marks-reconciled", raw))
+}
+
+func decodeMarksReconciled(r *recordReader) (MarksReconciled, error) {
 	r.keys([]string{"fanout_stream_id", "generation"}, "marks_stream_id")
 	var m MarksReconciled
 	if r.has("marks_stream_id") {
@@ -1374,9 +1399,17 @@ func EncodeMarksReconciled(m MarksReconciled) ([]byte, error) {
 	return checked(o.text("fanout_stream_id", m.FanoutStreamID).number("generation", m.Generation).bytes(), DecodeMarksReconciled)
 }
 
-// DecodeReconcileGen decodes the value of reconcile-gen.
+// DecodeReconcileGen decodes the value of reconcile-gen as DecodeMarkRecord does a mark's.
 func DecodeReconcileGen(raw []byte) (ReconcileGen, error) {
-	r := readMark("reconcile-gen", raw, ReconcileGenMaxBytes)
+	return decodeReconcileGen(readMark("reconcile-gen", raw, ReconcileGenMaxBytes))
+}
+
+// ReadReconcileGen decodes the value of reconcile-gen as ReadMarkRecord does a mark's.
+func ReadReconcileGen(raw []byte) (ReconcileGen, error) {
+	return decodeReconcileGen(readOnlyMark("reconcile-gen", raw))
+}
+
+func decodeReconcileGen(r *recordReader) (ReconcileGen, error) {
 	r.keys([]string{"generation", "ended"})
 	g := ReconcileGen{Generation: r.integer("generation", JSONSequenceMax), Ended: r.boolean("ended")}
 	if err := r.failed(); err != nil {
