@@ -1,44 +1,36 @@
-package pgmigrate
+package pglex
 
 import (
 	"strings"
 	"testing"
 )
 
-func TestWalkTokensDistinguishesUnicodeNamesFromStrings(t *testing.T) {
+func TestNameReadsNoUnicodeEscapeAsAName(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		text string
-		kind TokenKind
-	}{
-		{`U&"r\006fute"`, TokenOther},
-		{`u&"r\006fute"`, TokenOther},
-		{`U&'r\006fute'`, TokenString},
-		{`u&'r\006fute'`, TokenString},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			var tokens []Token
-			failure := WalkTokens(tc.text, func(token Token) {
+	for _, text := range []string{`U&"r\006fute"`, `u&"r\006fute"`, `U&'r\006fute'`, `u&'r\006fute'`} {
+		t.Run(text, func(t *testing.T) {
+			var tokens []Lexeme
+			failure := Lex(text, true, func(token Lexeme) {
 				tokens = append(tokens, token)
 			})
 			if failure != -1 {
-				t.Fatalf("WalkTokens(%q) failed at byte %d", tc.text, failure)
+				t.Fatalf("Lex(%q) failed at byte %d", text, failure)
 			}
 			if len(tokens) != 1 {
-				t.Fatalf("WalkTokens(%q) returned %d tokens, want 1", tc.text, len(tokens))
+				t.Fatalf("Lex(%q) returned %d tokens, want 1", text, len(tokens))
 			}
 			token := tokens[0]
-			if token.Kind != tc.kind || token.Start != 0 || token.End != len(tc.text) {
-				t.Errorf("WalkTokens(%q) returned %+v, want kind %d over all bytes", tc.text, token, tc.kind)
+			if token.Kind != UnicodeEscape || token.Start != 0 || token.End != len(text) {
+				t.Errorf("Lex(%q) returned %+v, want one Unicode escape over all bytes", text, token)
 			}
-			if name, ok := token.Identifier(tc.text); ok {
-				t.Errorf("Identifier(%q) returned %q, want no identifier", tc.text, name)
+			if name, ok := token.Name(text); ok {
+				t.Errorf("Name(%q) returned %q, want no name", text, name)
 			}
 		})
 	}
 }
 
-func TestTokenIdentifierFoldsAndTruncatesNames(t *testing.T) {
+func TestNameFoldsAndTruncatesNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -57,24 +49,24 @@ func TestTokenIdentifierFoldsAndTruncatesNames(t *testing.T) {
 		{"quoted UTF8 crosses boundary", `"` + strings.Repeat("A", 62) + "é" + `"`, strings.Repeat("A", 62)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var tokens []Token
-			failure := WalkTokens(tc.text, func(token Token) {
+			var tokens []Lexeme
+			failure := Lex(tc.text, true, func(token Lexeme) {
 				tokens = append(tokens, token)
 			})
 			if failure != -1 {
-				t.Fatalf("WalkTokens(%q) failed at byte %d", tc.text, failure)
+				t.Fatalf("Lex(%q) failed at byte %d", tc.text, failure)
 			}
 			if len(tokens) != 1 {
-				t.Fatalf("WalkTokens(%q) returned %d tokens, want 1", tc.text, len(tokens))
+				t.Fatalf("Lex(%q) returned %d tokens, want 1", tc.text, len(tokens))
 			}
-			if name, ok := tokens[0].Identifier(tc.text); !ok || name != tc.want {
-				t.Errorf("Identifier(%q) = (%q, %t), want (%q, true)", tc.text, name, ok, tc.want)
+			if name, ok := tokens[0].Name(tc.text); !ok || name != tc.want {
+				t.Errorf("Name(%q) = (%q, %t), want (%q, true)", tc.text, name, ok, tc.want)
 			}
 		})
 	}
 }
 
-func TestWalkTokensReportsMalformedIdentifiers(t *testing.T) {
+func TestLexReportsMalformedIdentifiers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		text    string
@@ -91,9 +83,9 @@ func TestWalkTokensReportsMalformedIdentifiers(t *testing.T) {
 		{` /* complete */ "route" -- complete`, -1},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			failure := WalkTokens(tc.text, func(Token) {})
+			failure := Lex(tc.text, true, func(Lexeme) {})
 			if failure != tc.failure {
-				t.Errorf("WalkTokens(%q) failed at byte %d, want %d", tc.text, failure, tc.failure)
+				t.Errorf("Lex(%q) failed at byte %d, want %d", tc.text, failure, tc.failure)
 			}
 		})
 	}

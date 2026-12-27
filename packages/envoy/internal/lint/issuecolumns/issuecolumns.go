@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -184,9 +184,9 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 }
 
 func setsAnIdentityColumn(text string) bool {
-	var tokens []pgmigrate.Token
-	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
-		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
+	var tokens []pglex.Lexeme
+	pglex.Lex(text, true, func(token pglex.Lexeme) {
+		if token.Kind != pglex.Space && token.Kind != pglex.Comment {
 			tokens = append(tokens, token)
 		}
 	})
@@ -201,11 +201,11 @@ func setsAnIdentityColumn(text string) bool {
 
 type sqlReader struct {
 	text   string
-	tokens []pgmigrate.Token
+	tokens []pglex.Lexeme
 }
 
 func (r sqlReader) word(at int, words ...string) bool {
-	if at >= len(r.tokens) || r.tokens[at].Kind != pgmigrate.TokenWord {
+	if at >= len(r.tokens) || r.tokens[at].Kind != pglex.Word {
 		return false
 	}
 	token := r.tokens[at]
@@ -213,7 +213,7 @@ func (r sqlReader) word(at int, words ...string) bool {
 }
 
 func (r sqlReader) punctuation(at int, marks ...string) bool {
-	return at < len(r.tokens) && r.tokens[at].Kind == pgmigrate.TokenOther &&
+	return at < len(r.tokens) && r.tokens[at].Kind == pglex.Other &&
 		slices.Contains(marks, r.text[r.tokens[at].Start:r.tokens[at].End])
 }
 
@@ -221,7 +221,7 @@ func (r sqlReader) name(at int) (string, bool) {
 	if at >= len(r.tokens) {
 		return "", false
 	}
-	return r.tokens[at].Identifier(r.text)
+	return r.tokens[at].Name(r.text)
 }
 
 func (r sqlReader) issuesTable(at int) (int, bool) {

@@ -163,7 +163,7 @@ func (r *headReader) name(what string) (string, error) {
 	if token.Kind == pglex.QuotedIdentifier {
 		return pglex.TruncateIdentifier(token.Identifier), nil
 	}
-	return pglex.TruncateIdentifier(downcaseIdentifier(r.sql[token.Start:token.End])), nil
+	return pglex.TruncateIdentifier(pglex.DowncaseIdentifier(r.sql[token.Start:token.End])), nil
 }
 
 func (r *headReader) skipName(what string) error {
@@ -192,20 +192,4 @@ func (r *headReader) refusal(want string) error {
 		found = fmt.Sprintf("%q", r.sql[r.tokens[r.at].Start:r.tokens[r.at].End])
 	}
 	return fmt.Errorf("non-transactional migration must begin %s: it has %s where %s goes", r.head, found, want)
-}
-
-func downcaseIdentifier(word string) string {
-	var lowered []byte
-	for i := range len(word) {
-		if c := word[i]; 'A' <= c && c <= 'Z' {
-			if lowered == nil {
-				lowered = []byte(word)
-			}
-			lowered[i] = c + ('a' - 'A')
-		}
-	}
-	if lowered == nil {
-		return word
-	}
-	return string(lowered)
 }

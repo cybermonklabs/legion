@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -149,12 +149,12 @@ func SetCalls(file *ast.File) []SetCall {
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 			if written, err := strconv.Unquote(literal.Value); err == nil {
 				column, count := "", 0
-				failure := pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
-					if part.Kind == pgmigrate.TokenSpace || part.Kind == pgmigrate.TokenComment {
+				failure := pglex.Lex(written, true, func(part pglex.Lexeme) {
+					if part.Kind == pglex.Space || part.Kind == pglex.Comment {
 						return
 					}
 					count++
-					if name, ok := part.Identifier(written); ok {
+					if name, ok := part.Name(written); ok {
 						column = name
 					}
 				})
