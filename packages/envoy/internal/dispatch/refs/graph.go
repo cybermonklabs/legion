@@ -1760,9 +1760,13 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		address = shownBlockAddress("d", "$2", viewer)
 		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
 	}
-	if scope.placement && scope.alone {
+	if scope.placement {
+		first := "a.standing desc"
+		if scope.alone {
+			first = "a.standing"
+		}
 		standing = ", a.ref_key = split_part(d.node_id, '#', 1) as standing"
-		order = "\n\t\torder by d.node_id, a.standing, d.artifact_id, d.block_id"
+		order = "\n\t\torder by d.node_id, " + first + ", d.artifact_id, d.block_id"
 	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
 	admitted := visible
