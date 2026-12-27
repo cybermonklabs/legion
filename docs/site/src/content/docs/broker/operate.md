@@ -2146,6 +2146,12 @@ is read at each policy load and changes the profile's digest, so each release of
 the field before the secret was tagged is refused `403 GRANT_NOT_LIVE` instead. Neither release
 hands anything over.
 
+Two more requests are refused `400 GITHUB_APP_FIELD_REMOVED`. One names a secret tagged
+`project-channels`: a caller that names a private project may use it only behind the airlock, and
+the field hands its token over outside. The other names a secret whose `superseded-by` tag gave its
+name to a profile of another secret: the field narrows a stored `github-app` secret, and that name
+no longer means one.
+
 **Who it is answered for.** `BROKER_GITHUB_APP_FIELD_REQUESTERS` names them: registered services
 and people, separated by commas or spaces, such as
 `BROKER_GITHUB_APP_FIELD_REQUESTERS=example-service,ada@example.com`. A person asking for their
@@ -3434,7 +3440,7 @@ A converted limit that leaves more or less open than the conversion intends is a
 This check asks as an unknown workload, as an unknown person and as a workload that acts for that person, for one second and for a session.
 It names no project, issue or target.
 So it does not see a limit that exempts a requester by name, a request for its project, issue or target, or only a longer grant.
-The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason: the broker does not serve its App today, or its secret is not a GitHub App.
+The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason: the broker does not serve its App today, or its secret is a `github-installations` secret, the one other type a GitHub profile fits.
 A GitHub profile is unknown if its source is not in the secret listing, or if the `type` tag of that secret is wrong or missing.
 The gate then exits 3, even on an empty database.
 The full report names credentials the broker could not compare because it refused their stored value or binding.

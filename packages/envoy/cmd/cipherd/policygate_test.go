@@ -394,11 +394,11 @@ func TestPolicyGateTellsNoHistoryFromAnUnreadInput(t *testing.T) {
 	}
 }
 
-// The answers to the github_app field are the specification's and are written out here. They come from
-// neither side of the comparison: a condition that the comparison and the conversion both missed would
-// leave the two in agreement. For each case a broker's own request route must give the answer. The
-// command must then agree on the real conversion, and must name the case once the conversion is changed
-// for it alone, on a database with no history and on one with a recorded request.
+// The answers to the github_app field are written out here by hand, and each is held to a broker's own
+// request route. They come from neither side of the comparison: a condition that the comparison and the
+// conversion both missed would leave the two in agreement. The command must then agree on the real
+// conversion, and must name the case once the conversion is changed for it alone, on a database with no
+// history and on one with a recorded request.
 func TestPolicyGateHoldsTheAppFieldToItsSpecifiedAnswers(t *testing.T) {
 	t.Parallel()
 	const ada = "ada@example.com"
