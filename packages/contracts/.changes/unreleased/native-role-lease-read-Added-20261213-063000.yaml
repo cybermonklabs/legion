@@ -5,16 +5,19 @@ body: |-
   encoder writes and run the same vectors, `fixtures/envoy-native/role-lease-read.json`. The
   request, `RoleLeaseReadRequest`, `{"protocol":1,"role":…,"project":…}`, names the role mailbox
   whose lease the caller, named by the subject alone, reads. The answer, `RoleLeaseRead`, has one of
-  three results. `lease` carries `holder`, null for a released lease, and `holder_epoch`, a whole
+  four results. `lease` carries `holder`, null for a released lease, and `holder_epoch`, a whole
   number from 1, which a release leaves as it is and which is higher for the next holder.
-  `no_lease` says that nobody has held the role, that its leases were lost, or that the caller may
-  not see its holder. `unavailable` carries `retry_after_ms`, from 1. A holder is its `session`,
-  its `client_instance_id`, empty for the session's connections that sent none, its `holder_state`,
-  its `last_seen` in milliseconds, or null where it has no presence, and `handed_back`.
-  `readRoleLeaseHolder` and `roleLeaseHolderText` read and write a holder in another codec's record.
-  `bun run gen:go` writes the protocol version and the words of the answer into
-  `listenerwire/native/roles_generated.go`. The TypeScript decoders take the body's bytes, which
-  they decode strictly, or a string, and refuse a body that is not UTF-8, as the Go decoders do.
+  `no_lease` says that nobody has claimed the role, ever or since its leases were lost, or that its
+  holder's session is one the caller may not see, in a project the caller sees. `not_allowed` says
+  that the caller's token does not see the role's project, whether or not the role has a holder.
+  `unavailable` carries `retry_after_ms`, from 1, and also answers while nobody can say whether the
+  project is public. A holder is its `session`, its `client_instance_id`, empty for the session's
+  connections that sent none, its `holder_state`, its `last_seen` in milliseconds, or null where it
+  has no presence, and `handed_back`. `readRoleLeaseHolder` and `roleLeaseHolderText` read and write
+  a holder in another codec's record. `bun run gen:go` writes the protocol version and the words of
+  the answer into `listenerwire/native/roles_generated.go`. The TypeScript decoders take the body's
+  bytes, which they decode strictly, or a string, and refuse a body that is not UTF-8, as the Go
+  decoders do.
 time: 2026-12-13T06:30:00Z
 custom:
     Issue: INFRA-9024

@@ -84,7 +84,7 @@ func (h RoleLeaseHolder) equal(o RoleLeaseHolder) bool {
 // RoleLeaseRead is a lease read's answer. A LeaseResultLease read sets HolderEpoch, and Holder for
 // a held lease: a release leaves the lease with no holder and with its epoch as it is, and the next
 // holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs, and a
-// LeaseResultNoLease read sets none of them.
+// LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
 type RoleLeaseRead struct {
 	Result       LeaseResult
 	Holder       *RoleLeaseHolder
@@ -176,7 +176,7 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 			read.Holder = readHolder(r)
 		}
 		read.HolderEpoch = r.integerWithin("holder_epoch", 1, JSONSequenceMax)
-	case LeaseResultNoLease:
+	case LeaseResultNoLease, LeaseResultNotAllowed:
 		r.keys([]string{"protocol", "result"})
 	case LeaseResultUnavailable:
 		r.keys([]string{"protocol", "result", "retry_after_ms"})

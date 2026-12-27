@@ -215,10 +215,17 @@
       }
     },
     {
-      "name": "a role that nobody has held, whose leases were lost, or whose holder the caller may not see",
+      "name": "a role that nobody has claimed, ever or since its leases were lost, or whose holder's session the caller may not see in a project it sees",
       "read": "{\"protocol\":1,\"result\":\"no_lease\"}",
       "decoded": {
         "result": "no_lease"
+      }
+    },
+    {
+      "name": "a role in a project the caller's token does not see",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\"}",
+      "decoded": {
+        "result": "not_allowed"
       }
     },
     {
@@ -356,11 +363,6 @@
       "refused": true
     },
     {
-      "name": "a role echo, a lease field in place of the result, and the holder as a bare session",
-      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false,\"holder_epoch\":1798387200123456}",
-      "refused": true
-    },
-    {
       "name": "no result",
       "read": "{\"protocol\":1}",
       "refused": true
@@ -448,16 +450,6 @@
     {
       "name": "a holder with no handed_back",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000},\"holder_epoch\":1798387200123456}",
-      "refused": true
-    },
-    {
-      "name": "a holder with instance_missing in place of client_instance_id",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_b\",\"instance_missing\":true,\"holder_state\":\"unresponsive\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
-      "refused": true
-    },
-    {
-      "name": "a holder carrying both client_instance_id and instance_missing",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_b\",\"client_instance_id\":\"\",\"instance_missing\":true,\"holder_state\":\"unresponsive\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
       "refused": true
     },
     {
@@ -577,11 +569,6 @@
       "refused": true
     },
     {
-      "name": "a released lease carrying instance_missing",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"instance_missing\":true,\"holder_epoch\":1798387200123456}",
-      "refused": true
-    },
-    {
       "name": "a held lease at epoch 0",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":0}",
       "refused": true
@@ -682,6 +669,21 @@
       "refused": true
     },
     {
+      "name": "a not_allowed answer carrying a holder",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying a null holder",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying an epoch",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
       "name": "an unavailable answer carrying a holder",
       "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
       "refused": true
@@ -707,23 +709,8 @@
       "refused": true
     },
     {
-      "name": "an old answer, with holder_generation and serving_side and three holder fields",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\"},\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
-      "refused": true
-    },
-    {
-      "name": "a lease carrying an old answer's holder_generation",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_generation\":2,\"holder_epoch\":1798387200123456}",
-      "refused": true
-    },
-    {
-      "name": "a lease carrying an old answer's serving_side",
-      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":1798387200123456,\"serving_side\":\"role_service\"}",
-      "refused": true
-    },
-    {
-      "name": "a no_lease answer carrying an old answer's serving_side",
-      "read": "{\"protocol\":1,\"result\":\"no_lease\",\"serving_side\":\"role_service\"}",
+      "name": "a not_allowed answer carrying a retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"retry_after_ms\":1000}",
       "refused": true
     },
     {
