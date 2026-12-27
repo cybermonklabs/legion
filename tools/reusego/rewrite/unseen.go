@@ -26,31 +26,30 @@ const (
 	UnseenDirectory = "directory" // reads a directory's entries, which the logger names by the open alone
 )
 
+// A package of the network: a declaration that names one at all makes a dial, because the call
+// may be on a value it holds (`(&net.Dialer{}).DialContext`, `client.Do`, `pool.Query`) and no
+// reading of one declaration can resolve that. The kind is therefore coarse on purpose, and errs
+// towards unseen: a declaration wrongly called unseen leaves a record incomplete, which is safe,
+// while one wrongly called seen lets an incomplete record pass as whole.
+//
+// The list is of the last element of an import path, as importNames gives it.
+var dialPackages = map[string]bool{
+	"grpc": true, "gws": true, "http": true, "http2": true, "httputil": true, "nats": true,
+	"natsgo": true, "net": true, "pgconn": true, "pgx": true, "pgxpool": true, "smtp": true,
+	"sql": true, "tls": true, "websocket": true,
+}
+
 // unseenCall gives the kind of an unseen operation a call makes, or "" where it makes none.
-// pkg is the name the file gives the callee's package and name the function or method called.
+// pkg is the last element of the callee's import path and name the function or method called.
 func unseenCall(pkg, name string) string {
 	switch pkg {
 	case "exec":
 		if name == "Command" || name == "CommandContext" || name == "LookPath" {
 			return UnseenProgram
 		}
-	case "syscall":
+	case "syscall", "unix", "windows":
 		if name != "" && name[0] >= 'A' && name[0] <= 'Z' {
 			return UnseenSyscall
-		}
-	case "unix", "windows":
-		if name != "" && name[0] >= 'A' && name[0] <= 'Z' {
-			return UnseenSyscall
-		}
-	case "net":
-		switch name {
-		case "Dial", "DialTimeout", "DialIP", "DialTCP", "DialUDP", "DialUnix",
-			"LookupHost", "LookupIP", "LookupAddr", "LookupCNAME", "LookupPort", "LookupTXT":
-			return UnseenDial
-		}
-	case "tls":
-		if name == "Dial" || name == "DialWithDialer" {
-			return UnseenDial
 		}
 	case "os":
 		switch name {
@@ -60,6 +59,9 @@ func unseenCall(pkg, name string) string {
 		if !slices.Contains(loggedOS, name) {
 			return UnseenOS
 		}
+	}
+	if dialPackages[pkg] {
+		return UnseenDial
 	}
 	return ""
 }
@@ -71,21 +73,20 @@ func unseenCall(pkg, name string) string {
 func unseenOf(file *ast.File, decl ast.Decl) []string {
 	names := importNames(file)
 	var kinds []string
-	ast.Inspect(decl, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		ident, ok := selector.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		if kind := unseenCall(names[ident.Name], selector.Sel.Name); kind != "" && !slices.Contains(kinds, kind) {
+	add := func(kind string) {
+		if kind != "" && !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
+		}
+	}
+	// Every selector, not every call: a declaration that writes net.Dialer{} or http.DefaultClient
+	// makes its dial through a value, and the call on it names no package at all.
+	ast.Inspect(decl, func(node ast.Node) bool {
+		selector, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if ident, ok := selector.X.(*ast.Ident); ok {
+			add(unseenCall(names[ident.Name], selector.Sel.Name))
 		}
 		return true
 	})
