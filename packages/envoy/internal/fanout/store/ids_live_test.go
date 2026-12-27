@@ -346,7 +346,7 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 			a, _, proxy := w.acquire(t, 0, config(p, holderA))
 			cw := writerOf(t, a, 0)
 			src := w.storedSource(t, w.source(t, p))
-			w.advanceTo(t, a, src.Seq-1)
+			w.advanceTo(t, a, cw, src.Seq-1)
 			write := copyTo(src, sid(p), ctxN(1))
 			digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 			copyID := copyIDOf(t, digest, write.Mailbox)
@@ -432,7 +432,7 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 				t.Fatalf("the retry stored at %d, want confirmed copy %d", again, first.seq)
 			}
 			w.requireOneMessage(t, write.Mailbox, first.seq)
-			w.advanceTo(t, a, src.Seq)
+			w.advanceTo(t, a, cw, src.Seq)
 			if keys := w.nonceKeys(t, p); len(keys) != 0 {
 				t.Fatalf("the settled source left nonce keys %+v", keys)
 			}
@@ -445,7 +445,7 @@ func TestALostNoncedAcknowledgementKeepsItsNonceAcrossATakeover(t *testing.T) {
 	a, _, proxy := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, 0))
-	w.advanceTo(t, a, src.Seq-1)
+	w.advanceTo(t, a, cw, src.Seq-1)
 	write := copyTo(src, sid(0), ctxN(1))
 	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 	copyID := copyIDOf(t, digest, write.Mailbox)
@@ -557,7 +557,7 @@ func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
 	a, _, _ := w.acquire(t, 0, config(p, holderA))
 	cw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, src.Seq-1)
+	w.advanceTo(t, a, cw, src.Seq-1)
 	write := copyTo(src, sid(p), ctxN(1))
 	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 	copyID := copyIDOf(t, digest, write.Mailbox)
@@ -579,7 +579,7 @@ func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
 	if err := w.ops.Conn(stateStream).Flush(); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
-	w.advanceTo(t, a, src.Seq)
+	w.advanceTo(t, a, cw, src.Seq)
 	marker := testwait.Receive(t, "the message the checkpoint's batch sends on the nonce key", sent)
 	for name, want := range map[string]string{
 		"KV-Operation":                          "PURGE",
@@ -647,13 +647,13 @@ func TestANoncePurgeRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 			}
 			cw := writerOf(t, a, 0)
 			src := w.storedSource(t, w.source(t, p))
-			w.advanceTo(t, a, src.Seq-1)
+			w.advanceTo(t, a, cw, src.Seq-1)
 			write := copyTo(src, sid(p), ctxN(1))
 			copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
 			w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
 			storeOne(t, cw, write, src)
 			key := stateSubject(store.NonceKey(p, copyID))
-			if err := a.Advance(ctx, w.checkpointAt(t, src.Seq), nil); err != nil {
+			if err := a.Advance(ctx, w.checkpointAt(t, a, cw, src.Seq), nil); err != nil {
 				t.Fatalf("A's progress through %d: %v", src.Seq, err)
 			}
 			reads := proxy.RecordAnswers(fanouttest.StreamInfo(stateStream), filterOf(stateSubject(store.OwnerKey(p))))
@@ -697,7 +697,7 @@ func TestANoncePurgeRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 			}
 			later := w.source(t, p)
 			purges := proxy.RecordAnswers(key, "PURGE")
-			w.advanceTo(t, a, later)
+			w.advanceTo(t, a, cw, later)
 			if purged := len(purges.Answers()); purged != 1 {
 				t.Fatalf("A's next commit sent %d purges of the nonce key, want 1", purged)
 			}
@@ -736,7 +736,7 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 	if later != laterSeq {
 		t.Fatalf("the later source is at %d, want %d, the position the first one's message id names", later, laterSeq)
 	}
-	w.advanceTo(t, a, first-1)
+	w.advanceTo(t, a, cw, first-1)
 
 	want := []native.PublicationDigest{
 		digestOf(t, sender, native.MsgIDPublicationID(positionText), subject),
@@ -786,7 +786,7 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 	a, _, aProxy := w.acquire(t, 0, config(p, holderA))
 	aw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, src.Seq-1)
+	w.advanceTo(t, a, aw, src.Seq-1)
 
 	writes := make([]protocol.Write, duplicates)
 	ids := make([]string, duplicates)
@@ -822,7 +822,7 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))
 	bw := writerOf(t, b, 0)
-	w.advanceTo(t, b, src.Seq-1)
+	w.advanceTo(t, b, bw, src.Seq-1)
 	bSeqs := storeAll(t, bw, src, writes)
 	for i, write := range writes {
 		msg := w.requireOneMessage(t, write.Mailbox, bSeqs[i])
@@ -844,7 +844,7 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 		t.Fatalf("partition %d holds %d nonce keys before its checkpoint passes the source, want %d", p, got, duplicates)
 	}
 
-	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, b, bw, src.Seq), nil); err != nil {
 		t.Fatalf("advance B to the checkpoint at the source %d: %v", src.Seq, err)
 	}
 	if got := len(w.nonceKeys(t, p)); got != duplicates {

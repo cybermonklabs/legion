@@ -119,7 +119,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		sources := consumer(t, aJS, p)
 		s1 := w.source(t, p)
 		m1 := pull(t, sources)
-		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), nil); err != nil {
 			t.Fatalf("A's progress through %d: %v", s1, err)
 		}
 		if err := a.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
@@ -149,7 +149,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 			t.Errorf("A acknowledged a source after its stop")
 			return nil
 		}}), store.ErrStateWriteRefused)
-		requireStop(t, "A's progress after its stop", a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil), store.ErrStateWriteRefused)
+		requireStop(t, "A's progress after its stop", a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), nil), store.ErrStateWriteRefused)
 
 		if checkpoint, _ := w.checkpoint(t, p); !reflect.DeepEqual(checkpoint, created) {
 			t.Fatalf("the refused batch stored the checkpoint %+v, want the one the owner key's creation stored, %+v", checkpoint, created)
@@ -163,7 +163,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		const p = 6
 		a, aJS, _ := w.acquire(t, 0, config(p, holderA))
 		s0, s1, s2 := w.source(t, p), w.source(t, p), w.source(t, p)
-		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s0), nil); err != nil {
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s0), nil); err != nil {
 			t.Fatalf("A's progress through %d: %v", s0, err)
 		}
 		if err := a.Checkpoint(testnats.Context(t)); err != nil {
@@ -187,7 +187,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 
 		// A cannot carry its checkpoint past the copy it stored, so the source stays above the
 		// checkpoint B recovers, and B's copy of it under the same id is the stream's duplicate.
-		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1, first.Sequence), nil); err != nil {
 			t.Fatalf("A's progress through %d: %v", s1, err)
 		}
 		requireStop(t, "A's state batch after B took the key", a.Checkpoint(testnats.Context(t)), store.ErrStateWriteRefused)
@@ -263,7 +263,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		sources := consumer(t, bJS, p)
 		s1 := w.source(t, p)
 		m1 := pull(t, sources)
-		if err := b.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+		if err := b.Advance(testnats.Context(t), w.checkpointAt(t, b, nil, s1), nil); err != nil {
 			t.Fatalf("B's progress through %d: %v", s1, err)
 		}
 		if err := b.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
@@ -295,7 +295,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 			t.Fatalf("B acquires again at term %d, want 2", again.Term())
 		}
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, again)
-		if err := again.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+		if err := again.Advance(testnats.Context(t), w.checkpointAt(t, again, nil, s1), nil); err != nil {
 			t.Fatalf("B's progress after it acquired again: %v", err)
 		}
 		if err := again.Checkpoint(testnats.Context(t)); err != nil {
@@ -443,7 +443,7 @@ func TestAnActiveOwnerRenewsItsLivenessEveryTwoSeconds(t *testing.T) {
 	// renewal comes due.
 	b, _, _ := w.contender(t, 1, config(p, holderB))
 	takeKey(t, b)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, w.source(t, p)), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, w.source(t, p)), nil); err != nil {
 		t.Fatalf("A's progress: %v", err)
 	}
 	fake.Set(start.Add(3 * time.Second))

@@ -39,7 +39,7 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 
 	s1 := w.source(t, p)
 	key, value := contextKey(t, p), stateValue(t, s1)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), map[string][]byte{key: value}); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), map[string][]byte{key: value}); err != nil {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
 	fake.AwaitArmedAt(t, "the first checkpoint tick", start.Add(time.Second))
@@ -58,7 +58,7 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	}
 
 	s2 := w.source(t, p)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s2), nil); err != nil {
 		t.Fatalf("progress through %d: %v", s2, err)
 	}
 	fake.AwaitArmedAt(t, "the second checkpoint tick", start.Add(2*time.Second))
@@ -94,7 +94,7 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 	a, aJS, proxy := w.acquire(t, 0, config(p, holderA))
 	s1 := w.source(t, p)
 	key := contextKey(t, p)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), map[string][]byte{key: stateValue(t, s1)}); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), map[string][]byte{key: stateValue(t, s1)}); err != nil {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
 	held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(p)), "Nats-Batch-Commit")
@@ -117,7 +117,7 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))
 	s2 := w.source(t, p)
-	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, b, nil, s2), nil); err != nil {
 		t.Fatalf("B's progress through %d: %v", s2, err)
 	}
 	if err := b.Checkpoint(testnats.Context(t)); err != nil {
@@ -161,10 +161,11 @@ func TestNoAcknowledgementPassesTheAcceptedCheckpoint(t *testing.T) {
 	// s1 has a recipient, whose copy A stores; s2 has none.
 	s1, s2 := w.source(t, p), w.source(t, p)
 	m1, m2 := pull(t, sources), pull(t, sources)
-	if _, err := w.copyUnder(t, aJS, p, s1, a.MailboxFence().Seq); err != nil {
+	copied, err := w.copyUnder(t, aJS, p, s1, a.MailboxFence().Seq)
+	if err != nil {
 		t.Fatalf("A's copy of %d: %v", s1, err)
 	}
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1, copied.Sequence), nil); err != nil {
 		t.Fatalf("A's progress through %d: %v", s1, err)
 	}
 	if err := a.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
@@ -180,7 +181,7 @@ func TestNoAcknowledgementPassesTheAcceptedCheckpoint(t *testing.T) {
 		t.Fatalf("the acknowledgement floor is %d once the checkpoint at %d is accepted, want %d", floor, s1, s1)
 	}
 
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s2, copied.Sequence), nil); err != nil {
 		t.Fatalf("A's progress through %d: %v", s2, err)
 	}
 	if err := a.Hold(sequence(t, m2), ackOf(t, m2)); err != nil {
@@ -244,7 +245,7 @@ func TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 			}
 			a, _, proxy := w.acquire(t, 0, config(p, holderA))
 			s1 := w.source(t, p)
-			if err := a.Advance(ctx, w.checkpointAt(t, s1), nil); err != nil {
+			if err := a.Advance(ctx, w.checkpointAt(t, a, nil, s1), nil); err != nil {
 				t.Fatalf("A's progress through %d: %v", s1, err)
 			}
 			var acked atomic.Int32
@@ -359,7 +360,7 @@ func TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner(t 
 	for _, pending := range []bool{false, true} {
 		if pending {
 			source := w.source(t, 0)
-			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, source), nil); err != nil {
+			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, cw, source), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -372,7 +373,7 @@ func TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner(t 
 		advanced := make(chan error, 1)
 		key := contextKey(t, 0)
 		value := stateValue(t, next)
-		nextCheckpoint := w.checkpointAt(t, next)
+		nextCheckpoint := w.checkpointAt(t, a, cw, next)
 		go func() {
 			advanced <- a.Advance(testnats.Context(t), nextCheckpoint, map[string][]byte{key: value})
 		}()
