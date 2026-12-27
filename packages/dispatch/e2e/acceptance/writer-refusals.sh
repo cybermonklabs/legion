@@ -2481,7 +2481,8 @@ run_kept() {
 
 readonly step_on_boot_bound_s=600
 readonly step_on_stop_bound_s=40
-readonly step_on_inbox_prefix="_INBOX_envoy.dispatch.e2e-step-on"
+readonly step_on_machine_id="e2e-step-on"
+readonly step_on_inbox_prefix="_INBOX_envoy.dispatch.${step_on_machine_id}"
 readonly -a step_on_rows=(
   unsubscribe-own-refused-issue-v1
   unsubscribe-own-refused-issue-v2
@@ -2625,6 +2626,7 @@ run_step_on() {
       -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
       DISPATCH_NATIVE_REMOVAL_STEP=on \
       DISPATCH_E2E_NATS_URLS="$step_on_nats_url" \
+      ENVOY_MACHINE_ID="$step_on_machine_id" \
       DISPATCH_INBOX_PREFIX="$step_on_inbox_prefix" \
       DATABASE_URL="$child_db_url" \
       bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh step-on-row

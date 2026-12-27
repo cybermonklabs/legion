@@ -563,7 +563,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent","served_read":null}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent","served_read":null,"probe":{"result":"unknown","at":null,"reason":"nats_disabled"},"transfer_read_probe":{"result":"unknown","at":null,"reason":"nats_disabled"}}}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -630,6 +630,18 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   record, and `null` otherwise, also before the server's first read: `answer` is `served`,
   `absent`, or `read_failed` for a read that failed or took more than a second, or for a server
   with no read, with the error in the server's log alone, and `at` is the read's time.
+  `probe` and `transfer_read_probe` say whether NATS lets the server make a native removal's
+  requests: the removal it asks catch-up for, and the two reads of a session's transfer state in
+  `KV_envoy_transfers`.
+  A server with `DISPATCH_INBOX_PREFIX` set makes both probes at each connection to NATS, the first
+  included, at either value of the step, and they write nothing.
+  `result` is `permitted` where NATS let the requests through, also while catch-up is not running or
+  the bucket does not exist, `refused` where it refused one for permission, and `unknown` otherwise.
+  `at` is when the probe ended, so it shows how old the result is, or `null` where none was sent.
+  `reason` is `null` but where `result` is `unknown`: `nats_disabled`, `inbox_prefix_unset`,
+  `not_probed` before the first probe ends, `timeout` where nothing answered within 5 seconds, or
+  `failed`.
+  The error of a `refused` or `unknown` probe goes to the server's log alone, at WARN.
   [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
@@ -772,10 +784,12 @@ and the database refuses an update, a truncate and every other delete of it. Eac
 writing nothing, when that read fails. Each server reports its value of
 `DISPATCH_NATIVE_REMOVAL_STEP` in its registry row at each registration and heartbeat.
 
-Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED=1`, naming that
-setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `off` and that finds
-the record at start logs a warning naming the record's time and commit, and serves with the step
-on. A server that cannot read the record at start logs the error and starts.
+Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED=1` or while
+`DISPATCH_INBOX_PREFIX` is unset, naming that setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP`
+says: every removal then asks catch-up, which answers only under Dispatch's own reply prefix.
+A server whose value is `off` and that finds the record at start logs a warning naming the record's
+time and commit, and serves with the step on.
+A server that cannot read the record at start logs the error and starts.
 
 Where the step is on, a subscriber `DELETE` whose path session id exceeds 1,905 bytes or contains
 a control character answers `400 INVALID_SESSION_ID`, before any removal event or unproven-removal
@@ -810,8 +824,15 @@ native. It answers `204` otherwise. Catch-up's final refusal ends the removal wi
 `subscription.remove_refused` and answers `502 ENVOY_UNSUBSCRIBE_FAILED`; a new `DELETE` records a
 new removal. A pending removal recorded with the step off whose credential proved no session is
 ended the same way, under `OAUTH_SCOPE_REQUIRED`, by the next sweep pass or by a retry of its
-`DELETE`, and catch-up is never asked for it. A server that builds no catch-up removal call
-answers every removal `503` while the record exists, and its removals stay pending.
+`DELETE`, and catch-up is never asked for it.
+
+A server opens the connection of its catch-up removal call at its start, whatever its
+`DISPATCH_NATIVE_REMOVAL_STEP` says, where `DISPATCH_INBOX_PREFIX` is set and NATS is on.
+A server that opens none asks catch-up nothing: while the record exists it answers every removal
+`503`, and its removals stay pending.
+A `refused` in `native_removal.probe` or `native_removal.transfer_read_probe` on `/healthz` means
+that the server's NATS grant lacks a row a removal needs: with the step on, its removals answer
+`503` and stay pending until the hub grants it.
 
 A server writes the record's `started_at` once the registry admits it and before it serves, unless
 one is there; each server's minute tick writes the heartbeat, and a heartbeat that finds the last
@@ -881,6 +902,28 @@ reads both facts again itself. A missing flag or `DATABASE_URL` exits 2.
 Each server's `/healthz` then reports `record: "absent"` and `step: false`. The turn-off record
 stays until a later turn-on's write deletes it. A stack where the step never turned on holds no
 record, and setting its value to `off` needs no turn-off command.
+
+### After the transfer bucket is created again
+
+Where the step is on, Dispatch routes a removal by the state of the session's move, which it reads
+in the bucket `KV_envoy_transfers`.
+The maintenance sweep records the bucket's creation time when it first sees the bucket.
+From then on, while the bucket is absent or has another creation time, each removal answers `503`
+and stays pending, since the states the bucket held may be lost.
+
+1. Get a confirmation from the owner of the session moves that the bucket's transfer states are
+   restored or read again.
+2. Run the command with the server's NATS settings against the stack's database:
+
+   ```sh
+   DATABASE_URL=<the stack's database> envoy-dispatch transfers-sighting-record
+   ```
+
+It records the bucket's current creation time, prints the old and the new one, and exits 0.
+The next sweep pass then tries each pending removal by the restored states.
+With no bucket, or where it cannot read NATS or write the database, it records nothing and exits 1.
+An argument, or a missing or invalid setting, exits 2.
+It does not read `DISPATCH_NATIVE_REMOVAL_STEP`.
 
 ### After a restore of the database
 

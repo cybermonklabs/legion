@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  At each connection to NATS under `DISPATCH_INBOX_PREFIX`, Dispatch's server probes whether its
+  grant lets it make a native follow removal's requests: catch-up's removal call, and the two reads
+  of a session's transfer state. `/healthz` reports each result as `permitted`, `refused` or
+  `unknown`, with its time and reason, in `native_removal.probe` and
+  `native_removal.transfer_read_probe`. The probes write nothing and never decide `ok`.
+time: 2026-12-27T06:00:00Z
+custom:
+    Issue: INFRA-9377

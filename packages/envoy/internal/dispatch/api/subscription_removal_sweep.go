@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const removalSweepStartBound = 20 * time.Second
@@ -88,6 +90,25 @@ const openRemovalRequestsRead = `
 		  and (ending.payload ->> 'request_event_id')::bigint = e.id
 	  )
 	order by a.last_tried_at asc nulls first, e.id`
+
+// RecordTransfersSighting records created as KV_envoy_transfers' creation time in
+// envoy_transfers_sighting, in place of any sighting there, so that removals route by the bucket's
+// states again. It answers the creation time it replaced, nil where there was none, and the one it
+// recorded, to the microsecond.
+func RecordTransfersSighting(ctx context.Context, pool *store.Pool, created time.Time) (replaced *time.Time, recorded time.Time, err error) {
+	if err := pool.QueryRow(ctx, `
+		with replaced as (select created_at from envoy_transfers_sighting where id),
+		recorded as (
+			insert into envoy_transfers_sighting (created_at) values ($1)
+			on conflict (id) do update set created_at = excluded.created_at, sighted_at = excluded.sighted_at
+			returning created_at
+		)
+		select (select created_at from replaced), created_at from recorded
+	`, created).Scan(&replaced, &recorded); err != nil {
+		return nil, time.Time{}, fmt.Errorf("record the transfer bucket's sighting: %w", err)
+	}
+	return replaced, recorded, nil
+}
 
 func (s *server) sightTransfersBucket(ctx context.Context) {
 	remover := s.deps.NativeRemoval

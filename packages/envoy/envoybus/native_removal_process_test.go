@@ -26,7 +26,7 @@ func TestDispatchUnfollowAnswersEachOutcome(t *testing.T) {
 	const sid = "ses_adapter_program"
 	cid, err := native.ContextID(sid, "person", false, []string{"TEST"})
 	require.NoError(t, err)
-	program := catchuptest.StartProgram(t, cmdtest.Build(t, "envoy-catchup", "natslive"), []string{nativeRemovalIdentity}, []testnats.SessionContext{{SessionID: sid, ContextID: cid}}, "ENVOY_CATCHUP_TEST_HISTORY=native")
+	program := catchuptest.StartProgram(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup", Dir: "../cmd/catchup", Flags: []string{"-tags", "natslive"}}), []string{nativeRemovalIdentity}, []testnats.SessionContext{{SessionID: sid, ContextID: cid}}, "ENVOY_CATCHUP_TEST_HISTORY=native")
 	cluster := program.Cluster
 	session := cluster.Connect(t, 0, cluster.Session(t, sid, cid))
 	register, err := native.SessionServiceSubject("register", sid, cid)

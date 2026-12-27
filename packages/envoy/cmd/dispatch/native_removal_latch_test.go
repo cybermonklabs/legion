@@ -18,10 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -36,22 +38,28 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 	t.Run("row_06", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
+		seedTurnOnFactsButThePrefix(t, database)
 		_, natsURL := testnats.Start(t)
 		databaseURL := database.Pool.Config().ConnString()
 
-		on := startLatchProcess(t, databaseURL, "on", natsURL, false, nil)
+		on := startLatchProcessOf(t, cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag), databaseURL, "on", natsURL, false, underDispatchsPrefix)
 		on.waitHealthy(t)
 		on.requireNativeRemoval(t, true, nil, "absent", false)
 		if recorded := readTurnOnRecord(t, database); recorded != nil {
 			t.Fatalf("a start with the setting on wrote the turn-on record %+v; only the turn-on's write writes it", *recorded)
 		}
 
-		recorded := writeTurnOnRecord(t, database)
+		on.tickLatch(t)
+		recorded := readTurnOnRecord(t, database)
+		if recorded == nil || recorded.Commit != natsDownCommit {
+			t.Fatalf("after a tick with every fact of the turn-on held the record reads %+v, want one of commit %s:\n%s", recorded, natsDownCommit, on.readNativeRemoval(t).body)
+		}
+		on.requireNativeRemoval(t, true, &recorded.TurnedOnAt, "present", true)
 		on.Terminate(t)
 		on.WaitExit(t, "SIGTERM")
-		off := startLatchProcess(t, databaseURL, "off", natsURL, true, nil)
+		off := startLatchProcess(t, databaseURL, "off", natsURL, true, underDispatchsPrefix)
 		off.waitHealthy(t)
-		off.WaitForOutput(t, `msg="`+recordedStepLine+`" turned_on_at=`+recorded.TurnedOnAt.UTC().Format(time.RFC3339Nano)+" commit="+latchTestCommit)
+		off.WaitForOutput(t, `msg="`+recordedStepLine+`" turned_on_at=`+recorded.TurnedOnAt.UTC().Format(time.RFC3339Nano)+" commit="+natsDownCommit)
 		off.requireNativeRemoval(t, false, &recorded.TurnedOnAt, "present", true)
 	})
 
@@ -62,13 +70,14 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 			seedTurnOnFactsButThePrefix(t, database)
 			_, natsURL := testnats.Start(t)
 			var turnedOnAt *time.Time
+			var env map[string]string
 			record := "absent"
 			if recordedRow {
 				recorded := writeTurnOnRecord(t, database)
-				turnedOnAt, record = &recorded.TurnedOnAt, "present"
+				turnedOnAt, record, env = &recorded.TurnedOnAt, "present", underDispatchsPrefix
 			}
 			for i, setting := range []string{"off", "on"} {
-				process := startLatchProcess(t, database.Pool.Config().ConnString(), setting, natsURL, i > 0, nil)
+				process := startLatchProcess(t, database.Pool.Config().ConnString(), setting, natsURL, i > 0, env)
 				process.waitHealthy(t)
 				process.requireNativeRemoval(t, setting == "on", turnedOnAt, record, recordedRow)
 				if setting == "on" && !recordedRow {
@@ -90,40 +99,91 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		t.Parallel()
 		recordedDatabase := storetest.Open(t)
 		recorded := writeTurnOnRecord(t, recordedDatabase)
-		for _, setting := range []string{"off", "on"} {
-			process := startLatchProcess(t, recordedDatabase.Pool.Config().ConnString(), setting, "", false, nil)
-			process.WaitExit(t, "its start beside the turn-on record with NATS off")
-			output := process.Output.String()
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || strings.Contains(output, process.listeningLine()) ||
-				!strings.Contains(output, `level=ERROR msg="dispatch: refuse to start"`) || !strings.Contains(output, "DISPATCH_NATS_DISABLED") {
-				t.Fatalf("the setting %s, the record present and NATS off: exit %d, want a refusal naming DISPATCH_NATS_DISABLED before it serves:\n%s", setting, code, output)
-			}
-			if after := readTurnOnRecord(t, recordedDatabase); after == nil || !after.TurnedOnAt.Equal(recorded.TurnedOnAt) || after.Commit != recorded.Commit {
-				t.Fatalf("after the refused start the record reads %+v, want %+v", after, recorded)
+		_, natsURL := testnats.Start(t)
+		for _, refused := range []struct {
+			names, natsURL string
+			env            map[string]string
+		}{
+			{names: "DISPATCH_NATS_DISABLED", env: underDispatchsPrefix},
+			{names: "DISPATCH_INBOX_PREFIX", natsURL: natsURL},
+		} {
+			for _, setting := range []string{"off", "on"} {
+				process := startLatchProcess(t, recordedDatabase.Pool.Config().ConnString(), setting, refused.natsURL, setting == "on", refused.env)
+				process.WaitExit(t, "its start beside the turn-on record")
+				output := process.Output.String()
+				if code := process.Cmd.ProcessState.ExitCode(); code != 1 || strings.Contains(output, process.listeningLine()) ||
+					!process.logged(`level=ERROR msg="dispatch: refuse to start"`, refused.names) {
+					t.Fatalf("the setting %s beside the record: exit %d, want a refusal naming %s before it serves:\n%s", setting, code, refused.names, output)
+				}
+				if after := readTurnOnRecord(t, recordedDatabase); after == nil || !after.TurnedOnAt.Equal(recorded.TurnedOnAt) || after.Commit != recorded.Commit {
+					t.Fatalf("after the refused start the record reads %+v, want %+v", after, recorded)
+				}
 			}
 		}
 
-		process := startLatchProcess(t, storetest.Open(t).Pool.Config().ConnString(), "off", "", false, nil)
-		process.waitHealthy(t)
-		process.requireNativeRemoval(t, false, nil, "absent", false)
+		for _, starts := range []struct {
+			setting, natsURL, unprobed string
+			pending                    []string
+		}{
+			{setting: "off", unprobed: "nats_disabled"},
+			{setting: "off", natsURL: natsURL, unprobed: "inbox_prefix_unset"},
+			{setting: "on", natsURL: natsURL, unprobed: "inbox_prefix_unset", pending: []string{"inbox_prefix"}},
+		} {
+			database := storetest.Open(t)
+			seedTurnOnFactsButThePrefix(t, database)
+			process := startLatchProcess(t, database.Pool.Config().ConnString(), starts.setting, starts.natsURL, true, nil)
+			process.waitHealthy(t)
+			process.tickLatch(t)
+			answer := process.readNativeRemoval(t)
+			answer.requirePending(t, starts.setting == "on", nil, "absent", false, starts.pending...)
+			answer.probes(t).requireUnsent(t, starts.unprobed)
+			if written := readTurnOnRecord(t, database); written != nil {
+				t.Fatalf("the setting %s with no record and no prefix wrote the turn-on record %+v", starts.setting, *written)
+			}
+			stop(t, process)
+		}
 	})
 
 	t.Run("row_09", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
+		seedTurnOnFactsButThePrefix(t, database)
 		_, natsURL := testnats.Start(t)
 		databaseURL := database.Pool.Config().ConnString()
+		listener := startLegacyFollowListener(t)
+		withListener := maps.Clone(underDispatchsPrefix)
+		withListener["ENVOY_URL"] = listener.URL
 		dispatchSlots.reserve(t, 2)
-		a := startLatchProcess(t, databaseURL, "off", natsURL, false, nil)
-		b := startLatchProcess(t, databaseURL, "on", natsURL, true, nil)
+		a := startLatchProcess(t, databaseURL, "off", natsURL, false, withListener)
+		b := startLatchProcess(t, databaseURL, "on", natsURL, true, underDispatchsPrefix)
 		a.waitHealthy(t)
 		b.waitHealthy(t)
 		a.requireNativeRemoval(t, false, nil, "absent", false)
 		b.requireNativeRemoval(t, true, nil, "absent", false)
+		key, _ := a.createIssue(t)
+		listener.follow(legacyFollowSession, "notifications.dispatch.issue."+key+".>")
 
-		recorded := writeTurnOnRecord(t, database)
+		b.tickLatch(t)
+		recorded := readTurnOnRecord(t, database)
+		if recorded == nil {
+			t.Fatalf("B's tick with every fact of the turn-on held wrote no record: %s", b.readNativeRemoval(t).body)
+		}
 		a.requireNativeRemoval(t, false, &recorded.TurnedOnAt, "present", true)
 		b.requireNativeRemoval(t, true, &recorded.TurnedOnAt, "present", true)
+		removal := a.send(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+legacyFollowSession, "", asUser(dispatchTestLogin))
+		if removal.status != http.StatusServiceUnavailable || removal.code() != "ENVOY_UNAVAILABLE" || !strings.Contains(string(removal.body), "no_responders") {
+			t.Fatalf("subscriber DELETE at A after B's write: %s, want 503 ENVOY_UNAVAILABLE for no responders on catch-up's subject", removal)
+		}
+		var requested, ended int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where type = 'subscription.remove_requested'),
+				count(*) filter (where type in ('subscription.removed', 'subscription.remove_refused'))
+			from events where issue_key = $1`, key).Scan(&requested, &ended); err != nil {
+			t.Fatalf("read the removal's events: %v", err)
+		}
+		if requested != 1 || ended != 0 {
+			t.Fatalf("after A's 503 the store holds %d requested and %d ended removals, want the one pending", requested, ended)
+		}
 	})
 
 	t.Run("row_14", func(t *testing.T) {
@@ -155,6 +215,22 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		if removals := listener.removals.Load(); removals != 0 {
 			t.Fatalf("the listener was asked for %d removals, want none", removals)
 		}
+	})
+
+	t.Run("row_15", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		server, natsURL := testnats.Start(t)
+		process := startLatchProcess(t, database.Pool.Config().ConnString(), "off", natsURL, false, underDispatchsPrefix)
+		process.waitHealthy(t)
+		healthz := func() reportedProbes { return process.readNativeRemoval(t).probes(t) }
+		first := requireProbesWithin(t, healthz, "permitted", "permitted")
+		server.Stop(t)
+		server.Start(t)
+		testwait.WithinPolling(t, probesReadWithin, 20*time.Millisecond, "/healthz to report both probes at a newer time after the reconnect", func() bool {
+			again := healthz()
+			return again.read("permitted", "permitted") && again.Unfollow.At.After(*first.Unfollow.At) && again.TransferRead.At.After(*first.TransferRead.At)
+		})
 	})
 
 	t.Run("probe_failed", func(t *testing.T) {
@@ -265,10 +341,15 @@ func seedTurnOnFactsButThePrefix(t *testing.T, database *store.Store) {
 
 func startLatchProcess(t *testing.T, databaseURL, setting, natsURL string, provisioned bool, env map[string]string) *dispatchProcess {
 	t.Helper()
+	return startLatchProcessOf(t, "", databaseURL, setting, natsURL, provisioned, env)
+}
+
+func startLatchProcessOf(t *testing.T, binary, databaseURL, setting, natsURL string, provisioned bool, env map[string]string) *dispatchProcess {
+	t.Helper()
 	settings := map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": setting}
 	maps.Copy(settings, env)
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		NATSURL: natsURL, SkipProvision: provisioned, SigningKey: multiprocessSigningKey, Env: settings,
+		NATSURL: natsURL, SkipProvision: provisioned, SigningKey: multiprocessSigningKey, Binary: binary, Env: settings,
 	})
 }
 
@@ -288,6 +369,17 @@ func (p *dispatchProcess) readNativeRemoval(t *testing.T) nativeRemovalAnswer {
 		t.Fatalf("decode /healthz %s: %v", read, err)
 	}
 	return answer
+}
+
+func (a nativeRemovalAnswer) probes(t *testing.T) reportedProbes {
+	t.Helper()
+	var health struct {
+		NativeRemoval reportedProbes `json:"native_removal"`
+	}
+	if err := json.Unmarshal([]byte(a.body), &health); err != nil {
+		t.Fatalf("decode native_removal's probes of %s: %v", a.body, err)
+	}
+	return health.NativeRemoval
 }
 
 func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
@@ -326,12 +418,14 @@ func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOn
 	_, unproven := a.NativeRemoval["unproven_session_removals"]
 	_, turnOff := a.NativeRemoval["turn_off_record"]
 	_, served := a.NativeRemoval["served_read"]
+	_, probe := a.NativeRemoval["probe"]
+	_, transferProbe := a.NativeRemoval["transfer_read_probe"]
 	listed, hasPending := a.NativeRemoval["pending"]
 	facts := make([]string, 0, len(got.Pending))
 	for _, entry := range got.Pending {
 		facts = append(facts, entry.Fact)
 	}
-	if len(a.NativeRemoval) != 8 || !unproven || !turnOff || !served || !hasPending || string(listed) == "null" ||
+	if len(a.NativeRemoval) != 10 || !unproven || !turnOff || !served || !probe || !transferProbe || !hasPending || string(listed) == "null" ||
 		got.Setting != setting || !sameTime || got.Record != record || got.Step != step || !slices.Equal(facts, pending) {
 		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s, step %t and pending %q:\n%s",
 			encoded, setting, turnedOnAt, record, step, pending, a.body)

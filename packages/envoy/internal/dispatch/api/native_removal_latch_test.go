@@ -157,8 +157,11 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	}
 	unread, _ := got["unproven_session_removals"].(map[string]any)
 	pending, listed := got["pending"].([]any)
-	if len(got) != len(want)+2 || unread["state"] != "unread" || !listed || len(pending) != 0 {
-		t.Fatalf("native_removal = %v, want %v, pending [] and unproven_session_removals unread", got, want)
+	unfollowProbe, _ := got["probe"].(map[string]any)
+	transferProbe, _ := got["transfer_read_probe"].(map[string]any)
+	if len(got) != len(want)+4 || unread["state"] != "unread" || !listed || len(pending) != 0 ||
+		unfollowProbe["result"] != probeUnknown || transferProbe["result"] != probeUnknown {
+		t.Fatalf("native_removal = %v, want %v, pending [], unproven_session_removals unread and both probes unknown", got, want)
 	}
 	for member, value := range want {
 		if got[member] != value {

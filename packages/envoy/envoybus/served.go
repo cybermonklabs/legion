@@ -22,11 +22,12 @@ type CatchupServedReader struct {
 }
 
 // ConnectCatchupServed opens the reader's connection using the credentials in environment, such as
-// NATS_SERVICE_TOKEN_FILE. Pass os.LookupEnv to use the process environment.
-func ConnectCatchupServed(name string, urls []string, environment func(string) (string, bool), inboxPrefix ...string) (*CatchupServedReader, error) {
+// NATS_SERVICE_TOKEN_FILE. Pass os.LookupEnv to use the process environment. A nonempty inboxPrefix
+// names its reply inboxes; an empty prefix keeps nats.go's default.
+func ConnectCatchupServed(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*CatchupServedReader, error) {
 	options := []bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(environment)}
-	if len(inboxPrefix) > 0 && inboxPrefix[0] != "" {
-		options = append(options, bus.WithInboxPrefix(inboxPrefix[0]))
+	if inboxPrefix != "" {
+		options = append(options, bus.WithInboxPrefix(inboxPrefix))
 	}
 	reader, err := bus.ConnectServedReader(urls, options...)
 	if err != nil {

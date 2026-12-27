@@ -61,7 +61,7 @@ type connectCount struct {
 func (c *connectCount) connect() (*envoybus.CatchupServedReader, error) {
 	c.running.Add(1)
 	defer c.running.Add(-1)
-	return envoybus.ConnectCatchupServed("dispatch-catchup-served-test", []string{c.url}, func(string) (string, bool) { return "", false })
+	return envoybus.ConnectCatchupServed("dispatch-catchup-served-test", []string{c.url}, func(string) (string, bool) { return "", false }, "")
 }
 
 func (b catchupBucket) markServed(t *testing.T) {

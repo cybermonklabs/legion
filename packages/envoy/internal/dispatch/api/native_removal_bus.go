@@ -148,6 +148,61 @@ func NewBusNativeRemoval(conn *envoybus.NativeRemovalClient, identity string, re
 	return r
 }
 
+// Connected reports whether the remover is connected to NATS now.
+func (r *BusNativeRemoval) Connected() bool { return r.conn.Connected() }
+
+// ConnectionChanged is closed at the remover's next connect or disconnect.
+func (r *BusNativeRemoval) ConnectionChanged() <-chan struct{} { return r.conn.ConnectionChanged() }
+
+const nativeRemovalProbeBound = 5 * time.Second
+
+// Probe asks NATS, within 5 seconds and writing nothing, whether it lets the process make a native
+// removal's requests: one removal whose change id catch-up refuses before it writes anything, and
+// the two requests of the transfer read. No responders to the removal is an answer NATS permitted.
+func (r *BusNativeRemoval) Probe(ctx context.Context) NativeRemovalProbes {
+	ctx, cancel := context.WithTimeout(ctx, nativeRemovalProbeBound)
+	defer cancel()
+	var probes NativeRemovalProbes
+	var probing sync.WaitGroup
+	probing.Go(func() { probes.Unfollow = probed(r.probeUnfollow(ctx)) })
+	probing.Go(func() { probes.TransferRead = probed(r.conn.ProbeTransferRead(ctx)) })
+	probing.Wait()
+	return probes
+}
+
+func (r *BusNativeRemoval) probeUnfollow(ctx context.Context) error {
+	answer, err := r.conn.DispatchUnfollow(ctx, r.identity, listenerwire.CatchupDispatchUnfollowRequest{
+		SessionID: "probe", Topics: []string{"notifications.dispatch.issue.PROBE-1.>"}, Change: "probe",
+		Asker: listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerPerson, ID: "probe"},
+	})
+	switch {
+	case errors.Is(err, envoybus.ErrNoResponders):
+		return nil
+	case err != nil:
+		return err
+	case answer.Refusal == nil:
+		return errors.New("catch-up answered the probe with a result")
+	case answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest:
+		return fmt.Errorf("catch-up answered the probe %s", answer.Refusal.Code)
+	default:
+		return nil
+	}
+}
+
+func probed(err error) NativeRemovalProbe {
+	probe := NativeRemovalProbe{Result: probePermitted, At: utcTime(time.Now()), err: err}
+	switch {
+	case err == nil:
+	case errors.Is(err, envoybus.ErrNativeRemovalPermission):
+		probe.Result = probeRefused
+	case errors.Is(err, envoybus.ErrNativeRemovalTimeout):
+		probe.Result, probe.Reason = probeUnknown, new(probeTimeout)
+	default:
+		probe.Result, probe.Reason = probeUnknown, new(probeFailed)
+	}
+	return probe
+}
+
 // TransferBucket returns the transfer stream's creation time, or absent.
 func (r *BusNativeRemoval) TransferBucket(ctx context.Context) (time.Time, bool, error) {
 	return r.conn.TransferBucket(ctx)

@@ -185,6 +185,7 @@ type AppContextOptions struct {
 	APIV1End                     time.Time
 	ParentStatusRule             api.ParentStatusRule
 	Latch                        *api.Latch
+	NativeRemoval                api.NativeRemoval
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
@@ -319,6 +320,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardAssets:              dashboardAssets,
 		ParentStatusRule:             opts.ParentStatusRule,
 		Latch:                        opts.Latch,
+		NativeRemoval:                opts.NativeRemoval,
 		Telemetry:                    opts.Telemetry,
 	})
 	if err != nil {

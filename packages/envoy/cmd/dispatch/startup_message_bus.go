@@ -79,23 +79,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var servedReader api.ServedReader
 	if natsClient != nil && boot.NativeRemovalStep {
 		read := api.NewBusServedReader(func() (*envoybus.CatchupServedReader, error) {
-			return envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup)
+			return envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSInboxPrefix)
 		})
 		if err := read.Connect(); err != nil {
 			slog.Error("dispatch: connect the read of catch-up's served key; the repair of a restore of the native removal step's turn-on record connects again at each read", "error", err)
 		}
 		servedReader = read
-		closeAgentStream := closeStream
-		closeStream = func() {
-			closed := make(chan struct{})
-			go func() {
-				defer close(closed)
-				closeNATSOnExit(clock.Real(), "catchup-served", func() { _ = read.Close() })
-			}()
-			closeAgentStream()
-			<-closed
-		}
+		closeStream = closeTogether(closeStream, func() {
+			closeNATSOnExit(clock.Real(), "catchup-served", func() { _ = read.Close() })
+		})
 	}
+	closeStream = closeTogether(closeStream, state.connectNativeRemoval())
 
 	var agentPublisher api.AgentPublisher
 	switch {

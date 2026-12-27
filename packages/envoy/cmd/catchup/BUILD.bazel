@@ -29,6 +29,7 @@ go_binary(
     embed = [":catchup_lib"],
     gotags = ["natslive"],
     visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/envoybus:__pkg__",
         "//packages/envoy/internal/catchup:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

@@ -29,7 +29,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
   Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
-  The served-key reader accepts an optional inbox prefix without changing existing callers.
+  The reader's connection names its reply inboxes under the prefix its caller passes, which in Dispatch's server is `DISPATCH_INBOX_PREFIX`; an empty prefix keeps nats.go's `_INBOX.`.
 
 - Catch-up reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
   The program serves nothing until three facts hold: Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on; fan-out's readiness, read through `fanoutready`, shows its partitions owned; and, while catch-up's marker does not stand on the `served` key, `envoy_context_records` holds no recovery record that lacks what dates a retirement.
@@ -81,6 +81,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Until then it stays pending, and the maintenance sweep finishes it with no call of the client; while the turn-on record exists, the database refuses a `subscription.removed` without the step's mark, so a build before the step completes no removal.
   Dispatch's native remover opens its own connection through `envoybus.ConnectNativeRemoval`, sends the catch-up request without validating its body, and reads transfer records through the one guarded stream-leader reader.
   The guard returns the stored body beside its unchanged listing, sequence and marker fields, so an unreadable listed key cannot become an absent transfer.
+  The server opens the remover's connection at its start only where its `DISPATCH_INBOX_PREFIX` is Dispatch's own reply prefix, whatever its `DISPATCH_NATIVE_REMOVAL_STEP` says, and takes the identity in its catch-up subject from that prefix; a server with none asks catch-up nothing.
+  At each connection it makes to NATS, the remover probes whether the server's grant lets it send a removal's requests, and `/healthz` reports the answers; no probe decides readiness, the turn-on record's write or a removal's path.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

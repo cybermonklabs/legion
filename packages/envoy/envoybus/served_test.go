@@ -34,7 +34,7 @@ func servedServerGrant(grant natsgrant.Permissions) testnats.Grant {
 
 func connectServed(t *testing.T, uri, seed string) *envoybus.CatchupServedReader {
 	t.Helper()
-	reader, err := envoybus.ConnectCatchupServed(t.Name(), []string{uri}, testnats.SeedOnly(seed))
+	reader, err := envoybus.ConnectCatchupServed(t.Name(), []string{uri}, testnats.SeedOnly(seed), "")
 	if err != nil {
 		t.Fatalf("connect Dispatch's served reader: %v", err)
 	}

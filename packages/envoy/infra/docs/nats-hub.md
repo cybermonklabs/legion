@@ -1716,7 +1716,7 @@ A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture ru
 
 `heldRender: true` renders the held render, which the writer hold applies for a hold's length: each static writer with no stop path of its own holds a held grant, which makes no JetStream request and acknowledges nothing.
 
-- The session user holds `natsgrant.HeldSession()`, the session grant without its `_INBOX.>` publish.
+- The session user holds `natsgrant.HeldSession()`, the session grant without its publish of a reply inbox: neither `_INBOX.>` nor the replies under Dispatch's inbox prefixes.
 
 - A `daemon` user holds `natsgrant.HeldDaemon()`: it publishes only `_ENVOY_HELD.none`, a subject nothing uses, and keeps its subscribe.
 

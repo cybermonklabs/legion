@@ -223,6 +223,9 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
+# keep
+CATCHUP_PROCESS = ["TestTheUnfollowProbeReadsPermittedWithAndWithoutCatchUp"]
+
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -467,7 +470,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]] + CATCHUP_PROCESS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -501,6 +504,7 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -901,6 +905,34 @@ go_tagged_test(
 
 # keep
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
+
+# keep
+go_test_part(
+    name = "dispatch_catchup_process_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(CATCHUP_PROCESS),
+    ],
+    data = _DISPATCH_TEST_DATA + ["//packages/envoy/cmd/catchup:catchup_natslive"],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES + [{
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "natslive",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup_natslive)",
+            }],
+            "command": "envoy-catchup",
+        }]),
+    },
+    tags = ["exclusive"],
+)
 
 # keep
 [

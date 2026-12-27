@@ -99,6 +99,7 @@ const (
 // minute tick last read. TurnOffRecord comes from the caller's read of the turn-off record.
 // ServedRead is the latch's last read of catch-up's served key (repair) where the setting is on and
 // the answer's own read of the turn-on record found none, and nil otherwise, also before any read.
+// Probe and TransferReadProbe are the process's last probes (SetProbes).
 type NativeRemovalState struct {
 	Setting                 bool                    `json:"setting"`
 	TurnedOnAt              *time.Time              `json:"turned_on_at"`
@@ -108,6 +109,48 @@ type NativeRemovalState struct {
 	UnprovenSessionRemovals UnprovenSessionRemovals `json:"unproven_session_removals"`
 	TurnOffRecord           string                  `json:"turn_off_record"`
 	ServedRead              *ServedRead             `json:"served_read"`
+	Probe                   NativeRemovalProbe      `json:"probe"`
+	TransferReadProbe       NativeRemovalProbe      `json:"transfer_read_probe"`
+}
+
+const (
+	probePermitted = "permitted"
+	probeRefused   = "refused"
+	probeUnknown   = "unknown"
+	probeNotMade   = "not_probed"
+	probeTimeout   = "timeout"
+	probeFailed    = "failed"
+)
+
+const (
+	// ProbeNATSDisabled is why a process with NATS disabled sends no probe.
+	ProbeNATSDisabled = "nats_disabled"
+	// ProbeInboxPrefixUnset is why a process with no inbox prefix of Dispatch's sends no probe.
+	ProbeInboxPrefixUnset = "inbox_prefix_unset"
+)
+
+// NativeRemovalProbe is what one probe of a native removal's permissions read: Result is permitted,
+// refused where NATS refused a request or its reply subject, or unknown. At is when the probe ended,
+// nil where none was sent, and Reason is the fixed class of an unknown result, nil for the others:
+// /healthz needs no sign-in, so the error goes to the log alone.
+type NativeRemovalProbe struct {
+	Result string     `json:"result"`
+	At     *time.Time `json:"at"`
+	Reason *string    `json:"reason"`
+	err    error
+}
+
+// NativeRemovalProbes are a process's two probes at one connection to NATS: of catch-up's removal
+// and of the transfer read (BusNativeRemoval.Probe).
+type NativeRemovalProbes struct {
+	Unfollow     NativeRemovalProbe
+	TransferRead NativeRemovalProbe
+}
+
+// UnsentProbes are the probes of a process that sends none, for reason.
+func UnsentProbes(reason string) NativeRemovalProbes {
+	unsent := NativeRemovalProbe{Result: probeUnknown, Reason: &reason}
+	return NativeRemovalProbes{Unfollow: unsent, TransferRead: unsent}
 }
 
 const (
@@ -161,6 +204,7 @@ type Latch struct {
 	served           ServedReader
 	servedRead       atomic.Pointer[ServedRead]
 	noServedReader   sync.Once
+	probes           atomic.Pointer[NativeRemovalProbes]
 }
 
 // NewLatch is the latch of a process on pool whose setting is setting, whose DISPATCH_INBOX_PREFIX
@@ -193,6 +237,22 @@ func (l *Latch) Start(ctx context.Context) (TurnOnState, error) {
 	return state, err
 }
 
+// SetProbes keeps probes as the ones Healthz reports, and logs the error of each that read refused
+// or unknown. The turn-on's write waits for no probe: a removal that NATS refuses answers 503 and
+// stays pending.
+func (l *Latch) SetProbes(probes NativeRemovalProbes) {
+	l.probes.Store(&probes)
+	l.logProbe("unfollow", probes.Unfollow)
+	l.logProbe("transfer_read", probes.TransferRead)
+}
+
+func (l *Latch) logProbe(name string, probe NativeRemovalProbe) {
+	if probe.err != nil {
+		l.log().Warn("dispatch: a probe of the native removal's permissions did not read permitted",
+			"probe", name, "result", probe.Result, "error", probe.err)
+	}
+}
+
 // ReadStep reads the turn-on record through q, as a removal decides its path; a nil latch reads it
 // too.
 func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, error) {
@@ -205,7 +265,8 @@ func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, err
 // record absent that it did not read. The record of unproven session removals is the minute tick's
 // copy, unread where it holds none. The pending list is the last answer of TurnOn or the repair, and
 // served_read the repair's last read of catch-up's served key, each where the setting is on and
-// read found no record, and empty and null otherwise.
+// read found no record, and empty and null otherwise. The probes are the last SetProbes kept, each
+// unknown before the first.
 func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 	answer := NativeRemovalState{Setting: l != nil && l.setting, Pending: TurnOnPending{},
 		UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
@@ -225,7 +286,11 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 	default:
 		answer.TurnOffRecord = turnOnRecordAbsent
 	}
+	probes := UnsentProbes(probeNotMade)
 	if l != nil {
+		if held := l.probes.Load(); held != nil {
+			probes = *held
+		}
 		if removals := l.unprovenRemovals.Load(); removals != nil {
 			answer.UnprovenSessionRemovals = *removals
 		}
@@ -236,6 +301,7 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 			answer.ServedRead = l.servedRead.Load()
 		}
 	}
+	answer.Probe, answer.TransferReadProbe = probes.Unfollow, probes.TransferRead
 	return answer
 }
 
