@@ -10,6 +10,11 @@
 // and how many the seed did not hold, and fails a command that took none: the seed was then built
 // with other flags, another toolchain or other module versions, and the action compiled everything.
 //
+// "seedcache keep <seed> <command> [argument]..." does the same for the action that makes a seed, and
+// then leaves in the seed only the entries the command took, each index entry without its time. go
+// keys some entries by the paths of the build that wrote them, so a second build at other paths takes
+// just what a later action can take, and the seed's bytes do not depend on where it was built.
+//
 // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
 // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
 // go build -o only when the file's path starts with GOCACHE as written (moveOrCopyFile in
@@ -280,18 +285,18 @@ type server struct {
 	uses      *uses
 }
 
-type uses struct{ seeded, missed int }
+type uses struct{ seeded, missed [][]byte }
 
 func (s server) get(req request) response {
 	res := response{ID: req.ID}
 	e, ok := s.own.get(req.ActionID)
 	if !ok {
 		if e, ok = s.seed.get(req.ActionID); ok {
-			s.uses.seeded++
+			s.uses.seeded = append(s.uses.seeded, req.ActionID)
 		}
 	}
 	if !ok {
-		s.uses.missed++
+		s.uses.missed = append(s.uses.missed, req.ActionID)
 		res.Miss = true
 		return res
 	}
@@ -393,71 +398,116 @@ func (u uses) record(dir string) error {
 	if dir == "" {
 		return nil
 	}
-	return writeAtomic(filepath.Join(dir, strconv.Itoa(os.Getpid())), fmt.Appendf(nil, "%d %d\n", u.seeded, u.missed))
+	var lines []byte
+	for _, action := range u.seeded {
+		lines = fmt.Appendf(lines, "seeded %x\n", action)
+	}
+	for _, action := range u.missed {
+		lines = fmt.Appendf(lines, "missed %x\n", action)
+	}
+	return writeAtomic(filepath.Join(dir, strconv.Itoa(os.Getpid())), lines)
 }
 
-func readUses(dir string) (total uses, err error) {
+func readUses(dir string) (seeded, missed map[string]bool, err error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		return uses{}, err
+		return nil, nil, err
 	}
+	actions := map[string]map[string]bool{"seeded": {}, "missed": {}}
 	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
 		if err != nil {
-			return uses{}, err
+			return nil, nil, err
 		}
-		var one uses
-		if _, err := fmt.Sscanf(string(data), "%d %d\n", &one.seeded, &one.missed); err != nil {
-			return uses{}, fmt.Errorf("%s: %w", file.Name(), err)
+		for line := range strings.Lines(string(data)) {
+			use, action, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+			if !ok || actions[use] == nil {
+				return nil, nil, fmt.Errorf("%s holds %q", file.Name(), line)
+			}
+			actions[use][action] = true
 		}
-		total.seeded += one.seeded
-		total.missed += one.missed
 	}
-	return total, nil
+	return actions["seeded"], actions["missed"], nil
 }
 
-func execute(args []string) (err error) {
+func execute(name string, args []string) (seeded map[string]bool, err error) {
 	if len(args) < 2 {
-		return errors.New("usage: seedcache exec <seed> <command> [argument]...")
+		return nil, fmt.Errorf("usage: seedcache %s <seed> <command> [argument]...", name)
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	seed, err := filepath.Abs(args[0])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if strings.Contains(self+seed, "'") {
-		return fmt.Errorf("seedcache: GOCACHEPROG cannot name %s and %s: a path holds a quote", self, seed)
+		return nil, fmt.Errorf("seedcache: GOCACHEPROG cannot name %s and %s: a path holds a quote", self, seed)
 	}
 	dir, err := os.MkdirTemp("", "seedcache-uses-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	cmd := exec.Command(args[1], args[2:]...)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("GOCACHEPROG='%s' '%s'", self, seed), usesEnv+"="+dir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("seedcache: %s: %w", args[1], err)
+		return nil, fmt.Errorf("seedcache: %s: %w", args[1], err)
 	}
-	total, err := readUses(dir)
+	seeded, missed, err := readUses(dir)
 	if err != nil {
-		return fmt.Errorf("seedcache: reading how the seed was used: %w", err)
+		return nil, fmt.Errorf("seedcache: reading how the seed was used: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "seedcache: %d cache entries came from the seed %s, and it did not hold %d\n", total.seeded, args[0], total.missed)
-	if total.seeded == 0 {
-		return fmt.Errorf("seedcache: the seed %s held no entry this build asked for: it was built with other flags, another toolchain or other modules", args[0])
+	fmt.Fprintf(os.Stderr, "seedcache: %d cache entries came from the seed %s, and it did not hold %d\n", len(seeded), filepath.Base(seed), len(missed))
+	if len(seeded) == 0 {
+		return nil, fmt.Errorf("seedcache: the seed %s held no entry this build asked for: it was built with other flags, another toolchain or other modules", args[0])
 	}
-	return nil
+	return seeded, nil
+}
+
+func (s store) keep(actions map[string]bool) error {
+	kept := map[string]bool{}
+	for name := range actions {
+		action, err := hex.DecodeString(name)
+		if err != nil {
+			return err
+		}
+		e, ok := s.get(action)
+		if !ok {
+			return fmt.Errorf("seedcache: the seed no longer holds %s", name)
+		}
+		index := s.file(action, "-a")
+		if err := os.WriteFile(index, fmt.Appendf(nil, "v1 %x %x %20d %20d\n", action, e.output, e.size, 0), 0o666); err != nil {
+			return err
+		}
+		kept[index], kept[s.file(e.output, "-d")] = true, true
+	}
+	return filepath.WalkDir(string(s), func(path string, d os.DirEntry, err error) error {
+		fanOut := d != nil && d.IsDir() && len(d.Name()) == 2
+		switch {
+		case err != nil || path == string(s) || fanOut:
+			return err
+		case !kept[path]:
+			err = os.RemoveAll(path)
+		}
+		if err == nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return err
+	})
 }
 
 func command(args []string) error {
-	if len(args) > 0 && args[0] == "exec" {
-		return execute(args[1:])
+	if len(args) == 0 || args[0] != "exec" && args[0] != "keep" {
+		return run(args)
 	}
-	return run(args)
+	seeded, err := execute(args[0], args[1:])
+	if err != nil || args[0] == "exec" {
+		return err
+	}
+	return store(args[1]).keep(seeded)
 }
 
 func main() {

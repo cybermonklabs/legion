@@ -544,3 +544,51 @@ func TestExecCountsWhatTheSeedGaveAndRefusesASeedThatGaveNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestKeepLeavesWhatTheCommandTook makes a seed of six packages and keeps what a build of one of them
+// takes: the entries left are those alone, without their times, and still serve that build.
+func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
+	dir, seed, _, _ := goFixture(t, func(dir string) string { return filepath.Join(dir, "cache") })
+	filepath.WalkDir(seed, func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "SEEDCACHE_TEST_AS_HELPER=1", "GOCACHEPROG=", "GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=",
+		"CGO_ENABLED=0", "GO111MODULE=off", "HOME="+dir)
+	run := func(cache string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir, cmd.Env = dir, append(env, "GOCACHE="+cache)
+		log, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", args, err, log)
+		}
+		return string(log)
+	}
+	run(seed, "go", "build", "-trimpath", "container/list", "container/ring", "unicode", "unicode/utf8", "unicode/utf16")
+	before := len(snapshot(t, seed))
+	kept := run(filepath.Join(dir, "kept"), self, "keep", seed, "go", "build", "-trimpath", "math/bits")
+	after := snapshot(t, seed)
+	if len(after) == 0 || len(after) >= before/2 {
+		t.Fatalf("a seed of %d files holds %d once it keeps what math/bits takes\n%s", before, len(after), kept)
+	}
+	for path := range after {
+		if strings.HasSuffix(path, "-a") {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fields := strings.Fields(string(data)); len(fields) != 5 || fields[4] != "0" {
+				t.Errorf("the index entry %s keeps a time: %q", path, data)
+			}
+		}
+	}
+	served := func(log string) string {
+		line, _, _ := strings.Cut(log, " cache entries")
+		return line
+	}
+	if again := run(filepath.Join(dir, "again"), self, "exec", seed, "go", "build", "-trimpath", "math/bits"); served(again) != served(kept) {
+		t.Fatalf("the kept seed serves another count:\n%s\nbefore it kept only that:\n%s", again, kept)
+	}
+}

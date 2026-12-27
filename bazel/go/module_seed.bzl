@@ -15,12 +15,18 @@ package's files and the archives it imports, and asks for each by that key. So a
 toolchain or module versions differ from a build's gives that build nothing and never a wrong
 package, and `seedcache exec` fails a build that took nothing.
 
+The action builds that test twice, the second time in another directory and from the seed, and keeps
+what the second build took (`seedcache keep`): go keys some of its entries by the paths of the build
+that wrote them, which no later action can take.
+
 go does not check an entry's content again when it reads it. Like every output of a build action, a
 seed is what the action that wrote it says it is.
 """
 
 load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")
 
+# Both name the paths of an action by its variables: work its directory, go the SDK's go, proxy the
+# module tree, cc and zig the C compiler, and zig_cache the runtime libraries Zig's links need, built.
 GO_ENVIRONMENT = """
 export HOME="$work/home" TMPDIR="$work/tmp" GOROOT="${go%/bin/go}"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
@@ -32,7 +38,13 @@ export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0
 # time, CC is a name, since Go hashes it as given, and no C debug information, which holds the paths
 # of Zig's headers and cache, is compiled (-g0).
 ZIG_ENVIRONMENT = """
-ln -s "$cc" "$work/bin/zig-cc.sh"
+mkdir -p "$work/bin"
+ln -sf "$cc" "$work/bin/zig-cc.sh"
+if [ ! -d "$work/zig-cache" ]; then
+  mkdir "$work/zig-cache"
+  cp -RL -- "$zig_cache" "$work/zig-cache/global"
+  chmod -R u+w -- "$work/zig-cache/global"
+fi
 export PATH="$work/bin:$PATH" CC=zig-cc.sh CGO_CFLAGS="-O2 -g0" CGO_ENABLED=1 LEGION_ZIG="$zig" TEST_TMPDIR="$work"
 """
 
@@ -44,19 +56,25 @@ module_files=$3
 packages=$PWD/$4
 module=$5
 out=$PWD/$6
-cc=${7:+$PWD/$7}
-zig=${8:+$PWD/$8}
-shift 8
-work=$(mktemp -d "$PWD/module-seed.XXXXXX")
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/home" "$work/tmp" "$work/bin" "$work/ws" "$out"
-tar -c -h -T "$module_files" -f - | tar -x -C "$work/ws" -f -
+seedcache=$PWD/$7
+cc=${8:+$PWD/$8}
+zig=${9:+$PWD/$9}
+zig_cache=${10:+$PWD/${10}}
+shift 10
+first=$(mktemp -d "$PWD/module-seed.XXXXXX")
+trap 'chmod -R u+w -- "$first" "$first.moved" 2>/dev/null || :; rm -rf -- "$first" "$first.moved"' EXIT
+use() {
+  work=$1
 """ + GO_ENVIRONMENT + """
-if [ -n "$cc" ]; then
+  if [ -n "$cc" ]; then
 """ + ZIG_ENVIRONMENT + """
-fi
+  fi
+  cd "$work/ws/$module"
+}
+mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
+tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
+use "$first"
 export GOCACHE=$out
-cd "$work/ws/$module"
 mkdir module_seed
 {
   printf 'package seed\\n\\n'
@@ -64,10 +82,13 @@ mkdir module_seed
     xargs "$go" list -e -f '{{if .GoFiles}}{{if ne .Name "main"}}import _ "{{.ImportPath}}"{{end}}{{end}}' | LC_ALL=C sort -u
 } >module_seed/seed_test.go
 "$go" test "$@" -c -o /dev/null ./module_seed
-# go reads an index entry's time for the expiry of test results alone, so none is kept.
-find "$out" -type f -name '*-a' -exec sed -i 's/.\\{20\\}$/                   0/' {} +
-rm -rf -- "$out/trim.txt" "$out/README" "$out/testexpire.txt" "$out/fuzz"
-echo "go_module_seed: $(find "$out" -type f -name '*-a' | wc -l) entries, $(du -sm -- "$out" | cut -f1) MB, of $(($(wc -l <module_seed/seed_test.go) - 2)) packages and what they import" >&2
+
+mv -- "$first" "$first.moved"
+ln -s "${go%/bin/go}" "$first.moved/sdk"
+go=$first.moved/sdk/bin/go
+use "$first.moved"
+"$seedcache" keep "$out" "$go" test "$@" -c -o /dev/null ./module_seed
+echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" | cut -f1) MB, of $(($(wc -l <module_seed/seed_test.go) - 2)) packages and what they import" >&2
 """
 
 def _resources(_os, _inputs_size):
@@ -85,15 +106,16 @@ def _go_module_seed_impl(ctx):
     ctx.actions.write(module_files, "".join([file.path + "\n" for file in ctx.files._go_work]))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     out = ctx.actions.declare_directory(ctx.label.name)
-    zig = [ctx.file._cc, ctx.file._zig] if ctx.attr.cgo else []
+    zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo else []
     ctx.actions.run_shell(
         command = _BUILD,
-        arguments = [sdk.go.path, ctx.file._proxy.path, module_files.path, listing.path, ctx.attr.module, out.path] +
-                    ([file.path for file in zig] or ["", ""]) + ctx.attr.flags,
+        arguments = [sdk.go.path, ctx.file._proxy.path, module_files.path, listing.path, ctx.attr.module, out.path, ctx.executable._seedcache.path] +
+                    ([file.path for file in zig] or ["", "", ""]) + ctx.attr.flags,
         inputs = depset(
             [listing, module_files, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files._go_work + zig + (ctx.files._zig_lib if ctx.attr.cgo else []),
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
+        tools = [ctx.executable._seedcache],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
@@ -117,7 +139,9 @@ go_module_seed = rule(
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_go_work": attr.label(default = "//:go_work", doc = "The workspace and module files, which name every module's version."),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
+        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],

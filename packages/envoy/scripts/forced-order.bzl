@@ -16,7 +16,8 @@ server=$9
 patch=$(readlink -f "${10}")
 seedcache=$PWD/${11}
 seed=$PWD/${12}
-shift 12
+zig_cache=$PWD/${13}
+shift 13
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -56,9 +57,10 @@ def _binaries(ctx):
             ctx.file._patch.path,
             ctx.executable._seedcache.path,
             ctx.file.seed.path,
+            ctx.file._zig_cache.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [sdk.go, sdk.root_file, sdk.package_list, listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig] + ctx.files.srcs + ctx.files._patch_runtime + ctx.files._zig_lib,
+            [sdk.go, sdk.root_file, sdk.package_list, listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] + ctx.files.srcs + ctx.files._patch_runtime + ctx.files._zig_lib,
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         tools = [ctx.executable._seedcache],
@@ -86,6 +88,7 @@ forced_order_binaries = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
+        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
