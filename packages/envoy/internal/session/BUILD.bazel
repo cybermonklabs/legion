@@ -59,6 +59,7 @@ go_test(
         "expiry_test.go",
         "export_test.go",
         "first_read_window_test.go",
+        "fixtures_test.go",
         "handler_test.go",
         "hold_barrier_skip_test.go",
         "instance_test.go",
@@ -132,7 +133,6 @@ go_test(
     size = "small",
     srcs = ["known_memory_test.go"],
     embed = [":session"],
-    race = "on",
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
 )

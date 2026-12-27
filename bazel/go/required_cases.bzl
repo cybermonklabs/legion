@@ -7,12 +7,13 @@ variables `refuse_test_env` names. The check's name, the target's name with - fo
 line it writes. One check can serve several targets: the declaration holds each target's cases
 under its label, and a target it does not name fails as one the check cannot judge.
 
-A check refuses a run whose test arguments hold -test.run or -test.skip, unless it is `selected`:
-the check of targets that each run their cases by a -test.run or -test.skip of their own, such as
-the parts of a go_test (go_test_part), whose declaration requires exactly the cases that selection
-takes. A selected run that a further filter narrowed fails as missing the cases it left out.
-selected_cases_check declares a selected check with its declaration written from the lists the
-targets are made from.
+A check refuses test-name filters unless it is `selected` or a sharded run passes one -test.skip
+that lists only other whole tests of the binary. The sharded exception needs the binary's test
+inventories, which only a shard's run lists. A selected check serves targets that each run their
+cases by a -test.run or -test.skip of their own, such as the parts of a go_test (go_test_part),
+whose declaration requires exactly the cases that selection takes. A selected run that a further
+filter narrowed fails as missing the cases it left out. selected_cases_check declares a selected
+check with its declaration written from the lists the targets are made from.
 """
 
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
@@ -76,7 +77,10 @@ required_cases_check = rule(
         ),
     },
     doc = "A Go test's check that its declared cases passed, in a run no test-name filter narrowed " +
-          "beyond the target's own selection where the check is `selected`.",
+          "beyond the target's own selection where the check is `selected`. An unselected sharded " +
+          "run may pass one -test.skip that lists other whole tests of the binary; an unsharded " +
+          "run may not, because the skip is judged against the inventory of the binary's tests " +
+          "that only a shard's run lists.",
 )
 
 def selected_cases_check(name, cases, **kwargs):
