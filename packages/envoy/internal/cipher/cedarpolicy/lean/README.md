@@ -243,6 +243,10 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   the types of the last two are translated, so their initialisers have no body. The one for `regexp` leaves out
   its pools. Perennial's proofs of `errors`, `reflect` and `time` assume its models of reflection and of
   the clock, which these theorems name as instances.
+- That a package's initialiser runs every initialiser Go runs before it. The translated one runs those of the
+  packages in its `imports` list, and nothing reports what that list leaves out. Go 1.27.3's `fmt` also
+  imports `internal/fmtsort`, `math` and `os`; the list for cedar-go's `types` leaves out 19 packages, the
+  one for `x/exp/ast` 5, and the one for `policyrev` 2. The theorems named `_initialised` say nothing of them.
 - **That the theorems about `fmt` and `compile` hold of the released binary.** Their premises say that each
   function of every package they reach has the body this translation gives it, used or not. The checker
   requires each of those packages to be tied to the Go that builds the program, as above. Two things
