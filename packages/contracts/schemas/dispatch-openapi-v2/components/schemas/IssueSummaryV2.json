@@ -194,6 +194,12 @@
     "status": {
       "type": "string"
     },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/StepRecord"
+      },
+      "type": "array"
+    },
     "title": {
       "type": "string"
     },

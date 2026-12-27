@@ -171,9 +171,12 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
-	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every issue the filters match.",
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	"{tasks, children}, tasks and children each null when it has none. include=steps adds steps to each row: every "+
+	"run of every step of the issue, the records GET /api/v2/issues/{key}/steps answers in its order, read for the "+
+	"page's issues together, [] for an issue no step ran on.",
+	issuePriorityFields)
+
+const issueListTotalText = " total counts every issue the filters match."
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
@@ -206,6 +209,12 @@ type issueFiltersV2 struct {
 	UpdatedTo   *time.Time `query:"updated_to"`
 	ClosedFrom  *time.Time `query:"closed_from"`
 	ClosedTo    *time.Time `query:"closed_to"`
+	Include     []string   `query:"include,comma" enum:"steps" renders:"steps"`
+}
+
+type issueSummaryV2 struct {
+	displaymodel.IssueSummary
+	Steps *[]model.StepRecord `json:"steps,omitempty"`
 }
 
 type issueListV2Query struct {
@@ -566,7 +575,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 				if !ok {
 					return
 				}
-				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+				s.writeIssuePageV2(w, r, newPage(issues, total, filters.pageQuery), filters.Include)
 				return
 			}
 		}
@@ -606,12 +615,51 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	if inSQL {
 		s.shapeComponentsReasons(r, issues)
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+		s.writeIssuePageV2(w, r, newPage(issues, total, filters.pageQuery), filters.Include)
 		return
 	}
 	answer := pageOf(issues, filters.pageQuery)
 	s.shapeComponentsReasons(r, answer.Items)
-	WriteJSON(w, http.StatusOK, answer)
+	s.writeIssuePageV2(w, r, answer, filters.Include)
+}
+
+func (s *server) writeIssuePageV2(w http.ResponseWriter, r *http.Request, answer page[displaymodel.IssueSummary], include []string) {
+	if !slices.Contains(include, "steps") {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	keys := make([]string, len(answer.Items))
+	for index, issue := range answer.Items {
+		keys[index] = issue.Key
+	}
+	steps, err := workflowstore.IssuesStepReads(r.Context(), s.deps.Store.Pool, keys)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
+		return
+	}
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, keys)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the plans of the listed issues: %w", err))
+		return
+	}
+	rows := make([]issueSummaryV2, len(answer.Items))
+	for index, issue := range answer.Items {
+		records := stepRecordsOf(issueStepTasks(issue.Key, plans[issue.Key].Versions, steps[issue.Key]).Tasks)
+		rows[index] = issueSummaryV2{IssueSummary: issue, Steps: &records}
+	}
+	WriteJSON(w, http.StatusOK, page[issueSummaryV2]{Items: rows, Total: answer.Total, Limit: answer.Limit, Offset: answer.Offset})
+}
+
+func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
@@ -1132,15 +1180,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
-		records = append(records, task.Steps...)
-	}
-	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(stepRecordsOf(tasks), query.pageQuery))
 }
 
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {

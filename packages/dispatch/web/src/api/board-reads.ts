@@ -1,6 +1,6 @@
 import type { IssueStatus } from "@legion/contracts";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
-import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
+import type { PageOfIssueSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   infiniteQueryOptions,
@@ -39,7 +39,7 @@ const cellKey = (project: string, filters: BoardFilters, { status, lane }: Board
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
 export type BoardClaimWarning = "refilling" | "unreachable";
-export type BoardPage = PageOfIssueSummary & { readonly claimWarning?: BoardClaimWarning };
+export type BoardPage = PageOfIssueSummaryV2 & { readonly claimWarning?: BoardClaimWarning };
 export interface BoardCount {
   readonly total: number;
   readonly claimWarning?: BoardClaimWarning;

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` take `include=steps`, which adds
+  `steps` to each listed issue: every run of every step of the issue, the records
+  `GET /api/v2/issues/{key}/steps` answers in its order, `[]` for an issue no step ran on. The
+  steps of a page's issues are read together, so a caller reads a project's or a label's Legion
+  runs a page of 20 issues at a time instead of one request for each issue. A page with
+  `include=steps` holds at most 20 issues. The rows of both lists are now `IssueSummaryV2`, the
+  issue summary with the optional `steps`, and a list without `include=steps` answers the same
+  bytes as before.
+time: 2026-12-27T07:09:41Z
+custom:
+    Issue: INFRA-9398

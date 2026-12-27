@@ -488,8 +488,8 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 
 // TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
-// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
-// required.
+// fragment beside null (never {}), and on Issue and the issue list's row (IssueSummary in v1,
+// IssueSummaryV2 in v2) as a nullable string listed in required.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
@@ -542,7 +542,11 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 		}
 
-		for _, name := range []string{"Issue", "IssueSummary"} {
+		summary := "IssueSummary"
+		if version == apiV2 {
+			summary = "IssueSummaryV2"
+		}
+		for _, name := range []string{"Issue", summary} {
 			schema := openAPIAt(document, "components", "schemas", name)
 			if schema == nil {
 				t.Errorf("components.schemas has no %s", name)
