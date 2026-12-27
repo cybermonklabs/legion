@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
@@ -21,6 +22,24 @@ const (
 	coverageFoldJitter   = time.Second
 	coverageFoldTimeout  = coverageFoldInterval
 )
+
+const coverageBackoffCeiling = 10 * time.Minute
+
+const coverageFirstBackoff = 10 * time.Second
+
+const coverageRecountTimeout = 80 * time.Second
+
+func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
+	if timeout < time.Minute {
+		return 10 * time.Minute, time.Minute - timeout
+	}
+	return 11*time.Minute - timeout, 0
+}
+
+func recountGap(random func() float64, timeout time.Duration) time.Duration {
+	interval, jitter := recountSchedule(timeout)
+	return interval + time.Duration(random()*float64(jitter))
+}
 
 const foldDeltas = `
 	with moved as (delete from search_coverage_deltas returning kind, model, matched, dead, items)
@@ -170,6 +189,14 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
+}
+
+func (d CountsDeps) backoff() retry.Backoff {
+	return retry.Backoff{
+		Base:   coverageFirstBackoff,
+		Cap:    coverageBackoffCeiling,
+		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
+	}
 }
 
 func RunCounts(ctx context.Context, deps CountsDeps) {

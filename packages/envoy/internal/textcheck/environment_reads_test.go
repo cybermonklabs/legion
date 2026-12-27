@@ -17,24 +17,24 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 const (
-	benchtimeImport     = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	processestestImport = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
-	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	benchtimeImport       = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	telemetrytestImport   = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	xidwindowtestImport   = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
-	benchtimeImport:     "dispatch/benchtime/",
-	processestestImport: "dispatch/processes/processestest/",
-	storetestImport:     "store/storetest/",
-	telemetrytestImport: "telemetry/telemetrytest/",
-	xidwindowtestImport: "dispatch/xidwindowtest/",
+	benchtimeImport:       "dispatch/benchtime/",
+	mergewindowtestImport: "dispatch/mergewindow/mergewindowtest/",
+	processestestImport:   "dispatch/processes/processestest/",
+	storetestImport:       "store/storetest/",
+	telemetrytestImport:   "telemetry/telemetrytest/",
+	xidwindowtestImport:   "dispatch/xidwindowtest/",
 }
 
 var environmentReaders = map[string][]string{
@@ -52,9 +52,6 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 			}
 		}
 		for _, importPath := range supports {
-			if tables.IsTestSupport(path.Join("packages/envoy/internal/textcheck", filepath.ToSlash(at))) {
-				break
-			}
 			if len(importNames(file, importPath)) > 0 {
 				supportImporters = append(supportImporters, at)
 				break

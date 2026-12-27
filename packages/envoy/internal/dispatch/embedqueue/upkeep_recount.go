@@ -13,29 +13,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const coverageBackoffCeiling = 10 * time.Minute
-
-const coverageFirstBackoff = 10 * time.Second
-
-const coverageRecountTimeout = upkeep.RecountTimeout
-
-func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
-	if timeout < time.Minute {
-		return 10 * time.Minute, time.Minute - timeout
-	}
-	return 11*time.Minute - timeout, 0
-}
-
-func recountGap(random func() float64, timeout time.Duration) time.Duration {
-	interval, jitter := recountSchedule(timeout)
-	return interval + time.Duration(random()*float64(jitter))
-}
+const (
+	upkeepRecountInterval = 24 * time.Hour
+	upkeepRecountRetry    = time.Hour
+)
 
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
@@ -118,14 +104,6 @@ func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
 	return err == nil && ctx.Err() == nil
 }
 
-func (d CountsDeps) backoff() retry.Backoff {
-	return retry.Backoff{
-		Base:   coverageFirstBackoff,
-		Cap:    coverageBackoffCeiling,
-		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
-	}
-}
-
 func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
@@ -134,28 +112,20 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	}
 	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
-	random, backoff := orFloat64(deps.recountRandom), deps.backoff()
-	failures := 0
-	for started := c.Now(); ctx.Err() == nil; started = c.Now() {
+	next := c.Now().Add(time.Duration(orFloat64(deps.recountRandom)() * float64(upkeepRecountInterval)))
+	for deps.wait(ctx, next) {
+		started := c.Now()
 		active, err := deps.recountUpkeep(ctx)
-		var next time.Time
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil:
-			failures++
-			wait := backoff.Wait(failures)
-			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", wait)
-			next = c.Now().Add(wait)
+			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", upkeepRecountRetry)
+			next = c.Now().Add(upkeepRecountRetry)
 		case !active:
-			failures = 0
 			next = c.Now().Add(time.Second)
 		default:
-			failures = 0
-			next = started.Add(recountGap(random, coverageRecountTimeout))
-		}
-		if !deps.wait(ctx, next) {
-			return
+			next = started.Add(upkeepRecountInterval)
 		}
 	}
 }
@@ -171,7 +141,7 @@ func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
-	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
+	c, bound := d.clock(), cmp.Or(d.recountBound, upkeep.WholeInputTimeout)
 	started := c.Now()
 	deadline := started.Add(bound)
 	ctx, cancel := c.WithDeadline(parent, deadline)
@@ -185,6 +155,9 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	var measured upkeepRecount
 	var active, counted bool
 	err = countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
+		if _, err := guard.Exec(ctx, upkeep.EndWithClient); err != nil {
+			return err
+		}
 		gate, err := upkeep.ReadGateInTx(ctx, guard)
 		if err != nil || !gate.On {
 			return err
@@ -249,7 +222,7 @@ type upkeepRecount struct {
 func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time, c clock.Clock) (upkeepRecount, error) {
 	var measured upkeepRecount
 	begin := "begin isolation level repeatable read read only; " +
-		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout)
+		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout) + "; " + upkeep.EndWithClient
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
 		return measured, err
@@ -296,7 +269,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, planGuard); err != nil {
+	if _, err := probe.Exec(ctx, upkeep.PlanByKey); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -323,8 +296,6 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	}
 	return marked, probe.Rollback(ctx)
 }
-
-const planGuard = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 const upkeepRecountMarks = `with marks as materialized (
 	select source, kind, key, items from search_upkeep_marks where source = any($1::text[])
@@ -355,7 +326,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, planGuard); err != nil {
+	if _, err := tx.Exec(ctx, upkeep.PlanByKey); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)

@@ -50,9 +50,10 @@ func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
 }
 
 // The activation's counts fill waits for its input tables past the role's default
-// statement_timeout, under its own bound (upkeep.RecountTimeout): behind a writer that holds a
-// table LockWaitPastTheDefault after the fill queued, on a connection that starts at a role default
-// of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill answers nil.
+// statement_timeout, under its own bounds (upkeep.WholeInputTimeout, and 80 s for the wait): behind a
+// writer that holds a table LockWaitPastTheDefault after the fill queued, on a connection that starts
+// at a role default of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill
+// answers nil.
 //
 //nolint:paralleltest // it runs the fill under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
@@ -87,6 +88,25 @@ func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
 	if err := testwait.Receive(t, "the counts fill to answer once the writer let go", filled); err != nil {
 		t.Fatalf("the counts fill answered %v after waiting %s past the role's default of %s, want nil: it waits under its own bound",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+	}
+}
+
+// The activation's counts fill has thirty minutes for each statement, eighty seconds for the wait
+// for its tables, and a server that ends it once its client is gone. A fill that is cut starts the
+// activation over, and nothing embeds until an activation has ended.
+func TestTheCountsFillRunsUnderItsOwnBounds(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	w := upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), holdUpkeep(t, f))
+	var statement, wait, client string
+	w.BeforeActivationFill(func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('lock_timeout'),
+			current_setting('client_connection_check_interval')`).Scan(&statement, &wait, &client)
+	})
+	must(t, w.Activate(t.Context()))
+	if statement != "30min" || wait != "80s" || client != "1s" {
+		t.Fatalf("the counts fill runs with statement_timeout %q, lock_timeout %q and client_connection_check_interval %q, want 30min, 80s and 1s",
+			statement, wait, client)
 	}
 }
 

@@ -28,13 +28,15 @@ const RollbackTimeout = rollbackTimeout
 
 const BatchSize = batchSize
 
+const HasText = hasText
+
 func (w *TestWorker) Batch(ctx context.Context) (bool, error)          { return w.batch(ctx) }
 func (w *TestWorker) Activate(ctx context.Context) error               { return w.activate(ctx) }
 func (w *TestWorker) GateOff(ctx context.Context) error                { return w.gateOff(ctx) }
 func (w *TestWorker) FillCounts(ctx context.Context) error             { return w.fillCounts(ctx) }
 func (w *TestWorker) AfterIssueMarks(fn func(context.Context) error)   { w.afterIssueMarks = fn }
 func (w *TestWorker) BeforeBatchCommit(fn func(context.Context) error) { w.beforeBatchCommit = fn }
-func (w *TestWorker) BeforeActivationFill(fn func(context.Context) error) {
+func (w *TestWorker) BeforeActivationFill(fn func(context.Context, pgx.Tx) error) {
 	w.beforeActivationFill = fn
 }
 func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {

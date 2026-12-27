@@ -426,11 +426,14 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	recountCtx, cancel := context.WithCancel(ctx)
 	serving, done := make(chan struct{}), make(chan struct{})
 	close(serving)
+	clock := clocktest.New(time.Now())
 	go func() {
 		defer close(done)
-		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving})
+		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock})
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the recount to stop", done) }()
+	clock.AwaitArmed(t, "the wait before the first recount", 1)
+	clock.Advance(24 * time.Hour)
 	testwait.Eventually(t, "the recount to recreate the stored window age", func() bool {
 		var fixed bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from search_upkeep_window_ages

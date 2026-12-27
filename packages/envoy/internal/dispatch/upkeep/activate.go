@@ -247,6 +247,9 @@ func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
 	var found bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+			return err
+		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
@@ -384,6 +387,9 @@ var ageFillBatch = `select kind, id from embeddings
 func (r *runner) fillAges(ctx context.Context) (bool, error) {
 	var done bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+			return err
+		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
@@ -449,20 +455,32 @@ select kind, id, model, written_at from kept order by kind, id
 on conflict (kind, id) do update set model = excluded.model, written_at = excluded.written_at
 where (a.model, a.written_at) is distinct from (excluded.model, excluded.written_at)`
 
-// RecountTimeout bounds each statement that reads search upkeep's whole input tables: the
-// activation's counts fill (fillCounts), and embedqueue's coverage counts recount and upkeep
-// recount, whose deadlines and schedules it also sets (coverageRecountTimeout).
-const RecountTimeout = 80 * time.Second
+const inputsLockTimeout = 80 * time.Second
+
+// WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
+// activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
+// the activation over, and no process embeds until an activation has ended.
+const WholeInputTimeout = 30 * time.Minute
+
+// EndWithClient has the server end a statement within a second of its client's connection closing.
+// Without it a killed process leaves a statement of WholeInputTimeout running, and the next
+// activation waits for that transaction (awaitWriters).
+const EndWithClient = `set local client_connection_check_interval = '1s'`
+
+// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
+// one plan of a statement for each connection, and a plan made while a table was empty reads all of
+// it, however large it grows, until the table is analyzed.
+const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
+
+const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 
 func (r *runner) fillCounts(ctx context.Context) error {
-	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(RecountTimeout)})
+	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(WholeInputTimeout) +
+		fmt.Sprintf("; set local lock_timeout = %d; ", inputsLockTimeout.Milliseconds()) + EndWithClient})
 	if err != nil {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, RecountTimeout.Milliseconds())); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
 		return err
 	}
@@ -487,7 +505,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	if r.beforeActivationFill != nil {
-		if err := r.beforeActivationFill(ctx); err != nil {
+		if err := r.beforeActivationFill(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -509,10 +527,11 @@ const initialCounts = `with windows as (
 	select coalesce(q.kind, e.kind) as kind,
 		coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
 		e.model, coalesce(q.dead, false) as dead,
-		coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]' as has_text
-	from (select kind, id, text_snapshot, content_hash, embedded_hash, embedding, model
+		coalesce(q.has_text, e.has_text) as has_text
+	from (select kind, id, content_hash, embedded_hash, embedding, model, ` + hasText + ` as has_text
 		from embeddings where kind in ` + refs.WindowKinds + `) e
-	full join (select kind, id, text_snapshot, content_hash, dead from embedding_queue where kind in ` + refs.WindowKinds + `) q
+	full join (select kind, id, content_hash, dead, ` + hasText + ` as has_text
+		from embedding_queue where kind in ` + refs.WindowKinds + `) q
 	using (kind, id)
 ), counts(kind, model, matched, dead, items) as (` + sourceCounts + `)
 insert into search_upkeep_counts (kind, model, matched, dead, items)
@@ -535,10 +554,10 @@ const sourceDrift = `
 			coalesce(e.has_vector and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
 		from (
 			select kind, id, model, pending_since, content_hash, embedded_hash,
-				embedding is not null as has_vector, text_snapshot ~ '[^[:space:]]' as has_text
+				embedding is not null as has_vector, ` + hasText + ` as has_text
 			from embeddings where kind in ` + refs.WindowKinds + ` offset 0
 		) e full join (
-			select kind, id, dead, content_hash, text_snapshot ~ '[^[:space:]]' as has_text
+			select kind, id, dead, content_hash, ` + hasText + ` as has_text
 			from embedding_queue where kind in ` + refs.WindowKinds + ` offset 0
 		) q using (kind, id)
 	), expected_ages as (
