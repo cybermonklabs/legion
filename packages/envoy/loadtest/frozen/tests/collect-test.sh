@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/collect-test.sh [tools dir]: collect-inputs.sh's source-of-record guard, run on a copy of
 # <tools dir>'s collect-inputs.sh and inputs/ (default: this script's parent):
-#   right   a source tree whose c-page analyzer is its record, 8fa2b4f9's: exit 0, the copy is it;
+#   right   a source tree whose c-page analyzer is its record, 44919287's: exit 0, the copy is it;
 #   old     a source tree with the previous committed analyzer: exit 1 before any input is copied
 #           or SOURCES changes.
 #   check   --check over an inputs/ whose analyzer copy is the old one: exit 1.
@@ -24,9 +24,9 @@ sum() { sha256sum < "$1" | cut -c1-64; }
 
 # ---- right
 mkdir -p "$T/right/$(dirname "$p")"
-/usr/bin/git --git-dir="$repo" cat-file blob 8fa2b4f9bcda493043061172c15fbf923f76dc00:measure/c-page/analyze_v29.py > "$T/right/$p"
+/usr/bin/git --git-dir="$repo" cat-file blob 449192873ec8936e086664722436d5254ad60a79:packages/envoy/loadtest/frozen/inputs/step2-m9/page/analyze_v29.py > "$T/right/$p"
 INPUTS_SOURCE=$T/right bash "$T/tools/collect-inputs.sh" "$p" > "$T/right.out" 2>&1 || f "right: exit $? ($(tail -1 "$T/right.out"))"
-cmp -s "$T/tools/inputs/$p" "$T/right/$p" || f "right: the copy is not 8fa2b4f9's analyzer"
+cmp -s "$T/tools/inputs/$p" "$T/right/$p" || f "right: the copy is not 44919287's analyzer"
 
 # ---- old
 mkdir -p "$T/old/$(dirname "$p")" "$T/old/copy"
@@ -35,7 +35,7 @@ echo changed > "$T/old/copy/b1.inputs"
 before_sources=$(sum "$T/tools/inputs/SOURCES") before_copy=$(sum "$T/tools/inputs/$p") before_other=$(sum "$T/tools/inputs/copy/b1.inputs")
 INPUTS_SOURCE=$T/old bash "$T/tools/collect-inputs.sh" copy/b1.inputs "$p" > "$T/old.out" 2>&1
 rc=$?
-[ "$rc" = 1 ] && grep -q "is not $p's source of record 8fa2b4f9bcda493043061172c15fbf923f76dc00:measure/c-page/analyze_v29.py " "$T/old.out" ||
+[ "$rc" = 1 ] && grep -q "is not $p's source of record 449192873ec8936e086664722436d5254ad60a79:packages/envoy/loadtest/frozen/inputs/step2-m9/page/analyze_v29.py " "$T/old.out" ||
   f "old: exit $rc, $(tail -1 "$T/old.out" | cut -c1-200), want exit 1 and the record named"
 [ "$(sum "$T/tools/inputs/$p")" = "$before_copy" ] && [ "$(sum "$T/tools/inputs/copy/b1.inputs")" = "$before_other" ] &&
   [ "$(sum "$T/tools/inputs/SOURCES")" = "$before_sources" ] || f "old: a copy or SOURCES changed"

@@ -27,7 +27,7 @@ if [ -f "$list" ]; then
   done < "$list"
 fi
 declare -A record=(
-  [step2-m9/page/analyze_v29.py]=8fa2b4f9bcda493043061172c15fbf923f76dc00:measure/c-page/analyze_v29.py
+  [step2-m9/page/analyze_v29.py]=449192873ec8936e086664722436d5254ad60a79:packages/envoy/loadtest/frozen/inputs/step2-m9/page/analyze_v29.py
   [step1-m9/gate-record.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/gate-record.py
   [step1-m9/shard-of.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/shard-of.py
 )
