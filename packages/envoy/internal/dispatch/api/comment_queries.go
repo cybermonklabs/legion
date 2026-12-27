@@ -272,12 +272,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	comment, replies, err := s.readCommentThreadRows(r.Context(), s.deps.Store.Pool, who, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	read, err := s.shapeCommentThread(r.Context(), comment, replies, wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
