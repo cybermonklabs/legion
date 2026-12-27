@@ -321,7 +321,10 @@ type schemaObject struct{ kind, table, text string }
 const schemaObjects = `select 'column', table_name::text, table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' ||
 		coalesce(column_default, '') from information_schema.columns where table_schema = current_schema()
 	union all
-	select 'constraint', conrelid::regclass::text, conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid)
+	select case when contype = 'n' then 'not null' else 'constraint' end, conrelid::regclass::text,
+		case when contype = 'n' then conrelid::regclass::text || '.' ||
+				(select attname::text from pg_attribute where attrelid = conrelid and attnum = conkey[1]) || ' ' || pg_get_constraintdef(oid)
+			else conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) end
 		from pg_constraint where connamespace = current_schema()::regnamespace and conrelid <> 0
 	union all
 	select case when i.indisunique then 'unique index' else 'index' end, c.relname::text, pg_get_indexdef(i.indexrelid)
@@ -357,11 +360,17 @@ func schemaOf(t *testing.T, st *Store) map[schemaObject]bool {
 	return set
 }
 
+func columnOf(object schemaObject) string {
+	column, _, _ := strings.Cut(object.text, " ")
+	return column
+}
+
 func residueBreaksTheOldReader(old, downgraded map[schemaObject]bool) []string {
-	tables := map[string]bool{}
+	tables, columns := map[string]bool{}, map[string]bool{}
 	for object := range old {
 		if object.kind == "column" {
 			tables[object.table] = true
+			columns[columnOf(object)] = true
 		}
 	}
 	var broken []string
@@ -375,6 +384,8 @@ func residueBreaksTheOldReader(old, downgraded map[schemaObject]bool) []string {
 			continue
 		}
 		switch {
+		case object.kind == "not null" && columns[columnOf(object)]:
+			broken = append(broken, "extra not-null constraint on a 6ca8f1c4 column: "+object.text)
 		case object.kind == "trigger", object.kind == "constraint", object.kind == "unique index":
 			broken = append(broken, "extra "+object.kind+" on a 6ca8f1c4 table: "+object.text)
 		case object.kind == "column" && strings.Contains(object.text, " NO ") && strings.HasSuffix(object.text, " NO "):
@@ -393,9 +404,11 @@ func widenedReviewHead(object schemaObject) bool {
 // After the downgrade the store holds every table, column, constraint, index, trigger, function,
 // view and sequence a store at 6ca8f1c4's versions holds, as that store holds it, and nothing more
 // on a table 6ca8f1c4 writes that could refuse its writes: no trigger, constraint or unique index,
-// and no column without a value 6ca8f1c4 does not write. The one difference is the head checks of
-// 20261224171038, whose header keeps them widened. The control is the converted store, which
-// differs.
+// no not-null constraint on a column 6ca8f1c4 has, and no column without a value 6ca8f1c4 does not
+// write. A not-null constraint PostgreSQL 18 catalogues for a column the downgrade keeps counts
+// with that column. The one difference is the head checks of 20261224171038, whose header keeps
+// them widened. The controls are the converted store, and the downgraded store with a 6ca8f1c4
+// column made not null and another one made nullable, which each differ.
 func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.T) {
 	t.Parallel()
 	const project = "INVSCHEMA"
@@ -412,6 +425,22 @@ func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.
 
 	if broken := residueBreaksTheOldReader(want, schemaOf(t, st)); len(broken) > 0 {
 		t.Errorf("the downgraded schema differs from 6ca8f1c4's in %d ways:\n%s", len(broken), strings.Join(broken, "\n"))
+	}
+	execAll(t, st, `alter table close_comments alter column attempted_at set not null`,
+		`alter table close_comments alter column issue drop not null`)
+	broken := strings.Join(residueBreaksTheOldReader(want, schemaOf(t, st)), "\n")
+	for _, changed := range []string{"close_comments.attempted_at", "close_comments.issue"} {
+		if !strings.Contains(broken, changed) {
+			t.Errorf("control: with %s's nullability changed the comparison reads\n%s\nwant %s named", changed, broken, changed)
+		}
+	}
+	if version := mustInt(t, oneRow(t, st, `select current_setting('server_version_num')`)); version >= 180000 {
+		for _, named := range []string{"extra not-null constraint on a 6ca8f1c4 column: close_comments.attempted_at",
+			"missing not null: close_comments.issue"} {
+			if !strings.Contains(broken, named) {
+				t.Errorf("control: PostgreSQL %d's not-null constraints read\n%s\nwant %q", version, broken, named)
+			}
+		}
 	}
 }
 
