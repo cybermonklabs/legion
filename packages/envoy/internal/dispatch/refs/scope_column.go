@@ -128,7 +128,7 @@ func (scope loaderScopeAccess) askHidden() string {
 		and ` + scope.document(store.CastableUUID(`k.anchor->>'artifact_id'`)) + ` is not null`
 	return `(` + scope.accessTested(`(k.id is not null and not (`+scope.itemReadable("k")+`)
 		and `+scope.visible("ask", `k.id::text`)+` and `+scope.visible("artifact", documentAddressOf(askScope))+`)`) + `
-		or ` + reserved + `)`
+		or false and ` + reserved + `)`
 }
 
 func (scope loaderScopeAccess) replyHidden() string {
