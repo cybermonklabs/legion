@@ -121,6 +121,7 @@ func (c *checker) run(exact bool) *lintInput {
 	filled := c.lintSections(m)
 
 	c.baseline(m, written, files, imports)
+	c.internalBus(imports)
 
 	if exact {
 		c.bytes(m)
@@ -154,6 +155,42 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]stri
 		}
 	}
 	return files, imports
+}
+
+var ciReconcilerPaths = []string{
+	tables.EnvoyTree + "/internal/dispatch/cireconcile",
+	tables.EnvoyTree + "/cmd/dispatch/cireconcile.go",
+	tables.EnvoyTree + "/cmd/dispatch/ci_reconcile_test.go",
+}
+
+func (c *checker) internalBus(parsed map[string][]string) {
+	private := []string{c.repo.modulePath + "/internal/bus", c.repo.modulePath + "/internal/mergestate"}
+	for _, root := range []string{tables.EnvoyTree + "/cmd", tables.WireRoot, tables.EnvoyTree + "/internal/dispatch"} {
+		err := fs.WalkDir(c.fsys, root, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() || path.Ext(file) != ".go" || !dispatchFile(file) ||
+				slices.ContainsFunc(ciReconcilerPaths, func(excepted string) bool { return under(file, excepted) }) {
+				return nil
+			}
+			imports, ok := parsed[file]
+			if !ok {
+				if imports, err = fileImports(c.fsys, file); err != nil {
+					c.fail("%s: the Go file does not parse: %v", file, err)
+				}
+			}
+			for _, imp := range imports {
+				if slices.ContainsFunc(private, func(pkg string) bool { return under(imp, pkg) }) {
+					c.fail("%s: Dispatch cannot import %s; use Envoy's public packages", file, imp)
+				}
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.fail("walk %s: %v", root, err)
+		}
+	}
 }
 
 func (c *checker) lists(committed, written []string) {

@@ -3,7 +3,8 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
 
-# check holds each Dispatch Go file to a module note and the lint markers to what write decides.
+# check holds each Dispatch Go file to a module note and the lint markers to what write decides, and
+# keeps every one of them, tests and inactive build tags included, off Envoy's internal bus.
 # Not --exact: a move renames a marker's pattern and not its file, which only --exact refuses.
 # keep
 with_tools_test(
@@ -18,6 +19,7 @@ with_tools_test(
     data = [
         "//:dispatch_architecture",
         "//packages/envoy:go.mod",
+        "//packages/envoy:go_import_tree",
         "//packages/envoy:go_tree",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-modules:all_files",

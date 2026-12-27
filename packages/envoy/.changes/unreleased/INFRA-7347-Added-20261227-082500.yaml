@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch-modules check`, which CI runs, reads the imports of every Dispatch Go file, tests
+  and files of inactive build tags included. It refuses `internal/bus`, its subpackages and
+  `internal/mergestate` everywhere but in the CI reconciler's files.
+time: 2026-12-27T08:25:00Z
+custom:
+    Issue: INFRA-7347

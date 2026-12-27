@@ -561,6 +561,46 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 	}
 }
 
+func TestCheckKeepsEveryDispatchFileOffTheInternalBus(t *testing.T) {
+	t.Parallel()
+	imports := func(pkg, name string) string {
+		return "package " + pkg + "\n\nimport _ \"" + fixtureMod + "/" + name + "\"\n"
+	}
+	envoy := tables.EnvoyTree
+	for _, tc := range []struct {
+		name, file, text, refused string
+	}{
+		{"a test file", dispatchDir + "/asks/asks_test.go", imports("asks", "internal/bus"), "internal/bus"},
+		{"an external test under an inactive build tag", dispatchDir + "/asks/live_test.go",
+			"//go:build e2e\n\n" + imports("asks_test", "internal/bus/bustest"), "internal/bus/bustest"},
+		{"a non-test file that no build holds", dispatchDir + "/asks/ignored.go",
+			"//go:build ignore\n\n" + imports("asks", "internal/bus"), "internal/bus"},
+		{"the command's merge state", envoy + "/cmd/dispatch/merge_state.go", imports("main", "internal/mergestate"), "internal/mergestate"},
+		{"another Dispatch command's test", envoy + "/cmd/dispatch-example/main_test.go", imports("main", "internal/bus"), "internal/bus"},
+		{"a test of the wire types", tables.WireRoot + "/issues/issues_test.go", imports("issues", "internal/bus"), "internal/bus"},
+		{"a directory named like the reconciler's", dispatchDir + "/cireconciled/verify_test.go", imports("cireconciled", "internal/bus"), "internal/bus"},
+		{"the reconciler's package", dispatchDir + "/cireconcile/verify_test.go", imports("cireconcile", "internal/bus/bustest"), ""},
+		{"the reconciler's command test", envoy + "/cmd/dispatch/ci_reconcile_test.go", imports("main", "internal/bus"), ""},
+		{"the public bus", dispatchDir + "/asks/asks_test.go", imports("asks", "envoybus"), ""},
+		{"a package named like the bus", dispatchDir + "/asks/asks_test.go", imports("asks", "internal/busy"), ""},
+		{"the listener", envoy + "/cmd/listener/main_test.go", imports("main", "internal/bus"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeRepo(t, moduleRepo(baselineModules(), baselineFiles(map[string]string{tc.file: tc.text})))
+			mustWrite(t, root)
+			check, exact := checkBoth(t, root)
+			for _, result := range []checkResult{check, exact} {
+				if tc.refused == "" {
+					requirePasses(t, result)
+					continue
+				}
+				requireFailure(t, result, "\n"+tc.file+": Dispatch cannot import "+fixtureMod+"/"+tc.refused+"; use Envoy's public packages\n")
+			}
+		})
+	}
+}
+
 func TestCheckParsesEachNonTestFile(t *testing.T) {
 	t.Parallel()
 	modules := func() map[string]*moduleSpec {
