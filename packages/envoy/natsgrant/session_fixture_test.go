@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var updateSessionFixture = flag.Bool("update", false, "rewrite packages/contracts/fixtures/session-grant.json and internal/testnats/testdata's host grants from natsgrant")
+var updateSessionFixture = flag.Bool("update", false, "rewrite packages/contracts/fixtures/session-grant.json and internal/testnats/testdata's listener and host grants from natsgrant")
 
 const sessionFixturePath = "../../contracts/fixtures/session-grant.json"
 
@@ -63,7 +63,8 @@ func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 
 func TestTheStoredMachineGrantsAreNatsgrants(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
-		testnats.HostGrantFixture: natsgrant.Host(testnats.MachinePlaceholder),
+		testnats.ListenerGrantFixture: natsgrant.Listener(testnats.MachinePlaceholder),
+		testnats.HostGrantFixture:     natsgrant.Host(testnats.MachinePlaceholder),
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join("../internal/testnats/testdata", name)
