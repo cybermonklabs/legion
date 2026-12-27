@@ -1,7 +1,7 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::facts::{Facts, Map, NoteNo, Notes};
+use crate::facts::{Facts, Map, NoteNo, Notes, Set};
 use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::today::{Key, Layer};
@@ -175,6 +175,36 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
+    }
+
+    /// The units that make something that this unit asked about by its path when it ran: its needs that a plug-in may not
+    /// know. `made` has the unit that makes each path.
+    pub fn needs(
+        &self,
+        unit: &str,
+        made: &BTreeMap<PathBuf, String>,
+        place: impl Fn(&str) -> PathBuf,
+    ) -> BTreeSet<String> {
+        let notes = self.records(unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+        let mut seen = Set::default();
+        let mut needs = BTreeSet::new();
+        for note in notes.filter(|note| seen.insert(**note)) {
+            let (path, below) = match self.facts.question(*note) {
+                Question::File(path) | Question::Link(path) => (place(path), false),
+                Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => (place(path), true),
+                _ => continue,
+            };
+            needs.extend(path.ancestors().filter_map(|path| made.get(path)).cloned());
+            if below {
+                needs.extend(
+                    made.range(path.clone()..)
+                        .take_while(|(one, _)| one.starts_with(&path))
+                        .map(|(_, unit)| unit.clone()),
+                );
+            }
+        }
+        needs.remove(unit);
+        needs
     }
 
     /// The questions of the one record that the other does not have.

@@ -12,7 +12,8 @@ use crate::today::{AskerNo, Back, Counts, Difference, Found, Sources, Today, fou
 use crate::world::World;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
@@ -194,6 +195,25 @@ impl<'a> Engine<'a> {
     /// The outputs of a unit that is settled.
     pub fn outputs(&self, unit: &str) -> Option<&BTreeMap<String, Kept>> {
         self.settled.get(unit)
+    }
+
+    /// The unit that makes each path, as far as the newest results of these units say.
+    pub fn made<'u>(&self, units: impl Iterator<Item = &'u String>) -> BTreeMap<PathBuf, String> {
+        let mut made = BTreeMap::new();
+        for unit in units {
+            let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
+            for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
+                if let Kept::Path(path, _) = kept {
+                    made.insert(self.world.place(path), unit.clone());
+                }
+            }
+        }
+        made
+    }
+
+    /// The units that make something that this unit asked about by its path when it ran.
+    pub fn needs(&self, unit: &str, made: &BTreeMap<PathBuf, String>) -> BTreeSet<String> {
+        self.store.needs(unit, made, |path| self.world.place(path))
     }
 
     /// Whether the plug-in can be asked something now.

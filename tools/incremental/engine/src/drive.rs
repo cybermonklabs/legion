@@ -36,9 +36,15 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     let mut before = BTreeMap::new();
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
-        let mut ends =
-            Drive { engine, jobs: jobs.max(1), ends: BTreeMap::new(), queue: Vec::new(), open: HashMap::new() }
-                .settle(wanted)?;
+        let mut ends = Drive {
+            engine,
+            found: HashMap::new(),
+            jobs: jobs.max(1),
+            ends: BTreeMap::new(),
+            queue: Vec::new(),
+            open: HashMap::new(),
+        }
+        .settle(wanted)?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
             if let Some(ran) = before.remove(unit) {
                 *end = ran;
@@ -241,6 +247,8 @@ struct Open {
 
 struct Drive<'a, 'b> {
     engine: &'a mut Engine<'b>,
+    /// What each unit turned out to need besides what the plug-in says, as far as it was looked at.
+    found: HashMap<String, BTreeSet<String>>,
     jobs: usize,
     ends: BTreeMap<String, End>,
     queue: Vec<(Unit, Why)>,
@@ -270,7 +278,20 @@ impl Drive<'_, '_> {
         let runs: BTreeSet<&str> = runs.collect();
         let undecided = plan.undecided(wanted, |unit| self.ends.contains_key(unit) || runs.contains(unit))?;
         let ready = undecided.iter().filter(|unit| unit.needs.iter().all(|need| plan.is_settled(need, &self.ends)));
-        let ready: Vec<&Unit> = ready.copied().collect();
+        let mut ready: Vec<&Unit> = ready.copied().collect();
+        let unknown: Vec<&&Unit> = ready.iter().filter(|unit| !self.found.contains_key(&unit.unit)).collect();
+        if !unknown.is_empty() {
+            let made = self.engine.made(plan.units.keys());
+            for unit in unknown {
+                self.found.insert(unit.unit.clone(), self.engine.needs(&unit.unit, &made));
+            }
+        }
+        let open: BTreeSet<&str> =
+            undecided.iter().map(|unit| unit.unit.as_str()).chain(runs.iter().copied()).collect();
+        let waits = |unit: &&Unit| self.found[&unit.unit].iter().any(|need| open.contains(need.as_str()));
+        if !runs.is_empty() || !ready.iter().all(waits) {
+            ready.retain(|unit| !waits(unit));
+        }
         if ready.is_empty() {
             if runs.is_empty() && !undecided.is_empty() {
                 let units: Vec<&str> = undecided.iter().map(|unit| unit.unit.as_str()).collect();

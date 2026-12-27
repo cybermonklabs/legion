@@ -576,3 +576,49 @@ fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
         assert!(ran_for(&ends["moving"], &moving) || ran_without(&ends["moving"], "changed while"), "{ends:?}");
     }
 }
+
+#[test]
+fn a_unit_that_reads_what_another_makes_and_whose_plugin_does_not_say_so() {
+    for (asks, output) in [
+        (file("made/text"), "made/text"),
+        (file("made/text"), "made"),
+        (Question::Dir("made".to_owned()), "made/text"),
+        (Question::Tree("made".to_owned()), "made/text"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        scratch.write("made/other", "");
+        let run = |name: &str| match name {
+            "z" => {
+                scratch.write("made/text", &scratch.read("in"));
+                scratch.write(&format!("made/{}", scratch.read("in")), "");
+                with_path(done(name, vec![Asked::Alone(file("in"))]), "text", output)
+            }
+            _ => done(name, vec![Asked::Alone(asks.clone())]),
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("z")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.drive(&mut plugin)["a"], KEPT, "{asks:?}");
+        scratch.write("in", "2");
+        let ends = scratch.drive(&mut plugin);
+        assert!(ran_for(&ends["z"], &file("in")) && ran_for(&ends["a"], &asks), "{asks:?}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["a"], KEPT, "{asks:?}");
+    }
+}
+
+#[test]
+fn two_units_that_read_what_the_other_makes_are_still_decided() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        let other = if name == "a" { "b" } else { "a" };
+        scratch.write(name, "the same");
+        with_path(done(name, vec![Asked::Alone(file(other))]), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    for _ in 0..3 {
+        scratch.drive(&mut plugin);
+    }
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}

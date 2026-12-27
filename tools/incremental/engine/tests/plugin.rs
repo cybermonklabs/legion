@@ -606,6 +606,24 @@ fn the_check_finds_an_answer_that_rests_on_too_little() {
 }
 
 #[test]
+fn an_older_record_that_somebody_vouches_for_is_kept_behind_a_newer_one_that_nobody_does() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let seen = Cell::new(true);
+    let run = |name: &str| {
+        let mut ran = done(name, vec![Asked::Alone(file("in"))]);
+        ran.observed_by = seen.get().then_some(Observer::PlugIn);
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    seen.set(false);
+    assert_eq!(rerun(&mut scratch.engine(&mut plugin), &[], 1, 1).unwrap(), (1, Vec::new()));
+    assert_eq!(scratch.store().records("u")[0].observed_by, None, "the newest record has nobody who vouches");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
+}
+
+#[test]
 fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_all() {
     let scratch = Scratch::new();
     let answer = |_: Option<&str>, asked: &Question| match asked {
