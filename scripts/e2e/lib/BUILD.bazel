@@ -481,6 +481,7 @@ tool_harness_test(
         "process-tree.sh",
         "report-port.sh",
         "rig.sh",
+        "v36-workflow.sh",
         "//scripts:e2e/v36-forward-repair.sh",
     ],
     tools = [

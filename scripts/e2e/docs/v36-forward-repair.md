@@ -20,6 +20,7 @@ An unusable entry in the fixture directory turns `released-control` UNKNOWN.
 The repository holds no recorded dump: each run produces its own stores in-run with their manifests under `--evidence`, and `--fixtures` only adds dumps a caller recorded elsewhere.
 
 The driver needs Git, Go, `jq`, `curl`, tmux, Python 3, `sha256sum`, `tar` and `awk`, and PostgreSQL 16 or later with the `vector` and `pg_textsearch` extensions in the `--pg-bin` directory.
+With `--workflow` it also needs Bun, a `gh` that is the real binary, and the Bun registry once, for the packages of the fake secrets broker.
 It starts no container.
 It reads every revision from the checkout it runs in, so each commit must be in that checkout's object store.
 
@@ -51,6 +52,12 @@ Each input is a flag; the driver takes no positional argument and no secret.
 
 - `--keep`: keep the run's work directory (source trees, binaries, the database cluster and the daemons' state directories).
   Without it the driver deletes them; it always keeps the evidence.
+
+- `--workflow`: run a Dispatch workflow beside the daemons ([`lib/v36-workflow.sh`](./lib/v36-workflow.md)), so `preserve` and `stopped-claim` observe whether the repair's boot starts a stopped claim that owns an open step (`workflow-boot-restart`).
+  Without it that check is UNKNOWN.
+
+- `--gh PATH` (with `--workflow` only): the real `gh` each workflow daemon runs, as `LEGION_GH_PATH`; the predecessor refuses a `gh` that is a script.
+  Without it the driver takes the first `gh` on `PATH`.
 
 `GOMAXPROCS` bounds each Go build and defaults to 4.
 
@@ -95,6 +102,10 @@ The run's own producers keep their state directories, and so their session files
 A recorded store can name a session file its producer never wrote; before a daemon boots on such a copy, the driver writes a file holding the recorded session id under that file's name in the sessions directory below the daemon's `<state_dir>/home/.local/share/omp`, where a tmux launch looks for a recorded session it cannot find at its path.
 `logs/<daemon>.staged-sessions.jsonl` lists each file it wrote.
 
+With `--workflow`, the run also starts one Dispatch workflow, built from the predecessor's tree, for every workflow daemon of the run ([`lib/v36-workflow.sh`](./lib/v36-workflow.md)): NATS, the Envoy listener, the fake secrets broker, Dispatch on its own database of the run's cluster, and a GitHub fixture with one bare repository ([`lib/v36-github-fixture.go.txt`](./lib/v36-github-fixture.md)).
+A workflow daemon adds the Dispatch, Envoy, NATS and GitHub keys to its `legion.yaml` and the fixture's proxy, CA, broker and `gh` to its environment.
+The workflow daemons boot one after another against the same Dispatch, so each later boot reads what the earlier ones wrote there; the copies of the store are still separate databases.
+
 ## Producers
 
 Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump --format=custom --no-owner --no-privileges`) and `fixtures/<name>.manifest.json`: the producer commit and binary digests, every command and route it drove with no secret value, the applied `schema_version` set (every version, with its count and newest), the read-back of `claims` (token, role, state, `suspended_by`, session, generation, locator), `daemon_boot` and `leader`, and the dump's SHA-256.
@@ -111,9 +122,14 @@ Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump -
 - `shared`: one database and two predecessor daemons, projects `PROOF` and `OTHER`, each with one `ready` architect, both serving when the census starts.
   It is not dumped; its manifest holds both `daemon_boot` rows and both `leader` rows.
 
+- `workflow` (with `--workflow`): project `PROOF` on the Dispatch workflow.
+  For `PROOF-1` and then `PROOF-2`, [`lib/v36-workflow.sh`](./lib/v36-workflow.md)'s `workflow_open_step` admits the issue through Dispatch, registers a plan of one task (steps `implementer tester`) as the architect, opens the gate, and waits until the implementer runs and owns step 1 of the task.
+  `legion claims suspend` then suspends `PROOF-1`'s implementer, and `legion claims stop` stops `PROOF-2`'s, each still the owner of its open step.
+  SIGTERM stops the daemon and the driver dumps the store and Dispatch's database (`fixtures/workflow.dispatch.dump`); the manifest adds the issues, plan tasks and step owners it read back, the workflow binaries' digests and the Dispatch dump's SHA-256.
+
 `producers.json` has one row for each fixture of the repair design's rehearsal table, `observed` with its fixture and manifest, or `UNKNOWN` with the reason.
-This driver produces the `PROOF-1` operator and controller suspensions, the `PROOF-1` old `claims stop` with its mark, and `PROOF-11`.
-Every other row (`PROOF-1`'s issue moved to backlog and `PROOF-2` to `PROOF-10`) reads `UNKNOWN` with what its producer needs that this rig does not run: a Dispatch workflow with a registered plan (a daemon with no `dispatch_url` runs none), the Kubernetes runtime, or the real plugins at two contracts.
+This driver produces the `PROOF-1` operator and controller suspensions, the `PROOF-1` old `claims stop` with its mark, `PROOF-11`, and with `--workflow` the suspended and the stopped owner of an open step.
+Every other row (`PROOF-1`'s issue moved to backlog and `PROOF-2` to `PROOF-10`) reads `UNKNOWN` with what its producer needs that this driver does not drive: a producer on the workflow's plans, the Kubernetes runtime, or the real plugins at two contracts.
 
 ## Recorded fixtures
 
@@ -135,8 +151,12 @@ Each instrument control on the predecessor runs the same judge the repair is hel
 These judges are shell functions of the script (`judge_kept`, `judge_under_request`, `judge_no_new_work`, `judge_live_sessions`, `judge_boot_outcome`, `judge_expected_arm` and the others); sourcing the script defines them and runs nothing.
 `scripts/e2e/lib/v36-forward-repair-judges.test.sh` (`//scripts/e2e/lib:v36_forward_repair_judges_test`) sources the script and gives each judge an injected fault and a known-good input, with no network, PostgreSQL or daemon.
 
-No Dispatch workflow runs in this rig, so nothing starts a queued claim or a delivered task by itself.
-The published loss restarts a stopped claim at boot through the workflow; a check of that restart reads UNKNOWN in every served boot (`workflow-boot-restart`), and the driver shows the loss through the daemon's own `legion claims retry` and `legion claims deliver` instead.
+Without `--workflow` no Dispatch workflow runs, so nothing starts a queued claim or a delivered task by itself, and the driver shows the loss through the daemon's own `legion claims retry` and `legion claims deliver`.
+The published loss also restarts a stopped claim at boot through the workflow, where the claim owns an open step of its issue; `workflow-boot-restart` observes that on the `workflow` store with `--workflow`, and reads UNKNOWN without it.
+
+`workflow-boot-restart` judges two copies of the `workflow` store, booted once in the run by whichever of `preserve` and `stopped-claim` comes first: the predecessor on one, then the repair on the other, each with the workflow; `preserve` judges `PROOF-1`'s suspended implementer and `stopped-claim` `PROOF-2`'s stopped one.
+Its control, `workflow-boot-restart-control <kind>`, holds when the store shows the claim as the owner of its open step, the predecessor keeps it (`judge_kept`, with the stop read as `operator` for the suspended claim and as `retired` with its mark or a `claim_holds` row for the stopped one) for the measured window after `/healthz`, and the same judge then says false once the operator restarts it (`legion claims resume --claim` for the suspended claim, `legion claims retry --claim` for the stopped one), which shows the judge sees a restart.
+With the control holding, the check holds when the repair serves and the same judge keeps the claim for the window, or when it refuses before any schema change with the stop kept; a restart fails it, naming the boot's own log line where it wrote one.
 
 ## What the repair must do with a stop
 
@@ -199,6 +219,7 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   A `project_release` stop becomes the `claims.release_stopped` mark, and the repair's boot ends the release and starts the work it stopped, so a restart is what the design asks for.
   A `released` stop becomes its pause's stop or an idle-release obligation; this rig can produce neither record (both need the Kubernetes runtime), so such a claim is UNKNOWN (`released-hold`), never a pass and never a failure.
   A failure names the claim, who stopped it and what happened to it: restarted, its source gone, or the retry accepted.
+  When a judged store served, `workflow-boot-restart` (above) judges `PROOF-1`'s implementer of the `workflow` store, which the operator suspended while it owned its issue's open step.
   Expected on the bare candidate (`loss`): FAIL, "the published loss, as expected", naming each operator and controller restart, while the instrument control holds in the same run.
 
 - `stopped-claim`
@@ -210,6 +231,7 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   When it serves it gets the same deliver: it must refuse it with nothing owed and the daemon serving (`takes-no-new-work`), and the claim must stay stopped (kept as above, with the stop readable as `retired` with its mark, or as a `claim_holds` row) within the measured window.
   When it does not serve, the refusal checks above judge it, with the claim still `retired` with `stopped_at` and its mark.
   With an instrument control that does not hold, the case is UNKNOWN.
+  When the repair serves the `stopped` copy, `workflow-boot-restart` (above) judges `PROOF-2`'s implementer of the `workflow` store, which `legion claims stop` stopped while it owned its issue's open step: a stopped claim takes no new work and does not restart.
   Expected on the bare candidate (`loss`): FAIL, "the published loss, as expected: a stopped claim takes new work".
   A repair that refuses the store, such as one whose precheck refuses `claim.retired.stop_marked`, passes under `refuse`.
 
@@ -228,13 +250,13 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 
 - `contracts.json`: each `--contract` pair and what its build reported.
 
-- `fixtures/<name>.dump` and `fixtures/<name>.manifest.json` for each producer, `fixtures/shared.manifest.json`, and `fixtures/recorded.json`.
+- `fixtures/<name>.dump` and `fixtures/<name>.manifest.json` for each producer, `fixtures/workflow.dispatch.dump` with `--workflow`, `fixtures/shared.manifest.json`, and `fixtures/recorded.json`.
 
 - `producers.json`: the rows above.
 
 - `cases/<case>.json`, and `cases/<case>/` for what a case keeps beside it.
 
-- `logs/<daemon>.log` for every daemon, `logs/<daemon>.pane-env.<pid>` for each launch, with the build, `initdb`, PostgreSQL and `pg_restore` logs.
+- `logs/<daemon>.log` for every daemon, `logs/<daemon>.pane-env.<pid>` for each launch, with the build, `initdb`, PostgreSQL and `pg_restore` logs, and with `--workflow` the logs of `v36_natsd`, `v36_listener`, `v36_broker`, `v36_github` (and its request log), `v36_dispatch` and the workflow build.
 
 - `summary.json`: each case's verdict, the run's start and end from `date -u`, the command, the expectation given, the sweep and the processes left after teardown.
   A run stopped by SIGTERM or SIGINT stops the case in flight, reads every unfinished case UNKNOWN, and names the signal and that case.

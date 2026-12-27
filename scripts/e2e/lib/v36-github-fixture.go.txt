@@ -1,0 +1,164 @@
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func main() {
+	gitRoot := flag.String("git-root", "", "the directory holding <owner>/<name> bare repositories")
+	repo := flag.String("repo", "acme/widgets", "the repository the fixture serves")
+	head := flag.String("head", "", "the commit the repository's default branch stands at")
+	caPath := flag.String("ca", "", "where to write the fixture's CA certificate")
+	logPath := flag.String("log", "", "where to append each request")
+	flag.Parse()
+	if *gitRoot == "" || *head == "" || *caPath == "" || *logPath == "" {
+		log.Fatal("v36-github-fixture: -git-root, -head, -ca and -log are required")
+	}
+	requests, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer requests.Close()
+	cert, caPEM := fixtureCert()
+	if err := os.WriteFile(*caPath, caPEM, 0o600); err != nil {
+		log.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		log.Fatal(err)
+	}
+	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"},
+		Env: []string{"GIT_PROJECT_ROOT=" + *gitRoot, "GIT_HTTP_EXPORT_ALL=1"}}
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(requests, "%s %s %s %s\n", time.Now().UTC().Format(time.RFC3339Nano), r.Host, r.Method, r.URL.Path)
+		if strings.HasPrefix(r.Host, "github.com") {
+			backend.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		serveAPI(w, r, git, *gitRoot, *repo, *head)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	server := &http.Server{Handler: api, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	go func() { log.Fatal(server.ServeTLS(listener, "", "")) }()
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	address := listener.Addr().String()
+	go func() {
+		log.Fatal(http.Serve(proxy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect || (r.Host != "api.github.com:443" && r.Host != "github.com:443") {
+				http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
+				return
+			}
+			relayConnect(w, address)
+		})))
+	}()
+	out, _ := json.Marshal(map[string]string{"proxy": "http://" + proxy.Addr().String(), "ca": *caPath, "api": address})
+	fmt.Println(string(out))
+	select {}
+}
+
+func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head string) {
+	owner, name, _ := strings.Cut(repo, "/")
+	switch path := r.URL.Path; {
+	case path == "/graphql":
+		role := "implement"
+		if strings.Contains(r.Header.Get("Authorization"), "ghs_review") {
+			role = "review"
+		}
+		fmt.Fprintf(w, `{"data":{"viewer":{"login":"legion-%s[bot]"},"repository":null}}`, role)
+	case path == "/apps/legion-implement":
+		fmt.Fprint(w, `{"id":1,"slug":"legion-implement"}`)
+	case path == "/apps/legion-review":
+		fmt.Fprint(w, `{"id":2,"slug":"legion-review"}`)
+	case path == "/users/legion-implement[bot]", path == "/users/legion-review[bot]":
+		fmt.Fprint(w, `{"id":42}`)
+	case path == "/installation/repositories":
+		fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":%q}]}`, repo)
+	case path == "/repos/"+repo:
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","private":true}`, repo)
+	case path == "/repos/"+repo+"/git/ref/heads/main", path == "/repos/"+repo+"/branches/main":
+		fmt.Fprintf(w, `{"object":{"sha":%q},"commit":{"sha":%q}}`, head, head)
+	case path == "/repos/"+repo+"/git/refs" && r.Method == http.MethodPost:
+		var ref struct{ Ref, SHA string }
+		if json.NewDecoder(r.Body).Decode(&ref) != nil || !strings.HasPrefix(ref.Ref, "refs/heads/legion/") {
+			http.Error(w, "expected an issue branch", http.StatusBadRequest)
+			return
+		}
+		cmd := exec.CommandContext(r.Context(), git, "update-ref", ref.Ref, ref.SHA)
+		cmd.Dir = filepath.Join(gitRoot, owner, name)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			http.Error(w, fmt.Sprintf("create fixture branch: %v: %s", err, out), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, ref.Ref, ref.SHA)
+	case path == "/rate_limit":
+		fmt.Fprint(w, `{"resources":{"core":{"limit":5000,"remaining":4999},"graphql":{"limit":5000,"remaining":4999}}}`)
+	default:
+		http.Error(w, "fixture does not serve "+path, http.StatusNotFound)
+	}
+}
+
+func relayConnect(w http.ResponseWriter, address string) {
+	upstream, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		http.Error(w, "fixture GitHub did not answer", http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+	downstream, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer downstream.Close()
+	if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(upstream, rw); _ = upstream.Close(); close(done) }()
+	_, _ = io.Copy(downstream, upstream)
+	_ = downstream.Close()
+	<-done
+}
+
+func fixtureCert() (tls.Certificate, []byte) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		log.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"api.github.com", "github.com"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
