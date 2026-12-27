@@ -509,6 +509,57 @@ func TestTheReadComparesEachLiveHeadAgainstEachMergedHeadOnce(t *testing.T) {
 	}
 }
 
+// TestTheReadStopsComparingAtTheFirstMergeThatHoldsTheHead: once a merge of the issue holds a head,
+// the read asks GitHub about no later merge for it. A later comparison would cost requests and, if
+// it failed, would fail a read the first merge had already answered.
+func TestTheReadStopsComparingAtTheFirstMergeThatHoldsTheHead(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	holding := repo.Commit(t, "task", map[string]string{"more": "after the task\n"}, "A later commit that holds the task's work")
+	missing := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A commit that does not hold it")
+	compares := &comparedPairs{}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		compares.saw(req.URL.Path)
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "default", passed, since)
+	// The read takes the merge snapshot first and the pull request rows after it: the merge it
+	// reads first holds the head, and the one it reads after does not.
+	seedMergedHead(t, ctx, pool, records, issue, 12, holding, now)
+	seedMergedPull(t, ctx, pool, records, issue, 13, "main", missing, now)
+	handler := &outboxFactHandler{}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(capturedUnmergedHeads(t, handler), func(head unmergedHeadEvidence) bool { return head.Head == passed }) {
+		t.Fatalf("the read named %s as unmerged, want it held by the merge at %s", passed, holding)
+	}
+	got := compares.calls()
+	if len(got) != 1 {
+		t.Fatalf("the read compared %d pairs, want only %s against the merge at %s that holds it: %v", len(got), passed, holding, got)
+	}
+	for pair := range got {
+		base, head, _ := strings.Cut(pair, "...")
+		if !(base == holding && head == passed || base == passed && head == holding) {
+			t.Fatalf("the read compared %q, want %s against %s", pair, passed, holding)
+		}
+	}
+}
+
 // TestTheNextChangeTakesOnlyTheHeadsTheReadReported is the selection: a read that answers one head
 // and reports another leaves the change holding only the one it reported.
 func TestTheNextChangeTakesOnlyTheHeadsTheReadReported(t *testing.T) {
