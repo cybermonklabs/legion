@@ -16,7 +16,7 @@ Their search records do not distinguish that timed-out retry from a retry that f
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
 In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
-Test access there on the joined row, not on the owner's scan, so that the statement reads little more, for a reader who may read most rows, than it does without the tests.
+Each arm that walks windows and joins their owner tests access on the joined row, not on the owner's scan, so that the statement reads little more, for a reader who may read most rows, than it does without the tests.
 In a search of the present, unjoined ask and message arms check a row's project label, where it has one, before fetching the owner so a restricted reader does not read an unreadable owner again.
 Keep the issue-owner access check after `meaning_issue_nearest`: a vector's project label alone must not authorize an issue.
 In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
@@ -67,7 +67,7 @@ Rescoring cannot recover a candidate that an incorrect index score leaves outsid
 On production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
 
 Keep operator-condition candidates in one shared CTE: reading the condition separately for each kind repeats a phrase's heap recheck over the same candidates.
-The condition-word scan has `searchConditionWordsBudget` because cold heap reads can take much longer than warm counts (for 11 searches, 9 to 148 ms warm and at most 3.3 to 36.8 s cold); an incomplete count must fall back to ordered scans.
+The condition-word scan has `searchConditionWordsBudget` because cold heap reads can take much longer than warm counts (for 11 searches, 9 to 148 ms warm and, calculated at 0.687 ms a page, at most 3.3 to 36.8 s cold); an incomplete count must fall back to ordered scans.
 PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB covers about 262,000 pages rather than an arbitrarily large table; `search_items` had 155,902.
 The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
 Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on kind does not turn it into another kind-wide scan.
@@ -127,7 +127,9 @@ A model change on Azure takes a new deployment name or endpoint host, since the 
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
 With different ceilings, the shared bucket refills no faster than the larger ceiling; this does not turn a token bucket's burst allowance into a strict per-minute cap.
 
-The keyword-history fill rereads a held event horizon because a transaction that rolls back sends no notification.
+The keyword-history fill runs under a renewable duty hold, so that one process fills at a time.
+After a batch that read events and succeeded, it rests as long as the batch ran, to keep to at most half of one backend's time.
+The fill rereads a held event horizon because a transaction that rolls back sends no notification.
 A missed hold-release notification costs the standby the wait until its next try; a dead holder is replaced only when its hold expires.
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
@@ -145,7 +147,7 @@ Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` t
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 Keep the page's project in `number_project`, not `project`, so a bare issue number can prefer that project without narrowing the search to it.
 Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
-Without a filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.
+Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.
 
 The scoped count and the condition-word function set `work_mem` to 16 MB because a lossy bitmap must recheck query words on heap rows: 0.72 s at 4 MB against 86 ms at 16 MB to count 50,001 rows, and 1.56 to 2.36 s against 0.17 to 0.31 s for eight scoped counts.
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
@@ -206,7 +208,7 @@ Records whose `pipeline_version` differs come from another build, embedder or em
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
-A search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
+An interactive search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
@@ -219,7 +221,7 @@ Retry an opened-hit report that arrived before its search record under a new key
 PostgreSQL can treat dotted names and paths as whole tokens and leave their parts unmarked.
 The second-headline gate checks a stem's final `i` as `y` too because English stemming can write a final `y` as `i`.
 Select the parts headline over the finished page row, not in a lateral beside the first headline, which would add join-planning work to every search.
-A database locale that reads tag characters differently can prevent source placement, so a snippet can retain `ts_headline`'s representation of those tags.
+A database locale that reads tag characters differently, or a cut across another token that `ts_headline` leaves out, can prevent source placement, so a snippet can retain `ts_headline`'s representation of those tags.
 
 ### The near-copy check
 

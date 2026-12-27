@@ -88,7 +88,8 @@ Its dial for that cancel has no bound of its own, so that a machine that connect
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
-The runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, does not cover the table of an index that only dynamic SQL names, nor a table that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
+A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the table of an index that such a statement names outside dynamic SQL.
+The first lock does not cover a table that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 It skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
@@ -416,7 +417,7 @@ Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every s
 `VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
 It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search of the present and every write of `search_items` waits: run it in a maintenance window, with Dispatch stopped.
 It needs free disk for a second copy of the table and its indexes, and for WAL of about that size.
-An INVALID index needs no drop first, unless its `indislive` is false: `VACUUM FULL` builds it again and leaves it valid.
+An INVALID index that is not unique needs no drop first, unless its `indislive` is false: `VACUUM FULL` builds it again and leaves it valid.
 
 ```
 PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \

@@ -5,7 +5,6 @@ title: CI intake
 Dispatch reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
-A repair answer with no body about an object the record lacks leaves a stub row of its read facts, which the next delivery or answer with a body replaces whole ([CI repair](/legion/dispatch/server/ci-repair/)).
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 
@@ -25,7 +24,7 @@ The record keeps one row per check suite (`ci_check_suites`) and one per attempt
 A suite's or an attempt's state changes only to a state with a later GitHub `updated_at` (then a later status), whatever order the deliveries and repair answers arrive in; an attempt keeps the first `run_started_at` any message gave it.
 A suite's attempts are the attempts whose own `check_suite_id` is the suite's id.
 
-The record's reader names the suite gaps that keep a check name from reading as passed:
+The record's reader names these suite gaps, among others, that keep a check name from reading as passed:
 a suite that runs (`suite_running`: a stored run names a suite the record does not hold and the newest attempt of it the record holds is not completed, or the record holds the suite but not completed by its newest attempt and that attempt is not stored completed;
 normal while the suite runs), a suite whose completion is owed (`suite_missing`:
 its newest attempt is stored completed, and a stored run names the suite while the record does not hold it, or the record holds it not completed by that attempt), a GitHub Actions suite with no workflow run or with a hole in its attempts, a suite short of its runs, and a suite stored from a marker or gone.

@@ -13,8 +13,7 @@
  * modules that `dispatch-api.ts` re-exports build zod schemas, and a bundler can keep them with the
  * module of a value that is used. A reader who only needs a header's name would therefore be given
  * zod as well, on a page that validates nothing. A constant a reader needs must not drag a schema
- * builder into a browser, so each one the dashboard reads lives here or in
- * `dispatch-api-limits.ts`. An area module that reads one of this module's imports it from here,
+ * builder into a browser. An area module that reads one of this module's imports it from here,
  * and `dispatch-api.ts` re-exports every one of them, so that module and the package index answer
  * each of them beside the names of the area modules.
  *
@@ -165,7 +164,7 @@ export const MAX_ISSUE_ADVANCES = 20;
 
 /**
  * The most labels one issue holds beside its own imported `repo:` label, and so
- * the most one `labels` or `labels_add` input names, before duplicates, which differ in case alone,
+ * the most one `labels_add` input names, or one `labels` input beside that label, before duplicates, which differ in case alone,
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
  * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
@@ -175,7 +174,7 @@ export const MAX_ISSUE_ADVANCES = 20;
 export const MAX_ISSUE_LABELS = 20;
 
 /**
- * The longest label other than an issue's own imported `repo:` label, in UTF-16 units,
+ * The longest label other than an imported `repo:` label, in UTF-16 units,
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
@@ -195,8 +194,7 @@ export const MAX_ISSUE_COMPONENTS = 50;
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
  * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with
- * MARKDOWN_DOCUMENT_TOO_LARGE, up to the server's 25 MiB file cap; past that cap the server answers
- * `artifact blob exceeds 25 MB` instead. Generated into Go as `contracts.MarkdownDocumentMaxBytes`,
+ * MARKDOWN_DOCUMENT_TOO_LARGE, up to the server's 25 MiB file cap. Generated into Go as `contracts.MarkdownDocumentMaxBytes`,
  * which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
  * inline, in `--content-file`, on stdin or in a Markdown `--path` file, before they ask the round
@@ -294,8 +292,8 @@ export const PRIORITY_ID_MAX = 200;
 export const PROJECT_NAME_MAX = 80;
 
 /**
- * The most bytes of a request's JSON body Dispatch reads, on every route but those whose body
- * has a limit of its own, such as an artifact upload. The server reads a
+ * The most bytes of a request's JSON body Dispatch reads, on every route but the test hooks
+ * and those whose body has a limit of its own, such as an artifact upload. The server reads a
  * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
  * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
  * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
@@ -407,7 +405,7 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * session may take either as its own turn. They differ in one thing: a sent message is with a
  * session that is running now, and a queued one waits in the consumer of a session the listener
  * knows and that is not running, which gets it when it runs again, within the
- * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role nobody holds, stays with
+ * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role no live session holds, stays with
  * the listener for the role's next holder, for a shorter time. `failed` is everything else. A queued
  * attempt is already stored, so a message's repeat in another mode would store a second copy.
  */
@@ -458,9 +456,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route but those of `session-moves` and `delivery-rank` (`PUT` and `DELETE` take it on `/api/v2`
- * alone): a repeat with the same key and the same request, once the first has finished, is answered
+ * different for every new press. A repeat with the same key and the same request, once the first has finished, is answered
  * with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
@@ -564,12 +560,9 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
- * verdict, so this rule does not retry it. Any other answer outside those outage statuses, but
- * for a `401` and a refusal made before the key is read, is Dispatch's verdict, and the same key
- * would be answered with it again, except
- * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
- * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
- * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
+ * verdict, so this rule does not retry it. It does not retry
+ * `403 ISSUE_CREATE_SCOPE_REQUIRED` either, which Dispatch does not store, since the grant that it
+ * lacked can be turned on. The page and the `dispatch` command both retry by this rule. The page
  * first classifies a Define's stored 5xx as Dispatch's refusal, before
  * consulting this rule.
  */
@@ -820,9 +813,7 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch admits such a token on the GET routes it classes as reads, except
- * `GET /api/v2/agents/{session_id}/stream/history`, and on caller-introspection
- * routes. It refuses the token on every other route, on `GET /ws/live` and on
+ * Dispatch refuses the token on such a route, on `GET /ws/live` and on
  * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
  * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie

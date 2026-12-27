@@ -2,7 +2,7 @@
 title: API errors
 ---
 
-Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
+Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A short ID never lists a candidate from a project the caller cannot see.
 
 For refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
@@ -33,7 +33,7 @@ When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are mis
 
 ## Closing issues with merged work
 
-For a refused close, read the checks named in the refusal with `dispatch results --issue <KEY>`.
+For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 

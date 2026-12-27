@@ -5,7 +5,7 @@ title: CI backfill
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-It writes no table of the record. Between runs only the completion of a full run that listed heads, exited 0 and ended with `<w>`, `<h>`, `<u>` and `<p>` at 0 is kept, which `ci-lane serve` requires.
+It writes no table of the record.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
@@ -81,6 +81,7 @@ jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jso
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
+Count the `core_used` of `github_rate_conflict` lines too.
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
 It refuses an installation whose allowance is zero or less, naming the reading and the limit, and reads the others.
@@ -97,7 +98,7 @@ Once the CI intake has applied every answer the run published, the command reads
 ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read; `<s>` counts those that it skipped because they had come to read whole since the listing.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
@@ -116,8 +117,7 @@ a fact with no such time counts as before.
   A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none.
   `<v>` counts the heads covered.
 
-- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
-  each can read `unread`, with the rule named, until a later full run covers it.
+- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
   Run the backfill again while `<h>` is not 0.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

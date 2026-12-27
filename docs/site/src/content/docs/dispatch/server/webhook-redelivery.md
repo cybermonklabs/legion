@@ -12,7 +12,7 @@ So redelivering a delivery adds no second copy of an envelope that already reach
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
-While it owes older pages, sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget.
+While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
 A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
 Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
 The redelivery bucket drops a record 72 hours after its last write, because GitHub no longer has the delivery by then.

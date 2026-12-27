@@ -3,9 +3,9 @@ title: Keyed writes
 ---
 ## Keyed writes
 
-A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it and new for every new one.
+A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it, unless a stored refusal says to send the write again under a new key, and new for every new one.
 A repeat that is answered from a stored answer does not run the handler again.
-What it answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+What it answers on most routes, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
@@ -14,8 +14,8 @@ A `/api/v2` `PUT` that would change nothing is still held to the scopes and auth
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
-An untouched legacy row has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
-A session's comment keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
+An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
+A session's comment create keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
 
 After pushing a committed checkout, build the pinned rollback input and run `TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` on the remote-test runner, not in an issue pod:
 

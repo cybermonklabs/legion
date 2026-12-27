@@ -12,7 +12,7 @@ A session cookie, or the sign-in's state cookie, minted by one process is presen
 Each refresh token that this release stores is sealed under a key derived from the signing key that was current then, and any process whose `DISPATCH_SIGNING_KEY` still holds that key opens it.
 Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across processes, because the sign-in exchange must use the callback URL with which sign-in began.
 
-**A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section names a case that needs the earlier build stopped.**
+**A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
 Do not roll Dispatch back past `91be99d7ce57`; fix forward instead.
@@ -36,7 +36,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch.
   Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  While every Dispatch process has lost NATS, a message's create answers `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  Once every Dispatch process has been without NATS for 3 seconds, a message's create and a Retry answer `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -53,7 +53,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
-  A read or reopen that fails in the parent status repair ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
+  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
@@ -89,7 +89,7 @@ Relay a client's removal at the last clock recorded for that client, because a p
 
 Settlement resumption can share one lease because each settlement reads the current document under its lock, whichever process runs it.
 Persist each settlement try so the next lease holder keeps the same order instead of starting again with the first documents.
-A leased fill that keeps a progress row follows that row rather than a recurring period, because the cursor says when its finite job is complete.
+A leased fill with an end takes its lease with no period, because its progress row says when the job is complete.
 A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot.
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
@@ -151,7 +151,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
-  An acknowledged-only request above is an exception: a missing acknowledgement is its explicit refusal.
+  An acknowledged-only request above is an exception: an answer without the acknowledgement is its explicit refusal.
   Remove a response member only once no serving page or command needs it.
 
 - **Stored documents.**
@@ -191,7 +191,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
-  Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks unless the subject captures role lanes or overlaps one of its own.
+  Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone.
   A durable configuration change needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
@@ -228,9 +228,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
   A stop can start a new window, so a second refusal can give a later time.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
+  Once the migration has applied, a protocol-0 server with web files is refused at its dashboard publish, before such writes; one without them can still write before its registration is refused.
   The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
@@ -254,7 +255,7 @@ Bazel's fixed test stamp preserves build caching; reading the checkout's real co
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
-A protection in the server's code works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces the protection.
+A generation or a hold starts working only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces the protection.
 
 ## Native GitHub cost receipts
 

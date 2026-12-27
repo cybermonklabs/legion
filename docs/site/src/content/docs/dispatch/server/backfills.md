@@ -14,22 +14,21 @@ The command migrates the database before it runs, so by then each index's versio
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
 A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
-A kind reads `complete=true` once every row that the store can hold names its node; a retired document's block and block-reference rows stay unnamed, outside `remaining=` and `skipped=`.
+A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block and block-reference rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
-The run also marks a document whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 
-Do not use the backfill to repair disagreements between marked projection rows and the store: it leaves marked rows alone, except a node that names neither a project nor a party, so the census must expose that drift.
+Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure: it leaves other marked rows alone, so the census must expose that drift.
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
 A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
 Run it after a roll that crossed its release, and after a rollback and back, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role, so a role that only an earlier build's events name, and that no later event reaches, gets its node from this backfill alone.
 Run it before you judge a census difference of `kind=role` or `kind=page`.
-It exits 1 when it skipped a row or left one naming no node.
+It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
 
 Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
-Every tick reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
+Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
 With nothing to write, the object pass took 97 to 190 ms at production's row counts, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
@@ -58,5 +57,5 @@ The orphan sweep leaves a document's block descendants alone because physical re
 
 ### Backfilling the file text of uploaded files
 
-The file text extractor claims the latest owed version first, so that a version inserted during the backfill waits for one batch and not for every older file.
+The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 

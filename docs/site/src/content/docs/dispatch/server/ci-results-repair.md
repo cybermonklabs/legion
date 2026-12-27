@@ -15,13 +15,12 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
   The delivery reconcile runs every 5 minutes in a process that holds the GitHub App's private key, with or without NATS.
   Where NATS is configured, the CI repair runs next in the same pass.
 
-- The repair may spend one fifth of the delivery reconcile's interval from the pass's start (`delivery.CIResultsShare`), a minute.
+- The repair may spend one fifth of the delivery reconcile's interval from the pass's start (`delivery.CIResultsShare`), a minute: its pass's bound.
   At the end of that share the repair ends where it stands and leaves the runs it did not reach to the next pass.
   A test process replaces the share with the moment `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` names, which only a process started with `DISPATCH_TEST_HOOKS=1` reads ([configuration reference](/legion/dispatch/reference/configuration/)).
 
 - A limit on the App's shared GitHub budget (`github_rate_limits`) that is in force when the pass starts ends it before its first request.
   A limit in force before a page of a listing or a read of a run, or one GitHub answers with, ends the pass at that listing or that run, and the runs it did not reach are the next pass's.
-  The pass waits `delivery.CIResultsRequestPace` (500ms) before each page of a listing and each read of a run; the requests of one read follow each other with no such wait.
 
 - Its calls to GitHub count under the caller kind `ci_results_repair` in the [GitHub rate reading](/legion/dispatch/running-dispatch/#github-rate-reading).
   A listing or a read that fails, the hourly App check's findings (below) and a limit that ended the pass are noted on the delivery reconcile's attempt at reading GitHub, which `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).
@@ -70,7 +69,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 - At most once an hour (`delivery.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover, reading the installation list and each installation's repositories from the client's cache where it is fresh.
   It names those the App is on nowhere in one WARN, `dispatch: CI-results repair skipped a repository it holds no token for`, with `repositories_without_app` and `count`.
 
-- GitHub sends Dispatch no event of such a repository and mints no token for it, so no CI-results run of it is read; a person mends it by installing the App or changing the default.
+- GitHub mints no token for such a repository, so no CI-results run of it is read; a person mends it by installing the App or changing the default.
 
 - A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
 

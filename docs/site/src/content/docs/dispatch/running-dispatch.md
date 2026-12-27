@@ -636,7 +636,9 @@ the data the request asked for, such as an installation token.
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`, so read the
 server log as well.
 
-The delivery intakes also read GitHub, for each webhook event, and have no entry of their own.
+The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
+at `delivery_reconcile`, which checks the same App's access and replays the deliveries that they
+could not apply.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1441,7 +1443,7 @@ files and configuration that its servers will use:
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
-Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
+A transactional migration's lock wait has a bound, the [default migration lock timeout](/legion/dispatch/reference/limits/) or its own `lock_timeout`.
 A shorter bound applies to the lock that Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold; a migration's own `SET LOCAL lock_timeout` does not change it.
 That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table while the migration waits for its stronger lock, and holds up no plain read or write.
 Where the first lock's bound (`pgmigrate.FirstLockTimeout`) exceeds `deadlock_timeout`, PostgreSQL cancels a routine autovacuum that holds the table, but not one that prevents wraparound, so the first lock can time out behind that one.

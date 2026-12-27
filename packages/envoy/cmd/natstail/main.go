@@ -1,7 +1,6 @@
 // Command natstail writes Dispatch and Envoy envelopes from a NATS subject to stdout. It reads the
 // NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, or from
-// NATS_URLS where it is set (natsServers). It runs no `!` command, so it never reads
-// envoy.natsSeed.
+// NATS_URLS where it is set (natsServers).
 //
 // It is an operator tool: no image or release ships it.
 package main

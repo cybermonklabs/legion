@@ -14,7 +14,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 ## Terms
 
-- The CI lane: the subjects of the NATS stream `ENVOY_CI_COPIES`, on which each listener replica that takes GitHub's webhooks publishes a copy of each CI delivery (check runs, check suites, workflow runs, workflow jobs, and the commit statuses that the webhook of the App in `ENVOY_MERGE_WINDOW_APP_ID` delivers).
+- The CI lane: the subjects of the NATS stream `ENVOY_CI_COPIES`, on which each listener replica that takes GitHub's webhooks publishes a copy of each CI delivery (of commit statuses, only those that the webhook of the App in `ENVOY_MERGE_WINDOW_APP_ID` delivers).
 
 - The copies: those published deliveries.
   A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
@@ -216,7 +216,7 @@ So before the first serve in a deployment, and before any release that deletes t
    Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose every copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
-   The gap also leaves each commit status stored before it reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.
+   The gap also leaves each commit status whose last message was published before the gap's end reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.
    Such a head can read whole again once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
 
 ## An outage nobody planned

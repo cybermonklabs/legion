@@ -19,6 +19,8 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The pass stamps an answered head with the head version that it read and not the event's time, because several head changes can carry one GitHub timestamp.
 
 - **A former head.**
+  The pass reads no former head of an open pull request (`pull_request_former_heads`), nor gives it a later head's results.
+
   NATS can apply a write after Dispatch stopped waiting for it, so a late write can land on a former head after Dispatch released the lock on the pull request's head.
 
 - **A pull request whose head Dispatch does not know.**
@@ -47,7 +49,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - The merge window's and the merge bot's own checks depend on the head's other checks or staging runs.
   With `ENVOY_MERGE_WINDOW_APP_ID` and `ENVOY_MERGE_BOT_APP_ID` set, the listener marks such a run that it records first, to keep it out of the head's settled CI snapshot, since it would otherwise make the result that it judges stale.
 
-- The pass keys a record by the name that GitHub's check suites give the repository, or by the stored row's until it has read one, because Dispatch can store a pull request's row in lower case, while the listener keys a webhook's record by GitHub's own case.
+- Dispatch can store a pull request's row in lower case, while the listener keys a webhook's record by GitHub's own case, so the pass keys a record by the name that GitHub's check suites give the repository that it reads, once it has read one.
 
 - Dispatch writes back a suite's `no_pull_request` that an older listener dropped.
   That write must move neither the settlement nor the quiet period (`recordSuite`), or it would void that listener's claim and start a read loop.
@@ -63,10 +65,12 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - When Dispatch finds that the CI record of an open pull request's head has expired and no read brings it back, it marks the issues that hold the pull request.
   The bucket sends no event when it expires a record.
   A webhook can make the record again later, and the new record then holds only the runs written since.
-  The pass cannot tell such a record from one that later writes kept alive, so a record in the bucket does not spare a head whose deadline has passed the whole read.
+  The pass cannot tell such a record from one kept alive by writes that Dispatch's watch of the records missed, so a record in the bucket does not spare a head whose deadline has passed the whole read.
+  Where the check of such a head cannot read the bucket, the pass moves that deadline one interval on, and a later writer can then extend it without that read.
   Where the pass leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
+  Where GitHub refused the list of workflow runs, the pass keeps the request, so that a later read makes the mark.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
@@ -78,7 +82,8 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`), and then reads the open heads in turn.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
   The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
-  Once the process has read the marks, or has served for an hour, the pass also reads again each stamped head that it has not given up and whose record has not overflowed, because such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
+  Such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
+  Where a read leaves a record that did not overflow, the pass clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.

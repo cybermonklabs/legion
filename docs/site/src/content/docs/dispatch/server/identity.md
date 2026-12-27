@@ -6,7 +6,7 @@ title: Identity
 Keep the signing keys and origin settings consistent across processes so a sign-in started on one can complete on another.
 A request's hourly re-confirmation is measured on the database's clock (`people.confirmed_at`), so processes whose wall clocks differ agree on when it lapses; the push sender first compares that column with its own clock.
 The code exchange must use the callback URL the sign-in started with.
-Register the callback of each served origin with the sign-in client.
+Register the callback of the canonical origin and of each served origin with the sign-in client.
 An issuer's authorization code is single-use.
 
 The issuer's `token_endpoint_auth_methods_supported` describes its endpoint, not the method registered for an individual client.
@@ -24,7 +24,7 @@ A refresh whose claims name another email, or no longer an admitted member, ends
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
 A token removed from `people` by a logout, or by a sign-in that did not revoke it (a sign-in revokes only a token stored in plain text), remains redeemable at the issuer until it expires or is revoked there.
-If a sign-in logs that it replaced a refresh token the pool did not revoke, sign that person out at the issuer; the retirement pass cannot find the replaced token.
+If a sign-in logs that it replaced a refresh token the pool did not revoke, sign that person out at the pool; the retirement pass cannot find the replaced token.
 
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
 (a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`.

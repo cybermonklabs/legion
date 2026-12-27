@@ -20,7 +20,8 @@ No full run of the larger `expert-press` profile was measured, so allow more tim
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
-Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
+After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server, because seeding does not run the release passes.
+The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
 A serving process still runs passes over the seeded rows, among them the embeddings' `project_key` fill, the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the coverage counts fill, so let them finish before timing too.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and `/healthz` answers `decisions_step_owed` 0 once the step has counted.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
@@ -37,7 +38,7 @@ Measure with durability on and memory pinned, and record these settings beside e
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
 **What the seeded documents do not carry.**
-A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
+A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` without `as_of` answers an empty markdown and no token for it.
 For write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
 
 ### Expert press corpus

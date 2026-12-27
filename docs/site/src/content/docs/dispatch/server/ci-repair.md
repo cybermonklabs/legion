@@ -17,7 +17,6 @@ Recovery waits for the receipt intake to catch up to the retained boundary.
 A retained copy or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
-A copy that waits unapplied for the stream's whole age limit records a gap, but age alone authorizes no GitHub request.
 
 ## How it reads
 
@@ -29,7 +28,6 @@ The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
-Only a matching answer, or the receipt's own delivery, applied by the CI intake covers it.
 
 ## Logs and metrics
 

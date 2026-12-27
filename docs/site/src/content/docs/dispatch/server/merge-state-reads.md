@@ -14,7 +14,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
-- A read is owed only for a pull request with a live subscriber: after a push to its head or to its base, after it is opened, reopened, marked ready for review, moved to another base or closed, after a session's first subscription to a pull request with no record, after a new subscriber joins a pull request whose last reading was clean, and, when the listener's store becomes ready at its start or recovery, for every retained record with a live subscriber.
+- A read is owed only for a pull request with a live subscriber.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
