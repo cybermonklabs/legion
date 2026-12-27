@@ -65,7 +65,7 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 				runSelfHealthMonitor(ctx, clk, logger,
 					func() error {
 						checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
-						err := checkSelfHealth(caches, nil, probeDurable)
+						err := checkSelfHealth(caches, nil, probeDurable, nil)
 						if err == nil {
 							err = missing.err()
 						}
