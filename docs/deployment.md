@@ -38,7 +38,7 @@ Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
 A role an issue's plan defines keeps its own prompt between shared guidance.
-Alerts and watched workflows' failed runs leave the controller.
+Alerts never reach the controller.
 Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
@@ -1091,20 +1091,34 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The only test invocation is `bazel test --config=ci` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+The only test invocation is `bazel test --config=ci --nocache_test_results` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 Tests execute on the hosted runner, not a remote executor.
-The setup restores the existing Bazel repository cache but requests no cache credentials, adds no result cache and starts no shared service.
+The setup restores the Bazel repository cache.
+
+The `trust` job decides whether the run also uses the shared remote build cache.
+It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
+The job fails, and nothing is tested, unless GitHub answers with a list of branches that each have the tested commit as their head, and, where the list is empty, with a known standing of the commit against `main`.
+The tests then run on another runner, in `test-target-run.yaml`, which one of two jobs calls:
+
+- `with-cache`, for this repository's own commit, passes the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so the run can take an artifact that `ci.yaml` built.
+  A run whose workflow ref is a `scratch/*` branch keeps its entries under a prefix of their own and takes none of `ci.yaml`'s.
+
+- `without-cache`, for any other commit, such as a fork's, passes no secret.
+  The boundary is the call: a runner can hold every secret that its job names, whatever a step's condition says, and the key writes entries that later builds trust.
+
+Every requested test still runs: Bazel reuses no test result, and the evidence collector refuses one that the BEP marks or counts as cached.
 
 Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
-If request validation fails, `inputs.json` retains the raw request and the validation step reports the refusal.
+The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
+Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
 An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.
 The stream needs one `buildFinished` identity with a matching successful terminal payload; later tool-log events may close the stream.
-Missing, incompatible, aborted, incomplete, remote or unrequested results fail the whole request.
+Missing, incompatible, aborted, incomplete, remote, reused or unrequested results fail the whole request.
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
@@ -1115,7 +1129,7 @@ The default `evidence=target-exit` proves target exit only.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
 Single-shell targets remain supported.
 For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
-That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case and no reused result.
+That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case.
 Every XML testcase must belong to a suite whose producer, top-level test identity and classname match the bound Go producer.
 The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
@@ -1526,7 +1540,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
 | `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
 | `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
-| `LEGION_SLACK_CHANNELS` | sets | The controller pane's Slack channels, always empty here: only a controller enrolled with the secrets broker may have them. |
 | `GH_CONFIG_DIR` | sets | The bundle directory of the owner the launch's repository routes to, so the pane's gh acts as the role's App. |
 | `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
 | `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
@@ -1637,7 +1650,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `XDG_*` | removes | Under a pane user, the daemon's own XDG base directories, `XDG_RUNTIME_DIR` among them, are the daemon user's, which the pane user neither reads nor writes. |
 
 - **`pane_env`** refuses every name the runtime sets on a pane itself (its own `LEGION_*` names,
-  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
+  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`), the
   variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
@@ -1934,8 +1947,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   Entry numbers start at 1.
   A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
-  its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
-  an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs
+  its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1`,
+  and supervises it like a root architect. It needs
   `dispatch_url`. A project with no GitHub owner to mint for runs it with gh acting as nobody, its
   gh directory empty.
 - **The daemon replaces its own controller's session** under `controller: daemon`, under either
