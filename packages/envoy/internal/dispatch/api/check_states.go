@@ -925,7 +925,7 @@ func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := write(tx); err != nil {
 		return err
 	}
