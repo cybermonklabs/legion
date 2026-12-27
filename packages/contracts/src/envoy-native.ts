@@ -8,4 +8,5 @@ export * from "./envoy-native-marks";
 export * from "./envoy-native-receipts";
 export * from "./envoy-native-records";
 export * from "./envoy-native-role-chain";
+export * from "./envoy-native-sender-budget";
 export * from "./envoy-native-subjects";

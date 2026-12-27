@@ -28,6 +28,8 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "sender_budget.go",
+        "sender_budget_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -57,6 +59,7 @@ go_test(
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
+        "sender_budget_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
@@ -80,8 +83,10 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/sender-budget.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+        "//packages/envoy/listenerwire:catchup_vectors",  # keep
     ],
     deps = [
         ":native",
@@ -112,6 +117,7 @@ filegroup(
         "marks_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
+        "sender_budget_generated.go",
         "subjects_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

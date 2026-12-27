@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "senderbudget",
+    srcs = ["budget.go"],
+    importpath = "github.com/sjawhar/envoy/internal/senderbudget",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+    ],
+)
+
+go_test(
+    name = "senderbudget_test",
+    size = "small",  # keep
+    srcs = [
+        "budget_test.go",
+        "export_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":senderbudget"],
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

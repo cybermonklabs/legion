@@ -519,7 +519,9 @@ export function parseEnvoyTransitionReason(reason: string): string | undefined {
   return isRandomId(transfer) ? transfer : undefined;
 }
 
-function isFollowedSubject(subject: string): boolean {
+/** Whether `subject` is one that a session can follow: under `notifications.`, with a wildcard only
+ *  as a whole token and `>` only as the last. */
+export function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
   if (BLANK_OR_CONTROL.test(subject)) return false;
   const tokens = subject.split(".");
