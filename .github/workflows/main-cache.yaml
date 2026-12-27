@@ -198,13 +198,11 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
-      - name: Give Bazel a 6 GiB heap
-        run: echo 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc"
-
       - name: Use the pull request build toolchain
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
+          echo 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc"
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
           # the pinned bytes against the release publisher before inventory reads the new graph.
           source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
