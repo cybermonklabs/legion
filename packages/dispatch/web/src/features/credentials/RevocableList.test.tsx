@@ -236,9 +236,7 @@ for (const section of sections) {
     test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later press revokes it", async () => {
       const user = userEvent.setup();
       const stubs = section.stub(async () => stubs.clearList());
-      const confirm = spyOn(window, "confirm")
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(true);
+      const confirm = spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
       try {
         const button = await renderSection(section);
         const row = button.closest("tr");

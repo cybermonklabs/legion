@@ -4141,7 +4141,8 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     const failure = results
       .find((check) => check.block_id === seeded.checks.failed)
       ?.results?.find((result) => result.verdict === "fail");
-    if (failure === undefined) throw new Error("The fixture did not record its deliberate failure.");
+    if (failure === undefined)
+      throw new Error("The fixture did not record its deliberate failure.");
     await retractCheckResult(
       failure.id,
       { reason: "This failure was seeded for the open issue." },
