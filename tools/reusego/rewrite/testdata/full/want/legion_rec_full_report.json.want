@@ -295,48 +295,56 @@
     },
     {
       "name": "Tight",
+      "id": "example.com/legion/full.Tight",
       "file": "full.go",
       "line": 51,
       "reason": "//go:nosplit"
     },
     {
       "name": "hidden",
+      "id": "example.com/legion/full.hidden",
       "file": "full.go",
       "line": 57,
       "reason": "//go:linkname"
     },
     {
       "name": "Assembled",
+      "id": "example.com/legion/full.Assembled",
       "file": "full.go",
       "line": 60,
       "reason": "no body"
     },
     {
       "name": "ExampleNew",
+      "id": "example.com/legion/full.ExampleNew",
       "file": "full_test.go",
       "line": 57,
       "reason": "example"
     },
     {
       "name": "tight",
+      "id": "example.com/legion/full.tight",
       "file": "literals.go",
       "line": 36,
       "reason": "//go:nosplit"
     },
     {
       "name": "pushed",
+      "id": "example.com/legion/full.pushed",
       "file": "named.go",
       "line": 20,
       "reason": "//go:linkname"
     },
     {
       "name": "given",
+      "id": "example.com/legion/full.given",
       "file": "named.go",
       "line": 22,
       "reason": "//go:linkname"
     },
     {
       "name": "(Both).tight",
+      "id": "example.com/legion/full.(Both).tight",
       "file": "named.go",
       "line": 25,
       "reason": "//go:nosplit"
