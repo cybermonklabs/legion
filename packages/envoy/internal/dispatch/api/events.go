@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -199,6 +200,9 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 	}
 	if err != nil {
 		return eventFeedBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
+	}
+	if !basis.stored {
+		basis.scopes += "|unknown " + rand.Text()
 	}
 	basis.held = true
 	return basis, nil

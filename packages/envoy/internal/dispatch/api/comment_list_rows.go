@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -112,7 +113,7 @@ var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` 
 
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
-		s.storage, s.unstored = "missing", true
+		s.storage, s.unstored = "missing "+rand.Text(), true
 	}
 }
 
