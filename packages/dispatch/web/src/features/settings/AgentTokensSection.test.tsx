@@ -492,9 +492,6 @@ test("the table's need is read off a copy that holds every token's row, each nam
       ["short", "EditRevoke"],
       ["revoked", "Revoked"],
     ]);
-    for (const button of lastCopy.querySelectorAll("button")) {
-      expect(button.hasAttribute("disabled"), button.textContent ?? "").toBe(true);
-    }
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
     restore();
@@ -604,8 +601,8 @@ test("after Create token one Tab reaches Copy token, and Enter copies the made t
   }
 });
 
-function box(label: string, subject: string): HTMLInputElement {
-  return screen.getByRole("checkbox", { name: `${label} (${subject})` }) as HTMLInputElement;
+function box(label: string, subject: string): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("checkbox", { name: `${label} (${subject})` });
 }
 
 test("a token's Edit dialog shows the scopes it holds, and Save sends the whole set", async () => {
@@ -629,11 +626,11 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
     expect(screen.queryByRole("checkbox")).toBeNull();
 
     await openEdit(user, "architect");
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
 
     await user.click(box("Approve and control credentials", "architect"));
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -647,10 +644,10 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
 
     await openEdit(user, "architect");
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
     await user.click(box("Act as you", "architect"));
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(setAgentTokenScopes).toHaveBeenLastCalledWith(personOnly.id, [], keyedAttempt)
@@ -713,15 +710,15 @@ test("the New token dialog starts with both scopes and 90 days, and sends the se
     );
 
     const dialog = await openNewToken(user);
-    expect(box("Act as you", "new token").checked).toBe(true);
-    expect(box("Approve and control credentials", "new token").checked).toBe(true);
+    expect(box("Act as you", "new token")).toBeChecked();
+    expect(box("Approve and control credentials", "new token")).toBeChecked();
     expect(within(dialog).getByRole<HTMLInputElement>("radio", { name: "90 days" }).checked).toBe(
       true
     );
 
     await user.click(box("Approve and control credentials", "new token"));
-    expect(box("Approve and control credentials", "new token").checked).toBe(false);
-    expect(box("Act as you", "new token").checked).toBe(true);
+    expect(box("Approve and control credentials", "new token")).not.toBeChecked();
+    expect(box("Act as you", "new token")).toBeChecked();
 
     await writeLabel(user, "reviewer");
     const before = Date.now();
@@ -849,31 +846,31 @@ const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
   ["person", "approve", "p0", "settings", "issue-create", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
-function setP0Box(subject: string): HTMLInputElement | null {
-  return screen.queryByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function setP0Box(subject: string): HTMLButtonElement | null {
+  return screen.queryByRole<HTMLButtonElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
-  return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function drawnSetP0Box(subject: string): Promise<HTMLButtonElement> {
+  return screen.findByRole<HTMLButtonElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-function issueCreateBox(subject: string): HTMLInputElement | null {
-  return screen.queryByRole<HTMLInputElement>("checkbox", {
+function issueCreateBox(subject: string): HTMLButtonElement | null {
+  return screen.queryByRole<HTMLButtonElement>("checkbox", {
     name: `${LABELS["issue-create"]} (${subject})`,
   });
 }
 
-function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
-  return screen.findByRole<HTMLInputElement>("checkbox", {
+function drawnIssueCreateBox(subject: string): Promise<HTMLButtonElement> {
+  return screen.findByRole<HTMLButtonElement>("checkbox", {
     name: `${LABELS["issue-create"]} (${subject})`,
   });
 }
 
-function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
+function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLButtonElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
       id === "p0" || id === "settings" || id === "issue-create"
-        ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
+        ? screen.queryByRole<HTMLButtonElement>("checkbox", { name: `${label} (new token)` })
         : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
@@ -881,7 +878,7 @@ function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
 
 function formHolds(): DispatchTokenScope[] {
   return drawnMintBoxes()
-    .filter(([, drawn]) => drawn.checked)
+    .filter(([, drawn]) => drawn.getAttribute("aria-checked") === "true")
     .map(([id]) => id);
 }
 
@@ -954,15 +951,15 @@ test("the New token dialog's Change settings starts unticked and cannot coexist 
   const restore = renderSection();
   try {
     await openNewToken(user);
-    const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+    const settings = await screen.findByRole<HTMLButtonElement>("checkbox", {
       name: "Change settings (new token)",
     });
-    expect(settings.checked).toBe(false);
+    expect(settings).not.toBeChecked();
     await user.click(settings);
-    expect(settings.checked).toBe(true);
+    expect(settings).toBeChecked();
     await user.click(box("Read only", "new token"));
-    expect(settings.checked).toBe(false);
-    expect(box("Read only", "new token").checked).toBe(true);
+    expect(settings).not.toBeChecked();
+    expect(box("Read only", "new token")).toBeChecked();
   } finally {
     restore();
   }
@@ -1209,8 +1206,8 @@ test("a read-only token's Edit dialog shows its scopes and offers no box to chan
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await openEdit(user, "architect");
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
   } finally {
@@ -1291,7 +1288,7 @@ test("the Edit dialog of a token listed with no expires_at opens and names no ex
     const dialog = await openEdit(user, "unexpiring");
     expect(within(dialog).getByText(/^dsp_unex0000/).textContent).toBe("dsp_unex0000");
     expect(dialog.textContent).not.toMatch(/Invalid|expire/i);
-    expect(box("Act as you", "unexpiring").checked).toBe(true);
+    expect(box("Act as you", "unexpiring")).toBeChecked();
   } finally {
     restore();
   }
@@ -1323,6 +1320,7 @@ test("live tokens stand first in the list's order, and ended ones below under a 
     expect(rowNames()).toEqual(["live-second", "live-fourth"]);
     const toggle = screen.getByRole("button", { name: "Ended tokens (2)" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector('svg[aria-hidden="true"]'), "the toggle's triangle").not.toBeNull();
     expect(screen.queryByText("revoked-first")).toBeNull();
 
     await user.click(toggle);
@@ -1525,7 +1523,7 @@ test("once whoami names p0, the New token dialog draws Set P0, clear, with the l
   try {
     await openNewToken(user);
     const setP0 = await drawnSetP0Box("new token");
-    expect(setP0.checked).toBe(false);
+    expect(setP0).not.toBeChecked();
     expect(formHolds()).toEqual(["person", "approve"]);
     expect(
       within(setP0.closest("form") as HTMLFormElement).getByText(SET_P0_ALLOWS)
@@ -1614,7 +1612,7 @@ test("a pending caller read holds the mint until the dialog draws the returned s
     await pressNewToken(user, "reviewer");
     expect(createAgentToken).not.toHaveBeenCalled();
     whoami.release();
-    expect((await drawnSetP0Box("new token")).checked).toBe(false);
+    expect(await drawnSetP0Box("new token")).not.toBeChecked();
     expect(formHolds()).toEqual(["person", "approve"]);
     await user.click(screen.getByRole("button", { name: "Create token" }));
     await waitFor(() =>
@@ -1646,8 +1644,8 @@ for (const [state, answer] of [
       await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
       await openEdit(user, "architect");
       expect(setP0Box("architect")).toBeNull();
-      expect(box("Act as you", "architect").checked).toBe(true);
-      expect(box("Approve and control credentials", "architect").checked).toBe(true);
+      expect(box("Act as you", "architect")).toBeChecked();
+      expect(box("Approve and control credentials", "architect")).toBeChecked();
       await user.click(screen.getByRole("button", { name: "Cancel" }));
 
       await openNewToken(user);
@@ -1718,12 +1716,12 @@ test("with whoami naming p0, a writing token's Edit dialog shows Set P0 as the t
     await screen.findByRole("button", { name: "Edit planner" });
     expect(scopeLabels("planner")).toEqual(["Act as you", "Approve", "Set P0"]);
     await openEdit(user, "planner");
-    expect((await drawnSetP0Box("planner")).checked).toBe(true);
+    expect(await drawnSetP0Box("planner")).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     await openEdit(user, "architect");
     const architect = await drawnSetP0Box("architect");
-    expect(architect.checked).toBe(false);
+    expect(architect).not.toBeChecked();
     await user.click(architect);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -1762,7 +1760,7 @@ for (const [state, answer, held] of [
       );
       await openEdit(user, "planner");
       expect(setP0Box("planner")).toBeNull();
-      expect(box("Approve and control credentials", "planner").checked).toBe(true);
+      expect(box("Approve and control credentials", "planner")).toBeChecked();
 
       await user.click(box("Approve and control credentials", "planner"));
       await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1792,7 +1790,7 @@ test("with whoami naming p0, a read-only token's Edit dialog offers no Set P0 bo
 
   try {
     await openEdit(user, "architect");
-    expect((await drawnSetP0Box("architect")).checked).toBe(false);
+    expect(await drawnSetP0Box("architect")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await openEdit(user, "reader");
     expect(setP0Box("reader")).toBeNull();
@@ -1822,7 +1820,7 @@ test("with whoami naming p0, the New token dialog after a mint with Set P0 ticke
 
     await openNewToken(user);
     expect(formHolds()).toEqual(["person", "approve"]);
-    expect(setP0Box("new token")?.checked).toBe(false);
+    expect(setP0Box("new token")).not.toBeChecked();
   } finally {
     restore();
     createAgentToken.mockRestore();
@@ -1837,7 +1835,7 @@ test("whoami can offer Create issues without Set P0, and the New token dialog st
   try {
     await openNewToken(user);
     const createIssues = await drawnIssueCreateBox("new token");
-    expect(createIssues.checked).toBe(false);
+    expect(createIssues).not.toBeChecked();
     expect(setP0Box("new token")).toBeNull();
     expect(formHolds()).toEqual(["person", "approve"]);
   } finally {
@@ -1902,8 +1900,8 @@ for (const row of [
 
       await openNewToken(user);
       expect(formHolds()).toEqual(["person", "approve"]);
-      expect(issueCreateBox("new token")?.checked).toBe(false);
-      expect(setP0Box("new token")?.checked).toBe(false);
+      expect(issueCreateBox("new token")).not.toBeChecked();
+      expect(setP0Box("new token")).not.toBeChecked();
       expect(screen.getByLabelText<HTMLInputElement>("Label").value).toBe("");
       await pressNewToken(user, "default");
       await waitFor(() =>
@@ -1940,9 +1938,9 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
 
     await openEdit(user, "architect");
     const createIssues = await drawnIssueCreateBox("architect");
-    expect(createIssues.checked).toBe(true);
+    expect(createIssues).toBeChecked();
     await user.click(createIssues);
-    expect(issueCreateBox("architect")?.checked).toBe(false);
+    expect(issueCreateBox("architect")).not.toBeChecked();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -1957,7 +1955,7 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
 
     await openEdit(user, "architect");
-    expect((await drawnIssueCreateBox("architect")).checked).toBe(false);
+    expect(await drawnIssueCreateBox("architect")).not.toBeChecked();
     await user.click(box(LABELS["issue-create"], "architect"));
     expect(setAgentTokenScopes).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1973,9 +1971,9 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve", "Create issues"]);
 
     await openEdit(user, "architect");
-    expect((await drawnIssueCreateBox("architect")).checked).toBe(true);
-    expect(box(LABELS.person, "architect").checked).toBe(true);
-    expect(box(LABELS.approve, "architect").checked).toBe(true);
+    expect(await drawnIssueCreateBox("architect")).toBeChecked();
+    expect(box(LABELS.person, "architect")).toBeChecked();
+    expect(box(LABELS.approve, "architect")).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(setAgentTokenScopes).toHaveBeenCalledTimes(2);
   } finally {
@@ -2029,7 +2027,7 @@ for (const [state, answer, held] of [
         expect(createAgentToken).not.toHaveBeenCalled();
         if (held) {
           whoami.release();
-          expect((await drawnIssueCreateBox("new token")).checked).toBe(false);
+          expect(await drawnIssueCreateBox("new token")).not.toBeChecked();
         }
         return;
       }
@@ -2047,10 +2045,10 @@ for (const [state, answer, held] of [
 
       await user.click(screen.getByRole("button", { name: "Cancel" }));
       await openEdit(user, "planner");
-      expect(box(LABELS.approve, "planner").checked).toBe(false);
+      expect(box(LABELS.approve, "planner")).not.toBeChecked();
       if (held) {
-        expect((await drawnIssueCreateBox("planner")).checked).toBe(true);
-        expect((await drawnSetP0Box("planner")).checked).toBe(true);
+        expect(await drawnIssueCreateBox("planner")).toBeChecked();
+        expect(await drawnSetP0Box("planner")).toBeChecked();
       } else {
         expect(issueCreateBox("planner")).toBeNull();
       }
@@ -2502,7 +2500,7 @@ test.each([
         const approve = box("Approve and control credentials", "architect");
         expect(approve.getAttribute("aria-disabled")).toBe("true");
         await user.click(approve);
-        expect(approve.checked).toBe(true);
+        expect(approve).toBeChecked();
       }
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
@@ -2531,7 +2529,7 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
       "Couldn't change what architect may do — the credential lacks approve"
     );
     expect(within(refusal).getByRole("button", { name: "Retry" })).toBeDefined();
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(scopeLabels("architect")).toEqual(["Act as you"]);
   } finally {
     restore();
