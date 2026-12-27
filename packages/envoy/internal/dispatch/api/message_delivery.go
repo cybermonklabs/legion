@@ -703,6 +703,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	input.Error = lineFeedsOf(input.Error)
+	if input.Error != nil && *input.Error == model.MessageSupersededByModeChange {
+		writeError(w, r, apicode.InvalidMessage, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
+		return
+	}
 	if input.InReplyToBlock != nil && input.Body == nil {
 		writeError(w, r, apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
 		return
