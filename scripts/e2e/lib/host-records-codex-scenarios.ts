@@ -23,9 +23,11 @@ const HOUR_MS = 60 * 60 * 1000;
 /** Whether a record names the message of a delivery, by its event or by the person's message id. */
 export function names(identity: Json | undefined, delivery: Json): boolean {
   if (identity === undefined) return false;
-  if (identity.person) return delivery.data.includes(identity.person.id);
   const envelope = JSON.parse(delivery.data);
-  if (identity.eventId !== envelope.event_id || identity.source !== envelope.source) return false;
+  // Another source can carry a person's message id, for example in a copy of its keys.
+  if (identity.source !== envelope.source) return false;
+  if (identity.person) return delivery.data.includes(identity.person.id);
+  if (identity.eventId !== envelope.event_id) return false;
   // Session mail alone is told apart by its sender and its words.
   return identity.source !== "agent" ||
     (identity.sender === undefined || identity.sender === envelope.source_session) && (identity.words === undefined || identity.words === envelope.payload_summary);
