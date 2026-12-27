@@ -2281,9 +2281,11 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
-`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
-pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
+release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
+commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
+from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
