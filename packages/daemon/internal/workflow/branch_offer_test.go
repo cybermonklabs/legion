@@ -152,6 +152,9 @@ func TestAReadOnlyDependentGetsTheProtectedRevisionEvenWithoutAMergerRun(t *test
 			seedTasks(t, pool, issue.Key, issue.Generation,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, merges: true, state: record.TaskDone, place: merge},
 				planTask{id: "b", steps: []string{"audit"}, agents: []claim.Agent{"audit"}, needs: []string{"a"}, doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
+			})
 			seedTaskPRs(t, pool, issue.Key, "a")
 			pr := pullRequestsOf(t, pool, issue.Key)[44]
 			pr.Base, pr.State, pr.MergeSHA, pr.MergedAsOwn = tc.base, record.PullRequestMerged, revision, true
@@ -166,6 +169,9 @@ func TestAReadOnlyDependentGetsTheProtectedRevisionEvenWithoutAMergerRun(t *test
 					return err
 				}
 				brief := startTaskOf(record.WaitedStart{StartPull: record.PullRequestSnapshot{Known: true}}, s.issue, at)
+				if !strings.Contains(brief, "read-only inspection") || strings.Contains(brief, "Pull request:") {
+					t.Fatalf("the dependent did not receive its read-only brief without a pull request: %q", brief)
+				}
 				if strings.Contains(brief, "a at `"+revision+"`") != tc.want || strings.Contains(brief, "a at `"+pr.HeadSHA+"`") {
 					t.Fatalf("dependent brief after the write to %s = %q", tc.base, brief)
 				}
