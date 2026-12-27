@@ -34,6 +34,7 @@ import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
   handledAttemptKey,
+  isTargetedPost,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
@@ -59,8 +60,6 @@ import {
 } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
-
-export const ACCEPT_TIMEOUT_MS = 10_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -116,6 +115,21 @@ export function thinkingPicked(effort: ModEffort): string {
 
 export function acceptLanded(messageId: string, error: DispatchWriteLandedError): string {
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
+}
+
+export function takeWithdrawn(messageId: string): string {
+  return `Dispatch refused the take of message ${messageId} because a Stop of this session withdrew it; it is dropped, neither a turn nor a card`
+}
+
+/** The handoff of a post whose take Dispatch refused because a Stop of this session withdrew it:
+ *  the session dropped the post at that Stop, so nothing reaches Claude Code or Codex. */
+export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
+  return {
+    handoff: () => {
+      startHandoff()
+      return Promise.resolve("withdrawn" as const)
+    },
+  }
 }
 
 function mayHaveBeenPosted(error: unknown): boolean {
@@ -209,7 +223,6 @@ export interface UserTurnRouterOptions {
   readonly sessionId: () => string
   readonly taken: (take: TakenMessage) => Promise<void>
   readonly state: UserTurnState
-  readonly session: ModSession
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: (
     delivery: DispatchDelivery,
@@ -218,11 +231,39 @@ export interface UserTurnRouterOptions {
   ) => Promise<void>
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
-  readonly effortPicked: (effort: ModEffort) => void
   readonly warn: (text: string) => void
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
+}
+
+export interface UserTurnMod<Effort> {
+  readonly connected: () => boolean
+  readonly deliver: (turn: {
+    readonly text: string
+    readonly messageId: string
+    readonly content: readonly ModContentBlock[]
+    readonly eventId?: string
+    readonly failed?: (error: unknown) => void
+    /** Which attempt of the post this is, for the label that names it. */
+    readonly attempt?: number
+    /** Runs right before the mod writes the person's words. */
+    readonly saveAttempt?: () => Promise<void>
+    /** Runs with the row's UUID before the mod answers. */
+    readonly attribute?: (uuid: string) => Promise<void>
+    readonly recordRecovered: (uuid: string) => Promise<void>
+  }) => Promise<string | undefined>
+  /** The row that an earlier release kept only in the mod's own store. */
+  readonly recordedRow: (eventId: string) => Promise<string | undefined>
+  readonly turnRefused: (error: unknown) => error is Error
+  readonly fork: (question: string) => Promise<string>
+  readonly pickModel: (value: string, inPane: boolean) => Promise<string>
+  readonly effort: (value: string) => Effort | undefined
+  readonly setEffort: (effort: Effort) => Promise<Effort | null>
+  readonly effortSet: (effort: Effort) => string
+  readonly runCommand: (name: string, value: string, body: string) => Promise<string>
+  readonly commandRefused: (name: string, output: string) => boolean
+  readonly errorOutcome: (error: unknown) => DeliveryReplyArgs["command_outcome"]
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -360,8 +401,11 @@ function pickedEffort(value: string): ModEffort | undefined {
   return value !== "" && Number.isFinite(number) ? number : undefined
 }
 
-export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
-  const { reply, session, state, warn } = options
+export function createModUserTurnRouter<Effort>(
+  options: UserTurnRouterOptions,
+  mod: UserTurnMod<Effort>,
+): UserTurnRouter {
+  const { reply, state, warn } = options
   const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
@@ -399,11 +443,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     actorId: string,
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: options.dispatch,
       frame,
       handle: state.handle,
       handled: state.handled,
@@ -414,6 +458,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           warn(
             `a frame names the Dispatch attempt ${delivery.attempt} of message ${delivery.id}, which this session has already delivered; it arrives as a card`,
           )
+          return
+        }
+        if (refusal.reason === "withdrawn") {
+          warn(takeWithdrawn(delivery.id))
           return
         }
         if (refusal.reason === "no-body") {
@@ -454,10 +502,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (!inPane) {
         let row: string | undefined
         try {
-          row = await session.deliver({
+          row = await mod.deliver({
             content: blocks,
             ...(eventId === undefined ? {} : { eventId }),
             messageId: turn.messageId,
+            attempt: delivery.attempt,
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
@@ -480,7 +529,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (error instanceof MessageWithdrawn) {
             return { outcome: "withdrawn", reason: error.message }
           }
-          if (!(error instanceof ComposerSendRefused)) throw error
+          if (!mod.turnRefused(error)) throw error
           try {
             await post(delivery, { error: error.message })
           } catch (replyError) {
@@ -549,31 +598,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
   }
 
-  const pickModel = async (value: string): Promise<string> => {
-    const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
-      ? value.slice(CLAUDE_PROVIDER.length + 1)
-      : value
-    let refused: string
-    if (inPane) {
-      const printed = (await session.runCommand("model", model)).trim()
-      const lines = printed.split("\n")
-      const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
-      if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
-        return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
-      }
-      refused = printed
-    } else {
-      const set = await session.setModel(model)
-      if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
-      refused = set.deny
-    }
-    const offered = await session
-      .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
-      .then(listedModels)
-      .catch((error: unknown) => ({ error: messageFor(error) }))
-    throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
-  }
-
   const runTyped = async (
     delivery: DispatchDelivery,
     body: string,
@@ -582,8 +606,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const typed = /^\/(\S+)/.exec(body)
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
-    const effort = name === "effort" ? pickedEffort(value) : undefined
-    if (!session.connected()) {
+    const effort = name === "effort" ? mod.effort(value) : undefined
+    if (!mod.connected()) {
       await answer(
         delivery,
         typedInputReply(body, { error: "this session has no link to Claude Code" }),
@@ -606,17 +630,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     let said: string | undefined
     let outcome: DeliveryReplyArgs["command_outcome"] = "ran"
     try {
-      if (name === "model" && value !== "") said = await pickModel(value)
+      if (name === "model" && value !== "") said = await mod.pickModel(value, inPane)
       else if (effort !== undefined) {
-        const inForce = (await session.setEffort(effort)) ?? effort
-        options.effortPicked(inForce)
-        said = thinkingPicked(inForce)
+        const inForce = (await mod.setEffort(effort)) ?? effort
+        said = mod.effortSet(inForce)
       } else {
-        const output = await session.runCommand(name, value, body)
-        if (
-          name === "effort" &&
-          /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
-        ) {
+        const output = await mod.runCommand(name, value, body)
+        if (mod.commandRefused(name, output)) {
           outcome = "refused"
         }
         const printed = typedInputReply(body, { handled: "command", output })
@@ -624,12 +644,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
     } catch (error) {
       said = typedInputReply(body, { error: messageFor(error) })
-      outcome =
-        error instanceof ModRequestNotSentError
-          ? "not_sent"
-          : error instanceof ModRequestUnansweredError
-            ? undefined
-            : "refused"
+      outcome = mod.errorOutcome(error)
     } finally {
       running = false
       clearTimeout(waiting)
@@ -642,8 +657,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     answerBtw(
       delivery,
       async (question) => {
-        if (!session.connected()) throw new Error("this session has no link to Claude Code")
-        return session.fork(question)
+        if (!mod.connected()) throw new Error("this session has no link to Claude Code")
+        return mod.fork(question)
       },
       (target, result) => reply(target, result, acceptingSessionId),
       warn,
@@ -654,10 +669,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const stopOutcome: NonNullable<UserTurnRouter["stopOutcome"]> = async (identity, view) => {
     const key = attemptKey(identity)
     const { person, sessionId } = identity
-    if (key === undefined || person?.resource !== "message" || !view.attempts.has(key)) {
+    if (key === undefined || !isTargetedPost(person) || !view.attempts.has(key)) {
       return undefined
     }
-    return await readStopOutcome(() => options.dispatch(ACCEPT_TIMEOUT_MS), sessionId, person)
+    return await readStopOutcome(options.dispatch, sessionId, person)
   }
 
   return {
@@ -688,11 +703,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         completion.then(() => admitted.resolve(), admitted.reject)
         return { admitted: admitted.promise, effect: completion }
       }
-      const pickEffort = async (effort: ModEffort): Promise<string> => {
-        const inForce = (await session.setEffort(effort)) ?? effort
-        options.effortPicked(inForce)
-        return thinkingPicked(inForce)
-      }
+      const pickEffort = async (effort: Effort): Promise<string> =>
+        mod.effortSet((await mod.setEffort(effort)) ?? effort)
       if (delivery.mode === "btw") {
         return {
           kind: "side-question",
@@ -700,8 +712,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             work(async (admit) => {
               checked()
               start()
-              const asking = session.connected()
-                ? session.fork(delivery.body)
+              const asking = mod.connected()
+                ? mod.fork(delivery.body)
                 : Promise.reject(new Error("this session has no link to Claude Code"))
               admit()
               let body: string
@@ -755,10 +767,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           !inPane &&
           eventId !== undefined &&
           !view.personAttributions.has(key) &&
-          session.connected()
+          mod.connected()
         ) {
-          // An earlier release kept this row's id only in the mod's own store.
-          const row = await session.recordedRow(eventId)
+          const row = await mod.recordedRow(eventId)
           checked()
           if (row !== undefined) {
             await runtime.attribute(identity, row)
@@ -785,10 +796,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             ])
             checked()
           },
-          dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+          dispatch: options.dispatch,
           warn: (refusal) =>
             warn(
-              `Dispatch message ${delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
+              refusal.reason === "withdrawn"
+                ? takeWithdrawn(delivery.id)
+                : `Dispatch message ${delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
             ),
         })
         checked()
@@ -812,14 +825,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               const typed = /^\/(\S+)/.exec(body)
               const name = typed?.[1] ?? ""
               const value = body.slice(typed?.[0].length ?? 0).trim()
-              const effort = name === "effort" ? pickedEffort(value) : undefined
-              const launched = !session.connected()
+              const effort = name === "effort" ? mod.effort(value) : undefined
+              const launched = !mod.connected()
                 ? Promise.reject(new Error("this session has no link to Claude Code"))
                 : name === "model" && value !== ""
-                  ? pickModel(value)
+                  ? mod.pickModel(value, inPane)
                   : effort !== undefined
                     ? pickEffort(effort)
-                    : session.runCommand(name, value, body)
+                    : mod.runCommand(name, value, body)
               admit()
               let running = true
               const waiting = setTimeout(() => {
@@ -836,22 +849,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               let commandOutcome: NonNullable<DispatchAnswer["commandOutcome"]>
               try {
                 const output = await launched
-                const invalid =
-                  name === "effort" &&
-                  /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
+                const invalid = mod.commandRefused(name, output)
                 said = output.trim() === "" ? commandPrintedNothing(`/${name}`) : output
                 told = invalid ? "refused" : "ran"
                 commandOutcome = invalid ? "failed" : "completed"
               } catch (error) {
-                const unanswered = error instanceof ModRequestUnansweredError
+                told = mod.errorOutcome(error)
+                const unanswered = told === undefined
                 said = unanswered
                   ? `The outcome of /${name} is not known: ${messageFor(error)}`
                   : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
-                told = unanswered
-                  ? undefined
-                  : error instanceof ModRequestNotSentError
-                    ? "not_sent"
-                    : "refused"
                 commandOutcome = unanswered ? "not-known" : "failed"
               } finally {
                 running = false
@@ -913,12 +920,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               start()
               let attempted = false
               try {
-                await session.deliver({
+                await mod.deliver({
                   text: acceptedTurn.body,
                   messageId: delivery.id,
+                  attempt: delivery.attempt,
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
-                  attempt: async () => {
+                  saveAttempt: async () => {
                     checked()
                     await runtime.attempt(identity, acceptedTurn.body)
                     attempted = true
@@ -941,7 +949,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   admit()
                   return "taken"
                 }
-                if (error instanceof ComposerSendRefused || error instanceof PromptDropped) {
+                if (mod.turnRefused(error) || error instanceof PromptDropped) {
                   admit()
                   await postFinal({ error: error.message })
                   return "refused"
@@ -1026,6 +1034,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
       if (accept === undefined) return undefined
+      if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
         return {
@@ -1072,4 +1081,70 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       record(event.uuid, row.messageId)
     },
   }
+}
+
+async function pickClaudeModel(
+  session: ModSession,
+  inPane: boolean,
+  value: string,
+): Promise<string> {
+  const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
+    ? value.slice(CLAUDE_PROVIDER.length + 1)
+    : value
+  let refused: string
+  if (inPane) {
+    const printed = (await session.runCommand("model", model)).trim()
+    const lines = printed.split("\n")
+    const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
+    if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
+      return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
+    }
+    refused = printed
+  } else {
+    const set = await session.setModel(model)
+    if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
+    refused = set.deny
+  }
+  const offered = await session
+    .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
+    .then(listedModels)
+    .catch((error: unknown) => ({ error: messageFor(error) }))
+  throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
+}
+
+export interface ClaudeUserTurnRouterOptions extends UserTurnRouterOptions {
+  readonly session: ModSession
+  readonly effortPicked: (effort: ModEffort) => void
+}
+
+function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<ModEffort> {
+  const { session } = options
+  return {
+    connected: () => session.connected(),
+    deliver: (turn) => session.deliver(turn),
+    turnRefused: (error): error is ComposerSendRefused => error instanceof ComposerSendRefused,
+    recordedRow: (eventId) => session.recordedRow(eventId),
+    fork: (question) => session.fork(question),
+    pickModel: (value, inPane) => pickClaudeModel(session, inPane, value),
+    effort: pickedEffort,
+    setEffort: (effort) => session.setEffort(effort),
+    effortSet: (effort) => {
+      options.effortPicked(effort)
+      return thinkingPicked(effort)
+    },
+    runCommand: (name, value, body) => session.runCommand(name, value, body),
+    commandRefused: (name, output) =>
+      name === "effort" &&
+      /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output),
+    errorOutcome: (error) =>
+      error instanceof ModRequestNotSentError
+        ? "not_sent"
+        : error instanceof ModRequestUnansweredError
+          ? undefined
+          : "refused",
+  }
+}
+
+export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): UserTurnRouter {
+  return createModUserTurnRouter(options, claudeUserTurnMod(options))
 }

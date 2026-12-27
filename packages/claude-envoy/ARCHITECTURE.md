@@ -1,7 +1,7 @@
 # Claude Envoy architecture
 
 `@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch: for Claude Code, what pi-envoy and pi-legion are for Oh My Pi.
-It puts the session's Envoy messages into its conversation, makes a person's Dispatch message their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
+It puts the session's Envoy messages into its conversation, makes a person's Dispatch post their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
 The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built from this source.
 `AGENTS.md` has the rules, and `README.md` how each part behaves.
 
@@ -39,13 +39,18 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   An idle prompt and a composer prompt do pass the mod's `session.append` hook, so their UUID is saved before the row.
   Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
-  The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  A prompt that quotes the note again labels it with its message and its attempt, and that label decides whose row it is.
+  A label from before the attempt was printed names only the message.
+  Without an attempt the time decides: the mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
   A Stop takes back a note that is not written yet, and the mod then never writes it.
   A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
   Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.
+  A hook's context labels a person's words with their message and attempt.
+  Where the hook's own record of that context is lost, or names no identity because an earlier release put the message in the inbox, the label says which accepted attempt was shown.
+  A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
@@ -84,7 +89,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A kept handoff serves only the event that it was made for.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
-  Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  Before inbox staging, Envoy transfers the accepted body, its attempt and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  A handoff that an earlier release stored has no attempt, so its label then has none either.
   Receipt setup finishes before the queue attempt becomes durable.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.

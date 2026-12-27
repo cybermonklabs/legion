@@ -24,6 +24,7 @@ import {
   sameBinding,
   sameRow,
 } from "@legion/envoy-client/host/records"
+import type { QuotedMessage } from "../hooks/mod-protocol"
 import {
   CLAUDE_SAVE_SOCKET,
   type ClaudeKeeper,
@@ -79,10 +80,33 @@ export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): 
   return uuid === runId && queueOutcome !== "refused"
 }
 
+function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, QuotedMessage> {
+  const quoted = new Map<string, QuotedMessage>()
+  const notes: ClaudeRecordRow[] = []
+  for (const row of rows) {
+    if (row.noteAt !== undefined && row.mark === undefined) notes.push(row)
+    for (const quote of row.quotes?.toReversed() ?? []) {
+      const digest = personContentDigest(quote.text)
+      const note = notes.findLast(({ uuid, text }) => {
+        const other = quoted.get(uuid) ?? quote
+        return (
+          other.messageId === quote.messageId &&
+          other.attempt === quote.attempt &&
+          personContentDigest(text) === digest
+        )
+      })
+      if (note !== undefined) quoted.set(note.uuid, quote)
+    }
+  }
+  return quoted
+}
+
 /**
  * The row of a saved note whose UUID no record holds, because the process ended or the append failed in between.
- * Only this plugin's own notes count, so words typed by hand never do. The mod writes one note after another, so a
- * note's row is no newer than the save of the next note, and a row that another message holds is out.
+ * Only this plugin's own notes count, so words typed by hand never do. A prompt that quotes the note again names its
+ * message, and its attempt unless an earlier release wrote it. Where that leaves more than one, the time decides: the
+ * mod writes one note after another, so a note's row is no newer than the save of the next note. A row that another
+ * message holds is out.
  */
 function unnamedNoteRow(
   view: RecordView,
@@ -102,20 +126,26 @@ function unnamedNoteRow(
     if (typeof at === "number") notes.set(attempt, { person, at })
   }
   const saved = [...notes]
+  const quoted = quotedNotes(rows)
   for (const [index, [attempt, { person, at }]] of saved.entries()) {
     const ended = view.handledByIdentity.get(attempt)?.outcome.kind
     // A Stop whose outcome is not known leaves open whether the note was written.
     if (!awaitsRow(person) || (ended !== undefined && ended !== "stop-not-known")) continue
     const nextAt = saved[index + 1]?.[1].at ?? Number.POSITIVE_INFINITY
-    const row = rows.find(
+    const written = rows.filter(
       (each) =>
         each.noteAt !== undefined &&
-        each.noteAt >= at &&
-        each.noteAt <= nextAt &&
         each.mark === undefined &&
         !held.has(each.uuid) &&
+        (quoted.get(each.uuid)?.messageId ?? person.id) === person.id &&
         holdsWords(each, person),
     )
+    const row =
+      written.find(({ uuid }) => quoted.get(uuid)?.attempt === person.attempt) ??
+      written.find(
+        ({ uuid, noteAt = 0 }) =>
+          quoted.get(uuid)?.attempt === undefined && noteAt >= at && noteAt <= nextAt,
+      )
     if (attempt === key) return row
     if (row !== undefined) held.add(row.uuid)
   }

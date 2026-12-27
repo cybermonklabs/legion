@@ -38,7 +38,11 @@ afterEach(async () => {
 })
 async function fixture(
   body = "words",
-  options: { readonly mode?: "btw"; readonly firstUpgradedAt?: number } = {},
+  options: {
+    readonly mode?: "btw"
+    readonly firstUpgradedAt?: number
+    readonly attempt?: number
+  } = {},
 ) {
   const configDir = temp()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
@@ -58,10 +62,13 @@ async function fixture(
       checkpoint: { sources: [] },
     }),
   ])
-  const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body }).replaceAll(
-    "steer",
-    options.mode ?? "steer",
-  )
+  const raw = personSendFrame({
+    session: sessionId,
+    eventId: "send",
+    messageId,
+    body,
+    attempt: options.attempt ?? 1,
+  }).replaceAll("steer", options.mode ?? "steer")
   const rendered = renderInbound(raw, sessionId, subject)
   const identity = frameIdentity(binding.sessionId, rendered)
   return { configDir, transcriptPath, records, runtime, raw, rendered, identity, body }
@@ -265,6 +272,41 @@ test.each([
     expect((await restarted.find(f.identity))?.kind).toBe(found)
   },
 )
+
+test("a Retry's words reach the session under their own attempt", async () => {
+  const f = await fixture("ship the release", { attempt: 2 })
+  const uuid = "55555555-5555-4555-8555-555555555555"
+  const delivered: (number | undefined)[] = []
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ attempt, attribute }) => {
+      delivered.push(attempt)
+      await attribute?.(uuid)
+      await appendFile(
+        f.transcriptPath,
+        `${JSON.stringify(storedPrompt(uuid, "ship the release"))}\n`,
+      )
+      return undefined
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  expect((await work.effect).kind).toBe("conversation")
+  expect(delivered).toEqual([2])
+})
+
+test("after a crash, the row of a direct post still names the post", async () => {
+  const f = await fixture()
+  const { person } = f.identity
+  if (person === undefined) throw new Error("expected a person's identity")
+  const post = { ...f.identity, person: { ...person, resource: "comment", direct: true } } as const
+  await f.runtime.attribute(post, "row-post")
+  await f.runtime.close()
+  const restarted = createClaudeRecordRuntime({ binding, records: f.records })
+  runtimes.add(restarted)
+  await restarted.displaysConfirmed()
+  expect(restarted.messageOf("row-post")).toBe(messageId)
+})
 
 test("a message whose words another hook changes is refused to its sender once, and does not wait on", async () => {
   const f = await fixture("ship the release")

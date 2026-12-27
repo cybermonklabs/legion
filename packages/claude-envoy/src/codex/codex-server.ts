@@ -36,7 +36,7 @@ import {
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   name as CODEX_PACKAGE_NAME,
@@ -1532,14 +1532,16 @@ function startCodexThreadRuntime(
       handoff: ManagedCodexHandoff,
       known?: CodexInboxItem["identity"],
     ): Promise<CodexInboxItem> => {
+      const attempt = handoff.attempt ?? undefined
       const identity =
         known ??
         (await stores
           .get(bound.session_id)
-          ?.acceptedIdentity(handoff.messageId, handoff.eventId ?? undefined))
+          ?.acceptedIdentity(handoff.messageId, handoff.eventId ?? undefined, attempt))
       return {
         content: handoff.content,
         dispatchMessageId: handoff.messageId,
+        ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
         take: { sessionId: bound.session_id, messageId: handoff.messageId },
         ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
         ...(identity === undefined ? {} : { identity }),

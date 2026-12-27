@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
-import { createInbox, Empty, StringCodec, type NatsConnection } from "nats";
+import { createInbox, Empty, type NatsConnection } from "@nats-io/nats-core";
 import type { Json } from "./host-records-runtime";
 
-const codec = StringCodec();
 const CHUNK_BYTES = 128 * 1024;
 const WAIT_MS = 60_000;
 
@@ -41,7 +40,7 @@ export class NatsGate {
 }
 
 async function api(connection: NatsConnection, subject: string, body: Json): Promise<Json> {
-  const answer = JSON.parse(codec.decode((await connection.request(`$JS.API.${subject}`, codec.encode(JSON.stringify(body)), { timeout: WAIT_MS })).data)) as Json;
+  const answer = JSON.parse((await connection.request(`$JS.API.${subject}`, JSON.stringify(body), { timeout: WAIT_MS })).string()) as Json;
   assert(!answer.error, `${subject}: ${JSON.stringify(answer.error)}`);
   return answer;
 }
@@ -81,10 +80,10 @@ export async function restoreStream(connection: NatsConnection, backup: StreamBa
   await api(connection, `STREAM.DELETE.${backup.stream}`, {});
   const { deliver_subject: target } = await api(connection, `STREAM.RESTORE.${backup.stream}`, { config: backup.config, state: backup.state });
   for (const chunk of backup.chunks) {
-    const answer = codec.decode((await connection.request(target, chunk, { timeout: WAIT_MS })).data);
+    const answer = (await connection.request(target, chunk, { timeout: WAIT_MS })).string();
     if (answer !== "") assert(!JSON.parse(answer).error, `The restore of ${backup.stream} was refused: ${answer}`);
   }
-  const restored = JSON.parse(codec.decode((await connection.request(target, Empty, { timeout: WAIT_MS })).data)) as Json;
+  const restored = JSON.parse((await connection.request(target, Empty, { timeout: WAIT_MS })).string()) as Json;
   assert(!restored.error, `The restore of ${backup.stream} failed: ${JSON.stringify(restored.error)}`);
   return restored;
 }

@@ -197,6 +197,32 @@ describe("a card handed to the host", () => {
     expect(became).toEqual(["conversation"]);
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("that names the post it delivers settles the post's frame with the written card, once", async () => {
+    const { frames, written } = harness();
+    const post: HandledIdentity = {
+      ...frameOf(1),
+      person: {
+        resource: "comment",
+        id: "post-1",
+        target: "role:reviewer",
+        mode: "steer",
+        attempt: 1,
+      },
+    };
+    const untagged = frameOf(2);
+    const { claim, became } = notingClaim();
+
+    frames.sendCard("s1", "card", "card", post, claim);
+    frames.sendCard("s1", "card", "card", untagged, notingClaim().claim);
+    await frames.written({ card: post });
+    await frames.written({ card: untagged });
+    await frames.written({ card: post });
+
+    expect(written).toEqual([post, untagged]);
+    expect(became).toEqual(["conversation"]);
+  });
+
   test("leaves nothing waiting and releases its claim when the host refuses it", () => {
     const { frames, state, handed } = harness();
     const frame = frameOf(1);

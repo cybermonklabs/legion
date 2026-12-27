@@ -25,7 +25,7 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import { scrub } from "@legion/contracts/held-secrets";
-import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
+import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
   type BrokerSessionName,
   brokerTokenFor,
@@ -35,7 +35,13 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "./errors";
+import {
+  LoggableError,
+  messageFor,
+  type NatsRefusal,
+  natsFailureReason,
+  natsRefusal,
+} from "./errors";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
 
@@ -54,7 +60,7 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
-  refused(code: string): BrokerTokenRefusal | undefined;
+  refused(error: unknown): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
 }
@@ -378,9 +384,7 @@ const RETRY_LAST_MS = 60_000;
 const RETRY_LEAST_MS = 1_000;
 const WARN_AGAIN_MS = 30 * 60_000;
 const REFUSALS_BEFORE_DROP = 2;
-const REFUSED_CODE: `${ErrorCode}` = "AUTHORIZATION_VIOLATION";
-const ERRORED: `${Events.Error}` = "error";
-const RECONNECTED: `${Events.Reconnect}` = "reconnect";
+const REFUSAL_OF_THE_CREDENTIAL: NatsRefusal = "Authorization Violation";
 
 export interface BrokerTokenRefusal {
   readonly droppedBefore: boolean;
@@ -396,16 +400,17 @@ export interface RefusalCountedToken {
 }
 
 export function brokerTokenRefusals(token: RefusalCountedToken): {
-  readonly refused: (code: string) => BrokerTokenRefusal | undefined;
+  readonly refused: (error: unknown) => BrokerTokenRefusal | undefined;
   readonly reset: () => void;
 } {
   let refusals = 0;
   let counting = token.tokenGeneration();
   const droppedFor = new Set<string>();
   return {
-    refused: (code) => {
+    refused: (error) => {
       const live = token.expiresAt().getTime() > Date.now();
-      if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
+      const counts = natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL;
+      if (!counts || !live || token.needsReconnect()) return undefined;
       const generation = token.tokenGeneration();
       if (generation !== counting) {
         counting = generation;
@@ -568,16 +573,16 @@ export function keepNatsCredential(
   void (async () => {
     for await (const status of statuses) {
       if (stopped) return;
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         refusal.reset();
         continue;
       }
-      if (status.type !== ERRORED || typeof status.data !== "string") continue;
-      const counted = credential.refused(status.data);
+      if (status.type !== "error") continue;
+      const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       refusal.warn(
-        `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
+        `the NATS server refused the connection's live broker token (${natsRefusal(status.error)}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
           counted.droppedBefore
             ? "this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
             : "at the second refusal the token is dropped and another traded"
@@ -603,17 +608,12 @@ function watchFileCredential(
   let warned = false;
   void (async () => {
     for await (const status of statuses) {
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         warned = false;
-      } else if (
-        status.type === ERRORED &&
-        typeof status.data === "string" &&
-        status.data.startsWith(`${TOKEN_FILE_UNAVAILABLE}: `) &&
-        !warned
-      ) {
+      } else if (status.type === "error" && status.error instanceof NatsTokenFileError && !warned) {
         warned = true;
-        warn(status.data.slice(TOKEN_FILE_UNAVAILABLE.length + 2));
+        warn(status.error.message);
       }
     }
   })().catch((error: unknown) => {
@@ -658,7 +658,7 @@ export async function followNatsCredential(
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
-      if (status.type !== RECONNECTED) continue;
+      if (status.type !== "reconnect") continue;
       if (!credential.needsReconnect()) return;
       connection.reconnect().catch(() => {});
     }

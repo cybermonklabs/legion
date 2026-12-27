@@ -13,6 +13,7 @@ import {
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { openDelivery, settled } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 
 const temporary = temporaryDirectories("claude-record-delivery-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -91,6 +92,34 @@ test("record outage before admission makes no harness effect", async () => {
   offline = false
   expect(await pending).toBe(true)
   expect(shown).toHaveLength(1)
+})
+
+test("the card of a direct post names the post to Claude Code, and a mention's card does not", async () => {
+  const f = await fixture()
+  const named: (string | undefined)[] = []
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content, dispatchMessageId }) {
+      named.push(dispatchMessageId)
+      await f.row(`row-${named.length}`, content)
+    },
+  })
+  const post = "44444444-4444-4444-8444-444444444444"
+  const mention = "55555555-5555-4555-8555-555555555555"
+  const issue = { direct_session_id: null, issue_key: "CORE-1", artifact_id: null }
+  for (const [postId, owner] of [
+    [post, undefined],
+    [mention, issue],
+  ] as const) {
+    const raw = personPostFrame({
+      session: sessionId,
+      eventId: `event-${postId}`,
+      postId,
+      body: "Look at the build.",
+      ...(owner === undefined ? {} : { owner }),
+    })
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+  }
+  expect(named).toEqual([post, undefined])
 })
 
 test("burst admits distinct messages while an earlier row waits", async () => {

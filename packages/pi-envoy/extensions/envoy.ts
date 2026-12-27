@@ -235,6 +235,7 @@ import {
   HOST_RECORD_ENTRY,
   handledAttemptKey,
   handledMessages,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -293,10 +294,10 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
-import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
@@ -457,7 +458,12 @@ function liveSessionSettings(live: LiveAgentSession | undefined): AgentStreamSet
   };
 }
 
-const codec = StringCodec();
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const codec = {
+  encode: (text: string) => encoder.encode(text),
+  decode: (bytes: Uint8Array) => decoder.decode(bytes),
+};
 
 const NATS_CONNECT = Symbol.for("legion.pi-envoy.nats-connect");
 
@@ -601,8 +607,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
-
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
@@ -1344,7 +1348,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const status of watched.status()) {
         if (connection !== watched) return;
-        if (status.type !== Events.Reconnect) continue;
+        if (status.type !== "reconnect") continue;
         unanswered.delete(watched);
         renewRelayEpoch();
       }
@@ -2055,9 +2059,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   /** The Dispatch that a relay's session reads and accepts from, while the relay is open. */
-  const relayDispatch = (owner: Relay) => {
+  const relayDispatch = (owner: Relay, timeoutMs: number) => {
     if (!relayOpen(owner)) throw new Error("the relay of the session is closed");
-    return timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID);
+    return timedDispatchClient(timeoutMs, () => owner.sessionID);
   };
 
   /** What a Stop told the person of an attempt that was begun here and has no completion. */
@@ -2066,7 +2070,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery
   ): Promise<StopOutcome | undefined> =>
     owner.attempts.has(handledAttemptKey(delivery.id, delivery.attempt))
-      ? await readStopOutcome(async () => relayDispatch(owner), owner.sessionID, delivery)
+      ? await readStopOutcome(
+          async (timeoutMs) => relayDispatch(owner, timeoutMs),
+          owner.sessionID,
+          delivery
+        )
       : undefined;
 
   const acceptedUserTurn = (
@@ -2083,10 +2091,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         throw new Error("the accepting session's relay is closed");
       },
       // A Stop can end the message while its attempt is saved, and then Dispatch is not asked.
-      dispatch: async () =>
+      dispatch: async (timeoutMs) =>
         input.cancellation.signal.aborted
           ? undefined
-          : timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+          : timedDispatchClient(timeoutMs, () => owner.sessionID),
       frame,
       handle: async (key) => {
         await heldByRecords(owner, input, () =>
@@ -2104,6 +2112,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (refusal.reason === "handled") {
           logger.warn(
             "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
+            fields
+          );
+          return;
+        }
+        if (refusal.reason === "withdrawn") {
+          logger.warn(
+            "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
             fields
           );
           return;
@@ -2380,7 +2395,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -2923,8 +2939,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const session = owner.sessionID;
     let rendered = initial;
     const envelope = rendered.envelope;
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
+    const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -3910,9 +3925,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       attempts: new Set(
         [...view.attempts.values()].flatMap(({ payload }) => {
           const person = payload.identity.person;
-          return person?.resource === "message"
-            ? [handledAttemptKey(person.id, person.attempt)]
-            : [];
+          return isTargetedPost(person) ? [handledAttemptKey(person.id, person.attempt)] : [];
         })
       ),
       delivery,
@@ -3928,7 +3941,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       missing: undefined,
       tellUntold: untoldWithdrawals(view, Date.now(), {
         sessionId: id,
-        dispatch: async () => relayDispatch(owner),
+        dispatch: async (timeoutMs) => relayDispatch(owner, timeoutMs),
         isCommand: (body) => commandKind(body) !== undefined,
         tell: (delivery, error) => postDispatchReply(delivery, { error }, id),
         save: (identity, outcome) => records.complete(identity, outcome),

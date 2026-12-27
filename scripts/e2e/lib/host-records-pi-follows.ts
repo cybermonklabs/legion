@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { StringCodec } from "nats";
+import { Kvm } from "@nats-io/kv";
 import { Refusal } from "./host-records-options";
 import { PiListenerGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
@@ -25,7 +25,6 @@ export type PiAccess = (session: string) => Promise<PiAccessFixture>;
 
 type Roles = { role: string; own: string; roleOnly: string; environment: Readonly<Record<string, string>> };
 type Post = { words: string; topic: string };
-const codec = StringCodec();
 
 /** The role names a second topic and the session's own one, so its end must leave the own one. */
 function rolesFor(own: string, roleOnly: string, project?: string): Roles {
@@ -81,12 +80,12 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
   await scenarios.follow(host, own);
   const owed: Post[] = [];
   await scenarios.restart(host, async () => {
-    const rows = await scenarios.relay.connection.jetstream().views.kv("envoy_interests", { bindOnly: true });
+    const rows = await new Kvm(scenarios.relay.connection).open("envoy_interests");
     const entry = await rows.get(host.id);
     assert(entry, "The listener holds no row of the stopped session");
-    const row = JSON.parse(codec.decode(entry.value)) as Json;
+    const row = JSON.parse(entry.string()) as Json;
     assert(Array.isArray(row.topics), "The listener's row is not one plain record");
-    await rows.update(host.id, codec.encode(JSON.stringify({ ...row, topics: [...row.topics, listed] })), entry.revision);
+    await rows.update(host.id, JSON.stringify({ ...row, topics: [...row.topics, listed] }), entry.revision);
     await scenarios.awaitFollow(host.id, listed, true);
     owed.push(await post(scenarios, host, listed, "owed-listener-only"), await post(scenarios, host, own, "owed-own"));
   });
@@ -160,10 +159,10 @@ async function startUnheld(scenarios: PiScenarios, host: PiHost, gate: PiListene
   let watching: Promise<void> | undefined;
   await scenarios.restart(host, async () => {
     owed = await owedPosts(scenarios, host, roles);
-    const claims = await scenarios.relay.connection.jetstream().views.kv("envoy_roles", { bindOnly: true });
+    const claims = await new Kvm(scenarios.relay.connection).open("envoy_roles");
     for await (const key of await claims.keys()) {
       const entry = await claims.get(key);
-      if (entry?.operation === "PUT" && (JSON.parse(codec.decode(entry.value)) as Json).holder_session_id === host.id) await claims.purge(key);
+      if (entry?.operation === "PUT" && (JSON.parse(entry.string()) as Json).holder_session_id === host.id) await claims.purge(key);
     }
     await until("the role to have no holder", async () => await scenarios.holder(roles.role) === undefined ? true : undefined);
     const from = gate.calls.length;

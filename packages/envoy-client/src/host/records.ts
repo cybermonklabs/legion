@@ -85,6 +85,8 @@ export type NoDisplayOutcome =
       readonly kind: "refused" | "withdrawn" | "failed" | "passed-over";
       readonly shown: false;
       readonly reason: string;
+      /** Set where Dispatch itself said that a Stop withdrew the message, so no person is still to be told. */
+      readonly knownToDispatch?: true | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
@@ -395,7 +397,14 @@ const answerOutcomes = [
     })
     .passthrough(),
   ...(["refused", "withdrawn", "failed", "passed-over"] as const).map((kind) =>
-    z.object({ kind: z.literal(kind), shown: z.literal(false), reason: z.string() }).passthrough()
+    z
+      .object({
+        kind: z.literal(kind),
+        shown: z.literal(false),
+        reason: z.string(),
+        knownToDispatch: z.literal(true).optional(),
+      })
+      .passthrough()
   ),
 ] as const;
 export const ConfirmedOutcomeSchema = z.union([

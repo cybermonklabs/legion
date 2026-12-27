@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { nkeys } from "nats";
+import { nkeys } from "@nats-io/nats-core";
 
 const [directory] = process.argv.slice(2);
 if (!directory) throw new Error("Usage: host-records-codex-hub.ts DIRECTORY");

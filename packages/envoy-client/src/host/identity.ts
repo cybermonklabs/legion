@@ -18,6 +18,8 @@ export const PersonIdentitySchema = z
     mode: z.enum(["aside", "btw", "steer"]),
     attempt: z.number().int().positive(),
     edited_at: z.iso.datetime({ offset: true }).optional(),
+    /** Set on a comment that is a direct post. A comment without it only mentions the session. */
+    direct: z.literal(true).optional(),
   })
   .passthrough();
 export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;

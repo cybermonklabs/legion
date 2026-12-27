@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { connect, headers as natsHeaders, StringCodec, type NatsConnection } from "nats";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import { headers as natsHeaders, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { record, until, type Json } from "./host-records-runtime";
 import type { Host, Rig } from "./host-records-host";
 
 const HELD_TURN_MS = 1_000;
 const WALKED_LIFE_MS = 20_000;
-const codec = StringCodec();
 export type ReceiptObserver = { delivery(frame: Json): void; reply(answer: Json): void; turn(row: Json): void };
 export class Relay {
   readonly deliveries: Json[] = [];
@@ -22,7 +24,7 @@ export class Relay {
     const relay = new Relay(rig, await connect({ servers: rig.localNats, name: "host-records-proof", timeout: 10_000 }), evidence);
     relay.connection.subscribe("notifications.envoy.deliver.*", { callback(error, message) {
       if (error) { relay.failure = error; return; }
-      const row = { at: Date.now(), session: message.subject.slice("notifications.envoy.deliver.".length), data: codec.decode(message.data), reply: message.reply, headers: Object.fromEntries(message.headers ?? []) };
+      const row = { at: Date.now(), session: message.subject.slice("notifications.envoy.deliver.".length), data: message.string(), reply: message.reply, headers: Object.fromEntries(message.headers ?? []) };
       if (relay.receiptObserver) { relay.receiptObserver.delivery(row); return; }
       relay.deliveries.push(row);
       if (message.reply) relay.replySubjects.add(message.reply);
@@ -33,14 +35,14 @@ export class Relay {
     for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.*.*.>"]) relay.connection.subscribe(subject, { callback(error, message) {
       if (error) { relay.failure = error; return; }
       if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
-      const row = { at: Date.now(), subject: message.subject, data: codec.decode(message.data) };
+      const row = { at: Date.now(), subject: message.subject, data: message.string() };
       if (relay.receiptObserver) { relay.receiptObserver.reply(row); return; }
       relay.replies.push(row);
       record(evidence, { kind: "reply", ...row });
     } });
     relay.connection.subscribe("agentstream.*.frames", { callback(error, message) {
       if (error) { relay.failure = error; return; }
-      const row = { at: Date.now(), session: message.subject.split(".")[1], frame: JSON.parse(codec.decode(message.data)) };
+      const row = { at: Date.now(), session: message.subject.split(".")[1], frame: JSON.parse(message.string()) };
       if (relay.receiptObserver) { relay.receiptObserver.turn(row); return; }
       relay.turns.push(row);
       record(evidence, { kind: "host-frame", ...row });
@@ -119,7 +121,7 @@ export class Relay {
     return this.post(this.rig.dispatch, `/api/v1/issues/${issueKey}/comments`, { body }, true);
   }
   watchTurns(session: string): () => void {
-    const ping = () => this.connection.publish(`agentstream.${session}.control`, codec.encode(JSON.stringify({ v: 1, type: "watch" })));
+    const ping = () => this.connection.publish(`agentstream.${session}.control`, JSON.stringify({ v: 1, type: "watch" }));
     ping();
     const timer = setInterval(ping, 5_000);
     return () => clearInterval(timer);
@@ -127,7 +129,7 @@ export class Relay {
   async publish(session: string, marker: string, additions: Json = {}, topic = `notifications.agent.${session}`): Promise<Json> {
     const id = randomUUID();
     const envelope = { event_id: id, source: "agent", source_session: "host-records-driver", source_event_id: id, topic, dedupe_key: `host-records-${id}`, issued_at: Date.now(), payload_summary: marker, trace_id: id, ...additions };
-    const ack = await this.connection.jetstream().publish(topic, codec.encode(JSON.stringify(envelope)));
+    const ack = await jetstream(this.connection).publish(topic, JSON.stringify(envelope));
     record(this.evidence, { kind: "published", at: Date.now(), envelope, ack });
     return { envelope, ack };
   }
@@ -142,18 +144,18 @@ export class Relay {
     hdr.set("Envoy-Delivered", "1");
     hdr.set("Envoy-Stored-At", options.storedAt ?? new Date().toISOString());
     const floor = this.deliveries.length;
-    this.connection.publish(`notifications.envoy.deliver.${session}`, codec.encode(rawEnvelope), { reply, headers: hdr });
+    this.connection.publish(`notifications.envoy.deliver.${session}`, rawEnvelope, { reply, headers: hdr });
     await this.connection.flush();
     record(this.evidence, { kind: "direct-to-host", at: Date.now(), session, reply, subject: hdr.get("Envoy-Subject"), streamSeq: hdr.get("Envoy-Stream-Seq") });
     return until("the direct relay frame to reach the host", () => this.deliveries.slice(floor).find((row) => row.reply === reply));
   }
   async replay(delivery: Json, target = delivery.session): Promise<Json> {
-    const ack = await this.connection.jetstream().publish(`notifications.agent.${target}`, codec.encode(delivery.data));
+    const ack = await jetstream(this.connection).publish(`notifications.agent.${target}`, delivery.data);
     record(this.evidence, { kind: "replayed-new-sequence", at: Date.now(), original: delivery, ack });
     return ack;
   }
   async deleteInterestRow(session: string): Promise<void> {
-    const kv = await this.connection.jetstream().views.kv("envoy_interests");
+    const kv = await new Kvm(this.connection).open("envoy_interests");
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
@@ -170,7 +172,7 @@ export class Relay {
     await this.shortenedLife(streamName, throughSeq, false);
   }
   private async shortenedLife(streamName: string, throughSeq: number, read: boolean): Promise<void> {
-    const { streams } = await this.connection.jetstreamManager();
+    const { streams } = await jetstreamManager(this.connection);
     const { config: original } = await streams.info(streamName);
     const live = async (ms: number): Promise<void> => {
       const { config } = await streams.info(streamName);
@@ -178,11 +180,8 @@ export class Relay {
       await streams.update(streamName, { ...config, max_age: maxAge, duplicate_window: Math.min(original.duplicate_window || maxAge, maxAge) });
     };
     const walked = async (): Promise<number> => {
-      const place = await streams.getMessage("KV_envoy_known_sessions", { last_by_subj: "$KV.envoy_known_sessions.expiry.walk" }).catch((error: unknown) => {
-        if (String(error).includes("no message found")) return undefined;
-        throw error;
-      });
-      return place === undefined ? 0 : JSON.parse(codec.decode(place.data)).through;
+      const place = await streams.getMessage("KV_envoy_known_sessions", { last_by_subj: "$KV.envoy_known_sessions.expiry.walk" });
+      return place === null ? 0 : JSON.parse(place.string()).through;
     };
     try {
       if (read) await until(`the listener's walk to read ${streamName} through ${throughSeq}`, async () => {
@@ -190,16 +189,18 @@ export class Relay {
         if (place >= throughSeq) return true;
         const { state } = await streams.info(streamName);
         const next = await streams.getMessage(streamName, { seq: Math.max(place + 1, state.first_seq) });
+        assert(next, `${streamName} holds no message at ${Math.max(place + 1, state.first_seq)}`);
         // The walk reads a message at two thirds of its life.
         await live(Math.max(WALKED_LIFE_MS, (Date.now() - next.time.getTime()) * 1.3));
         await Bun.sleep(1_000);
         return undefined;
       }, 300_000);
-      if (!read) await live(1_000);
+      const last = read ? await streams.getMessage(streamName, { seq: throughSeq }) : null;
+      await live(Math.max(1_000, last === null ? 0 : Date.now() - last.time.getTime()));
       await until(`JetStream ${streamName} first_seq > ${throughSeq}`, async () => {
         const { state } = await streams.info(streamName);
         return state.first_seq > throughSeq || state.messages === 0 ? true : undefined;
-      }, 120_000);
+      }, 30_000);
     } finally {
       const { config } = await streams.info(streamName);
       await streams.update(streamName, { ...config, max_age: original.max_age, duplicate_window: original.duplicate_window });
