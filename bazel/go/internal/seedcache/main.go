@@ -5,6 +5,19 @@
 // go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. The seed is
 // an argument, not a variable, because some tests run go with the LEGION_ variables removed.
 //
+// "seedcache exec <seed> <command> [argument]..." runs a build action's command with that
+// GOCACHEPROG set, says on standard error how many cache entries its go commands took from the seed
+// and how many the seed did not hold, and fails a command that took none: the seed was then built
+// with other flags, another toolchain or other module versions, and the action compiled everything.
+//
+// "seedcache keep <seed> <built in> <command> [argument]..." does the same for the action that makes a
+// seed, and then leaves in the seed only the entries the command took. go keys some entries by the
+// paths of the build that wrote them, so a second build at other paths takes just what a later action
+// can take. An entry whose content names <built in>, the directory the seed was built in, is left out
+// too: go writes that path into the source it generates for a package with cgo. So the seed's bytes do
+// not depend on where it was built. The index entries, a small file each in a GOCACHE, become the
+// lines of one file, index, without their times: a seed is fetched file by file.
+//
 // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
 // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
 // go build -o only when the file's path starts with GOCACHE as written (moveOrCopyFile in
@@ -21,8 +34,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,7 +87,11 @@ func (s store) get(action []byte) (e entry, ok bool) {
 	if err != nil {
 		return entry{}, false
 	}
-	fields := strings.Fields(string(data))
+	return s.read(string(data), action)
+}
+
+func (s store) read(index string, action []byte) (e entry, ok bool) {
+	fields := strings.Fields(index)
 	if len(fields) != 5 || fields[0] != "v1" || fields[1] != hex.EncodeToString(action) {
 		return entry{}, false
 	}
@@ -107,6 +127,40 @@ func (s store) get(action []byte) (e entry, ok bool) {
 	}
 	f.Close()
 	return entry{output: output, size: size, time: time.Unix(0, nanos), path: path}, true
+}
+
+const indexFile = "index"
+
+type indexed struct {
+	store
+	lines map[string]string
+}
+
+func (s indexed) get(action []byte) (e entry, ok bool) {
+	line, ok := s.lines[hex.EncodeToString(action)]
+	if !ok {
+		return entry{}, false
+	}
+	return s.read(line, action)
+}
+
+func openSeed(dir string) (interface{ get([]byte) (entry, bool) }, error) {
+	data, err := os.ReadFile(filepath.Join(dir, indexFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return store(dir), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seed := indexed{store: store(dir), lines: map[string]string{}}
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) != 5 {
+			return nil, fmt.Errorf("seedcache: %s of %s holds %q", indexFile, dir, line)
+		}
+		seed.lines[fields[1]] = line
+	}
+	return seed, nil
 }
 
 type quoted struct {
@@ -269,17 +323,24 @@ func writeAtomic(path string, data []byte) error {
 }
 
 type server struct {
-	own, seed store
-	now       func() time.Time
+	own  store
+	seed interface{ get([]byte) (entry, bool) }
+	now  func() time.Time
+	uses *uses
 }
+
+type uses struct{ seeded, missed [][]byte }
 
 func (s server) get(req request) response {
 	res := response{ID: req.ID}
 	e, ok := s.own.get(req.ActionID)
 	if !ok {
-		e, ok = s.seed.get(req.ActionID)
+		if e, ok = s.seed.get(req.ActionID); ok {
+			s.uses.seeded = append(s.uses.seeded, req.ActionID)
+		}
 	}
 	if !ok {
+		s.uses.missed = append(s.uses.missed, req.ActionID)
 		res.Miss = true
 		return res
 	}
@@ -368,12 +429,151 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("seedcache: linking the seed into GOCACHE: %w", err)
 	}
-	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now}
-	return s.serve(os.Stdin, os.Stdout)
+	held, err := openSeed(seed)
+	if err != nil {
+		return err
+	}
+	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: held, now: time.Now, uses: &uses{}}
+	if err := s.serve(os.Stdin, os.Stdout); err != nil {
+		return err
+	}
+	return s.uses.record(os.Getenv(usesEnv))
+}
+
+const usesEnv = "SEEDCACHE_USES"
+
+func (u uses) record(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	var lines []byte
+	for _, action := range u.seeded {
+		lines = fmt.Appendf(lines, "seeded %x\n", action)
+	}
+	for _, action := range u.missed {
+		lines = fmt.Appendf(lines, "missed %x\n", action)
+	}
+	return writeAtomic(filepath.Join(dir, strconv.Itoa(os.Getpid())), lines)
+}
+
+func readUses(dir string) (seeded, missed map[string]bool, err error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	actions := map[string]map[string]bool{"seeded": {}, "missed": {}}
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			return nil, nil, err
+		}
+		for line := range strings.Lines(string(data)) {
+			use, action, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+			if !ok || actions[use] == nil {
+				return nil, nil, fmt.Errorf("%s holds %q", file.Name(), line)
+			}
+			actions[use][action] = true
+		}
+	}
+	return actions["seeded"], actions["missed"], nil
+}
+
+func execute(args []string) (seeded map[string]bool, err error) {
+	if len(args) < 2 {
+		return nil, errors.New("usage: seedcache exec <seed> <command> [argument]..., or seedcache keep <seed> <built in> <command> [argument]...")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	seed, err := filepath.Abs(args[0])
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(self+seed, "'") {
+		return nil, fmt.Errorf("seedcache: GOCACHEPROG cannot name %s and %s: a path holds a quote", self, seed)
+	}
+	dir, err := os.MkdirTemp("", "seedcache-uses-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	cmd := exec.Command(args[1], args[2:]...)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GOCACHEPROG='%s' '%s'", self, seed), usesEnv+"="+dir)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("seedcache: %s: %w", args[1], err)
+	}
+	seeded, missed, err := readUses(dir)
+	if err != nil {
+		return nil, fmt.Errorf("seedcache: reading how the seed was used: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "seedcache: %d cache entries came from the seed %s, and it did not hold %d\n", len(seeded), filepath.Base(seed), len(missed))
+	if len(seeded) == 0 {
+		return nil, fmt.Errorf("seedcache: the seed %s held no entry this build asked for: it was built with other flags, another toolchain or other modules", args[0])
+	}
+	return seeded, nil
+}
+
+func (s store) keep(actions map[string]bool, builtIn string) error {
+	kept := map[string]bool{}
+	var index []byte
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
+		action, err := hex.DecodeString(name)
+		if err != nil {
+			return err
+		}
+		e, ok := s.get(action)
+		if !ok {
+			return fmt.Errorf("seedcache: the seed no longer holds %s", name)
+		}
+		content, err := os.ReadFile(e.path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(content, []byte(builtIn)) {
+			continue
+		}
+		index = fmt.Appendf(index, "v1 %x %x %d 0\n", action, e.output, e.size)
+		kept[s.file(e.output, "-d")] = true
+	}
+	err := filepath.WalkDir(string(s), func(path string, d os.DirEntry, err error) error {
+		fanOut := d != nil && d.IsDir() && len(d.Name()) == 2
+		switch {
+		case err != nil || path == string(s) || fanOut:
+			return err
+		case !kept[path]:
+			err = os.RemoveAll(path)
+		}
+		if err == nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(string(s), indexFile), index, 0o666)
+}
+
+func command(args []string) error {
+	switch {
+	case len(args) > 0 && args[0] == "exec":
+		_, err := execute(args[1:])
+		return err
+	case len(args) > 2 && args[0] == "keep":
+		seed, builtIn := args[1], args[2]
+		seeded, err := execute(append([]string{seed}, args[3:]...))
+		if err != nil {
+			return err
+		}
+		return store(seed).keep(seeded, builtIn)
+	}
+	return run(args)
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := command(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

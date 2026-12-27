@@ -322,6 +322,22 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ action: "list", project: "bad" }).success).toBe(false);
   });
 
+  test("reads as a native array: Array.isArray, JSON.stringify, concat and its length", () => {
+    const specs = [...dispatchToolSpecs];
+    expect(Array.isArray(dispatchToolSpecs)).toBe(true);
+    expect(Object.prototype.toString.call(dispatchToolSpecs)).toBe("[object Array]");
+    expect(JSON.stringify(dispatchToolSpecs)).toBe(JSON.stringify(specs));
+    expect(JSON.parse(JSON.stringify(dispatchToolSpecs))).toHaveLength(specs.length);
+    const head: unknown[] = ["head"];
+    expect(head.concat(dispatchToolSpecs)).toEqual(["head", ...specs]);
+    expect(Object.getOwnPropertyDescriptor(dispatchToolSpecs, "length")).toEqual({
+      value: specs.length,
+      writable: true,
+      enumerable: false,
+      configurable: false,
+    });
+  });
+
   test("dispatch_related takes a project key and refuses anything else by name", () => {
     const schema = schemaFor("dispatch_related");
 

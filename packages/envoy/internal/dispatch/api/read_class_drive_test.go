@@ -36,6 +36,7 @@ type rowDrive struct {
 	readOnlyRefused bool
 	volatile        []volatileMember
 	credential      *credentialAnswer
+	provenSession   bool
 	expiredLink     bool
 	stored          string
 }
@@ -43,6 +44,8 @@ type rowDrive struct {
 func statementOf(pattern string) *regexp.Regexp {
 	return regexp.MustCompile(`(?is)` + pattern)
 }
+
+const reportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.issue_key\s*=\s*\$1\s+and\s+r\.run_id\s*=\s*\$2\b`
 
 const noBroker = "it relays the secrets broker, which this rig does not configure, and answers its no-broker answer from memory"
 
@@ -174,6 +177,16 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
+	latestReportReadRow: {
+		target:        "/api/v2/issues/$reportIssue/runs/$reportRun/report",
+		statement:     statementOf(reportReadIssueScope + `\s+order\s+by\s+r\.seq\s+desc\s+limit\s+1\b`),
+		provenSession: true,
+	},
+	receiptReportReadRow: {
+		target:        "/api/v2/issues/$reportIssue/runs/$reportRun/reports/$reportReceipt",
+		statement:     statementOf(reportReadIssueScope + `\s+and\s+r\.id\s*=\s*\$3\b`),
+		provenSession: true,
+	},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
@@ -545,8 +558,8 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // read-only credential is sent first, so nothing its writer writes is what the read-only request
 // read. Before the personal pair, P's read-only token is left with no last use and P's writer with
 // one staged past the run (startPersonalPair, runLeft): the read-only request makes its last-use
-// write, under both answers, and the writer's request makes none however late in the run it
-// comes, so no row of the drive checks agentTokenUse's minute.
+// write where the server sent none of that token's in the minute, under both answers, and the
+// writer's request makes none however late in the run, so no row checks agentTokenUse's minute.
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
@@ -719,6 +732,9 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	}
 	for _, pair := range w.pairs() {
 		readOnly, writer := pair[0], pair[1]
+		if drive.provenSession && readOnly.personal {
+			continue
+		}
 		what := readOnly.who + " on " + target
 		w.tracer.settle(t, "before "+what)
 		if readOnly.personal {
@@ -768,6 +784,10 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		}
 		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
 			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+		}
+		if drive.provenSession {
+			w.reportRead.requireReceipt(t, target, answer)
+			w.reportRead.requireReceipt(t, target, answered)
 		}
 		if difference := answerDifference(answer, answered, drive.volatile, drive.credential); difference != "" {
 			t.Errorf("%s: %s", what, difference)

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
+	"github.com/sjawhar/envoy/internal/lint/flusherror"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
@@ -53,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
+	"github.com/sjawhar/envoy/internal/lint/searchitemswriters"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
@@ -86,6 +88,7 @@ func Analyzers() []*analysis.Analyzer {
 		eventtypes.Analyzer,
 		expectsreply.Analyzer,
 		fixtureimports.Analyzer,
+		flusherror.Analyzer,
 		formgate.Analyzer,
 		goingauthorrule.Analyzer,
 		headcuts.Analyzer,
@@ -107,6 +110,7 @@ func Analyzers() []*analysis.Analyzer {
 		routefiles.Analyzer,
 		schemawake.Analyzer,
 		searchcallers.Analyzer,
+		searchitemswriters.Analyzer,
 		searchlabel.Analyzer,
 		sessiontopics.Analyzer,
 		specgraphimports.Analyzer,
