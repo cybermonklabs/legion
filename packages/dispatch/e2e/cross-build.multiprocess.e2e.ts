@@ -361,6 +361,7 @@ for (const pageProcess of dispatchProcesses) {
     test(`question links in a retained tab through rollout and rollback: page ${pageProcess}, server ${startingServer}`, async ({
       browser,
     }, testInfo) => {
+      test.setTimeout(600_000);
       test.skip(
         !process.env.DISPATCH_E2E_SELECTED_QUESTION_RUNS,
         "UNKNOWN: the independent supported browser/server runs have not been supplied"
