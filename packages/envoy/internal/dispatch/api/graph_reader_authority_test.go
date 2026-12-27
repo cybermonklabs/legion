@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,6 +270,14 @@ func TestWarmGraphReadsRecheckTheServedRevisionAndParent(t *testing.T) {
 		}
 	}
 	observe("Retain ten rows after reload", false)
+	observe("Retain ten rows after reload", false)
+	createInteractionIssue(t, r.handler, "OTH", "Another visible issue", "No relationship to the check.")
+	observe("Retain ten rows after reload", false)
+	requireTaken(t, "reopen the check", writeStateAs(t, r.handler, r.issue.Key, check.Address, "proposed", "alice"), http.StatusOK)
+	if got := readCoverage(t, r.handler, r.issue.Key); len(got.Requirements) != 1 || got.Requirements[0].Checks != 0 || !slices.Contains(got.Gaps, req.Address+" has no check") {
+		t.Fatalf("a proposed check still covers its requirement: %+v", got)
+	}
+	requireTaken(t, "settle the same check", r.asAlice(http.MethodPost, statePath(r.issue.Key, check.Address, "settle"), nil), http.StatusOK)
 	observe("Retain ten rows after reload", false)
 	const updated = "Show only the fifth row"
 	createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": req.Address, "text": updated})
