@@ -26,13 +26,15 @@ func ReadStandingPersonHolds(ctx context.Context, pool TxPool, issue string) ([]
 
 // ConsumePersonHoldsTx consumes, in tx, every person hold standing at issue's current generation,
 // its tasks' and its own, and returns them. by names the actor or event that released them and
-// consumption the event; a hold already consumed stays as its first consumption wrote it.
+// consumption the event; a hold already consumed stays as its first consumption wrote it, and a
+// consumption that a consumed hold of issue already carries, from any conversion, takes nothing.
 func ConsumePersonHoldsTx(ctx context.Context, tx pgx.Tx, issue, by, consumption string) ([]PersonHold, error) {
 	if by == "" || consumption == "" {
 		return nil, fmt.Errorf("consume the person holds of %s: the actor and the consumption are required", issue)
 	}
 	rows, err := tx.Query(ctx, `update person_holds h set consumed_at = now(), consumed_by = $2, consumption_id = $3
 		from issues i where i.key = $1 and h.issue = i.key and h.generation = i.generation and h.consumed_at is null
+			and not exists (select 1 from person_holds e where e.issue = $1 and e.consumption_id = $3)
 		returning h.id, h.conversion_id::text, h.issue, h.generation, h.plan_version, h.task, h.hold_reason, h.waits_for, h.held_at`,
 		issue, by, consumption)
 	if err != nil {

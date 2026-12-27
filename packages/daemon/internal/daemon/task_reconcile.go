@@ -875,7 +875,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		case resumeStopped:
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			if err == nil && fact.DispatchUser() != "" {
-				released, err = store.ConsumePersonHoldsTx(ctx, tx, hint.Issue, "person "+fact.DispatchUser(), event)
+				released, err = releasePersonHolds(ctx, tx, records, hint.Issue, fact, event)
 			}
 		}
 		return err
@@ -913,6 +913,17 @@ type taskLifecycleWrite func(context.Context, pgx.Tx) error
 
 func (fn taskLifecycleWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
 	return intake.Result{}, fn(ctx, tx)
+}
+
+func releasePersonHolds(ctx context.Context, tx pgx.Tx, records record.Store, issue string, fact intake.DispatchIssue, event string) ([]store.PersonHold, error) {
+	current, err := records.Issue(ctx, tx, issue)
+	if err != nil || current == nil {
+		return nil, err
+	}
+	if readmitted := current.Readmitted(); readmitted != nil && fact.Seq <= readmitted.Seq {
+		return nil, nil
+	}
+	return store.ConsumePersonHoldsTx(ctx, tx, issue, "person "+fact.DispatchUser(), event)
 }
 
 func (q *taskIssueQueue) outsideSourcesForTeam(ctx context.Context, issue string) ([]string, error) {

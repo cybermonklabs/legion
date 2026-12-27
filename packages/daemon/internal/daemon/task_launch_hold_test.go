@@ -321,7 +321,7 @@ func TestAPersonHoldOfTheIssueRefusesEveryTaskAndEveryTake(t *testing.T) {
 		t.Fatalf("a take of task plan is pending=%t (%v), want none saved while the issue is held", pending, err)
 	}
 
-	restarted := h.runtime()
+	restarted := h.rebooted()
 	h.launch(restarted, "build")
 	h.offer(restarted, "plan")
 	h.wantSpawns("after a restart over the same store", map[string]int{"build": 0, "check": 0})

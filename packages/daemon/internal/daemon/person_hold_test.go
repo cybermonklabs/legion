@@ -163,6 +163,101 @@ func TestAPersonsTodoReleasesTheIssuesPersonHoldsOnce(t *testing.T) {
 	}
 }
 
+func readPersonTodo(t *testing.T, queue *taskIssueQueue, events *lifecycleEvents, id int64, actor string) {
+	t.Helper()
+	events.move(id, actor, "todo", "")
+	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: id, Event: id}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func personHoldsByConversion(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select c.state || '/' || h.generation || '/' || h.task || '/' || coalesce(h.consumption_id, '-')
+		from person_holds h join upgrade_cutover c using (conversion_id) order by c.state, h.generation, h.task`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func convertAgain(t *testing.T, st *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`update upgrade_cutover set state = 'reversed', state_at = now() where state <> 'reversed'`,
+		`insert into upgrade_cutover (state, recorded_versions, admission_contract) values ('converted', '{}', 'legion-upgrade-repair-1')`,
+	} {
+		if _, err := st.Pool().Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAReplayedTodoConsumesNoHoldOfALaterConversion(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "")
+	events := &lifecycleEvents{}
+	client := lifecycleServer(t, events)
+	const alice, bob = `{"kind":"user","id":"alice"}`, `{"kind":"user","id":"bob"}`
+	queue := lifecycleQueue(t, st, client)
+	readPersonTodo(t, queue, events, 4, alice)
+	if got, want := personHoldsByConversion(t, st), []string{"native/1//dispatch-4", "native/1/build/dispatch-4"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a person's todo = %q, want %q", got, want)
+	}
+	convertAgain(t, st)
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "")
+	later := []string{"converted/1//-", "converted/1/build/-", "reversed/1//dispatch-4", "reversed/1/build/dispatch-4"}
+
+	readPersonTodo(t, queue, events, 4, alice)
+	if got := personHoldsByConversion(t, st); !slices.Equal(got, later) {
+		t.Fatalf("person holds after the todo was read again = %q, want %q: the later conversion's holds stand", got, later)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `delete from processed_events where source = 'dispatch' and event_id = 'dispatch-4'`); err != nil {
+		t.Fatal(err)
+	}
+	readPersonTodo(t, lifecycleQueue(t, st, client), events, 4, alice)
+	if got := personHoldsByConversion(t, st); !slices.Equal(got, later) {
+		t.Fatalf("person holds after the todo was replayed with no mark of its first read = %q, want %q", got, later)
+	}
+
+	readPersonTodo(t, queue, events, 7, bob)
+	if got, want := personHoldsByConversion(t, st), []string{"converted/1//dispatch-7", "converted/1/build/dispatch-7",
+		"reversed/1//dispatch-4", "reversed/1/build/dispatch-4"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a later person's todo = %q, want %q", got, want)
+	}
+}
+
+func TestATodoFromBeforeTheReadmissionConsumesNoHoldOfTheNewGeneration(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	if _, err := st.Pool().Exec(t.Context(), `update issues set generation = 2, readmitted_generation = 2, readmitted_seq = 6, last_dispatch_seq = 6
+		where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 2, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 2, "build", "")
+	events := &lifecycleEvents{}
+	queue := lifecycleQueue(t, st, lifecycleServer(t, events))
+	const bob = `{"kind":"user","id":"bob"}`
+
+	readPersonTodo(t, queue, events, 3, bob)
+	if got, want := personHoldsByConversion(t, st), []string{"native/2//-", "native/2/build/-"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo from before the re-admission at revision 6 = %q, want %q", got, want)
+	}
+
+	readPersonTodo(t, queue, events, 7, bob)
+	if got, want := personHoldsByConversion(t, st), []string{"native/2//dispatch-7", "native/2/build/dispatch-7"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo after the re-admission = %q, want %q", got, want)
+	}
+}
+
 func TestAControllersTodoConsumesNoPersonHoldAndLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHeldLaunchRig(t, "build", "check")
