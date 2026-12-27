@@ -45,6 +45,10 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		twoSpellings bool
 		// replacedRow gives the launch's pull row the IDs of a new repository's pull, unattributed.
 		replacedRow bool
+		// renamedRow adds an attributed row of the pull, with its IDs, under the repository's new name.
+		renamedRow bool
+		// ambiguousHeld adds another attributed pull of the issue under the launch's name, with another repository's ID.
+		ambiguousHeld bool
 		// forkParent adds the fork parent's same-numbered pull, read through the launch's repository.
 		forkParent bool
 		// pullMissing makes GitHub answer 404 for the launch's own pull at the report.
@@ -105,16 +109,18 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differs from the one Dispatch holds"},
 		{name: "two spellings of the observation, then a new repository at the name", olderRelease: true, twoSpellings: true, githubOther: true,
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "a renamed repository's old name taken by a new repository", olderRelease: true, renamed: true, githubOther: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "a renamed repository's old name taken by a new repository, for another pull", olderRelease: true, renamed: true, githubOther: true,
-			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: otherPullNumber},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "different repository from the one Dispatch holds"},
 		{name: "a new repository's webhook replaced the launch's pull row", olderRelease: true, replacedRow: true, githubOther: true,
 			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
 		{name: "GitHub answers that the pull request does not exist", olderRelease: true,
 			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: missingPullNumber},
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "does not exist"},
+		{name: "an earlier release's launch whose own pull GitHub answers 404 for, while Dispatch holds it, waits", olderRelease: true, pullMissing: true,
+			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "GitHub answers that the pull request does not exist"},
+		{name: "a renamed repository's launch with no held ID waits, though Dispatch holds the pull under the new name", olderRelease: true, unobserved: true,
+			renamed: true, renamedRow: true,
+			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "After a rename"},
+		{name: "two held repository IDs for the launch's name bind nothing", olderRelease: true, ambiguousHeld: true,
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "holds different repository IDs"},
 		{name: "supplied IDs of a launch that recorded none are recorded on it", olderRelease: true,
 			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID, PullID: pullID},
 			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
@@ -137,6 +143,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				switch {
 				case githubDown.Load():
 					w.WriteHeader(http.StatusServiceUnavailable)
+				// A renamed repository's rows stay under the old name (reconcile.go); GitHub redirects the old name.
 				case tc.renamed && !tc.githubOther:
 					http.Redirect(w, r, githubtest.URL(r, "/repos/"+renamedRepo), http.StatusMovedPermanently)
 				case tc.githubOther:
@@ -210,6 +217,12 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				seedExec(t, f.database, "an earlier release wrote the placement without IDs", `update workflow_run_launches
 					set placement = placement - 'repository_id' - 'pull_id' where issue_key = $1 and run_id = $2 and launch = 1`, f.issue.Key, launched)
 			}
+			if tc.renamedRow {
+				seedExec(t, f.database, "GitHub's events after the rename recorded the pull under the new name", `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
+					select $3, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id
+					from pull_request_heads where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
+			}
 			if tc.unobserved {
 				seedExec(t, f.database, "an earlier release observed the pull without IDs", `update pull_request_heads
 					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, settlementRepo, settlementPull)
@@ -223,12 +236,18 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 					set placement = placement || jsonb_build_object('pull_id', $3::bigint) where issue_key = $1 and run_id = $2 and launch = 1`,
 					f.issue.Key, launched, pullID)
 			}
-			// A renamed repository's rows stay under the old name (reconcile.go); GitHub redirects the old name.
 			if tc.forkParent {
 				seedExec(t, f.database, "the fork parent's pull, learned through the launch's repository", `insert into pull_request_heads
 					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id, read_via)
 					select 'upstream/widgets', number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, $3, $4, repo
 					from pull_request_heads where repo = $1 and number = $2`, settlementRepo, settlementPull, otherRepositoryID, otherPullID)
+			}
+			if tc.ambiguousHeld {
+				seedExec(t, f.database, "the issue's attributed pull of another repository at the same name", `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
+					select repo, $3, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, $4, $5
+					from pull_request_heads where repo = $1 and number = $2`,
+					settlementRepo, settlementPull, otherPullNumber, otherRepositoryID, testPullID(otherRepositoryID, otherPullNumber))
 			}
 			if tc.twoSpellings {
 				seedExec(t, f.database, "a legacy row holds the pull under another spelling of the repository", `insert into pull_request_heads

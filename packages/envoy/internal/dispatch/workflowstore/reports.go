@@ -198,7 +198,7 @@ var ErrReportPullObservationsDisagree = errors.New("Dispatch's observations of t
 
 // ReadReportPullIdentity reads the IDs Dispatch holds for repo#number. GitHub treats a repository name
 // without regard to case, so every spelling's row counts, and the rows that hold both IDs must agree.
-// A row read through a fork (read_via) is the fork parent's pull request and does not count.
+// A row read through a fork (read_via) is stored under the fork's parent and counts only under its name.
 func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
 	var id ReportPullIdentity
 	var pairs int
