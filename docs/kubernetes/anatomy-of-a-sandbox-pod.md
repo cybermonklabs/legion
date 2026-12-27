@@ -247,10 +247,15 @@ Which repository the issue names decides that default and nothing else.
 The one directory minted on another owner's installation is the one a configured rename adds: it holds the lease of the owner whose installation serves the moved repository.
 Each mint asks for what the App's installation on that owner is granted of the set it names, so a permission the account has not approved — such as one added to the App after the account installed it, until the account approves it — is left out of the request and said once in a warn record of the daemon's log, naming the App, the owner, the permission and the access asked and granted, rather than costing the role the whole bundle.
 
-The `roles` container mounts each role `<r>`'s own volumes under its directory of `/var/run/legion/roles`:
-`/var/run/legion/roles/<r>/launcher` (volume `launcher-<r>`, read-only:
-the launcher token, as `LAUNCHER_TOKEN`), `/var/run/legion/roles/<r>/gh` (`gh-<r>`, read-only:
-the role's gh bundle, each directory's two keys as `<dir>/hosts.yml` and `<dir>/config.yml`, and `renames.txt` and `prepush-repositories.txt` in its root, each file at the volume's mode 0440), `/var/run/legion/roles/<r>/private` (`private-<r>`, memory), `/var/run/legion/roles/<r>/state` (`state-<r>`, memory) and, only when the pod enrolls with the secrets broker, `/var/run/legion/roles/<r>/agent-secrets` (`agent-secrets-key-<r>`, memory).
+An issue pod that starts with its role credentials projected mounts the read-only `role-secrets` volume at `/var/run/legion/roles/.credentials` in the `roles` container.
+It holds each slot's launcher token and GitHub files under that slot's name, and the launcher copies them into the slot's directory on the `role-runtime` memory volume before it starts the role launchers.
+Each slot's private and state directories also live on `role-runtime`.
+Enrolled issue pods mount one memory volume for broker keys, `role-broker-keys`, at `/var/run/legion/roles/.broker-keys`.
+Its capacity is 1 MiB per slot, pooled across the pod rather than reserved per slot.
+A role can reach only its own directory, and the directory stays until the pod is replaced.
+Credential refresh sends only the current GitHub files over each slot's authenticated worker stream in a pod with this projection.
+The launcher replaces those files in the directory for the slot that owns that stream.
+The role's read-only mount keeps the same directory while its files change.
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
 An issue pod whose `session_database` names a `writer_audience` also mounts the projected token volume `session-writer-token`, read-only, at `/var/run/legion/roles/session-writer`, where no role's namespace shows it ([What `cloudsql-iam` puts in a pod](what-cloudsql-iam-puts-in-a-pod.md#what-cloudsql-iam-puts-in-a-pod)).
@@ -263,19 +268,23 @@ each role gets a config home of its own at `~/.config`, a copy of the shared one
 the copy holds a `.legion-config-home-complete` file once whole, and one without it is made again), with any mount under the shared config home bound back on top.
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
-A pod projects the directories its role bundles held at creation.
+A pod projects the directories shared by its role Apps at creation.
 A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
-The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
+The drift check compares the pod against the directories shared by the role Apps.
+A missing owner opens no update round; the issue's next pod projects the new directory ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
 An install gives the roles of that App its token for the account, and the controller gets the review App's read-only token.
 The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
-An uninstall opens no round and replaces no pod: the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
-The one exception is the account that holds the role's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
+An uninstall opens no round and replaces no pod:
+the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+The one exception is the account that holds the role's own issue repository:
+that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
-The first build that mints that owner for real fails, naming the owner; from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
+The first build that mints that owner for real fails, naming the owner;
+from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
@@ -457,9 +466,12 @@ With no key the list is empty, as `prepush_repositories: []` is, so no repositor
 The loader refuses an entry that is no repository URL, at the daemon's boot and in `legion config check`, naming the key and the entry's index and never the entry: a github.com URL `leakguard.RepoFromURL` reads an owner and a name from, or another host's `<scheme>://<host>/<path>` of any scheme but `file` or `<host>:<path>`, with no space or control character.
 It refuses the same way an entry that holds a credential, which would otherwise reach every role's Secret and gh bundle: a password after its user (`<user>:<password>@`), and any user of an `http` or `https` URL, which a token can stand in for; the user of an ssh URL or of git's `<user>@<host>:<path>`, GitHub's `git@`, stays.
 A github.com URL a push names is trusted when the list holds the same owner and name, compared without case, in any spelling `leakguard.RepoFromURL` reads, and any other URL only when the list holds that exact URL (`prepushTrusted` and `prepushSameRepository`, `cmd/legion/prepush_list.go`).
-Each launch writes the list into every role's Secret, the empty list too, and each refresh rewrites it where the Secret holds another, so a daemon restarted under another list reaches every pod that projects it within the refresher's minute.
-No role can change the file: the `roles` container mounts the gh volume read-only, and role-init binds the role's gh directory at `/var/run/legion/gh`, read-only as its source is, so a write, a rename over the file and its removal each answer `EROFS`, from the role's namespaces and from a further one of its own.
-The projected file, mode 0440, belongs to a user no role's namespace maps, so a role's chmod of it answers `EPERM`: gVisor enforces no read-only mount on a chmod, so in a gVisor pod that ownership, and not the mount, is what refuses it (`TestARoleRunsInNamespacesOfItsOwn`, `internal/launcher/roleinit_test.go`, holds the mount's refusals, and the chmod's where the kernel refuses one through a read-only mount).
+Each launch writes the list into every role's Secret, even when the list is empty.
+The credential refresh updates the Secret and delivers the list the same way as the other GitHub files.
+Role-init binds the slot's GitHub directory read-only at `/var/run/legion/gh`.
+A role cannot write, replace, or remove the list through that bind.
+Files copied by the launcher can be owned by the user that the role maps.
+In gVisor, the read-only bind does not by itself refuse that owner's `chmod`; it still refuses changes to the file's contents.
 `legion` reads the list at that fixed path alone, `/var/run/legion/gh/prepush-repositories.txt`, which only a build moves, at link time (`-ldflags "-X main.prepushRepositoriesFile=<path>"`), and no environment variable, configuration home, git setting or remote name names it (`ghconfig.ReadPrepushRepositories`); a missing or empty file trusts no repository.
 A pod made before the key existed projects no list, so it trusts no repository until its next pod, and that is no drift: the gh projection's reading reads no such item (`ghProjectionOf`), so the release that brings the list replaces no pod.
 The pod's projection of the key is not optional: a Secret volume takes `optional` for the whole volume alone, never for one item, and a whole optional volume would hide a missing `hosts.yml` as well.
@@ -553,7 +565,10 @@ It uses a valid launch record unless the stored claim is newer.
 Otherwise it uses the claim's stored role, or the slot's own name if no stored claim holds it.
 It skips a slot whose role has no GitHub App and a slot with a start in flight.
 It updates the directories whose `hosts.yml` changed and logs `sandbox runtime: github credential refreshed`.
-The kubelet rewrites the projection in place so the next `gh` reads the new token.
+In a pod with the shared projection, the launcher writes only the refreshed GitHub files.
+A warm pod has no credential projection:
+when the Secrets change after adoption, the daemon sends the full adoption again and the launcher rewrites the launcher tokens as well as the GitHub files.
+Pods with the earlier per-slot Secret mounts receive updated GitHub files from the kubelet.
 The `appauth` lease re-mints 20 minutes before its token expires, so a new token lands at least 15 minutes before the old one lapses, and GitHub keeps the old token valid until its own expiry.
 `gh config set`, `gh alias set` and `gh auth login` cannot write the read-only directory, and `gh auth status` reports the account as `x-access-token`.
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
@@ -672,8 +687,10 @@ When a build finishes, the shim's warm-up logs one line in the `roles` container
 A stop mid-build — role-init's one SIGTERM to every process of the role, then its `kill(-1)` as a gVisor role's PID 1, or its SIGKILL to each process left in a microVM pod —
 ends Oh My Pi and the `codegraph` build together, the build in its own process group included, and the shim, which also ends the warm-up, exits only once the warm-up has released its lease:
 it waits for that release at least 3 s and at most what the pod's `terminationGracePeriodSeconds` (`worker_stop_timeout_seconds`, which the launcher passes the shim as `--stop-grace`) leaves once the agent's 5 s grace and the 1 s stdout drain are spent (4 s with the default 10 s).
-The whole stop fits inside the grace from 9 s up, so the daemon refuses a smaller `worker_stop_timeout_seconds` under `runtime: kubernetes` at configuration load (`legion config check` says so, quoting the key and the floor), and the relaunch is never told a live build holds the workspace;
-it runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
+The whole stop fits inside the grace from 9 s up, so the daemon refuses a smaller `worker_stop_timeout_seconds` under `runtime: kubernetes` at configuration load (`legion config check` says so, quoting the key and the floor).
+A relaunch runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
+The release of an issue's role is the one stop that gives less: the daemon gives it at most 3 s, so that what the role started stops writing soon, and the pod and the issue's other roles run on.
+When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
 A relaunch in a new pod finds no index and builds one, as the issue's first pod did, except on [a kept volume](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod), where it finds the index that the earlier pod left.
 An index that another CLI version built on a kept volume is rebuilt once, by the first warm-up that finds a version in its `index.builtWithVersion` other than the CLI's own `version`, and by no later one; an index with no version there, which a build that indexed no file leaves, counts as current.
 
