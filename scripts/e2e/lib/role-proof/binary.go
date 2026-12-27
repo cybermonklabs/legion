@@ -315,10 +315,10 @@ func (b *binary) layer(tests []*funcNode) []int {
 	for _, fn := range seed.reachable() {
 		inSeed[fn.id] = true
 	}
-	calls := map[*funcNode][]*funcNode{}
+	entered := map[*funcNode][]*funcNode{}
 	takers := map[*funcNode][]int{}
 	for i, test := range tests {
-		for _, h := range b.certain(test, inSeed, calls) {
+		for _, h := range b.certain(test, inSeed, entered) {
 			takers[h] = append(takers[h], i)
 		}
 	}
@@ -336,7 +336,8 @@ func (b *binary) layer(tests []*funcNode) []int {
 		sizes[h] = len(reached)
 		shared = append(shared, h)
 	}
-	slices.SortFunc(shared, func(x, y *funcNode) int { return cmp.Or(strings.Compare(holderName(x), holderName(y)), x.id-y.id) })
+	byName := func(x, y *funcNode) int { return cmp.Or(strings.Compare(holderName(x), holderName(y)), x.id-y.id) }
+	slices.SortFunc(shared, byName)
 	picks := make([]*funcNode, len(tests))
 	for {
 		var best *funcNode
@@ -366,7 +367,7 @@ func (b *binary) layer(tests []*funcNode) []int {
 			helpers = append(helpers, h)
 		}
 	}
-	slices.SortFunc(helpers, func(x, y *funcNode) int { return strings.Compare(holderName(x), holderName(y)) })
+	slices.SortFunc(helpers, byName)
 	byHelper := make(map[*funcNode]*layer, len(helpers))
 	b.layers, b.testLayer = nil, map[*funcNode]*layer{}
 	for _, h := range helpers {
@@ -385,16 +386,7 @@ func (b *binary) layer(tests []*funcNode) []int {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(x, y int) int {
-		lx, ly := b.testLayer[tests[x]], b.testLayer[tests[y]]
-		switch {
-		case lx == ly:
-			return 0
-		case lx == nil:
-			return -1
-		case ly == nil:
-			return 1
-		}
-		return strings.Compare(lx.name, ly.name)
+		return slices.Index(helpers, picks[x]) - slices.Index(helpers, picks[y])
 	})
 	return order
 }
@@ -407,18 +399,18 @@ func (b *binary) layerSummary(tests int) string {
 		count(int(b.layered.Load()), "body", "bodies"), b.mostAlive.Load(), len(b.testLayer), count(tests, "per-test fixpoint", "per-test fixpoints"))
 }
 
-func (b *binary) certain(test *funcNode, skip []bool, calls map[*funcNode][]*funcNode) []*funcNode {
+func (b *binary) certain(test *funcNode, skip []bool, entered map[*funcNode][]*funcNode) []*funcNode {
 	var out []*funcNode
 	seen := map[*funcNode]bool{test: true}
 	for queue := []*funcNode{test}; len(queue) > 0; {
 		fn := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		called, ok := calls[fn]
+		next, ok := entered[fn]
 		if !ok {
-			called = b.calledIn(fn)
-			calls[fn] = called
+			next = b.enteredBy(fn)
+			entered[fn] = next
 		}
-		for _, h := range called {
+		for _, h := range next {
 			if !seen[h] && !skip[h.id] {
 				seen[h] = true
 				out, queue = append(out, h), append(queue, h)
@@ -428,18 +420,26 @@ func (b *binary) certain(test *funcNode, skip []bool, calls map[*funcNode][]*fun
 	return out
 }
 
-func (b *binary) calledIn(fn *funcNode) []*funcNode {
+func (b *binary) enteredBy(fn *funcNode) []*funcNode {
 	var out []*funcNode
-	for _, site := range b.p.template(fn).calls {
-		if site.dynamic || site.iface != nil {
-			continue
+	enters := func(o *object) bool {
+		body := b.p.bodyOf(o)
+		if body != nil && b.linked[body.pkg] && !slices.Contains(out, body) {
+			out = append(out, body)
 		}
-		for _, src := range site.callee {
-			if src.obj == nil || src.obj.kind != objFunc {
+		return body != nil
+	}
+	for _, site := range b.p.template(fn).calls {
+		for _, callee := range site.callee {
+			if callee.obj == nil || enters(callee.obj) || callee.obj.kind != objFunc {
 				continue
 			}
-			if h := b.p.decls[src.obj.fn]; h != nil && b.linked[h.pkg] && !slices.Contains(out, h) {
-				out = append(out, h)
+			for _, arg := range site.args {
+				for _, handed := range arg {
+					if handed.obj != nil {
+						enters(handed.obj)
+					}
+				}
 			}
 		}
 	}

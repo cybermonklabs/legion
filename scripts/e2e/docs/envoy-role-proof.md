@@ -313,9 +313,8 @@ It then drops its original fixpoint and reader so they do not stay alive alongsi
 For the shared-state write rule, it retains the original reached altered bodies and their resolved call targets, not the seed's answers.
 A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
 
-A refined test is certain to reach each repository function that its body calls by name outside a nested function literal, and each one that such a function calls so in turn.
-Of the functions that two or more refined tests of the binary are certain to reach, the binary gives a layer to those that leave the fewest bodies to solve.
-It takes one function at a time, the one whose layer saves the most, until none saves any: a layer costs the bodies of its function's closure in the binary's call graph, past the bodies the seed reaches, and saves each test that takes it as many, less those of the smaller layer the test had.
+A refined test is certain to reach each repository function or function literal that a call in its body holds as its callee, rather than reads from a location, or hands so to a function outside the repository, such as `t.Run`, and each one that such a body reaches so in turn.
+Of the functions that two or more refined tests of the binary are certain to reach, the binary gives one at a time a layer, the one whose layer saves the most, until none saves any: a layer costs the bodies of its function's closure in the binary's call graph, past the bodies the seed reaches, and saves each test that takes it as many, less those of the smaller layer the test had.
 So a test takes the largest of the layers whose function it is certain to reach.
 A layer is a state on the seed in which its function is entered with its parameters empty and the flows are solved, with no round that empties a call or files a candidate.
 A test certain to reach that function enters it in its own fixpoint, which is flow-insensitive, and the flows are monotone, so the first solution of the test's own fixpoint holds every fact of the layer; the test's own state on the layer therefore settles to the fixpoint its own state on the seed settles to.
