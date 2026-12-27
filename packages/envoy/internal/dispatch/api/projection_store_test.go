@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -49,6 +50,9 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
 		requireOneTransactionPerWrite(t, ctx, run)
 	})
+	t.Run("no deferred check on a projected table beyond the allowed cache and watermark marks", func(t *testing.T) {
+		requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run)
+	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
 		requireNeitherSideSurvivesAFailure(t, ctx, run)
 	})
@@ -60,6 +64,24 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	})
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
 		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+	})
+	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
+		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
+	})
+	t.Run("the kind guard refuses additional catalogue rows and tuple sources", func(t *testing.T) {
+		requireProjectionKindControls(t, ctx, run)
+	})
+	t.Run("no migration writes a projected table", func(t *testing.T) {
+		requireNoMigrationWritesAProjection(t)
+	})
+	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
+		requireNoStoredFunctionWritesAProjection(t, ctx, run)
+	})
+	t.Run("the deferred counters mark the comment and its replies only at commit", func(t *testing.T) {
+		requireProjectionCountersMarkAtCommit(t, ctx, run)
+	})
+	t.Run("neither deferred counter checks the projection's node", func(t *testing.T) {
+		requireProjectionCountersIgnoreNodeIntegrity(t, ctx, run)
 	})
 }
 
@@ -74,6 +96,7 @@ type projectionRun struct {
 	projectID     string
 	moverID       string
 	documentClock *clocktest.Fake
+	catalogue     projectionCatalogue
 }
 
 func newProjectionRun(t *testing.T) *projectionRun {
@@ -94,13 +117,17 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	}))
 	testcleanup.Add(t, listener.Close)
 	documentClock := clocktest.New(time.Now())
+	database := storetest.TracedStore(t, storetest.Open(t), connectionWatch{})
+	catalogue := expectedProjectionCatalogue(t, database)
+	if faults, err := projectionKindFaults(context.Background(), database.Pool, catalogue); err != nil || len(faults) != 0 {
+		t.Fatalf("the catalogue before the workload: %v; %v", faults, err)
+	}
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clock, store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
-		documentClock: documentClock,
+		envoyURL: listener.URL, clock: clock, store: database, documentClock: documentClock,
 	})
 	issue := createInteractionIssue(t, handler, "PROJ", "A projection of its node",
 		"# Spec\n\nA passage the anchor names.\n")
-	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ", documentClock: documentClock}
+	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ", documentClock: documentClock, catalogue: catalogue}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select ref_key from artifacts where id = $1::uuid`, run.specID).Scan(&run.specRef); err != nil {
 		t.Fatalf("read the spec's address: %v", err)
@@ -158,25 +185,370 @@ func newProjectionRun(t *testing.T) *projectionRun {
 
 func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
+	for _, check := range []struct {
+		table string
+		sql   string
+		args  []any
+	}{
+		{
+			table: "comments",
+			sql: `insert into comments (issue_key, author, body, node_kind, node_address)
+				values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)`,
+			args: []any{run.issue, graphstore.KindComment},
+		},
+		{
+			table: "document_blocks",
+			sql: `update document_blocks set node_kind = $1, node_address = gen_random_uuid()::text
+				where (artifact_id, block_id) = (select artifact_id, block_id from document_blocks order by artifact_id, block_id limit 1)`,
+			args: []any{refs.BlockNodeKind},
+		},
+		{
+			table: "block_refs",
+			sql: `update block_refs set node_kind = $1, node_address = gen_random_uuid()::text
+				where (artifact_id, block_id, from_node, kind, to_kind, to_id) = (
+					select artifact_id, block_id, from_node, kind, to_kind, to_id
+					from block_refs order by artifact_id, block_id, from_node, kind, to_kind, to_id limit 1
+				)`,
+			args: []any{refs.BlockNodeKind},
+		},
+	} {
+		tx, err := run.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin the write with no node: %v", check.table, err)
+		}
+		if _, err := tx.Exec(ctx, `set constraints all deferred`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: defer constraints: %v", check.table, err)
+		}
+		_, err = tx.Exec(ctx, check.sql, check.args...)
+		if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: write naming no node answered %v, want %s", check.table, err, pgerrcode.ForeignKeyViolation)
+		}
+		if _, err := tx.Exec(ctx, `select 1`); err == nil {
+			_ = tx.Rollback(ctx)
+			t.Errorf("%s: transaction read on after refusal, so the foreign key was not checked immediately", check.table)
+			continue
+		}
+		_ = tx.Rollback(ctx)
+	}
+}
+
+func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	deferred, err := projectionDeferredObjects(ctx, run.database.Pool)
+	if err != nil {
+		t.Fatalf("read the deferred checks of the projected tables: %v", err)
+	}
+	expected := []string{
+		"comments constraint comments_scope_marks deferred=true type=t",
+		"comments constraint comments_watermark deferred=true type=t",
+		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
+		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
+	}
+	if !slices.Equal(deferred, expected) {
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters %v", deferred, expected)
+	}
+	keys, err := readStrings(ctx, run.database.Pool, `
+		select c.relname || ' deferred=' || n.condeferrable::text
+		from pg_constraint n join pg_class c on c.oid = n.conrelid
+		join pg_namespace s on s.oid = c.relnamespace
+		where s.nspname = current_schema() and c.relname = any($1)
+		  and n.contype = 'f' and n.confrelid = 'graph_nodes'::regclass
+		order by 1
+	`, projectedTables)
+	if err != nil {
+		t.Fatalf("read the node foreign keys: %v", err)
+	}
+	if want := []string{"block_refs deferred=false", "comments deferred=false", "document_blocks deferred=false"}; !slices.Equal(keys, want) {
+		t.Errorf("the node foreign keys are %v, want one immediate key on each table: %v", keys, want)
+	}
 	tx, err := run.database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the write with no node: %v", err)
+		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `
-		insert into comments (issue_key, author, body, node_kind, node_address)
-		values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)
-	`, run.issue, graphstore.KindComment)
-	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's %s", err, pgerrcode.ForeignKeyViolation)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		create constraint trigger projection_extra_deferred after update on comments
+		deferrable initially deferred for each row execute function public.comments_watermark()
+	`); err != nil {
+		t.Fatalf("plant an additional deferred counter: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `select 1`); err == nil {
-		t.Error("the transaction read on after the refusal, so the check did not run inside the statement")
+	planted, err := projectionDeferredObjects(ctx, tx)
+	if err != nil || slices.Equal(planted, expected) || !slices.Contains(planted,
+		"comments trigger projection_extra_deferred function=public.comments_watermark enabled=O deferred=true events=17") {
+		t.Fatalf("the additional deferred counter was not detected: %v; %v", planted, err)
+	}
+}
+
+func projectionDeferredObjects(ctx context.Context, query store.Queryer) ([]string, error) {
+	return readStrings(ctx, query, `
+		select c.relname || ' constraint ' || n.conname || ' deferred=' || n.condeferred::text || ' type=' || n.contype::text
+		from pg_constraint n join pg_class c on c.oid = n.conrelid
+		join pg_namespace s on s.oid = c.relnamespace
+		where s.nspname = current_schema() and c.relname = any($1) and n.condeferrable
+		union all
+		select c.relname || ' trigger ' || t.tgname || ' function=' || f.nspname || '.' || p.proname
+			|| ' enabled=' || t.tgenabled::text || ' deferred=' || t.tginitdeferred::text || ' events=' || t.tgtype::text
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		join pg_namespace s on s.oid = c.relnamespace
+		join pg_proc p on p.oid = t.tgfoid join pg_namespace f on f.oid = p.pronamespace
+		where s.nspname = current_schema() and c.relname = any($1) and t.tgdeferrable
+		order by 1
+	`, projectedTables)
+}
+
+type projectionCatalogue struct {
+	nodes  []string
+	tuples []string
+}
+
+func readProjectionCatalogue(ctx context.Context, query store.Queryer) (projectionCatalogue, error) {
+	var catalogue projectionCatalogue
+	var err error
+	catalogue.nodes, err = readStrings(ctx, query, `
+		select to_jsonb(n)::text from graph_nodes n where kind in ('constraint', 'lens_kind') order by 1
+	`)
+	if err != nil {
+		return catalogue, err
+	}
+	catalogue.tuples, err = readStrings(ctx, query, `
+		select (to_jsonb(t) - 'seq')::text from graph_tuples t
+		where from_kind in ('constraint', 'lens_kind') order by 1
+	`)
+	return catalogue, err
+}
+
+func expectedProjectionCatalogue(t *testing.T, database *store.Store) projectionCatalogue {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		create temporary table graph_nodes on commit drop as select * from public.graph_nodes with no data;
+		create temporary table graph_tuples on commit drop as select * from public.graph_tuples with no data;
+		set local search_path = pg_temp, public
+	`); err != nil {
+		t.Fatalf("make isolated catalogue tables: %v", err)
+	}
+	for _, seed := range []struct {
+		version int
+		digest  string
+	}{
+		{20261123174710, "14942c7694e550ce66b95e935b4ce5c05a58a0ebaf0c9c58931960182e28005f"},
+		{20261123174720, "f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c"},
+	} {
+		text, err := store.MigrationText(seed.version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); digest != seed.digest {
+			t.Fatalf("catalogue migration %d has digest %s, want the fixed seed %s", seed.version, digest, seed.digest)
+		}
+		if _, err := tx.Exec(ctx, text); err != nil {
+			t.Fatalf("read catalogue migration %d into isolated tables: %v", seed.version, err)
+		}
+	}
+	catalogue, err := readProjectionCatalogue(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the fixed catalogue: %v", err)
+	}
+	if len(catalogue.nodes) != 44 || len(catalogue.tuples) != 176 {
+		t.Fatalf("the two fixed migrations wrote %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
+	}
+	return catalogue
+}
+
+func projectionKindFaults(ctx context.Context, query store.Queryer, expected projectionCatalogue) ([]string, error) {
+	allowed := []string{"block", "block_ref", "comment", "person", "session", "role", "page",
+		"supertag", "attribute", "issue", "artifact", "ask", "message", "constraint", "lens_kind"}
+	var faults []string
+	for _, sql := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
+		kinds, err := readStrings(ctx, query, sql+" order by 1")
+		if err != nil {
+			return nil, err
+		}
+		for _, kind := range kinds {
+			if !slices.Contains(allowed, kind) {
+				faults = append(faults, sql+": unexpected "+kind)
+			}
+		}
+	}
+	actual, err := readProjectionCatalogue(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(actual.nodes, expected.nodes) {
+		faults = append(faults, fmt.Sprintf("catalogue nodes differ: got %v, want %v", actual.nodes, expected.nodes))
+	}
+	if !slices.Equal(actual.tuples, expected.tuples) {
+		faults = append(faults, fmt.Sprintf("catalogue tuple sources or multiplicities differ: got %v, want %v", actual.tuples, expected.tuples))
+	}
+	return faults, nil
+}
+
+func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	faults, err := projectionKindFaults(ctx, run.database.Pool, run.catalogue)
+	if err != nil || len(faults) != 0 {
+		t.Fatalf("the store after the workload: %v; %v", faults, err)
+	}
+}
+
+func requireProjectionKindControls(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	for _, plant := range []struct{ name, fault, sql string }{
+		{"additional constraint node", "catalogue nodes differ", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select kind, id || '-extra', supertag, visibility, state, attributes, made_at, made_by, source_event
+			from graph_nodes where kind = 'constraint' order by id limit 1
+		`},
+		{"additional lens kind node", "catalogue nodes differ", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select kind, id || '-extra', supertag, visibility, state, attributes, made_at, made_by, source_event
+			from graph_nodes where kind = 'lens_kind' order by id limit 1
+		`},
+		{"unexpected node kind", "select distinct kind from graph_nodes: unexpected risk", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'risk', id || '-extra', supertag, visibility, state, attributes, made_at, made_by, source_event
+			from graph_nodes where kind = 'constraint' order by id limit 1
+		`},
+		{"repeated seed tuple", "catalogue tuple sources or multiplicities differ", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted
+			from graph_tuples where from_kind = 'lens_kind' order by seq limit 1
+		`},
+		{"unexpected tuple source kind", "select distinct from_kind from graph_tuples: unexpected risk", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+			select 'risk', from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted
+			from graph_tuples where from_kind = 'lens_kind' order by seq limit 1
+		`},
+	} {
+		t.Run(plant.name, func(t *testing.T) {
+			tx, err := run.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if faults, err := projectionKindFaults(ctx, tx, run.catalogue); err != nil || len(faults) != 0 {
+				t.Fatalf("the unmodified control fixture already fails: %v; %v", faults, err)
+			}
+			tag, err := tx.Exec(ctx, plant.sql)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("plant %s: %d rows, %v", plant.name, tag.RowsAffected(), err)
+			}
+			faults, err := projectionKindFaults(ctx, tx, run.catalogue)
+			if err != nil || !slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, plant.fault) }) {
+				t.Fatalf("%s did not report %q: %v; %v", plant.name, plant.fault, faults, err)
+			}
+		})
+	}
+}
+
+func requireProjectionCountersMarkAtCommit(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	parent := run.comments[len(run.comments)-2]
+	reply := run.comments[len(run.comments)-1]
+	marks := func(query store.Queryer) []string {
+		t.Helper()
+		rows, err := readStrings(ctx, query, `
+			select comment_id::text || ':' || seq::text from comment_list_marks
+			where comment_id = any($1::uuid[]) order by comment_id
+		`, []string{parent, reply})
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("read both the parent's and reply's marks: %v; %v", rows, err)
+		}
+		return rows
+	}
+	before := marks(run.database.Pool)
+	tx, err := run.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if tag, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the parent's document scope: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if during := marks(tx); !slices.Equal(during, before) {
+		t.Fatalf("the cache marks changed before commit: got %v, want %v", during, before)
+	}
+	projected := func(query store.Queryer) []string {
+		t.Helper()
+		var rows []string
+		for _, table := range projectedTables {
+			found, err := readStrings(ctx, query, `select to_jsonb(p)::text || ' xmin=' || p.xmin::text || ' ctid=' || p.ctid::text from `+table+` p order by 1`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, found...)
+		}
+		return rows
+	}
+	beforeCommit := projected(tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the scope change and its cache marks: %v", err)
+	}
+	after := marks(run.database.Pool)
+	for index := range before {
+		if after[index] == before[index] {
+			t.Errorf("the committed scope change left %s unchanged", before[index])
+		}
+	}
+	if afterCommit := projected(run.database.Pool); !slices.Equal(afterCommit, beforeCommit) {
+		t.Errorf("the deferred counters rewrote a protected projection: before %v; after %v", beforeCommit, afterCommit)
+	}
+}
+
+func requireProjectionCountersIgnoreNodeIntegrity(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	for _, operation := range []string{"insert", "update", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			tx, err := run.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, `alter table comments drop constraint comments_node`); err != nil {
+				t.Fatalf("isolate the counters from the immediate node foreign key: %v", err)
+			}
+			var id string
+			if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into comments (id, issue_key, author, body, node_kind, node_address)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A counter-only probe.', 'comment', $1)
+			`, id, run.issue); err != nil {
+				t.Fatalf("the counter-only insert with an absent node failed: %v", err)
+			}
+			if operation == "update" {
+				if _, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, id, run.projectID); err != nil {
+					t.Fatalf("the counter-only update with an absent node failed: %v", err)
+				}
+			}
+			if operation == "delete" {
+				if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, id); err != nil {
+					t.Fatalf("the counter-only delete with an absent node failed: %v", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `set constraints comments_watermark, comments_scope_marks immediate`); err != nil {
+				t.Fatalf("a deferred cache counter enforced projection integrity on %s: %v", operation, err)
+			}
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists(select from graph_nodes where kind = 'comment' and id = $1)`, id).Scan(&held); err != nil || held {
+				t.Fatalf("a counter created the missing node on %s: held=%t, %v", operation, held, err)
+			}
+		})
 	}
 }
 
 type issuedStatement struct {
-	sql string
+	sql  string
+	pid  int32
+	txid int64
 }
 
 type watchedTx struct {
@@ -213,6 +585,15 @@ func (w *watchedWrite) all() []tracedStatement {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.statements)
+}
+
+func (w *watchedWrite) index(clause string) int {
+	for position, statement := range w.all() {
+		if strings.Contains(statement.sql, clause) {
+			return position
+		}
+	}
+	return -1
 }
 
 func (w *watchedTx) elsewhere() []string {
@@ -258,7 +639,13 @@ func (w *watchedTx) before(ctx context.Context, sql string) error {
 		}
 		_, _ = w.Tx.Exec(ctx, `select 1 / 0`)
 	}
-	w.statements = append(w.statements, issuedStatement{sql: strings.Join(strings.Fields(sql), " ")})
+	statement := issuedStatement{sql: strings.Join(strings.Fields(sql), " ")}
+	if err := w.Tx.QueryRow(ctx, `
+		select activity.pid, txid_current() from pg_stat_activity activity where activity.pid = pg_backend_pid()
+	`).Scan(&statement.pid, &statement.txid); err != nil {
+		statement.pid, statement.txid = 0, 0
+	}
+	w.statements = append(w.statements, statement)
 	return nil
 }
 
@@ -416,6 +803,40 @@ func requireOneTransactionPerWrite(t *testing.T, ctx context.Context, run *proje
 		if len(leftover) != 0 {
 			t.Errorf("%s left these rows committed after its transaction rolled back:\n  %s\nand ran these statements outside that transaction:\n  %s",
 				writer.name, strings.Join(leftover, "\n  "), strings.Join(watched.elsewhere(), "\n  "))
+		}
+		if off := watched.elsewhere(); len(off) != 0 {
+			t.Errorf("%s ran statements outside its transaction:\n  %s", writer.name, strings.Join(off, "\n  "))
+		}
+		traced := watched.traced.all()
+		tracedNode := watched.traced.index("insert into graph_nodes")
+		if tracedNode < 0 {
+			t.Fatalf("%s issued no node write on the run's pool; it ran %v", writer.name, traced)
+		}
+		nodeBackend := traced[tracedNode].pid
+		if nodeBackend != watched.backend {
+			t.Errorf("%s wrote its node on backend %d, and the transaction it was handed holds backend %d",
+				writer.name, nodeBackend, watched.backend)
+		}
+		if len(watched.statements) < 2 {
+			t.Fatalf("%s issued %d statement through its transaction", writer.name, len(watched.statements))
+		}
+		nodeWrite := watched.index("insert into graph_nodes")
+		if nodeWrite < 0 {
+			t.Fatalf("%s issued no node write", writer.name)
+		}
+		projection := watched.index("into " + writer.table)
+		if projection < 0 {
+			t.Fatalf("%s wrote no row of %s", writer.name, writer.table)
+		}
+		if projection < nodeWrite {
+			t.Errorf("%s writes the %s row at statement %d before its node at %d", writer.name, writer.table, projection, nodeWrite)
+		}
+		wanted := watched.statements[nodeWrite]
+		for position, statement := range watched.statements {
+			if statement.pid != wanted.pid || statement.txid != wanted.txid {
+				t.Errorf("%s ran statement %d on backend %d in transaction %d, want backend %d transaction %d: %s",
+					writer.name, position, statement.pid, statement.txid, wanted.pid, wanted.txid, statement.sql)
+			}
 		}
 	}
 }
