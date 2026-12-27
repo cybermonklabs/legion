@@ -1668,6 +1668,16 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}
 	}
 
+	t.Run("a person's removal reaches the session", func(t *testing.T) {
+		place := rig.places[0]
+		rig.follow(session, place.topic)
+		request := fmt.Sprint(requestNamedBy(t, "the removal", rig.press(t, place, session)))
+		if !slices.ContainsFunc(sent(t), func(item contracts.Envelope) bool {
+			return item.Topic == contracts.LegacyAgentSubject(session) && item.SourceEventID == request
+		}) {
+			t.Errorf("the stream holds no message of request %s on %s", request, contracts.LegacyAgentSubject(session))
+		}
+	})
 	for _, followed := range []struct{ name, path, read string }{
 		{"the ask on v1", "/api/v1/asks/" + fixture.ask, "/api/v1/asks/" + fixture.ask},
 		{"the ask on v2", "/api/v2/asks/" + fixture.ask, "/api/v1/asks/" + fixture.ask},
