@@ -29,6 +29,9 @@ func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
 		create table grant_privilege_probe (body text not null);
 		revoke all privileges on grant_privilege_probe from dispatch_app;
 		revoke all privileges on grant_privilege_probe from public`)
+	seedExec(t, database, "the function that no request may run", `
+		create function grant_privilege_function(body text) returns text language sql return body;
+		revoke execute on function grant_privilege_function(text) from public`)
 
 	const detail = "hidden-request-detail-canary"
 	body := map[string]any{"title": "Changed"}
@@ -53,6 +56,7 @@ func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
 				{"row policy", `insert into issues (key, project_key, number, title, status, rank, created_by)
 					values ('PRIV-99', 'PRIV', 99, $1, 'todo', 'U', '{"kind":"user","id":"bob"}')`, "issues", true},
 				{"table privilege", `insert into grant_privilege_probe (body) values ($1)`, "grant_privilege_probe", false},
+				{"function privilege", `select grant_privilege_function($1)`, "function grant_privilege_function", false},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
 					route := routes[at]

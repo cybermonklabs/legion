@@ -290,12 +290,10 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
-- Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
-  It also refuses while a mark is open for a row whose keys are still to be repaired.
-  A mark that no repair can verify stays open and keeps refusing, because it shows records that disagree, and its count is in the refusal.
-  So while a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
+- While a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
+  The two routes that could make one hold this by refusing always: `PUT /projects/{key}/access` with `PRIVATE_SWITCH_UNAVAILABLE`, `PUT /members/{email}` with `RESTRICTED_MEMBER_UNAVAILABLE`.
   The rest of the server relies on that: a full member may read a row that has no keys yet, and no read, copy or save looks after a limited member who would miss it.
-  Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
+  Each partition of `text_trees` that the server makes while it runs gets the policies that the table has at that time (`internal/dispatch/store`'s `protectPartition`).
   `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.
   The read login holds no right on a partition of either table, because a partition made before a policy change keeps the old policies until that pass.
   Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.

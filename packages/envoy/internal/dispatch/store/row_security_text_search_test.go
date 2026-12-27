@@ -254,6 +254,7 @@ func TestTheCommentSearchLeavesOutAStatusCommentThatCanNameAHiddenIssue(t *testi
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)
 		values (md5('open1')::uuid, 'KEYCASE-1', '{"kind":"system","id":"parent-status-rule"}', 'Astrolabium moved')`)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	table := textSearchTables[1]
 	for _, reader := range []struct {
 		sees []string

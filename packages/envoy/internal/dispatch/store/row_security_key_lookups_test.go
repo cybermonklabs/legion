@@ -229,6 +229,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		lookup.write(t, database, "another", "open", 1)
 		written[lookup.function] = labels
 	}
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	outsider := Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}
 	every := []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"}
 	for _, reader := range []struct {

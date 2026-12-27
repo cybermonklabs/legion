@@ -432,6 +432,9 @@ func refusedTable(refused *pgconn.PgError) string {
 			return table
 		}
 	}
+	if function, ok := strings.CutPrefix(refused.Message, "permission denied for function "); ok {
+		return "function " + function
+	}
 	return ""
 }
 

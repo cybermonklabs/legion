@@ -1,3 +1,6 @@
+alter function public.record_project_made_private() security invoker;
+alter function public.record_project_made_private() reset search_path;
+grant execute on function public.record_project_made_private() to public;
 alter function public.projects_session_projects_swept() security invoker;
 alter function public.projects_session_projects_swept() reset search_path;
 grant execute on function public.projects_session_projects_swept() to public;
