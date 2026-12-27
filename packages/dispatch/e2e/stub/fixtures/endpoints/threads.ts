@@ -1,6 +1,13 @@
 import type { Actor } from "../../../../web/src/api/types";
 import { type Ask, answers, type Endpoint, UnmodelledQuery } from "../endpoint";
-import type { AskThread, PostThread, ThreadReply, World } from "../world";
+import {
+  type AgentThread,
+  type AskThread,
+  openAsks,
+  type PostThread,
+  type ThreadReply,
+  type World,
+} from "../world";
 
 function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -98,6 +105,29 @@ function postRow(thread: PostThread): Listed {
   };
 }
 
+function agentRow(thread: AgentThread): Listed {
+  const unread = unreadAfter(thread.replies, thread.readThrough);
+  return {
+    at: thread.replies.at(-1)?.at ?? thread.at,
+    issue: null,
+    kind: "agent",
+    row: {
+      kind: "agent",
+      priority_from: null,
+      ref: `/agents/${thread.session}/live`,
+      reply: replyLine(thread.replies.at(-1)),
+      resolved_priority: null,
+      session: { id: thread.session, name: thread.session },
+      subject: thread.body,
+      subject_tree: tree(thread.body),
+      thread_id: thread.id,
+      unread: unread.length > 0,
+      unread_count: unread.length,
+      unread_reply_ids: unread.map(({ id }) => id),
+    },
+  };
+}
+
 const LISTED_KINDS: readonly Listed["kind"][] = ["reply", "agent"];
 
 function kindsAsked(ask: Ask): ReadonlySet<string> {
@@ -114,7 +144,7 @@ function kindsAsked(ask: Ask): ReadonlySet<string> {
 }
 
 /** The reader's reply threads, newest reply first, as the Inbox and an issue's reading pane list
- *  them: each ask, comment and message thread of the world is one row. */
+ *  them: each ask with a reply, each comment and message thread, and each thread with a session. */
 export const myReplies: Endpoint = {
   answer: (world, ask) => {
     const kinds = kindsAsked(ask);
@@ -125,7 +155,11 @@ export const myReplies: Endpoint = {
       );
     }
     const issue = ask.query.get("issue");
-    const rows = [...world.threads.map(askRow), ...world.posts.map(postRow)]
+    const rows = [
+      ...world.threads.filter((thread) => thread.replies.length > 0).map(askRow),
+      ...world.posts.map(postRow),
+      ...world.agentThreads.map(agentRow),
+    ]
       .filter((listed) => kinds.has(listed.kind) && (issue === null || listed.issue === issue))
       .sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
       .map((listed) => listed.row);
@@ -226,9 +260,94 @@ function detail(thread: AskThread, world: World) {
   };
 }
 
+function inboxItem(thread: AskThread, world: World) {
+  const { ask, ...rest } = detail(thread, world);
+  const last = thread.replies.at(-1);
+  return {
+    ...ask,
+    approval_gate: [],
+    issue: { assignee: thread.issue.assignee, key: thread.issue.key, title: thread.issue.title },
+    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    snoozed_until: null,
+    thread: rest,
+    waiting_on: "human",
+  };
+}
+
+/** The reader's Inbox of asks: each open ask of the world, newest first. */
+export const myInbox: Endpoint = {
+  answer: (world) =>
+    answers(
+      [...openAsks(world)]
+        .sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
+        .map((thread) => inboxItem(thread, world))
+    ),
+  method: "GET",
+  path: "/api/v1/inbox",
+};
+
+/** The reader's unread replies from each session, as the Agents link counts them. */
+export const myAgentState: Endpoint = {
+  answer: (world) => {
+    const unread: Record<string, { unread_replies: number }> = {};
+    for (const thread of world.agentThreads) {
+      const count = unreadAfter(thread.replies, thread.readThrough).length;
+      if (count === 0) continue;
+      unread[thread.session] = {
+        unread_replies: (unread[thread.session]?.unread_replies ?? 0) + count,
+      };
+    }
+    return answers(unread);
+  },
+  method: "GET",
+  path: "/api/v1/me/agents/state",
+};
+
+function sessionMessage(given: ThreadReply, target: string | null, inReplyTo: string | null) {
+  return {
+    author: actor(given.author),
+    body: given.body,
+    body_tree: tree(given.body),
+    broadcast_id: null,
+    created_at: given.at,
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: given.id,
+    in_reply_to: inReplyTo,
+    issue_key: null,
+    reply_block: null,
+    target,
+  };
+}
+
 /** What an ask's reading pane reads beyond the reader's own threads: the ask with its replies, and
- *  the state of each session that wrote in it. */
+ *  the state of each session that wrote in it; and what a session's page reads, each thread the
+ *  reader holds with that session. */
 export const threadEndpoints: readonly Endpoint[] = [
+  {
+    answer: (world, ask) => {
+      const session = ask.path.split("/").at(-2) ?? "";
+      return answers(
+        world.agentThreads
+          .filter((thread) => thread.session === session)
+          .map((thread) => {
+            const author: Actor = { id: world.signedInAs.login, kind: "user" };
+            const sent = { at: thread.at, author, body: thread.body, id: thread.id };
+            return {
+              message: sessionMessage(sent, session, null),
+              replies: thread.replies.map((reply) => sessionMessage(reply, null, thread.id)),
+            };
+          })
+      );
+    },
+    method: "GET",
+    path: "/api/v1/agents/{session_id}/messages",
+  },
   {
     answer: (world, ask) => {
       const id = ask.path.split("/").at(-1);

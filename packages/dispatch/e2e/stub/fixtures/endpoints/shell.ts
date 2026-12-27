@@ -1,5 +1,6 @@
 import { answers, type Endpoint } from "../endpoint";
-import { myReplies } from "./threads";
+import { openAsks } from "../world";
+import { myAgentState, myInbox, myReplies } from "./threads";
 
 /** The reads every signed-in page sends before it draws anything of its own. One file answers
  *  them for every row, which is the point: a change here is one file, not one recording a row. */
@@ -17,15 +18,11 @@ export const shellEndpoints: readonly Endpoint[] = [
     queries: ["approver"],
   },
   {
-    answer: (world) => answers({ count: world.asksWaiting }),
+    answer: (world) => answers({ count: openAsks(world).length }),
     method: "GET",
     path: "/api/v1/me/asks/waiting-count",
   },
-  {
-    answer: () => answers({}),
-    method: "GET",
-    path: "/api/v1/me/agents/state",
-  },
+  myAgentState,
   {
     answer: (world) => answers(world.projects.map(({ key, name }) => ({ key, name }))),
     method: "GET",
@@ -55,9 +52,5 @@ export const shellEndpoints: readonly Endpoint[] = [
     path: "/api/v1/priorities",
     queries: ["summary"],
   },
-  {
-    answer: (world) => answers(world.inbox),
-    method: "GET",
-    path: "/api/v1/inbox",
-  },
+  myInbox,
 ];
