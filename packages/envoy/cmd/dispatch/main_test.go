@@ -1311,7 +1311,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.Connect([]string{url})
+		client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
