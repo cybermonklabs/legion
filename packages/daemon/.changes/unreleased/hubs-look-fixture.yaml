@@ -1,0 +1,5 @@
+kind: Fixed
+body: |
+  The production-check proof exhausts the worker's silent-prompt budget with acknowledged prompts that start no turn.
+  Its failed-claim case uses real timers and keeps the next-look delivery checks.
+time: 2026-12-26T18:45:00Z

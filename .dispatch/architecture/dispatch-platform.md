@@ -29,4 +29,6 @@ paths:
   - packages/envoy/cmd/dispatch-modules
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
+  - packages/envoy/internal/dispatch/api/server_events_state.go
+  - packages/envoy/internal/dispatch/api/server_source_maps_state.go
 ---

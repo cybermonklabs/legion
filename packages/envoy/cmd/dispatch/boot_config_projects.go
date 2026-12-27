@@ -1,0 +1,95 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/principal"
+)
+
+type projectsBootConfig struct {
+	ProjectOwnerFallback     string
+	Admins                   []string
+	AccessAccounts           []api.ServiceSubject
+	PrivacyStores            api.PrivacyStores
+	ProjectRepositoryReaders []api.ServiceSubject
+	SessionMoveConsumers     []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
+}
+
+func collectBootProjectsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.ProjectOwnerFallback = strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK"))
+	if fallback := boot.ProjectOwnerFallback; fallback != "" {
+		if err := principal.CheckPersonLogin(fallback); err != nil {
+			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
+		}
+	}
+	var err error
+	boot.Admins, err = adminsSetting(env)
+	problems.invalid("DISPATCH_ADMINS", err)
+	return boot
+}
+
+func adminsSetting(env settingValues) ([]string, error) {
+	var admins []string
+	for i, entry := range strings.Split(env.get("DISPATCH_ADMINS"), ",") {
+		email := strings.TrimSpace(entry)
+		if email == "" {
+			continue
+		}
+		if err := principal.CheckPersonLogin(email); err != nil {
+			return nil, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
+		}
+		if !slices.Contains(admins, email) {
+			admins = append(admins, email)
+		}
+	}
+	return admins, nil
+}
+
+func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersRead bool, problems *settingProblems) bootConfig {
+	var err error
+	// A missing or invalid issuer must not mask a list entry with no subject.
+	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
+	if issuersRead {
+		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
+	}
+	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
+	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
+	if issuersRead {
+		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
+	}
+	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
+	var accessAccounts []string
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			accessAccounts = append(accessAccounts, subject)
+		}
+	}
+	if issuersRead {
+		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
+	}
+	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
+	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersRead)
+	problems.invalid(privacyStoresSetting, err)
+	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
+	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
+	return boot
+}
+
+func fillProjectsDepsInput(boot bootConfig, input *api.ProjectsDepsInput) {
+	input.Admins = boot.Admins
+	input.AccessAccounts = boot.AccessAccounts
+	input.PrivacyStores = boot.PrivacyStores
+	input.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	input.SessionMoveConsumers = boot.SessionMoveConsumers
+	input.ExclusionRosterReaders = boot.ExclusionRosterReaders
+}
