@@ -88,6 +88,7 @@ func plantUnkeyedHandoffs(t *testing.T, database *store.Store) {
 	seedExec(t, database, "a project", `insert into projects (key, name, default_assignee) values ('KFIL', 'Fill', 'alice@d.example')`)
 	seedExec(t, database, "an issue", `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('KFIL-1', 'KFIL', 1, 'Fill', '{"kind":"user","id":"alice"}', 'A')`)
+	seedExec(t, database, "the earlier release's handoffs, which had no key check", `alter table handoffs drop constraint handoffs_row_security_key_check`)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err

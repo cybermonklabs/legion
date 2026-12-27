@@ -756,6 +756,9 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	counts := make(map[checkKind]int)
 	for _, id := range slices.Sorted(maps.Keys(checks)) {
 		class, ok := checkKinds[id]
+		if !ok && strings.HasSuffix(id, "_row_security_key_check") {
+			class, ok = rowInvariant, true
+		}
 		if !ok {
 			t.Errorf("%s has no kind", id)
 			continue

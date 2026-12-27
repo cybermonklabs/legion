@@ -309,8 +309,8 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go).
-// A private write requires restrict before any mutation lock so no listener retains an open answer at commit;
-// a public write does not.
+// A private write requires restrict before any mutation lock so no listener retains an open answer at commit,
+// and the database to hold the keys of every stored row (store.CheckRowSecurityKeys); a public write requires neither.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor, restrict func(context.Context, pgx.Tx) error) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -326,6 +326,9 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 		if _, err := ReadOwner(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := store.CheckRowSecurityKeys(ctx, tx); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
