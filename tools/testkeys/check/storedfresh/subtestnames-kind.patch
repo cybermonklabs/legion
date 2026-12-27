@@ -21,16 +21,17 @@
  	}
  	_, err := fmt.Fprintln(out, line)
  	return err
-@@ -401,14 +406,26 @@
+@@ -401,14 +406,27 @@
  	active    map[any]bool
  	seen      map[*ast.CallExpr]bool
  	records   []record
 +	kind      string
++	value     constant.Value
  }
  
 +// classify says what the source says of the name of the next refused call of Run.
 +func (w *walker) classify(value constant.Value, e env) {
-+	w.kind = "computed"
++	w.kind, w.value = "computed", value
 +	if value != nil && !e.computed {
 +		w.kind = "constant"
 +	}
@@ -48,7 +49,7 @@
  }
  
  func (e env) because(reason string) env {
-@@ -464,6 +481,7 @@
+@@ -464,6 +482,7 @@
  					e := env{src: f.src, test: decl.Name.Name}
  					w.records = append(w.records, record{Dir: w.dir, Name: e.test})
  					if kind == "Fuzz" {
@@ -56,7 +57,7 @@
  						w.refuse(decl, e.test, "its seed corpus names its subtests", decl.Name)
  						e.unsure = "a fuzz target decides whether it runs"
  					}
-@@ -485,6 +503,7 @@
+@@ -485,6 +504,7 @@
  		ast.Inspect(f.file, func(n ast.Node) bool {
  			if call, ok := n.(*ast.CallExpr); ok && !w.seen[call] {
  				if id := callee(call); id != nil && l.key(f.src.info.Uses[id]) == l.run {
@@ -64,13 +65,25 @@
  					w.refuse(call, "", "no test that this program follows reaches it", call.Args[0])
  				}
  			}
-@@ -537,13 +556,16 @@
+@@ -535,15 +555,28 @@
+ 	}
+ }
  
++// expression is the name as the source writes it, or the string it stands for where the source
++// writes a constant and no literal, such as string(OpenAIChat): a reader of the text form has no
++// other way to the name.
++func (w *walker) expression(what ast.Expr) string {
++	if _, literal := ast.Unparen(what).(*ast.BasicLit); !literal && w.value != nil && w.value.Kind() == constant.String {
++		return strconv.Quote(constant.StringVal(w.value))
++	}
++	return types.ExprString(what)
++}
++
  func (w *walker) refuse(at ast.Node, test, reason string, what ast.Expr) {
  	position := w.fset.Position(at.Pos())
 -	r := record{Dir: w.dir, Parent: test, Where: position.Filename + ":" + strconv.Itoa(position.Line), Reason: reason + ": " + types.ExprString(what)}
-+	r := record{Dir: w.dir, Parent: test, Where: position.Filename + ":" + strconv.Itoa(position.Line), Reason: reason + ": " + types.ExprString(what), Kind: cmp.Or(w.kind, "opaque")}
-+	w.kind = ""
++	r := record{Dir: w.dir, Parent: test, Where: position.Filename + ":" + strconv.Itoa(position.Line), Reason: reason + ": " + w.expression(what), Kind: cmp.Or(w.kind, "opaque")}
++	w.kind, w.value = "", nil
  	if wd, err := os.Getwd(); err == nil {
  		if short, ok := strings.CutPrefix(r.Where, wd+string(filepath.Separator)); ok {
  			r.Where = short
@@ -83,7 +96,7 @@
  		w.records = append(w.records, r)
  	}
  }
-@@ -551,6 +573,14 @@
+@@ -551,6 +584,14 @@
  func (w *walker) walk(n ast.Node, e env) {
  	ast.Inspect(n, func(n ast.Node) bool {
  		switch n := n.(type) {
@@ -98,7 +111,7 @@
  		case *ast.IfStmt:
  			if n.Init != nil {
  				w.walk(n.Init, e)
-@@ -599,6 +629,22 @@
+@@ -599,6 +640,22 @@
  	})
  }
  
@@ -121,7 +134,7 @@
  func (w *walker) children(parent ast.Node, e env) {
  	ast.Inspect(parent, func(n ast.Node) bool {
  		if n != nil && n != parent {
-@@ -670,7 +716,7 @@
+@@ -670,7 +727,7 @@
  		if b.params != nil {
  			w.bind(b.src, b.params, args, e)
  		}
@@ -130,7 +143,7 @@
  		delete(w.active, key)
  	}
  }
-@@ -728,8 +774,10 @@
+@@ -728,8 +785,10 @@
  	if reason != "" {
  		test = cmp.Or(test, e.test)
  		w.poison(test, base, value != nil)

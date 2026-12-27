@@ -259,6 +259,8 @@ is:
 
 - It adds one column to the text form: `constant`, `computed`, or `opaque` where the refused place is
   no call of `Run`. A literal inside a subtest whose name the code makes is `computed` as well.
+  A refused constant that the source does not write as a literal, such as `string(OpenAIChat)`, is
+  printed as the string it stands for.
 - A `return` that can end a function makes each later call of `Run` in it a refused one. The program
   takes such a call for one that always runs: `identitytest/contract.go` returns early for a
   provider that verifies no caller, so four constant names of `internal/cipher/identity/github`
