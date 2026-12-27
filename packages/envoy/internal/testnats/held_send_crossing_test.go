@@ -249,8 +249,8 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 			landed := 0
 			for round := range rounds {
 				key := fmt.Sprintf("stream%d", round)
-				const leader, from, other = 0, 1, 2
-				r.cluster.MoveMetaLeader(t, leader)
+				leader := r.cluster.MetaLeader()
+				from, other := (leader+1)%3, (leader+2)%3
 				r.cluster.MoveStreamLeader(t, heldStream, leader)
 				next := r.through(t, other)
 				snap, err := testnats.SnapshotStream(ctx, next.conn, heldStream)
