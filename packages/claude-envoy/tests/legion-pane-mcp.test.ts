@@ -184,9 +184,18 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
     await mkdir(join(configDir, "projects", "-work"), { recursive: true })
     await writeFile(transcript, "{}\n")
+    const ready = {
+      path: "/legion/v1/claims/ready",
+      body: {
+        claimToken,
+        sessionId: SESSION,
+        secret: registered["secret"],
+        generation: registered["generation"],
+      },
+    }
     await waitFor(
-      async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
-      "the pane to say it is ready",
+      async () => daemonCalls.filter(({ path }) => path === ready.path).length === 2,
+      "the pane to say it is ready, and again once it holds its role, without another prompt",
       () => stderr,
     )
     expect(daemonCalls).toEqual([
@@ -200,21 +209,9 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
           pluginContract: PLUGIN_CONTRACT,
         },
       },
-      {
-        path: "/legion/v1/claims/ready",
-        body: {
-          claimToken,
-          sessionId: SESSION,
-          secret: registered["secret"],
-          generation: registered["generation"],
-        },
-      },
+      ready,
+      ready,
     ])
-    await waitFor(
-      async () => roles.length > 0,
-      "the pane to claim its role after ready without another prompt",
-      () => stderr,
-    )
     const instance = instances[0]
     expect(instance).toMatch(/^[0-9a-f]{32}$/)
     expect([...new Set(instances)]).toEqual([instance])
@@ -361,7 +358,7 @@ test("an architect's pane registers a plan it names by file, which its server fi
     port: 0,
     hostname: loopbackHost(),
     fetch: (request) =>
-      new URL(request.url).pathname === "/v1/interests/subscribe"
+      ["/v1/interests/subscribe", "/v1/roles/set"].includes(new URL(request.url).pathname)
         ? Response.json({
             session_id: SESSION,
             machine_id: "test",
