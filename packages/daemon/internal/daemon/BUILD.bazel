@@ -322,6 +322,7 @@ go_test(
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",

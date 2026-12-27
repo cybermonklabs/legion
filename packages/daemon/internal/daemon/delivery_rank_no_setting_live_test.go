@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -700,7 +701,7 @@ func (b *rankBoardRig) stageAllButDeliveryRank(migrate string) (staged, pending 
 	versions := rankWriteFile(t, "non-rank-versions", list.String())
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 2*time.Minute, 5*time.Second))
 	defer cancel()
-	run := exec.CommandContext(ctx, migrate, "--database-url", b.server.database, "--versions-file", versions)
+	run := b.migrationCommand(ctx, migrate, versions)
 	run.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	run.Stdout, run.Stderr = &stdout, &stderr
@@ -711,6 +712,21 @@ func (b *rankBoardRig) stageAllButDeliveryRank(migrate string) (staged, pending 
 	b.note("dispatch-migrate applied %d of the %d non-rank migrations to the earlier release's database, leaving %v pending: %s",
 		len(applied), len(staged), rankForwardFiles, strings.Join(applied, " "))
 	return staged, pending
+}
+
+func (b *rankBoardRig) migrationCommand(ctx context.Context, migrate, versions string) *exec.Cmd {
+	b.t.Helper()
+	const databaseEnv = "LEGION_DELIVERY_RANK_MIGRATE_DATABASE_URL"
+	run := exec.CommandContext(ctx, migrate, "--database-url-env", databaseEnv, "--versions-file", versions)
+	run.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, databaseEnv+"=")
+	}), databaseEnv+"="+b.server.database)
+	for _, arg := range run.Args {
+		if arg == b.server.database || pgdsn.URLHasPassword(arg) {
+			b.t.Fatal("dispatch-migrate: a database credential cannot be passed as a command argument")
+		}
+	}
+	return run
 }
 
 func (b *rankBoardRig) onlyDeliveryRankPending(staged, pending []int64) {

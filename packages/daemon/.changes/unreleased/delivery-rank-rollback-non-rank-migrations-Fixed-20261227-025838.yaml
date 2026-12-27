@@ -5,6 +5,8 @@ body: |-
   `projects` schema, and checks that only those two are pending when the branch starts.
   Its full schema comparison now covers only the delivery-rank migrations and the cutover,
   so a trigger that an unrelated migration adds no longer fails it.
+  The staging command receives its unchanged database URL through a dedicated child
+  environment variable, keeping the database password out of process arguments.
 time: 2026-12-27T02:58:38Z
 custom:
     Issue: INFRA-7385
