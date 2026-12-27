@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -74,6 +75,51 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 			t.Fatalf("a give-up that did not commit told the issue reconcile %d times, want none", got)
 		}
 	})
+}
+
+func TestAGivenUpProjectUpdateTellsTheDaemonToReadTheCommittedOrderAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	now := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New("the handler fails") })
+	const subject = "notifications.dispatch.project.CAPTURE.project.updated"
+	event := `{"id":206,"project":"CAPTURE","seq":6,"type":"project.updated","payload":{"key":"CAPTURE","changed":["rank_order"],` +
+		`"rank_order":{"revision":3,"keys":["CAPTURE-9","CAPTURE-1"]}}}`
+	for _, row := range []struct {
+		name     string
+		consumer string
+		subject  string
+		data     []byte
+		seq      uint64
+		told     int64
+	}{
+		{name: "Dispatch's committed order whose handling failed to the bound", consumer: dispatchConsumerName("CAPTURE"),
+			subject: subject, data: envelopeJSON(t, "dispatch-206", "dispatch", event), seq: 9201, told: 1},
+		{name: "a project.updated that does not decode", consumer: dispatchConsumerName("CAPTURE"),
+			subject: subject, data: []byte(`{`), seq: 9202, told: 1},
+		{name: "an issue event, which its own issue's read recovers", consumer: dispatchConsumerName("CAPTURE"),
+			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: capturedIssueUpdatedEnvelope(t), seq: 9203},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var told atomic.Int64
+			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			run.spec.ReadDispatchProjectEvent = func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+				return json.RawMessage(event), project == "CAPTURE" && id == 206, nil
+			}
+			run.spec.DispatchGivenUp = func(string) {}
+			run.spec.DispatchGap = func() { told.Add(1) }
+			delivery := newDelivery(t, row.consumer, row.subject, row.data, row.seq, now.Add(-time.Minute))
+			consumeDelivery(context.Background(), delivery, run, fails)
+			if f, ok := intakeRecordOf(t, pool, row.consumer, row.seq); !ok || !f.GivenUp() {
+				t.Fatalf("the record of message %d = %+v (found %t), want it given up", row.seq, f, ok)
+			}
+			if got := told.Load(); got != row.told {
+				t.Fatalf("the give-up told the daemon to read Dispatch's committed order again %d times, want %d: an order whose "+
+					"event is given up stays stale until the next order change, boot or gap unless the daemon reads it again from "+
+					"current facts (R53)", got, row.told)
+			}
+		})
+	}
 }
 
 func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {

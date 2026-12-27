@@ -22,7 +22,7 @@ func placesOf(places map[string]int) OrderPlace {
 	}
 }
 
-func TestLineByOrderOrdersTheStartingPartOfTheLineByDispatchsOrder(t *testing.T) {
+func TestLineByOrderOrdersTheWholeLineByDispatchsOrder(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
@@ -48,18 +48,20 @@ func TestLineByOrderOrdersTheStartingPartOfTheLineByDispatchsOrder(t *testing.T)
 	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Waiting = %v, want age order then key order %v", got, want)
 	}
-	line = LineByOrder(line, placesOf(map[string]int{"LEGION-30": 0, "LEGION-11": 1, "LEGION-20": 2}))
-	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-30", "LEGION-11"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ordered line = %v, want the returned issue first and the starting part in Dispatch's order %v", got, want)
+	line = LineByOrder(line, placesOf(map[string]int{"LEGION-30": 0, "LEGION-11": 1, "LEGION-20": 3}))
+	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-30", "LEGION-11", "LEGION-20"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordered line = %v, want %v: the returned LEGION-20 at place 3 behind the new starts Dispatch's order puts "+
+			"before it, since a free slot goes to the next eligible issue by committed rank (R58) and returned work goes "+
+			"first only where that order does not tell two issues apart", got, want)
 	}
 	want := []struct {
 		part  LinePart
 		kind  LineKind
 		place int
 	}{
-		{PartReturned, LineReturning, 1},
 		{PartStarting, LineQueuedRoot, 1},
 		{PartStarting, LineFirstPhase, 2},
+		{PartReturned, LineReturning, 1},
 	}
 	for i, entry := range line {
 		if w := want[i]; entry.Part != w.part || entry.Kind != w.kind || entry.PartPlace != w.place {
@@ -69,12 +71,14 @@ func TestLineByOrderOrdersTheStartingPartOfTheLineByDispatchsOrder(t *testing.T)
 	}
 }
 
-func TestLineByOrderPlacesTheOrderedFirstAndTheRestByKey(t *testing.T) {
+func TestLineByOrderPlacesTheOrderedFirstAndTheRestByPartAndCreation(t *testing.T) {
 	t.Parallel()
 	entry := func(key string, part LinePart) LineEntry { return LineEntry{Issue: Issue{Key: key}, Part: part} }
 	line := []LineEntry{
 		entry("LEGION-21", PartReturned),
+		entry("LEGION-23", PartReturned),
 		entry("LEGION-20", PartReturned),
+		entry("LEGION-22", PartReturned),
 		entry("LEGION-33", PartStarting),
 		entry("LEGION-11", PartStarting),
 		entry("LEGION-31", PartStarting),
@@ -91,15 +95,18 @@ func TestLineByOrderPlacesTheOrderedFirstAndTheRestByKey(t *testing.T) {
 		got = append(got, stands{ordered.Issue.Key, ordered.Part, ordered.PartPlace})
 	}
 	want := []stands{
-		{"LEGION-21", PartReturned, 1},
-		{"LEGION-20", PartReturned, 2},
+		{"LEGION-20", PartReturned, 1},
 		{"LEGION-30", PartStarting, 1},
 		{"LEGION-11", PartStarting, 2},
+		{"LEGION-21", PartReturned, 2},
+		{"LEGION-23", PartReturned, 3},
+		{"LEGION-22", PartReturned, 4},
 		{"LEGION-31", PartStarting, 3},
 		{"LEGION-33", PartStarting, 4},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("LineByOrder = %+v, want %+v: the returned part as it came, then the starting issues Dispatch's order places, by place, then the rest by issue number", got, want)
+		t.Fatalf("LineByOrder = %+v, want %+v: the whole line by Dispatch's places (R58), then what no place orders, the "+
+			"returned part as it came before the starting issues by issue number", got, want)
 	}
 	for _, tc := range []struct {
 		a, b   string

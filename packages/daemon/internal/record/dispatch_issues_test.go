@@ -317,20 +317,26 @@ func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
 	})
 }
 
-func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
+func TestAZeroSequenceReadingWritesOnlyAKeyWithNoRow(t *testing.T) {
 	t.Parallel()
 	records := NewStore()
-	t.Run("a key with no row gets none", func(t *testing.T) {
+	t.Run("a key with no row gets one that any reading replaces", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION",
-				Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(false)}))
+				Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true)}))
 			rows, err := records.DispatchIssues(t.Context(), tx, "LEGION")
 			if err != nil {
 				t.Fatalf("list the mirror: %v", err)
 			}
-			if len(rows) != 0 {
-				t.Fatalf("a zero-sequence write on an unmirrored key left %#v, want nothing", rows)
+			want := []DispatchIssueRow{{Key: "LEGION-900", Project: "LEGION", Status: "todo", Eligible: new(true), Labels: []string{}}}
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("a zero-sequence reading of an unmirrored key left %#v, want %#v: a key the copy holds no row of reads as "+
+					"not reported, which holds it (R48), so a reading without a sequence must still give it Dispatch's answer", rows, want)
 			}
+			holdsValues(t, tx, "LEGION-900", "a zero-sequence reading", map[string]copied{"status": {"todo", 0}, "eligible": {true, 0}})
+			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 1,
+				Eligible: Carry(false)}))
+			holdsValues(t, tx, "LEGION-900", "a reading at 1", map[string]copied{"status": {"todo", 0}, "eligible": {false, 1}})
 		})
 	})
 	t.Run("a row that exists keeps its values", func(t *testing.T) {
@@ -424,9 +430,12 @@ func TestPutRankOrderTakesOnlyANewerRevision(t *testing.T) {
 		holds("an older order at revision 4", committed)
 		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 5, []string{"LEGION-1", "LEGION-2"}))
 		holds("another order at the same revision 5", committed)
+		newest := map[string]int{"LEGION-1": 0, "LEGION-4": 1, "LEGION-3": 2, "LEGION-2": unplaced}
 		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 6, []string{"LEGION-1", "LEGION-4", "LEGION-3"}))
-		holds("a newer order at revision 6 that drops LEGION-2 and names LEGION-4, which the mirror holds no row of",
-			map[string]int{"LEGION-1": 0, "LEGION-4": 1, "LEGION-3": 2, "LEGION-2": unplaced})
+		holds("a newer order at revision 6 that drops LEGION-2 and names LEGION-4, which the mirror holds no row of", newest)
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 5, []string{"LEGION-7", "LEGION-1", "LEGION-4", "LEGION-3"}))
+		holds("an older order at revision 5 that names LEGION-7, which the mirror holds no row of: Dispatch commits the order "+
+			"whole, so the newest order of the project fences every key, not only the keys that have rows", newest)
 		other, err := records.DispatchIssuesOf(t.Context(), tx, []string{"OTHER-1"})
 		must(t, err)
 		if got := places(other); !reflect.DeepEqual(got, map[string]int{"OTHER-1": 0}) {
@@ -460,6 +469,11 @@ func TestRankOrderRevisionIsTheNewestOrderTheMirrorTookForTheProject(t *testing.
 		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 6, []string{}))
 		revision("LEGION", 6, "an empty order at revision 6, which unplaces LEGION-1")
 		revision("OTHER", 9, "LEGION's orders")
+		must(t, records.PutRankOrder(t.Context(), tx, "EMPTY", 3, []string{}))
+		revision("EMPTY", 3, "an empty order at revision 3 of a project the mirror holds no row of: the revision fences "+
+			"older orders of the project even where no key is placed")
+		must(t, records.PutRankOrder(t.Context(), tx, "EMPTY", 2, []string{"EMPTY-1"}))
+		revision("EMPTY", 3, "an older order at revision 2 that places a key")
 	})
 }
 
@@ -584,6 +598,29 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 		}
 		if got, want := held(tx), []string{"LEGION-3", "OTHER-1"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the copy after a second refill = %v, want %v", got, want)
+		}
+
+		must(t, records.PutRankOrder(t.Context(), tx, "OTHER", 4, []string{"OTHER-1"}))
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 7, []string{"LEGION-3"}))
+		_, err = tx.Exec(t.Context(), `update dispatch_issue_refills set refilled_at = null where project = 'LEGION'`)
+		must(t, err)
+		removed, refilled, err = records.TakeDispatchRefill(t.Context(), tx, "LEGION")
+		must(t, err)
+		if want := []string{"LEGION-3"}; !refilled || !reflect.DeepEqual(removed, want) {
+			t.Fatalf("a refill of LEGION marked again = %v, %v; want %v and true", removed, refilled, want)
+		}
+		for project, want := range map[string]int64{"LEGION": 0, "OTHER": 4} {
+			if got, err := records.RankOrderRevision(t.Context(), tx, project); err != nil || got != want {
+				t.Fatalf("after LEGION's refill the order revision of %s = %d, %v; want %d: the refill empties the project's copy, "+
+					"the revision of its places with it", project, got, err, want)
+			}
+		}
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 7, []string{"LEGION-3"}))
+		rows, err = tx.Query(t.Context(), `select key from dispatch_issues where order_place = 0 and project = 'LEGION'`)
+		must(t, err)
+		if placed, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !reflect.DeepEqual(placed, []string{"LEGION-3"}) {
+			t.Fatalf("after the refill the order at revision 7 placed %v, %v; want LEGION-3 first: the boot that refills takes "+
+				"the order at the revision it held before", placed, err)
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -101,6 +102,24 @@ func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T
 			assertMirrorHoldsNoBlockerKeys(t, pool)
 		})
 	}
+
+	t.Run("an issue the copy of Dispatch holds no row of passes it for its wait, as one Dispatch has not reported", func(t *testing.T) {
+		pool := migratedPool(t)
+		var logged bytes.Buffer
+		admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
+		putIssue(t, pool, record.Issue{Key: judged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: testProject, Title: judged, Tree: judged, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "a", HandedOver: true})
+		seedWaiting(t, pool, ready, "b")
+
+		observedTick(t, pool, admission, "the-pass", readyIssue, finishedIssue)
+
+		assertRowHolders(t, pool, ready)
+		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, []passRecord{passedForItsWait}) {
+			t.Fatalf("the record lines of the pass = %+v, want %+v: admission needs current eligibility (R48), and with no row of %s "+
+				"the daemon holds no answer from Dispatch, so %s waits for one as it does for an eligibility Dispatch has not reported",
+				got, passedForItsWait, judged, judged)
+		}
+	})
 
 	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports it eligible", func(t *testing.T) {
 		pool := migratedPool(t)

@@ -409,11 +409,10 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	}
 	taken := *root
 	taken.Phase, taken.Generation, taken.LingerUntil = phase.Admitted, root.Generation+1, nil
-	if taken.CarriesRun() || !blockers.Exempt(taken) {
-		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
-	}
-	if waits, blocked := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Known: true}}, taken); blocked || len(waits) != 0 {
-		t.Fatalf("the root taken back waits on %v (blocked %t), want nothing: it ran", waits, blocked)
+	rows := map[string]blockers.Row{"LEGION-208": {Status: "todo", Known: true}}
+	if _, blocked := blockers.LineWaitsOn(rows, record.LineEntry{Issue: taken, Kind: record.LineQueuedRoot}); !blocked {
+		t.Fatalf("the root taken back = %#v starts while Dispatch reports it not eligible, want it waiting: admission needs "+
+			"current eligibility for every queued root (R48), which reverses INFRA-225's exemption of a root that ran", taken)
 	}
 }
 
