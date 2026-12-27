@@ -543,6 +543,7 @@ func startCatchupCluster(t *testing.T, config CatchupClusterConfig) *CatchupClus
 		t.Fatalf("the answering grant of %s: %v", CatchupIdentity, err)
 	}
 	UseCatchupKindGrants(builtGrant(natsgrant.CatchupStore()), builtGrant(answer))
+	config.DispatchTransferReads = natsgrant.DispatchTransferReads()
 	return StartCatchupCluster(t, config)
 }
 

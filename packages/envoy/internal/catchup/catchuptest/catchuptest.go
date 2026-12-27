@@ -329,6 +329,7 @@ func StoredReadSubjects() []string {
 func StartCatchupCluster(t testing.TB, config testnats.CatchupClusterConfig) *testnats.CatchupCluster {
 	t.Helper()
 	testnats.UseCatchupKindGrants(StorageGrant(), AnswerGrant(t))
+	config.DispatchTransferReads = natsgrant.DispatchTransferReads()
 	return testnats.StartCatchupCluster(t, config)
 }
 

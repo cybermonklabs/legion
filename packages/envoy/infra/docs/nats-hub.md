@@ -1162,6 +1162,8 @@ Where the hub's pin moved first, run a rollout restart of the hub's pods once th
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
 A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
+Dispatch's transfer reads, `$JS.API.STREAM.INFO.KV_envoy_transfers` and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`, are read-only allows under the same reload rule.
+They grant no direct get or write and add no import of the transfer stream into `CLIENTS`.
 
 The way back.
 Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.

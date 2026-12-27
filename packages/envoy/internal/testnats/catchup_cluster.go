@@ -89,6 +89,8 @@ type CatchupClusterConfig struct {
 	// spelling (bus.ListenerSpelling, which testnats cannot import), each given a Dispatch user in
 	// the store account.
 	DispatchIdentities []string
+	// DispatchTransferReads are the rows natsgrant.DispatchTransferReads supplies.
+	DispatchTransferReads []string
 	// SessionIDs are the session ids each given a session user in the session account that holds
 	// every context of its session, a grant wider than production's: a session with a context in
 	// SessionContexts keeps no such user.
@@ -520,6 +522,7 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 			}
 			endpoints = append(endpoints, endpoint)
 		}
+		endpoints = append(endpoints, config.DispatchTransferReads...)
 		dispatch := c.dispatches[identity]
 		store = append(store, userEntry(dispatch.Public, endpoints, []string{dispatch.InboxPrefix + ".>"}))
 		static = append(static, dispatch.Public)

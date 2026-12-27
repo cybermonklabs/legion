@@ -138,6 +138,8 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 // controlReads are Dispatch's two reads of the control store, written here as literals.
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
+var transferReads = []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+
 // catchupDispatchRows are catch-up's three rows of example-dispatch's grant, its unfollow and
 // followers endpoints and the served marker's direct get, written here as literals.
 var catchupDispatchRows = []string{
@@ -159,7 +161,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	withoutBarriers := strings.ReplaceAll(text, `, "deny": [`+barriers+"]", "")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, "["+barriers+", ", "[")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, ", "+barriers, "")
-	dispatchRows := append(slices.Concat(controlReads, catchupDispatchRows), "$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay")
+	dispatchRows := append(slices.Concat(controlReads, transferReads, catchupDispatchRows), "$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay")
 	rows := `, "` + strings.Join(dispatchRows, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, rows), "only Dispatch's publish allow list ends with its control reads")
 	requireSameText(t, main, strings.Replace(withoutBarriers, rows, "]", 1))

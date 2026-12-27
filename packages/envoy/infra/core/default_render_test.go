@@ -8,8 +8,9 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// defaultRenderGolden is a frozen render of defaultRenderInput without the barrier deny, Dispatch's
-// two reads of the control store and catch-up's three Dispatch rows, which no -update flag rewrites.
+// defaultRenderGolden is a frozen render of defaultRenderInput without the barrier deny,
+// Dispatch's control and transfer leader reads, catch-up's three Dispatch rows or the legacy-relay
+// retirement read. No -update flag rewrites it.
 const defaultRenderGolden = "default-render-main.golden"
 
 // defaultRenderInput is a hub-shaped authorization with a callout whose users are a listener's own

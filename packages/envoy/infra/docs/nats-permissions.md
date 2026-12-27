@@ -722,6 +722,8 @@ of catch-up's `served` key,
 `$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`, as
 `listenerwire.CatchupServedDirectGetSubject` builds it: its one entry that reaches
 `envoy_context_records`.
+Dispatch reads `envoy_transfers` through `$JS.API.STREAM.INFO.KV_envoy_transfers` and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`, which `natsgrant.DispatchTransferReads()` lists.
+These leader reads grant no direct get, write, consumer call or purge of that bucket.
 Its legacy-relay retirement read publishes only
 `$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay`,
 as `listenerwire.LegacyRelayRetirementDirectGetSubject` builds it.

@@ -487,6 +487,12 @@ func DispatchControlReads() []string {
 	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
 }
 
+// DispatchTransferReads are Dispatch's leader reads of the transfer bucket's index and records.
+func DispatchTransferReads() []string {
+	stream := kvStream + native.TransfersBucket
+	return []string{jsAPI + "STREAM.INFO." + stream, jsAPI + "STREAM.MSG.GET." + stream}
+}
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
@@ -574,6 +580,9 @@ func DispatchReservedDurables() []string {
 // Last, it publishes the direct get of the hub's legacy relay retirement key that listenerwire
 // builds (listenerwire.LegacyRelayRetirementDirectGetSubject), its one row that reaches
 // envoy_retirements. The bucket's stream info is the operator's read-back, not Dispatch's.
+//
+// Its transfer reads (DispatchTransferReads) read envoy_transfers at the stream leader:
+// the subject index and stored records, with no direct get, write or consumer call.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
@@ -627,6 +636,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, DispatchControlReads()...)
+	publish = append(publish, DispatchTransferReads()...)
 	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
 		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
 			publish = append(publish, subject)

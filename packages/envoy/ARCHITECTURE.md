@@ -345,6 +345,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
+  Dispatch's grant also permits the transfer stream's info and stored-message reads, with no direct get or write.
+  Those grant rows add no `CLIENTS` import of `KV_envoy_transfers`.
 
 ## Delegated credentials
 
