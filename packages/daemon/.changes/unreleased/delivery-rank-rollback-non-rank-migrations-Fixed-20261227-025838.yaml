@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The delivery-rank rollback proof applies every ordinary Dispatch migration but the two
+  delivery-rank forward migrations to the earlier release's database before it snapshots the
+  `projects` schema, and checks that only those two are pending when the branch starts.
+  Its full schema comparison now covers only the delivery-rank migrations and the cutover,
+  so a trigger that an unrelated migration adds no longer fails it.
+time: 2026-12-27T02:58:38Z
+custom:
+    Issue: INFRA-7385

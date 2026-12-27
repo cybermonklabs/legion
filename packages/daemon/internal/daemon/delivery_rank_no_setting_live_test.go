@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -621,6 +623,111 @@ func (b *rankBoardRig) projectsSchema() string {
 	return schema
 }
 
+var rankForwardFiles = []string{
+	"20261207062052_project_rank_orders_one_board_order.up.sql",
+	"20261208135834_merge_window_stack_lending.up.sql",
+}
+
+const rankBaselineMarker = "-- pgmigrate:baseline"
+
+func (p *deliveryRankProof) dispatchMigrate() string {
+	b, t := p.builds, p.t
+	t.Helper()
+	started := time.Now()
+	migrate := filepath.Join(b.work, "dispatch-migrate")
+	rankGo(t, filepath.Join(b.root, "packages/envoy"), nil, "build", "-o", migrate, "./cmd/dispatch-migrate")
+	p.note("built the branch's dispatch-migrate in %s", time.Since(started).Round(time.Millisecond))
+	return migrate
+}
+
+func (p *deliveryRankProof) nonRankVersions() (staged, pending []int64) {
+	t := p.t
+	t.Helper()
+	dir := filepath.Join(p.root, "packages/envoy/internal/dispatch/store/migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		stem, ok := strings.CutSuffix(name, ".up.sql")
+		if !ok {
+			continue
+		}
+		digits, _, _ := strings.Cut(stem, "_")
+		version, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil {
+			t.Fatalf("forward migration %s names no version: %v", name, err)
+		}
+		switch {
+		case slices.Contains(rankForwardFiles, name):
+			pending = append(pending, version)
+		case !p.isRankBaseline(filepath.Join(dir, name)):
+			staged = append(staged, version)
+		}
+	}
+	if len(pending) != len(rankForwardFiles) {
+		t.Fatalf("%s holds %d of the delivery-rank forward files %v", dir, len(pending), rankForwardFiles)
+	}
+	return staged, pending
+}
+
+func (p *deliveryRankProof) isRankBaseline(path string) bool {
+	t := p.t
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	head := make([]byte, len(rankBaselineMarker)+2)
+	n, err := io.ReadFull(file, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	return strings.TrimSuffix(line, "\r") == rankBaselineMarker
+}
+
+func (b *rankBoardRig) stageAllButDeliveryRank(migrate string) (staged, pending []int64) {
+	t := b.t
+	t.Helper()
+	staged, pending = b.nonRankVersions()
+	var list strings.Builder
+	for _, version := range staged {
+		fmt.Fprintln(&list, version)
+	}
+	versions := rankWriteFile(t, "non-rank-versions", list.String())
+	run := exec.CommandContext(testwait.Context(t, testwait.Span(2*time.Minute)), migrate, "--database-url", b.server.database, "--versions-file", versions)
+	run.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	run.Stdout, run.Stderr = &stdout, &stderr
+	if err := run.Run(); err != nil {
+		t.Fatalf("%s --versions-file %s on the step's database, whose URL is not printed: %v\n%s%s", migrate, versions, err, stdout.String(), stderr.String())
+	}
+	applied := strings.Fields(stdout.String())
+	b.note("dispatch-migrate applied %d of the %d non-rank migrations to the earlier release's database, leaving %v pending: %s",
+		len(applied), len(staged), rankForwardFiles, strings.Join(applied, " "))
+	return staged, pending
+}
+
+func (b *rankBoardRig) onlyDeliveryRankPending(staged, pending []int64) {
+	t := b.t
+	t.Helper()
+	var missing, recorded []int64
+	if err := b.pool.QueryRow(t.Context(), `
+		select coalesce((select array_agg(s.version order by s.version) from unnest($1::bigint[]) as s(version)
+			where not exists (select from schema_migrations m where m.version = s.version)), '{}'),
+		       coalesce((select array_agg(m.version order by m.version) from schema_migrations m
+			where m.version = any($2::bigint[])), '{}')`, staged, pending).Scan(&missing, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 0 || len(recorded) != 0 {
+		t.Fatalf("before the branch starts, schema_migrations lacks the non-rank versions %v and records the delivery-rank versions %v", missing, recorded)
+	}
+	b.note("before the branch starts, schema_migrations records all %d non-rank versions and neither delivery-rank version %v", len(staged), pending)
+}
+
 const (
 	rankTwoBuildsTest                = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
 	rankMigrationRunnerControlTest   = "TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"
@@ -670,8 +777,11 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	a.legionSetting(a.d.base)
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
+	migrate := p.dispatchMigrate()
 	board.server.stop()
+	staged, pending := board.stageAllButDeliveryRank(migrate)
 	schema := board.projectsSchema()
+	board.onlyDeliveryRankPending(staged, pending)
 	board.replace(p.branchStamped(), rankSigningKey)
 	board.cutover(a)
 	if after := board.projectsSchema(); after != schema {
