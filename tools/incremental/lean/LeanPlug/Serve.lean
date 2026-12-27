@@ -116,8 +116,7 @@ def Server.ran (s : Server) (facts : Facts) (m : Name) (c : Compiled) : IO Unit 
   let p := s.project
   let base := [("unit", Json.str m.toString), ("took_ms", toJson c.ms)]
   if let some why := c.failed? then
-    s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "failed"), ("word", .str why),
-      ("outputs", Json.mkObj [("log", Json.mkObj [("text", .str c.log)])])])]
+    s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "failed"), ("word", .str why)])]
     return
   let mut asked : Array Json := Array.emptyWithCapacity (c.questions.size + c.used.size)
   let (numbers, new) ← facts.numbers.atomically (m := BaseIO) <| modifyGet fun known => Id.run do
@@ -143,7 +142,7 @@ def Server.ran (s : Server) (facts : Facts) (m : Name) (c : Compiled) : IO Unit 
   let outputs := c.outputs.map fun (n, f) => (n, Json.mkObj [("path", .str (p.name f))])
   s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"), ("asked", .arr asked),
     ("complete", if c.missing.isEmpty then .bool true else .str ("; ".intercalate c.missing.toList)),
-    ("outputs", Json.mkObj <| ("log", Json.mkObj [("text", .str c.log)]) :: outputs.toList)])]
+    ("outputs", Json.mkObj outputs.toList)])]
 
 def Server.run (s : Server) (units : Array Name) (jobs : Nat) : IO Unit := do
   s.look

@@ -22,8 +22,6 @@ structure Compiled where
   /-- Why it failed. -/
   failed? : Option String := none
   outputs : Array (String × FilePath) := #[]
-  /-- The messages, as Lake keeps them. -/
-  log : String := ""
   questions : Array (Question × Digest) := #[]
   used : Array Used := #[]
   /-- The files of other modules that it opened, for which its questions stand. -/
@@ -91,10 +89,9 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let act : LogIO Unit := compileLeanModule relFile relFile spec.setup mod.setupFile arts args p.ws.leanPath p.lean.lean
     (takeSlot := false) (cwd? := some mod.pkg.dir) (leanEnv := p.env.filter (·.1 != "PATH"))
   let (ok?, log) ← act.run?
-  let logText := (toJson (log.filter (·.level ≥ .info))).compress
   if ok?.isNone then
     let errors := log.entries.filter (·.level == .error) |>.map (·.message.trimAscii.toString)
-    return {failed? := some ("; ".intercalate errors.toList), log := logText, ms := (← IO.monoMsNow) - start}
+    return {failed? := some ("; ".intercalate errors.toList), ms := (← IO.monoMsNow) - start}
   let mut missing := #[]
   if (← p.readSource mod).sha256 != s.sha256 then missing := missing.push "its source changed while it compiled"
   let bytes ← IO.FS.readBinFile (staged mod.qtraceFile)
@@ -115,10 +112,14 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
       if let some dir := file.parent then IO.FS.createDirAll dir
       IO.FS.rename (staged file) file
       outputs := outputs.push (part, file)
+  -- the messages, as Lake keeps them, since who keeps a module shows them again
+  let logFile := mod.leanLibPath "log.json"
+  IO.FS.writeFile logFile (toJson (log.filter (·.level ≥ .info))).compress
+  outputs := outputs.push ("log", logFile)
   IO.FS.removeDirAll stage
   p.readRecord m
   return {
-    outputs, log := logText, questions := trace.questions, used, inParts, missing := missing ++ unread
+    outputs, questions := trace.questions, used, inParts, missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 
 end LeanPlug

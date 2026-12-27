@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Each edit of the garden, built three ways from the same built state: by the engine with this plug-in, by `lake build`
+of the same Lean, and by `lake build` from nothing.
+
+    run_edits.py --work DIR --toolchain DIR --engine PROGRAM --plugin PROGRAM [--wrap COMMAND] [EDIT...]
+
+For each edit it says which modules each of the first two compiled, and whether what they end with is what the build from
+nothing gives: every file that Lean writes for a module, and every message. A comparison of nothing counts as unknown.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import edits
+
+HERE = pathlib.Path(__file__).resolve().parent
+PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig", ".c")
+MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
+
+
+class Builds:
+    def __init__(self, options):
+        self.work = pathlib.Path(options.work).resolve()
+        self.toolchain = pathlib.Path(options.toolchain).resolve()
+        self.engine, self.plugin = options.engine, options.plugin
+        self.wrap = options.wrap.split() if options.wrap else []
+        self.jobs = str(options.jobs)
+        keep = ("HOME", "TMPDIR", "LANG", "USER")
+        self.env = {k: os.environ[k] for k in keep if k in os.environ} | {
+            "PATH": f"{self.toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
+            "LEAN_SYSROOT": str(self.toolchain),
+            "LAKE_ARTIFACT_CACHE": "false",
+        }
+
+    def run(self, command, cwd, env):
+        began = time.monotonic()
+        done = subprocess.run([*self.wrap, *command], cwd=cwd, env=self.env | env, capture_output=True, text=True, check=False)
+        return done, time.monotonic() - began
+
+    def with_engine(self, tree):
+        """The units that ran, with why, and the whole output."""
+        store, cache = self.work / "engine-store", self.work / "engine-cache"
+        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", self.plugin, str(cache)]
+        done, took = self.run(command, tree, {})
+        ran = {}
+        for line in done.stdout.splitlines():
+            word, _, rest = line.partition(" ")
+            unit, _, why = rest.strip().partition(": ")
+            if word not in ("kept", "restored"):
+                ran[unit] = f"{word}: {why}"
+        return ran, done, took
+
+    def with_lake(self, tree, cache):
+        log = self.work / "decisions.jsonl"
+        log.unlink(missing_ok=True)
+        done, took = self.run(["lake", "build", "-v"], tree, {"LAKE_CACHE_DIR": str(cache), "LAKE_USAGE_DECISIONS": str(log)})
+        ran = {}
+        for line in log.read_text().splitlines() if log.exists() else []:
+            row = json.loads(line)
+            if row["record"] == "decision" and row["verdict"] == "compile":
+                why = row["rule"] if row["question"] is None else f"{row['question']}: {row['old']} → {row['new']}"
+                ran[row["module"]] = why
+        return ran, done, took
+
+
+def files(tree):
+    """Each file that Lean wrote for a module of the sources that are there now, by its path."""
+    found = {}
+    modules = {p.relative_to(tree).with_suffix("") for p in tree.rglob("*.lean") if ".lake" not in p.parts}
+    for place in ("lib/lean", "ir"):
+        root = tree / ".lake/build" / place
+        for file in root.rglob("*") if root.exists() else []:
+            name = str(file.relative_to(root))
+            part = next((p for p in sorted(PARTS, key=len, reverse=True) if name.endswith(p)), None)
+            if part and pathlib.Path(name[: -len(part)]) in modules:
+                found[f"{place}/{name}"] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return found
+
+
+def messages(tree):
+    """The messages of each module, as Lake's trace or the plug-in's file holds them."""
+    found = {}
+    root = tree / ".lake/build/lib/lean"
+    for source in tree.rglob("*.lean"):
+        if ".lake" in source.parts:
+            continue
+        name = source.relative_to(tree).with_suffix("")
+        ours, lakes = root / f"{name}.log.json", root / f"{name}.trace"
+        if ours.exists():
+            log = json.loads(ours.read_text())
+        elif lakes.exists():
+            log = json.loads(lakes.read_text())["log"]
+        else:
+            continue
+        found[str(name)] = sorted((e["level"], e["message"]) for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")
+    return found
+
+
+def compare(tree, fresh):
+    """What differs between a tree and the one from nothing, or `unknown`."""
+    ours, theirs = files(tree) | {f"messages of {k}": v for k, v in messages(tree).items()}, files(fresh) | {f"messages of {k}": v for k, v in messages(fresh).items()}
+    if not theirs:
+        return "unknown: nothing was built from nothing", 0
+    differ = sorted(name for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name))
+    return differ, len(theirs)
+
+
+def replace_tree(source, target):
+    if target.exists():
+        shutil.rmtree(target)
+    if source is not None and source.exists():
+        shutil.copytree(source, target, symlinks=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("work", "toolchain", "engine", "plugin"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--wrap", default="")
+    parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("edits", nargs="*")
+    options = parser.parse_args()
+    builds = Builds(options)
+    work = builds.work
+    work.mkdir(parents=True, exist_ok=True)
+    trees = {who: work / who for who in ("engine", "lake", "nothing")}
+    base = work / "base"
+    if not (base / "ready").exists():
+        replace_tree(None, base)
+        base.mkdir()
+        for who in ("engine", "lake"):
+            replace_tree(HERE / "garden", trees[who])
+        ran, done, took = builds.with_engine(trees["engine"])
+        print(f"base, engine: {len(ran)} ran, exit {done.returncode}, {took:.0f} s", flush=True)
+        if done.returncode:
+            sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
+        lake_cache = work / "lake-cache"
+        ran, done, took = builds.with_lake(trees["lake"], lake_cache)
+        print(f"base, lake: {len(ran)} compiled, exit {done.returncode}, {took:.0f} s", flush=True)
+        if done.returncode:
+            sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
+        for name in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
+            replace_tree(work / name, base / name)
+        replace_tree(work / "lake-cache" / "usage" / "v1" / "tci", base / "tci")
+        (base / "ready").touch()
+    rows = []
+    for name in options.edits or ["none", *edits.EDITS]:
+        for part in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
+            replace_tree(base / part, work / part)
+        replace_tree(HERE / "garden", trees["nothing"])
+        replace_tree(None, work / "nothing-cache")
+        replace_tree(base / "tci", work / "nothing-cache" / "usage" / "v1" / "tci")
+        if name != "none":
+            for tree in trees.values():
+                edits.apply(name, tree)
+        engine, engine_done, engine_took = builds.with_engine(trees["engine"])
+        lake, lake_done, lake_took = builds.with_lake(trees["lake"], work / "lake-cache")
+        fresh, fresh_done, fresh_took = builds.with_lake(trees["nothing"], work / "nothing-cache")
+        row = {
+            "edit": name,
+            "what": edits.EDITS[name][0] if name != "none" else "nothing changed",
+            "engine": engine,
+            "lake": lake,
+            "nothing": sorted(fresh),
+            "exits": [engine_done.returncode, lake_done.returncode, fresh_done.returncode],
+            "seconds": [round(t, 1) for t in (engine_took, lake_took, fresh_took)],
+        }
+        for who in ("engine", "lake"):
+            row[f"{who}_differs"], row["compared"] = compare(trees[who], trees["nothing"])
+        rows.append(row)
+        (work / "rows.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False))
+        same = {who: "equal" if row[f"{who}_differs"] == [] else row[f"{who}_differs"] for who in ("engine", "lake")}
+        print(f"{name}: engine {len(engine)}, lake {len(lake)}, from nothing {len(fresh)}; exits {row['exits']}; "
+              f"{row['compared']} compared, engine {same['engine']}, lake {same['lake']}; {row['seconds']} s", flush=True)
+        for only, other, who in ((engine, lake, "engine"), (lake, engine, "lake")):
+            for module in sorted(only.keys() - other.keys()):
+                print(f"    only {who}: {module}: {only[module][:300]}", flush=True)
+        if engine_done.returncode == 2:
+            print(engine_done.stderr[-1000:], flush=True)
+
+
+if __name__ == "__main__":
+    main()
