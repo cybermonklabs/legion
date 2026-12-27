@@ -1592,6 +1592,9 @@ Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first 
 (cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
 build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
 is admitted, and only the floor keeps it out; fix forward instead.
+Once a row of `legion_fences` holds an epoch above 0, the floor is the release that brought the
+Legion fence: the database refuses the registration of a build before it
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

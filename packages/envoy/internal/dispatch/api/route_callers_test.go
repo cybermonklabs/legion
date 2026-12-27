@@ -92,8 +92,9 @@ func ruleText(rule callerRule) string {
 // rule of any other kind naming a code of its own, which its kind fixes, a Legion daemon's rule
 // naming no record, a rule that reads a path value its route's path does not hold, a write into
 // the session its path names whose rule holds no session, a route that admits no credential and
-// writes or resolves an id written short, and a route whose rule is a socket's, whose gate no row
-// mounts. The table as it stands is refused nothing.
+// writes or resolves an id written short, a route whose rule is a socket's, whose gate no row
+// mounts, and a read whose rule is the raise of the Legion fence, whose gate stands where a
+// write's fence check does. The table as it stands is refused nothing.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the table as it stands: %s", refusal)
@@ -143,6 +144,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		}},
 		{"a socket's rule on a route", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerPageOrBrokerToken}
+		}},
+		{"the fence raiser's rule on a read", "GET /api/v1/issues/{key}", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerFenceRaiser}
 		}},
 	}
 	for _, plant := range plants {
@@ -426,6 +430,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 		}},
+		{"PUT /api/v2/projects/{key}/legion/fence", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME"}, body: daemonBody, refusal: apicode.FenceWriter},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+		}},
 		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
@@ -703,6 +716,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if c.decode {
 					late = served.readV2Body(mustV2Decoder(route), late)
 				}
+				if route.Caller.raisesFence() {
+					late = served.fenceDaemonWrites(route, late)
+				}
 				gate := served.gateCallerScopes(route, served.gateCallerRule(route, late))
 				build := func() *http.Request {
 					request := httptest.NewRequest(route.Method, route.Pattern, strings.NewReader(c.body))
@@ -815,6 +831,9 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	}
 	early := false
 	lateParts := s.gateControllerRule(route, s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true }))
+	if facts.fenceRefuses != nil {
+		lateParts = s.fenceDaemonWrites(route, lateParts)
+	}
 	s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
 		if _, read := viewerFrom(r.Context()); !read && s.deps.Store != nil {
@@ -828,5 +847,5 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 
 func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
 	facts := rule.Kind.facts()
-	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)
+	return (facts.lateRefuses != nil || facts.lateGate != nil || facts.fenceRefuses != nil) && (facts.refuses == nil || !holdsPerson)
 }
