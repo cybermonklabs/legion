@@ -576,7 +576,7 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 
 // TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered: of a message's two attempts, the first
 // still waits when the listener takes the second, and whichever build opened the second, the
-// first's relay settles it failed with no send.
+// first's relay refuses it: the attempt is failed, with no send.
 //
 // If this test fails because it is brittle, delete it.
 func TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered(t *testing.T) {
@@ -608,8 +608,13 @@ func TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered(t *testing.T) {
 				t.Fatalf("relay the waiting intent: %v", err)
 			}
 			settled := intentByID(t, rig.database, waiting.ID)
-			if sends := listener.sendsUnder(waiting.DedupeID); settled.State != model.IntentFailed || len(sends) != 0 {
-				t.Errorf("the waiting attempt's intent settled %+v after %d sends, want failed with no send", settled, len(sends))
+			var attempt string
+			if err := rig.database.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1 and attempt = 1`, message).Scan(&attempt); err != nil {
+				t.Fatalf("read the waiting attempt: %v", err)
+			}
+			if sends := listener.sendsUnder(waiting.DedupeID); settled.State != model.IntentRefused || attempt != model.DeliveryStateFailed || len(sends) != 0 {
+				t.Errorf("the waiting attempt is %q and its intent settled %+v after %d sends, want the attempt failed, the intent refused and no send",
+					attempt, settled, len(sends))
 			}
 		})
 	}

@@ -49,14 +49,14 @@ func steppingClock(step time.Duration) clock.Clock {
 // spaces at a line's start past its containers' markers, a block quote's among them, an ask's
 // option read part by part) holds a bare key. Each message the base writes is a moved post with a
 // comment of the same id, which the bridge writes. So the seed owes the comment of the issue
-// message and that of the direct message holding code, and no message. It parses and does not owe a comment and an ask that
-// write a code span and a key in prose beside it, the control that the parse, not the pre-filter,
-// decides, nor a block ask whose block left its document and whose question holds no code, which
-// both rules read whole. It passes over a comment, an ask and a document with no marker, the
-// direct message itself, which no index of a message reads,
+// message and that of the direct message holding code, and no message. It parses and does not owe
+// a comment and an ask that write a code span and a key in prose beside it, the control that the
+// parse, not the pre-filter, decides, nor a block ask whose block left its document and whose
+// question holds no code, which both rules read whole. It passes over a comment, an ask and a
+// document with no marker, both messages themselves, which this build does not index,
 // a document with no markdown version, and a document whose earlier version holds code where its
 // latest does not, since the drain indexes the latest. The old seed owed the three it parses, and
-// a comment with code and no key and one with four spaces mid-line besides.
+// a comment with code and no key, one with four spaces mid-line and the issue message besides.
 func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -123,7 +123,7 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	slices.Sort(want)
 	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "comment " + proseBeside}
 	slices.Sort(parsedOnly)
-	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine}
+	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine, "message " + spannedMessage}
 	slices.Sort(onlyOld)
 	return want, parsedOnly, onlyOld
 }
@@ -160,8 +160,9 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 // those and three more, a comment and an ask whose key stands in prose beside a code span and a
 // block ask whose block left its document, which it parses and does not owe: the control that the
 // parse decides. The one-statement seed this one
-// replaced (unbatchedOneSourceSeed) owed every one of those and two more besides, texts whose
-// edges the rule does not move. Each batch reads one kind, in the cursor's order (ask, comment,
+// replaced (unbatchedOneSourceSeed) owed every one of those and three more besides, two texts whose
+// edges the rule does not move and the issue message itself. Each batch reads one kind, in the
+// cursor's order (ask, comment,
 // message, artifact), and the batch that reads a kind to its end says so; the last says the seed
 // is done, and a batch after it reads nothing and says done again. Each batch's held time is read
 // on the clock it is given, from its begin to its commit.

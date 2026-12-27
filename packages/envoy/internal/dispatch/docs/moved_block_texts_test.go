@@ -223,6 +223,8 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	post := movedID(81)
 	writeIndexedBaseMessage(t, database, post, twoSections)
 	migrateMovedPosts(t, database)
+	// The tick marks no old post while an embedding waits, and the issue of these posts has one.
+	embedPendingBatch(t, database, &countedEmbedder{texts: map[string]int{}})
 	movedExec(t, database.Pool, `
 		insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)`,
 		BlockIndexLease, BlockIndexReconcileInterval.Nanoseconds())

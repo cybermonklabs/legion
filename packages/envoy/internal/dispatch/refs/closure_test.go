@@ -994,6 +994,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		const message = "77777777-0000-4000-8000-000000000001"
 		insertItemWithID(t, tx, ItemMessage, message, "CORE-1")
 		insertReference(t, tx, "message", message, "artifact", reached["message"])
+		insertReference(t, tx, "comment", message, "artifact", reached["message"])
 		insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-message-block-md.")
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, testOrigins).Mentions(question.Question)

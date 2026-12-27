@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,11 +29,11 @@ func commitFixture(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 }
 
 // A read of the graph reads a message the base wrote as the comment with the same id, which the copy
-// made with the message's blocks, block links and refs rows, or which its own index reads: an edge that starts at the
-// message or at one of its blocks is none of its, so a moved post that cites a node is listed and
-// counted once there, from its comment; and an end at the message, or at one of its blocks, is
-// the comment, or that comment's block, so a citation written of the message's address lists and
-// counts against its comment, and the address resolves to the comment.
+// made with the message's blocks, block links and refs rows, or whose own index wrote them: an edge
+// that starts at the message or at one of its blocks is none of its, so a moved post that cites a
+// node is listed and counted once there, from its comment; and an end at the message, or at one of
+// its blocks, is the comment, or that comment's block, so a citation written of the message's address
+// lists and counts against its comment, and the address resolves to the comment.
 func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -47,7 +48,9 @@ func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 	const body = "Hello.\n\nSee dispatch://CORE-2."
 	post := newBasePost(t, database, "CORE-1", body)
 	post.cite("b2", "issue", "CORE-2")
-	post.index(body)
+	commitFixture(t, database, func(tx pgx.Tx) {
+		indexItemAsAWriteDoes(t, tx, ItemComment, post.id, body, testOrigins, time.Now())
+	})
 	bare := newBaseMessage(t, database, "CORE-1", "Also dispatch://CORE-2.")
 	bare.cite("", "issue", "CORE-2")
 	bare.copy()
