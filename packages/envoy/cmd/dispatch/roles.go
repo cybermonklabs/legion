@@ -40,19 +40,14 @@ const (
 	jobGitHubRateReading
 	jobOutboxPublisher
 	jobEmbeddingQueue
-	jobEmbeddingProjectKeyFill
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobSearchItemsWorker
 	jobFileTextExtractor
-	jobSearchItemsFill
+	jobSearchWordCountsWalk
 	jobSearchIndexBuild
 	jobIndexRetirement
-	jobPriorityMembersFill
-	jobPriorityMembersFieldsFill
-	jobPriorityMembersOrderFill
 	jobMergeWindowJournalPrune
-	jobIssueResolvedFill
 	jobSettlementResumption
 	jobTermStatisticsRefresh
 	jobTaskProgressReconciliation
@@ -126,19 +121,14 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
-	jobEmbeddingProjectKeyFill:        {"embedding project-key fill", workerRole, []string{"embeddings project key fill"}, []string{"embeddings-project-key-fill"}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
-	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}, []string{"search-items-fill", "search-word-counts-fill"}},
+	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
-	jobPriorityMembersFill:            {"priority members fill", workerRole, nil, nil},
-	jobPriorityMembersFieldsFill:      {"priority members fields fill", workerRole, nil, nil},
-	jobPriorityMembersOrderFill:       {"priority members order fill", workerRole, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
-	jobIssueResolvedFill:              {"issue_resolved fill", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},

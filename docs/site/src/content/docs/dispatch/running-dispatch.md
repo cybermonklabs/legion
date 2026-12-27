@@ -513,10 +513,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
-  `pass version-counts-fill` (these two while this build's receipt is missing),
-  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
-  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1249,14 +1247,12 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 | --- | --- | --- |
 | `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
 | `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
-| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `embedding project-key fill`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search items fill`, `search index build`, `index retirement`, `priority members fill`, `priority members fields fill`, `priority members order fill`, `merge window journal prune`, `issue_resolved fill`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
+| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
-The BM25 counts fill takes the search items fill's lease name, and only once that fill's record reads done, so it never holds the lease while search waits for the search items fill.
-Until then, each read of that record logs `dispatch: BM25 count fill waits for the search items fill to finish`, so the log says why the BM25 counts fill has not started.
-Where that record is missing, the process logs `dispatch: the search items fill has no record to read, so this process will not run the BM25 count fill` and runs no BM25 pass, as the search items fill itself stops.
+The search word counts' walk does not pause, so it runs in `worker`, on a lease caller of its own.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1296,10 +1292,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
-| `api,worker` or `all` | 140 | 48 |
+| `worker` or `rooms,worker` | 134 | 44 |
+| `api,worker` or `all` | 139 | 47 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 
@@ -1455,12 +1451,11 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
-   decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
+   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   dashboard assets' publication and pruning. It logs how many asks are outside the anchor
+   artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1476,8 +1471,7 @@ files and configuration that its servers will use:
    server of the earlier list closed over an open one before that run; one closed after it, such as
    by an `api` server that stops after the workers rolled, waits for the next start of a server
    whose roles include `worker` or the next `migrate` run.
-   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
-   dist has no `index.html`, before it builds the application or starts the Legion facts
+   It waits for every prerequisite before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
@@ -1498,11 +1492,35 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
+This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
+Before you upgrade an existing database, run this query on it.
+If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+A failed query, including one whose fill tables do not exist yet, does not confirm completion.
+If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+
+```sql
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+```
+
+Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+A database this version creates has no older rows and needs no fill, whatever the query answers.
+
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
+the step off only logs a warning for that count.
+
 What the release passes leave, and how each one fails:
 
-- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
-  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
-  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
   table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
   log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
@@ -1514,9 +1532,10 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
-  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
-  the Legion board read the table, so neither starts before the fill ends.
+- The readable task-run starts fill records, for each plan task in a stored document version,
+  the first version of its current run in `artifact_version_forms.task_run_starts`.
+  It defers unreadable versions and records a `task-run-starts-fill` receipt in
+  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

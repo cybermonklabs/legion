@@ -36,10 +36,9 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	rooms := []string{"schema admission"}
 	rate := []string{"GitHub rate reading"}
 	worker := []string{
-		"outbox publisher", "embedding queue", "embedding project-key fill", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "file text extractor", "search items fill", "search index build", "index retirement",
-		"priority members fill", "priority members fields fill", "priority members order fill",
-		"merge window journal prune", "issue_resolved fill",
+		"outbox publisher", "embedding queue", "meaning vectors fill",
+		"meaning vector index build", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement",
+		"merge window journal prune",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
