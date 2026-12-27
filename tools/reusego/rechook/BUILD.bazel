@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rechook",
+    srcs = [
+        "label.go",
+        "marks.go",
+        "rechook.go",
+        "stack.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reusego/rechook",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "rechook_test",
+    size = "small",
+    srcs = [
+        "profile_test.go",
+        "rechook_test.go",
+        "stack_test.go",
+    ],
+    embed = [":rechook"],
+)

@@ -1,0 +1,359 @@
+{
+  "importPath": "example.com/legion/full",
+  "var": "full",
+  "packages": [
+    {
+      "importPath": "example.com/legion/full",
+      "name": "full",
+      "file": "legion_rec_full.go",
+      "decls": [
+        {
+          "index": 0,
+          "id": "example.com/legion/full.Native",
+          "hash": "0d8ec75bdf07ef0fee3cfa3e3c2728984a7c8eac067fb4adcb4539ba4d04ff24",
+          "file": "constrained.go",
+          "line": 6
+        },
+        {
+          "index": 1,
+          "id": "example.com/legion/full.Answer",
+          "hash": "4810d83f063ad18a101ef525f5728dda43fdf09c3163c15d62ac2c0dbf0551bf",
+          "file": "embed.go",
+          "line": 11
+        },
+        {
+          "index": 2,
+          "id": "example.com/legion/full.New",
+          "hash": "0b6da888cf3ea69a3815f66de7189daaa30b00109b2e7be0b609bcc9c0563273",
+          "file": "full.go",
+          "line": 15
+        },
+        {
+          "index": 3,
+          "id": "example.com/legion/full.(Counter).Value",
+          "hash": "9e427efb13b1d30a352dc33036f61b2a29b17753b2142079313d6ec29a6704d6",
+          "file": "full.go",
+          "line": 18
+        },
+        {
+          "index": 4,
+          "id": "example.com/legion/full.(Counter).Add",
+          "hash": "3888de46dcb3bcca1fcd83715f76d69ad049b0d6f0a236ea92a8aa85ace3f641",
+          "file": "full.go",
+          "line": 21
+        },
+        {
+          "index": 5,
+          "id": "example.com/legion/full.(Pair).Second",
+          "hash": "946b4fd5ab05b0ae8003e2dc088994c997e3ac0bb41ad336221f781b0d7b276f",
+          "file": "full.go",
+          "line": 29
+        },
+        {
+          "index": 6,
+          "id": "example.com/legion/full.Map",
+          "hash": "93c45d5af58e1c5fc5dac349e5969dd4028b95ce208eb6a0228a4396b6c8d0f3",
+          "file": "full.go",
+          "line": 32
+        },
+        {
+          "index": 7,
+          "id": "example.com/legion/full.init#full.go#0",
+          "hash": "6259163439a819dad5bd92630966825ba95506763c52bb5c80b5dd9bf8384957",
+          "file": "full.go",
+          "line": 42
+        },
+        {
+          "index": 8,
+          "id": "example.com/legion/full.init#full.go#1",
+          "hash": "c5ae7b8c0475606a4ee28424ee20db86320e120bc8962770f71b973df7730b81",
+          "file": "full.go",
+          "line": 44
+        },
+        {
+          "index": 9,
+          "id": "example.com/legion/full.Loose",
+          "hash": "4fad58c8c1e19dac545417338629a19cfb02612c4fc91e3f11a55362084c9dbb",
+          "file": "full.go",
+          "line": 54
+        },
+        {
+          "index": 10,
+          "id": "example.com/legion/full.(Suite).Run",
+          "hash": "9b13b257323fd1a13e88d53f41b5812501c36808e93e5e73aef194ed1f2e9035",
+          "file": "full.go",
+          "line": 66
+        },
+        {
+          "index": 11,
+          "id": "example.com/legion/full.TestMain",
+          "hash": "8727121479a49091fa6adf714591e2e6a18528cf9b6f959fb7511a56765a12f3",
+          "file": "full_test.go",
+          "line": 9
+        },
+        {
+          "index": 12,
+          "id": "example.com/legion/full.TestValue",
+          "hash": "09afa5fe45d6f8a095bd10a099cb77daed8446b677485560f3c93f2cb608e859",
+          "file": "full_test.go",
+          "line": 11
+        },
+        {
+          "index": 13,
+          "id": "example.com/legion/full.TestTable",
+          "hash": "37e37783b1d665e372464db3ce5d6ae6c9dada4ebaf65e578384d87ac33e3cfd",
+          "file": "full_test.go",
+          "line": 17
+        },
+        {
+          "index": 14,
+          "id": "example.com/legion/full.TestUnnamed",
+          "hash": "584bbf189f6434a6f795d00299a66b3ff349a0729c563ae16b87512675ddae67",
+          "file": "full_test.go",
+          "line": 36
+        },
+        {
+          "index": 15,
+          "id": "example.com/legion/full.TestBlank",
+          "hash": "3a418f9cc21cd12904147e4885e1879bba09185727e4a5dabea2e2abfe39a42d",
+          "file": "full_test.go",
+          "line": 38
+        },
+        {
+          "index": 16,
+          "id": "example.com/legion/full.BenchmarkValue",
+          "hash": "cc424b3fe96b3a1df092b6c9b6816bde99cc0de8770195bef265063c6b59c755",
+          "file": "full_test.go",
+          "line": 40
+        },
+        {
+          "index": 17,
+          "id": "example.com/legion/full.FuzzAdd",
+          "hash": "9a3d097ad3a44ebda6995d6e8c371f9e2b828531e05b0b8c5a147d31f3190634",
+          "file": "full_test.go",
+          "line": 46
+        },
+        {
+          "index": 18,
+          "id": "example.com/legion/full.ExampleNew",
+          "hash": "b2d7781064993596988e359b2b226dddb7d051a7fce5db32b724a18106082173",
+          "file": "full_test.go",
+          "line": 57
+        },
+        {
+          "index": 19,
+          "id": "example.com/legion/full.Handler",
+          "hash": "37f0aef04dd1286c4152aaf8aeb91fe8ac28e1db8e61892d3e950c3993f5c4eb",
+          "file": "literals.go",
+          "line": 6
+        },
+        {
+          "index": 20,
+          "id": "example.com/legion/full.first",
+          "hash": "d3e9f577c344c4c6e9924554e7cad899208d03f9c7c9dca0d3d4b7ced22602e9",
+          "file": "literals.go",
+          "line": 14
+        },
+        {
+          "index": 21,
+          "id": "example.com/legion/full.second",
+          "hash": "8a281f007074750bd2a139a3962993cc7bd14046d5b520ffc778c7aa824ec624",
+          "file": "literals.go",
+          "line": 14
+        },
+        {
+          "index": 22,
+          "id": "example.com/legion/full.paired",
+          "hash": "23586ba61b6c3a828716cadd4966f98d1c4e63eef16b385a7bf183218fc09ce9",
+          "file": "literals.go",
+          "line": 16
+        },
+        {
+          "index": 23,
+          "id": "example.com/legion/full._#literals.go#0",
+          "hash": "649f55112798726b7dda7f337048921a7f3eceb670a4903649ab1812dda554b9",
+          "file": "literals.go",
+          "line": 17
+        },
+        {
+          "index": 24,
+          "id": "example.com/legion/full._#literals.go#2",
+          "hash": "eaa0446ee7d855a030675f4956a1b6b99ffcf3abe6cb8965428acb62e34052c3",
+          "file": "literals.go",
+          "line": 18
+        },
+        {
+          "index": 25,
+          "id": "example.com/legion/full.pair",
+          "hash": "ecd278ec29639b4e9684bd0cddc044f202f5808e0cccd06d8344a2e605dfb16a",
+          "file": "literals.go",
+          "line": 21
+        },
+        {
+          "index": 26,
+          "id": "example.com/legion/full.Sort",
+          "hash": "9096ea6db1c92ed080313ad607734e135765107b2dc5fb10a7380a06e0c19b5d",
+          "file": "literals.go",
+          "line": 30
+        },
+        {
+          "index": 27,
+          "id": "example.com/legion/full.(Both).Key",
+          "hash": "6604f4a84c3084cacc427b8c28bfed4c7f6a80748472c1779f899d5b012d0d7d",
+          "file": "named.go",
+          "line": 13
+        },
+        {
+          "index": 28,
+          "id": "example.com/legion/full.(Both).Val",
+          "hash": "dc1aacff7bce4c7574e393a12d551705466f707d55450a62e236b6f25f544f96",
+          "file": "named.go",
+          "line": 16
+        },
+        {
+          "index": 29,
+          "id": "example.com/legion/full.(Both).pushed",
+          "hash": "be98e297c97a9ad58fedc057ed56069a60f2d473a044e661e3c4f14c50454527",
+          "file": "named.go",
+          "line": 18
+        }
+      ]
+    },
+    {
+      "importPath": "example.com/legion/full_test",
+      "name": "full_test",
+      "file": "legion_rec_full_x_test.go",
+      "decls": [
+        {
+          "index": 0,
+          "id": "example.com/legion/full_test.TestHelperRegisters",
+          "hash": "078e6af8cfc1afdfadd5f49502e34afeadaa0045e09d5e246a9cc5f7f3663135",
+          "file": "external_test.go",
+          "line": 9
+        },
+        {
+          "index": 1,
+          "id": "example.com/legion/full_test.cases",
+          "hash": "3cbf06dc54e35f336eea5a0075032e1401c525d3d2b0324c2f57f340ca6f05f7",
+          "file": "external_test.go",
+          "line": 13
+        },
+        {
+          "index": 2,
+          "id": "example.com/legion/full_test.(suite).Run",
+          "hash": "7aee1b9530dcf83228422baac97bea92a3de1349ee04f627c15d5c72cd1ae0d5",
+          "file": "external_test.go",
+          "line": 28
+        },
+        {
+          "index": 3,
+          "id": "example.com/legion/full_test.TestThroughAnInterface",
+          "hash": "1d38a0db4f4e993609429b116ebc7e54fbfd539bf92a1cf1aa2d11f4f3ffc6d3",
+          "file": "external_test.go",
+          "line": 36
+        },
+        {
+          "index": 4,
+          "id": "example.com/legion/full_test.TestTheMethodValue",
+          "hash": "3f4312e3d6da4f38c556cb1e70466bbfebb0e7a49ead42f553ed6ecfa6ff568f",
+          "file": "external_test.go",
+          "line": 41
+        },
+        {
+          "index": 5,
+          "id": "example.com/legion/full_test.TestAcrossLines",
+          "hash": "517f43f8a79e4578f4f4238d52031dd2aee3583248d8b09d3279f1ff6f41a5c4",
+          "file": "external_test.go",
+          "line": 46
+        },
+        {
+          "index": 6,
+          "id": "example.com/legion/full_test.TestFromAnotherPackage",
+          "hash": "e78c0d2719f8216edfb5aaeddf558a3b15a734d604abbcefb186f3d6c727663a",
+          "file": "external_test.go",
+          "line": 51
+        }
+      ]
+    }
+  ],
+  "skipped": [
+    {
+      "file": "cgo.go",
+      "reason": "cgo"
+    },
+    {
+      "name": "_",
+      "file": "full.go",
+      "line": 46,
+      "reason": "blank"
+    },
+    {
+      "name": "_",
+      "file": "full.go",
+      "line": 48,
+      "reason": "blank"
+    },
+    {
+      "name": "Tight",
+      "file": "full.go",
+      "line": 51,
+      "reason": "//go:nosplit"
+    },
+    {
+      "name": "hidden",
+      "file": "full.go",
+      "line": 57,
+      "reason": "//go:linkname"
+    },
+    {
+      "name": "Assembled",
+      "file": "full.go",
+      "line": 60,
+      "reason": "no body"
+    },
+    {
+      "name": "ExampleNew",
+      "file": "full_test.go",
+      "line": 57,
+      "reason": "example"
+    },
+    {
+      "name": "tight",
+      "file": "literals.go",
+      "line": 36,
+      "reason": "//go:nosplit"
+    },
+    {
+      "name": "pushed",
+      "file": "named.go",
+      "line": 20,
+      "reason": "//go:linkname"
+    },
+    {
+      "name": "given",
+      "file": "named.go",
+      "line": 22,
+      "reason": "//go:linkname"
+    },
+    {
+      "name": "(Both).tight",
+      "file": "named.go",
+      "line": 25,
+      "reason": "//go:nosplit"
+    }
+  ],
+  "unintercepted": [
+    {
+      "file": "external_test.go",
+      "line": 42,
+      "call": "t.Run",
+      "reason": "Run is used as a value"
+    },
+    {
+      "file": "external_test.go",
+      "line": 52,
+      "call": "full.Suite{}.Run",
+      "reason": "the package's own sources do not show the type of the receiver"
+    }
+  ]
+}

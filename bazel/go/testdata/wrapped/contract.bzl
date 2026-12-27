@@ -2,6 +2,8 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
+load("//bazel/go:record.bzl", "hook_test_refusal", "record_refusal")
+load("//bazel/go:record_contract.bzl", "record_contract_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal")
 load("//bazel/tools:defs.bzl", "tools_refusal")
@@ -9,6 +11,7 @@ load("//bazel/tools:defs.bzl", "tools_refusal")
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _LINUX = ["@platforms//os:linux"]
 _USER_ENV = {"WRAPPER_USER_ENV": "kept"}
+_IMPORT_PATH = "github.com/sjawhar/legion/bazel/go/testdata/wrapped"
 
 def _run(test):
     return ["-test.run", "^%s$$" % test]
@@ -43,6 +46,25 @@ def _declaration_test_impl(ctx):
         (["go", "go_stdlib"], True),
     ]:
         asserts.equals(env, accepted, not tools_refusal(tools), "tools %r" % tools)
+    for record, named, itself, accepted in [
+        (True, True, False, True),
+        (True, False, False, False),
+        (True, True, True, False),
+        (False, False, False, True),
+        (False, False, True, True),
+    ]:
+        asserts.equals(env, accepted, not record_refusal(record, named, itself), "record %r named %r itself %r" % (record, named, itself))
+    for package, deps, accepted in [
+        ("tools/reusego/rechook", [":rechook"], True),
+        ("tools/reusego/rechook", ["//tools/reusego/rechook/rectest"], True),
+        ("tools/reusego/rechook", ["//packages/envoy/testwait"], False),
+        ("tools/reusego/rechook", [":rechook", "//packages/envoy/testwait"], False),
+        ("tools/reusego/rechook", None, False),
+        ("tools/reusego/rechook/rectest", ["//packages/envoy/testwait"], False),
+        ("tools/reusego/record", ["//tools/reuse", "//packages/envoy/testwait"], True),
+        ("packages/envoy/internal/cistore", ["//packages/envoy/testwait"], True),
+    ]:
+        asserts.equals(env, accepted, not hook_test_refusal(package, deps), "hook test %s %r" % (package, deps))
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)
@@ -58,6 +80,7 @@ def wrapper_contract_tests():
         deadline = 45,
         env = _USER_ENV,
         env_inherit = ["WRAPPER_TEST_INHERITED"],
+        importpath = _IMPORT_PATH,
         target_compatible_with = _LINUX,
         tools = ["go"],
         visibility = ["//visibility:public"],
@@ -88,6 +111,7 @@ def wrapper_contract_tests():
         check = ":check",
         deadline = 45,
         env = _USER_ENV,
+        importpath = _IMPORT_PATH,
         services = ["postgres"],
         target_compatible_with = _LINUX,
         tools = ["go"],
@@ -109,6 +133,11 @@ def wrapper_contract_tests():
     _memory_cap_tests()
     _docker_tests()
     _shared_tests()
+    record_contract_test(
+        name = "record_contract_test",
+        tests = ["pipeline_test", "part_test", "service_pipeline_test", "service_part_test"],
+        unnamed = ["plain_test"],
+    )
 
 def _memory_cap_tests():
     for name, services in [("capped_test", []), ("capped_service_test", ["postgres"])]:

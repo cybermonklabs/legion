@@ -5,12 +5,16 @@
 //	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
 //	testkeys check [flags] <package>
 //	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-cquery <file> -bazel-runfiles <file> -bazel-repos <file> -commit <sha>
+//	testkeys answers [flags] -commit <sha> -target <label> -out <file> <package>
 //
 // keys prints each test's key, or why it has none. explain compares each test's key at -against
 // with its key in the current tree, or at -at, and names what changed. check computes the keys
-// from the store and again from nothing and fails when they differ. ci writes the shadow report of
-// one Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
-// that ran and passed; a test function whose result Bazel copied from its cache did not run. ci
+// from the store and again from nothing and fails when they differ. answers writes the file that
+// answers the questions a recorded run of one Go test target asks: the content key of every
+// declaration of its binary, and how the binary was built and what it ran before any test. ci
+// writes the shadow report of one Bazel Go test target to a CI job's summary and stores a
+// candidate pass for each test function that ran and passed; a test function whose result Bazel
+// copied from its cache did not run. ci
 // also compares the Go files of each package with those Bazel compiles, from the cquery output
 // -bazel-cquery names, and takes a package that differs as one no test that links it can be keyed
 // by, since the analysis would not see what the binary runs. Where no test of the target has a key,
@@ -155,7 +159,7 @@ func repositoryRoot() (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("name a command: keys, explain, check or ci")
+		return errors.New("name a command: keys, explain, check, ci or answers")
 	}
 	root, err := repositoryRoot()
 	if err != nil {
@@ -170,8 +174,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return checkCommand(ctx, root, args[1:], stdout, stderr)
 	case "ci":
 		return ciCommand(ctx, root, args[1:], stdout, stderr)
+	case "answers":
+		return answersCommand(ctx, root, args[1:], stdout, stderr)
 	}
-	return fmt.Errorf("unknown command %q: name keys, explain, check or ci", args[0])
+	return fmt.Errorf("unknown command %q: name keys, explain, check, ci or answers", args[0])
 }
 
 func compute(ctx context.Context, e *keys.Engine, dir, pkg string, opt golist.Options) (*keys.Result, error) {

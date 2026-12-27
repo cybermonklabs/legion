@@ -112,6 +112,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],
+    record = True,  # keep
     shards = 4,  # keep
     deps = [
         "//packages/envoy/checknames",

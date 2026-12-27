@@ -1,10 +1,13 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
+load(":record_contract.bzl", "nogo_choice", "nogo_choice_test", "nogo_choice_under_the_setting_test")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
@@ -58,19 +61,63 @@ tool_harness_test(
     tools = ["go"],
 )
 
+# A recorded build compiles generated copies of the sources, which the ordinary build of the same
+# commit has judged as they were written. An analyser that keys its lists by a source's path reports
+# findings in the copies that the sources do not have, so a recorded build takes the nogo that
+# checks nothing. nogo_in_the_ordinary_configuration_test keeps it on everywhere else.
+#
+# The choice by race is an alias of its own: a recorded race test matches both conditions, and one
+# select over the two is ambiguous.
 alias(
     name = "nogo",
     actual = select({
-        ":race": ":nogo_race",
-        "//conditions:default": ":nogo_full",
+        ":recording": "@rules_go//:default_nogo",
+        "//conditions:default": ":nogo_by_race",
     }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
 )
 
+alias(
+    name = "nogo_by_race",
+    actual = select({
+        ":race": ":nogo_race",
+        "//conditions:default": ":nogo_full",
+    }),
+    tags = ["manual"],
+)
+
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+nogo_choice(name = "nogo_choice")
+
+nogo_choice_test(
+    name = "nogo_in_the_ordinary_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "runs\nthe project's own analysers",
+)
+
+nogo_choice_under_the_setting_test(
+    name = "nogo_in_the_recorded_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "checks nothing\nanother nogo",
+)
+
+bool_flag(
+    name = "record",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "recording",
+    flag_values = {":record": "True"},
+    visibility = ["//visibility:public"],
 )
 
 _COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
@@ -139,6 +186,24 @@ sh_test(
     size = "small",
     srcs = ["wrapper.test.sh"],
     data = ["wrapper.sh"],
+)
+
+# Every rule that reads the Go sources of its deps, held to reading them as a person wrote them.
+# The .bzl files come from the tree, so a new rule in a new package joins the check by itself.
+tree_files(
+    name = "bzl_files",
+    srcs = ["//:tree"],
+    name_suffixes = [".bzl"],
+)
+
+sh_test(
+    name = "as_written_check_test",
+    size = "small",
+    srcs = ["as-written-check.test.sh"],
+    data = [
+        "as_written_check.py",
+        ":bzl_files",
+    ],
 )
 
 exports_files(
