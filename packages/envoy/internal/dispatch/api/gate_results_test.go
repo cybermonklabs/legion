@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -107,7 +109,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	documents := routedDocuments(t, r.served)
 	writeBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	settleIssue(t, documents, r.issue)
-	checks, err := liveCheckBlocks(ctx, r.served.deps.Store.Pool, r.served.deps.Docs, artifact.ID, nil)
+	checks, err := liveCheckBlocks(ctx, r.served.deps.Store.Pool, r.served.deps.Docs, artifact.ID, nil, 0)
 	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
 		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
 	}
@@ -144,6 +146,46 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 		t.Fatalf("the gate's answer of %s at %s: %v", r.issue, head, err)
 	}
 	return results, botReadiness(r.issue, head, number, results)
+}
+
+func TestTheOptedInApprovalReadLeavesLiveResultsAndMergeGateUnchanged(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	publishGatedSteps(t, r.handler, "GATE", []string{})
+	artifact := readResults(t, r.handler, r.issue).VerificationArtifactID
+	approveVersion(t, r.handler, artifact, "alice", 1)
+	uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", strings.Replace(gateCheckReworded, "#k1", "#draft", 1))
+
+	path := "/api/v1/issues/" + r.issue + "/results"
+	snapshot := func() (live, gate []byte) {
+		t.Helper()
+		response := dispatchRequest(t, r.handler, http.MethodGet, path, nil, "alice")
+		requireTaken(t, "read the default live Verification results", response, http.StatusOK)
+		got := decodeBody[issueResults](t, response)
+		if len(got.Checks) != 1 || got.Checks[0].BlockID != "draft" || got.Checks[0].ApprovedVerificationVersion != 0 {
+			t.Fatalf("the live read must show only the unstamped draft: %+v", got.Checks)
+		}
+		gateResult, _ := r.readinessAt(t, headCommit, 70)
+		if !slices.Equal(gateResult.Failing, []string{"draft"}) {
+			t.Fatalf("the gate must judge draft, not approved k1: %+v", gateResult)
+		}
+		raw, err := json.Marshal(gateResult)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.Body.Bytes(), raw
+	}
+	liveBefore, gateBefore := snapshot()
+	response := dispatchRequest(t, r.handler, http.MethodGet, path+"?verification=approved", nil, "alice")
+	requireTaken(t, "read the approved Verification results", response, http.StatusOK)
+	got := decodeBody[issueResults](t, response)
+	if len(got.Checks) != 1 || got.Checks[0].BlockID != "k1" || got.Checks[0].ApprovedVerificationVersion != 1 {
+		t.Fatalf("the opted-in read must show only approved k1: %+v", got.Checks)
+	}
+	liveAfter, gateAfter := snapshot()
+	if !bytes.Equal(liveBefore, liveAfter) || !bytes.Equal(gateBefore, gateAfter) {
+		t.Fatalf("the approved read changed the default live or gate bytes: live %s -> %s; gate %s -> %s", liveBefore, liveAfter, gateBefore, gateAfter)
+	}
 }
 
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {

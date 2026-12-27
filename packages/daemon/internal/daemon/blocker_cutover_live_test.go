@@ -801,8 +801,8 @@ func (r *blockerCutoverLive) tick(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("controller did not receive its tick")
 	}
-	id := fmt.Sprintf("controller-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
-	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "controller tick committed", func() bool {
+	id := fmt.Sprintf("reconcile-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
+	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "reconciliation tick committed", func() bool {
 		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
 		defer cancel()
 		var applied bool

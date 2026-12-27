@@ -121,15 +121,12 @@
 ["TestAConflictConfirmMergeApplyFailureIsContextualAndRetried"]	120
 ["TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead"]	120
 ["TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock"]	120
-["TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer"]	120
 ["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
-["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	120
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
-["TestACreateWritingItsPromptHoldsNoOtherClaim"]	120
 ["TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite"]	120
 ["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
 ["TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch"]	120
@@ -215,7 +212,7 @@
 ["TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt"]	120
 ["TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone"]	120
 ["TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord"]	120
-["TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits"]	120
+["TestAGoneKeptReviewRetainsItsEventWithoutAddressingANotice"]	120
 ["TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch"]	120
 ["TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed"]	120
 ["TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel"]	120
@@ -266,11 +263,9 @@
 ["TestALateFinalCountsAnEndThatCommitsAfterTheFinal"]	120
 ["TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt"]	120
 ["TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess"]	120
-["TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain"]	120
 ["TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet"]	120
 ["TestALaterTextReachesTheRetroBesideTheMergeAtItsSend"]	120
 ["TestALaterVersionChangesTheTextOfAHeldParentTestingTask"]	120
-["TestALaterWaitTheSameLimitHoldsBackIsToldAgain"]	120
 ["TestALaunchAsksAgainForAFileGitHubAnswered404ForAtAPushedCommit"]	120
 ["TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain"]	120
 ["TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod"]	120
@@ -300,8 +295,6 @@
 ["TestALevelReadTakesTheRowsTitleAndRank"]	120
 ["TestALevelResumeDoesNotCarryDesignNews"]	120
 ["TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt"]	120
-["TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce"]	120
-["TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce"]	120
 ["TestALingeringTreesSummaryIsLeftWithNothingToSay"]	120
 ["TestALinkElsewhereNamesNoMerge"]	120
 ["TestALinkEndsTheWaitOfAClearedMergedChild"]	120
@@ -420,7 +413,6 @@
 ["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120
-["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodWorkspaceReadIsBoundedByItsRoundBudget"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120
@@ -466,8 +458,6 @@
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
 ["TestARebuiltLaunchComposesItsRepositorysRoleFile"]	120
-["TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo"]	120
-["TestARebuiltProjectsControllerIsToldItsWakesAndEscalations"]	120
 ["TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry"]	120
 ["TestAReconcileWithNothingChangedAppliesNothing"]	120
 ["TestARecordBehindItsReadTakesNoLinks"]	120
@@ -545,6 +535,7 @@
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120
 ["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120
+["TestARetiredAlertKindReachesNoController"]	120
 ["TestARetiredArchitectRouteQueuesNothing"]	120
 ["TestARetriedAgentCarriesItsNews"]	120
 ["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120
@@ -593,6 +584,8 @@
 ["TestARootThatLeavesDropsThePendingBasisSeedItsStepWaitedOn"]	120
 ["TestARootTheDecisionDoesNotCoverWaitsForDispatch"]	120
 ["TestARootWaitingOnItsGateAtDeployKeepsItsRow"]	120
+["TestARoundCapKeepsAClaimWaitingWithoutACopy"]	120
+["TestARoundCapKeepsAStartWaitingWithoutACopy"]	120
 ["TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns"]	120
 ["TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart"]	120
 ["TestARoundOpenAtBootOverDrainingDriftEnds"]	120
@@ -643,13 +636,10 @@
 ["TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession"]	120
 ["TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseStopped"]	120
 ["TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge"]	120
-["TestAStartThatWaitsBehindAStandingDeclineIsToldOnce"]	120
 ["TestAStartThatWaitsOnThePodOpensARoundAtOnce"]	120
 ["TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound"]	120
-["TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt"]	120
 ["TestAStartWhosePlanCannotBeReadKeepsItsWait"]	120
 ["TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk"]	120
-["TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease"]	120
 ["TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords"]	120
 ["TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt"]	120
 ["TestAStartsWaitKeepsItsDateAcrossARestart"]	120
@@ -681,9 +671,9 @@
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
 ["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
-["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
+["TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120
@@ -691,13 +681,10 @@
 ["TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep"]	120
 ["TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime"]	120
 ["TestAWaitForTheStoreLockEndsAtTheActsContext"]	120
-["TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten"]	120
 ["TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry"]	120
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWaitingReviewerTakesNoPacedWake"]	120
-["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
-["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
 ["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]	120
 ["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]	120
@@ -729,8 +716,6 @@
 ["TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"]	120
 ["TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"]	120
 ["TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled"]	120
-["TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt"]	120
-["TestAnAlertWithAnAlertTopicReachesNoController"]	120
 ["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
 ["TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
@@ -865,8 +850,6 @@
 ["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
 ["TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice"]	120
 ["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
-["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]	120
-["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120
 ["TestControllerTickReadsChildrenOfAnotherProject"]	120
 ["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120
 ["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
@@ -937,8 +920,9 @@
 ["TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken"]	120
 ["TestNoReaderConfirmationAllowsLeftPodClose"]	120
 ["TestNoReaderConfirmationAllowsNonbreakingReplacement"]	120
-["TestNoReaderLeftPodCloseNotifiesBothOnce"]	120
-["TestNoReaderNonbreakingRoundNotifiesBothOnce"]	120
+["TestNoReaderConfirmationPreservesThePausesFence"]	120
+["TestNoReaderLeftPodCloseNotifiesItsArchitectOnce"]	120
+["TestNoReaderNonbreakingRoundNotifiesItsArchitectOnce"]	120
 ["TestNoReaderNoticeWaitsForItsRecipient"]	120
 ["TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead"]	120
 ["TestNonbreakingRoundDeletesAfterCompatibleFallback"]	120
@@ -1038,7 +1022,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
@@ -1250,8 +1233,6 @@
 ["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
 ["TestTheControllerReadsNothingOfGitHubBetweenPushes"]	120
 ["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
-["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
-["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120
@@ -1301,7 +1282,6 @@
 ["TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi"]	120
 ["TestTheImageProbeRequiresTheRolePromptsReferences"]	120
 ["TestTheImplementersTaskIsNoneWhereItWorksTwoTasks"]	120
-["TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic"]	120
 ["TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn"]	120
 ["TestTheKeptPodRecordsGoWithTheIssuesWork"]	120
 ["TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles"]	120

@@ -24,7 +24,7 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "in_progress", "todo"})
 	got := issueRecord(t, pool, "LEGION-208")
@@ -39,7 +39,7 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"), phase.Reviewing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "in_progress"})
 }
@@ -100,7 +100,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			pool := migratedPool(t)
 			tc.seed(t, pool)
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
 
 			assertQueuedStatusWrites(t, pool, tc.want...)
 		})
@@ -115,7 +115,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", shown), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
 
 			assertQueuedStatusWrites(t, pool)
 		})
@@ -144,14 +144,14 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	engine.cfg.IssueLocks = &issuelock.Locks{}
 
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
-	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
 	assertQueuedStatusWrites(t, pool)
 	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
 		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
 	}
 
 	accepted()
-	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "retro"})
 }
 

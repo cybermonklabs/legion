@@ -370,9 +370,6 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	}
 	answer := record.CheckReadAnswer{Results: results}
 	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
-	if r.repositories != nil {
-		facts.Renames = r.repositories.renames
-	}
 	if needsReadAtHead(results, facts) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
@@ -392,7 +389,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 		}
 		answer.Approval = &approval
 	}
-	ancestry, err := r.readMergeAncestry(ctx, issue, results)
+	ancestry, err := r.readMergeAncestry(ctx, issue, results.Checks)
 	if err != nil {
 		return record.CheckReadAnswer{Results: results}, err
 	}
@@ -400,7 +397,53 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
 		return record.CheckReadAnswer{Results: results}, err
 	}
+	if needsApprovedOverdueResults(answer) {
+		approved, err := r.readApprovedOverdueResults(ctx, issue, results.VerificationArtifactID)
+		if err != nil {
+			r.log.Warn("outbox close read could not check the approved revision for an overdue notice", "issue", issue.Key, "error", err)
+		}
+		answer.ApprovedResults = &approved.results
+		answer.MergeAncestry = append(answer.MergeAncestry, approved.ancestry...)
+	}
 	return answer, nil
+}
+
+type approvedOverdueResults struct {
+	results  dispatch.IssueResults
+	ancestry []record.MergeAncestry
+}
+
+func (r *outbox) readApprovedOverdueResults(ctx context.Context, issue record.Issue, artifact string) (approvedOverdueResults, error) {
+	results, err := r.dispatch.ApprovedIssueResults(ctx, issue.Key)
+	if err != nil {
+		return approvedOverdueResults{}, err
+	}
+	if results.VerificationArtifactID != artifact {
+		return approvedOverdueResults{}, errors.New("the Verification document changed during the read")
+	}
+	ancestry, err := r.readMergeAncestry(ctx, issue, results.Checks)
+	if err != nil {
+		return approvedOverdueResults{}, err
+	}
+	return approvedOverdueResults{results: results, ancestry: ancestry}, nil
+}
+
+func needsApprovedOverdueResults(answer record.CheckReadAnswer) bool {
+	if answer.Approval == nil || answer.Approval.Version == 0 {
+		return false
+	}
+	for _, block := range answer.Approval.Approved {
+		when := block.Attributes["when"]
+		if block.Type != record.CheckBlockType || when != dispatch.CheckAfterMerge && when != dispatch.CheckDefaultBranch {
+			continue
+		}
+		if !slices.ContainsFunc(answer.Results.Checks, func(check dispatch.CheckBlock) bool {
+			return check.BlockID == block.ID && check.ApprovedVerificationVersion == answer.Approval.Version
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
@@ -458,30 +501,22 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 	return unmerged, heldCarried, nil
 }
 
-func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
-	var renames ghrepo.Renames
-	if r.repositories != nil {
-		renames = r.repositories.renames
-	}
-	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
-	for _, check := range results.Checks {
-		if check.When != dispatch.CheckAfterMerge || strings.TrimSpace(check.CIRepo) == "" {
-			continue
-		}
+func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, checks []dispatch.CheckBlock) ([]record.MergeAncestry, error) {
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+	if slices.ContainsFunc(checks, func(check dispatch.CheckBlock) bool {
+		return check.When == dispatch.CheckAfterMerge && strings.TrimSpace(check.CIRepo) != ""
+	}) {
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			facts, err = record.CloseCheckFacts(ctx, r.records, tx, issue, renames, results.Checks)
-			return err
+			return facts.ReadCheckRepositories(ctx, r.records, tx, issue.Key, checks)
 		}); err != nil {
 			return nil, err
 		}
-		break
 	}
 	var ancestry []record.MergeAncestry
 	var compared map[[3]string]struct{}
 	var clients map[string]githubrest.Client
 	reading := ctx
-	for _, check := range results.Checks {
+	for _, check := range checks {
 		basis, exact := facts.AfterMergeBasis(check, nil)
 		if exact || basis.MergeCommit == "" {
 			continue

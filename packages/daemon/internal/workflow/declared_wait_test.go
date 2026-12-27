@@ -231,7 +231,7 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 		event := fmt.Sprintf("standing-waits:%d", size)
 		observed.refs = nil
 		started := time.Now()
-		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", event, intake.ControllerTick{}, &meter)
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", event, intake.ReconcileTick{}, &meter)
 		elapsed := time.Since(started)
 		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
 			t.Fatalf("apply %s: result %+v, error %v", event, result, err)
@@ -592,7 +592,7 @@ func TestWaitSettlementEndsSeveralRunsForTheirOwnCauses(t *testing.T) {
 		}
 	}
 	assertCurrentOpenWaits(t, pool, len(cases))
-	applyWaitSettlementTestFact(t, pool, "before-wait-causes", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+	applyWaitSettlementTestFact(t, pool, "before-wait-causes", intake.ReconcileTick{}, WaitReconciler{Engine: engine})
 	assertCurrentOpenWaits(t, pool, len(cases))
 	for _, tc := range cases {
 		if tc.name != "claim replaced its session" && tc.name != "open retro with fresh session" {
@@ -658,7 +658,7 @@ func TestWaitSettlementEndsSeveralRunsForTheirOwnCauses(t *testing.T) {
 	})
 
 	engine.store = waitingRunsWithOrphan{Store: records, orphan: cases[0].run.Ref}
-	applyWaitSettlementTestFact(t, pool, "several-wait-causes", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+	applyWaitSettlementTestFact(t, pool, "several-wait-causes", intake.ReconcileTick{}, WaitReconciler{Engine: engine})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertWaitSettlementCause(t, pool, tc.run, tc.issue, tc.cause)
@@ -722,7 +722,7 @@ func TestWaitSettlementReturnsDecodeErrorsOnlyForNeededPhases(t *testing.T) {
 			})
 
 			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test",
-				"settle-undecodable-phase", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+				"settle-undecodable-phase", intake.ReconcileTick{}, WaitReconciler{Engine: engine})
 			wantCause := ""
 			if ended {
 				wantCause = "run ended"

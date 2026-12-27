@@ -351,7 +351,7 @@ func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepa
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V"})
 			rig.stands(waitChild, phase.Verifying, "needs_review")
 			rig.ranOut(waitChild, "dispatch_status")
-			rig.fact(intake.ControllerTick{})
+			rig.fact(intake.ReconcileTick{})
 			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
 				t.Fatalf("after the status repair %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
 					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))

@@ -63,8 +63,6 @@ type Store interface {
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
-	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
-
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error
 
@@ -169,6 +167,7 @@ type Store interface {
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
+	CloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue string) ([]CloseCheckMergeRename, error)
 
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 
@@ -321,9 +320,6 @@ type Store interface {
 
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
 	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
-
-	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
-
 	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
 
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
@@ -609,8 +605,6 @@ type Store interface {
 	TreeLifecycle(ctx context.Context, tx pgx.Tx, project, tree string) (treelifecycle.Lifecycle, bool, error)
 
 	TreeLifecycles(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]treelifecycle.Lifecycle, error)
-
-	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
 
 	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error)
 

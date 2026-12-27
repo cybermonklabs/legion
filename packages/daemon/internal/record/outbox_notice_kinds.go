@@ -10,15 +10,20 @@ import (
 
 type NoticeKind string
 
+const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
+
+const ParentEscalationNotice NoticeKind = "parent-escalation"
+
+const EventGivenUpNotice NoticeKind = "event-given-up"
+
+const RoutedEscalationReceiptPrefix = "routed-escalation:"
+
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
 )
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -101,16 +106,26 @@ type ArchitectStall struct {
 
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == TreeStalledNotice
-}
-
 // A kind this release retired: nothing here queues one, and a row of one that an earlier release
 // left is retired by the sender on this stored kind, before any decode, so a row whose fields or
 // class this release no longer has is retired instead of refused. A release that retires another
 // kind adds it here.
 func RetiredControllerNoticeKind(kind NoticeKind) bool {
-	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision"
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
+		RetiredBoardWakeKind(kind) ||
+		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
+		kind == MemoryGuardKillNotice || kind == CoreObligationControllerNotice || kind == ClaimWriteRefusedNotice ||
+		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
+		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
+		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held" ||
+		kind == AgentQuestionNotice || kind == AgentDecisionNotice
+}
+
+func RetiredBoardWakeKind(kind NoticeKind) bool {
+	return kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their
@@ -118,7 +133,9 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 // words still reach a reader elsewhere stays out of here, and its row goes without a line. A
 // release that adds a kind here says in its pull request why that kind's words reach nobody else.
 func RetiredNoticeHasNoOtherReader(kind NoticeKind) bool {
-	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice ||
+		kind == MemoryGuardKillNotice || kind == PodWaitHeldNotice ||
+		kind == WorkspaceKeptNotice || kind == WorkspaceTakenNotice
 }
 
 type StoredNotice struct {
@@ -144,6 +161,8 @@ const OwnerStepNotice NoticeKind = "owner-step"
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
+
+const PostMergeCheckOverdueNotice NoticeKind = "post-merge-check-overdue"
 
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 

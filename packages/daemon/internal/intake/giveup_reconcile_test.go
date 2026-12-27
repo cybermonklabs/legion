@@ -18,6 +18,7 @@ import (
 func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	now := time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)
 	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New("the handler fails") })
 	for _, row := range []struct {

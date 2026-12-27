@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +23,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+func loggedSlotsReading(t *testing.T, logged *bytes.Buffer) record.SlotsReading {
+	t.Helper()
+	lines := loggedLines(t, logged, "admission: slots reading")
+	if len(lines) != 1 {
+		t.Fatalf("got %d slots readings, want one:\n%s", len(lines), logged)
+	}
+	var entry struct {
+		Slots *record.SlotsReading `json:"slots"`
+	}
+	if err := json.Unmarshal(lines[0], &entry); err != nil || entry.Slots == nil {
+		t.Fatalf("decode slots reading: %v: %s", err, lines[0])
+	}
+	return *entry.Slots
+}
+
 func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	t.Helper()
 	encoded, err := json.Marshal(reading)
@@ -33,12 +47,13 @@ func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	return string(encoded)
 }
 
-func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
+func TestATickLogsTheSlotsReading(t *testing.T) {
 	t.Parallel()
 	const slotCap = 4
 	pool := migratedPool(t)
 	steps := config.DesignGate("").Steps()
-	admission := newAdmissionForProject(t, acmeProject, slotCap, steps, silent())
+	var logged bytes.Buffer
+	admission := newAdmissionForProject(t, acmeProject, slotCap, steps, slog.New(slog.NewJSONHandler(&logged, nil)))
 	registerControllerFor(t, pool, acmeProject)
 
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
@@ -69,10 +84,8 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 
 	tick(t, pool, admission, "tick-slots")
 
-	notice, payload := tickNoticeOf(t, pool, acmeProject)
-	if notice.Slots == nil {
-		t.Fatalf("the tick notice carries no slots reading: %s", payload)
-	}
+	reading := loggedSlotsReading(t, &logged)
+	assertControllerNotices(t, pool, nil)
 	want := record.SlotsReading{
 		InUse: 5, Cap: slotCap, P0: 1,
 		Working:           record.StateCount{Count: 1, Oldest: &turnStart},
@@ -81,21 +94,14 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		Idle:              record.StateCount{Count: 2, Oldest: &fixedNow},
 		BelowFirstWaiting: &record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
 	}
-	want.Line = record.SlotsLine(want)
-	if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
-		t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
+	counts := reading
+	counts.Line = ""
+	if got, wanted := slotsReadingSaid(t, counts), slotsReadingSaid(t, want); got != wanted {
+		t.Fatalf("the logged slots = %s, want %s", got, wanted)
 	}
-	if !strings.HasPrefix(notice.Slots.Line, "slots: 5 of 4 in use (1 P0): 1 working") ||
-		!strings.Contains(notice.Slots.Line, "ACME-4, which waits for a slot.") {
-		t.Fatalf("the tick notice's line is %q, want the slots line naming 5 of 4 in use, 1 of them P0, and ACME-4 waiting", notice.Slots.Line)
-	}
-	var stored struct {
-		Slots *struct {
-			Line *string `json:"line"`
-		} `json:"slots"`
-	}
-	if err := json.Unmarshal([]byte(payload), &stored); err != nil || stored.Slots == nil || stored.Slots.Line == nil {
-		t.Fatalf("the tick notice's payload carries no slots object with its line (%v): %s", err, payload)
+	if !strings.HasPrefix(reading.Line, "slots: 5 of 4 in use (1 P0): 1 working") ||
+		!strings.Contains(reading.Line, "ACME-4, which waits for a slot.") {
+		t.Fatalf("the slots line = %q, want 5 of 4 in use, 1 of them P0, and ACME-4 waiting", reading.Line)
 	}
 
 	var stated *record.SlotsReading
@@ -114,10 +120,10 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		stated = state.Admission.Slots
 	})
 	if stated == nil {
-		t.Fatalf("the state over the same records carries no admission.slots, while the tick notice carries %s", payload)
+		t.Fatal("state over the same records has no admission.slots")
 	}
-	if got, ticked := slotsReadingSaid(t, *stated), slotsReadingSaid(t, *notice.Slots); got != ticked {
-		t.Fatalf("the state's admission.slots = %s and the tick notice's slots = %s: one reading of one project reads the same wherever it is read", got, ticked)
+	if got, ticked := slotsReadingSaid(t, *stated), slotsReadingSaid(t, reading); got != ticked {
+		t.Fatalf("admission.slots = %s, logged slots = %s; want the same reading", got, ticked)
 	}
 }
 
@@ -135,7 +141,7 @@ func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ s
 	return nil, errors.New("select 1/0 answered a row")
 }
 
-func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testing.T) {
+func TestATickWhoseSlotsReadingFailsStillPromotes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -154,7 +160,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-212", "D")
 	seedFixtureRank(t, pool, admission)
 
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "tick-unread", intake.ReconcileTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)
 	}
 	if unread.reads != 1 {
@@ -170,23 +176,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-212", Index: 1, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-211"})
 
-	notice, payload := tickNoticeOf(t, pool, testProject)
-	want := record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
-		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
-	}, Held: []record.HeldIssue{
-		{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
-	}}
-	if !reflect.DeepEqual(notice, want) {
-		t.Fatalf("the tick notice = %#v, want %#v: the tick's lists and no slots reading", notice, want)
-	}
-	var stored map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(payload), &stored); err != nil {
-		t.Fatalf("decode the tick notice's payload: %v: %s", err, payload)
-	}
-	if _, carried := stored["slots"]; carried {
-		t.Fatalf("the tick notice's payload carries a slots key, want none where the reading failed: %s", payload)
-	}
+	assertControllerNotices(t, pool, nil)
 
 	if loggedMessage(t, &logged, "admission: slots reading") {
 		t.Fatalf("the daemon logged a slots reading for a tick whose reading failed:\n%s", logged.String())

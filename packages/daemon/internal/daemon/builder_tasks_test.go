@@ -337,7 +337,7 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 		Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
 	r.apply("ask-answered", intake.DispatchAskClosed{Key: builderWaitingRoot, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: alice, Mark: record.EventMark{Seq: 11}})
-	r.apply("tick", intake.ControllerTick{})
+	r.apply("tick", intake.ReconcileTick{})
 	r.run()
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
 
@@ -372,7 +372,7 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
+	r.apply("tick-after-the-readmission", intake.ReconcileTick{})
 	r.run()
 	r.boot(builderMember, claim.RoleImplementer)
 	for _, role := range others {

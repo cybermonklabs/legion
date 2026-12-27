@@ -219,8 +219,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
-	if len(capture.cases) != 19 {
-		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
+	if len(capture.cases) != 18 {
+		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
@@ -434,7 +434,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	unfinished.laneListing = true
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
-	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
@@ -481,7 +480,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
@@ -502,11 +500,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}, []outboxStatementPlan{dueProject}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"countIntakeGiveUp", func(tx pgx.Tx) error {
-			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
-			return e
-		}, []outboxStatementPlan{project, primary}},
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
@@ -525,9 +518,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
 		caller := "record.(*Postgres)." + method
-		if method == "HeldTodoWake" {
-			caller = "record." + method
-		}
 		witness.Require(t, caller, oracle)
 		oracle.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{

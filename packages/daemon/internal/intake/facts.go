@@ -584,13 +584,12 @@ type TodoSource struct {
 	Change *StatusChange
 }
 
-type ControllerTick struct {
-	Observed []IssueStatus
-
+type ReconcileTick struct {
+	Observed      []IssueStatus
 	BlockerMerges []record.BlockerMerge
 }
 
-func (ControllerTick) namedIssue() (string, bool) { return "", false }
+func (ReconcileTick) namedIssue() (string, bool) { return "", false }
 
 type EntrySweep struct{}
 
@@ -885,6 +884,7 @@ func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 type MergeUnread struct {
 	Issue      string
 	Generation uint64
+	ReadID     int64
 	Cause      string
 }
 
