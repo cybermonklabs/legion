@@ -98,14 +98,14 @@ nogo_choice_test(
     name = "nogo_in_the_ordinary_configuration_test",
     size = "small",
     target_under_test = ":nogo_choice",
-    want = "@@//bazel/go:nogo_full_actual",
+    want = "runs\nthe project's own analysers",
 )
 
 nogo_choice_under_the_setting_test(
     name = "nogo_in_the_recorded_configuration_test",
     size = "small",
     target_under_test = ":nogo_choice",
-    want = "@@rules_go+//:default_nogo",
+    want = "checks nothing\nanother nogo",
 )
 
 bool_flag(
