@@ -51,7 +51,7 @@ def assert_routed(selected, wanted):
     assert not missing, f'affected-target selector omitted {sorted(missing)}'
 
 
-def replay_selector(edit, baseline, changed, wanted):
+def replay_selector(edit, baseline, changed, wanted, snapshots):
     run_temp = out / edit
     run_temp.mkdir()
     selector_temp = Path(os.environ['RUNNER_TEMP']) / f'dispatch-selector-temporary-{edit}'
@@ -61,7 +61,8 @@ def replay_selector(edit, baseline, changed, wanted):
     env = os.environ.copy()
     env.pop('LEGION_SELECT_ALL', None)
     env.update(RUNNER_TEMP=str(selector_temp), GITHUB_WORKSPACE=str(workspace), GITHUB_ENV=str(run_temp / 'github.env'),
-               LEGION_BASE_SHA=baseline, TESTED_SHA=changed)
+               LEGION_BASE_SHA=baseline, LEGION_BASE_KIND='pull-request', LEGION_BASE_SNAPSHOTS=str(snapshots),
+               REGISTRY_MODE='head', REGISTRY_BASE_SHA=baseline, REGISTRY_HEAD_SHA=changed, TESTED_SHA=changed)
     assert logged(run_temp / 'selection.log', ['bash', '-s'], env=env, input_text=step) == 0
     assert (run_temp / 'github.env').read_text().strip() == f'LEGION_SELECTION_COMPLETE={changed}'
     patterns = run_temp / 'affected-targets.txt'
@@ -69,14 +70,14 @@ def replay_selector(edit, baseline, changed, wanted):
     selected = {line.lstrip('@') for line in patterns.read_text().splitlines() if line}
     assert selected and '//...' not in selected, 'selector produced an empty or full-repository fallback'
     # A selection missing the execution label must fail this check, even if its other labels exist.
-    known_owner = sorted(wanted)[0]
     assert_routed(selected, wanted)
-    try:
-        assert_routed(selected - {known_owner}, wanted)
-    except AssertionError as error:
-        print(str(error), flush=True)
-    else:
-        raise AssertionError('missing-owner control did not fail')
+    for required in sorted(wanted):
+        try:
+            assert_routed(selected - {required}, wanted)
+        except AssertionError as error:
+            print(str(error), flush=True)
+        else:
+            raise AssertionError(f'missing-owner control did not fail for {required}')
     print(json.dumps({'edit': edit, 'selected_rules': len(selected), 'selected_dispatch_parts': sorted(selected & cohort)}), flush=True)
     return patterns, selected
 
@@ -130,7 +131,7 @@ for edit, path in edits.items():
     edited = git('rev-parse', 'HEAD')
     assert git('diff', '--name-only', baseline, edited) == path
     wanted = cohort if edit == 'entry' else {package + ('bun_test_dispatch_config_shapes' if side == 'split' else 'bun_test_dispatch_io')}
-    patterns, selected = replay_selector(edit, baseline, edited, wanted)
+    patterns, selected = replay_selector(edit, baseline, edited, wanted, snapshots)
     run_temp = patterns.parent
     source_diff = git('diff', '--binary', baseline, edited, '--', path)
     (run_temp / 'one-file.diff').write_text(source_diff + '\n')
@@ -141,16 +142,18 @@ for edit, path in edits.items():
     control_status, control = test('no-change', patterns, baseline, baseline, snapshots, run_temp)
     git('switch', '--detach', edited)
     status, measured = test('one-file', patterns, baseline, edited, snapshots, run_temp)
-    cached = {row['label'] for row in control if row['local_cache'] or row['remote_cache']}
+    no_change_executed = {row['label'] for row in control if not row['local_cache'] and not row['remote_cache']}
+    cached = {row['label'] for row in control if row['local_cache'] or row['remote_cache']} - no_change_executed
     executed = {row['label'] for row in measured if not row['local_cache'] and not row['remote_cache']}
     report = {'edit': edit, 'selected_rules': len(selected), 'selected_dispatch_parts': sorted(selected & cohort),
               'warm_exit': warm_status, 'no_change_exit': control_status, 'one_file_exit': status,
               'eligible_test_results': len({row['label'] for row in measured}), 'actually_executed': sorted(executed),
-              'no_change_cached': sorted(cached), 'no_change_executed': sorted({row['label'] for row in control} - cached),
+              'no_change_cached': sorted(cached), 'no_change_executed': sorted(no_change_executed),
               'executed_dispatch_parts': sorted(executed & cohort)}
     (run_temp / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report), flush=True)
-    if warm_status or control_status or status or executed & cohort != wanted or not wanted <= cached:
+    if (warm_status or control_status or status or selected & cohort != wanted or
+            executed & cohort != wanted or not wanted <= cached):
         issues.append(report)
 
 git('switch', '--detach', baseline)
