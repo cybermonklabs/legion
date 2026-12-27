@@ -55,6 +55,7 @@ func TestCgroupProbe(t *testing.T) {
 			}
 			t.Run("kernel", probeCgroup)
 			t.Run("leaf", observeRealCgroupLeaf)
+			t.Run("swap", swapRealCgroupLeaf)
 		})
 	}
 }

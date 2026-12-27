@@ -12,8 +12,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -31,41 +34,100 @@ var (
 	ErrAborted = errors.New("reaper: the attempt was aborted and can never start a process")
 	// ErrStarted is a second start of one attempt: its child is already tracked.
 	ErrStarted = errors.New("reaper: the attempt already started its process")
+	// ErrNoAnswer is a reaper that did not answer within the client's deadline, as a stopped or
+	// wedged one does not. It is a refusal, never a reason to wait.
+	ErrNoAnswer = errors.New("reaper: the reaper did not answer")
 )
 
-// state is where one attempt's fork right stands. The transitions are claimed → aborted and
+// State is where one attempt's fork right stands. The transitions are claimed → aborted and
 // claimed → started, and both ends are final.
-type state int
+type State string
 
 const (
-	claimed state = iota + 1
-	aborted
-	started
+	StateClaimed State = "claimed"
+	StateAborted State = "aborted"
+	StateStarted State = "started"
 )
 
 // Child is a tracked tool process: its pid and the start time that tells it from a later process
 // the kernel gave the same pid.
 type Child struct {
-	PID   int    `json:"pid"`
-	Start uint64 `json:"start"`
+	PID      int    `json:"pid"`
+	Start    uint64 `json:"start"`
+	BootID   string `json:"boot_id"`
+	PIDNS    uint64 `json:"pid_ns"`
+	CgroupNS uint64 `json:"cgroup_ns"`
+}
+
+// consumeIdentity reads, at the moment the right was consumed, what tells this process from a
+// later one the kernel gives the same pid: its start time, the boot it belongs to, and the pid
+// and cgroup namespaces it was placed in.
+func consumeIdentity(pid int) Child {
+	child := Child{PID: pid}
+	child.Start, _ = procreap.StartTime(pid)
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		child.BootID = trimLine(string(boot))
+	}
+	child.PIDNS = namespaceInode(pid, "pid")
+	child.CgroupNS = namespaceInode(pid, "cgroup")
+	return child
+}
+
+func namespaceInode(pid int, kind string) uint64 {
+	var stat syscall.Stat_t
+	if err := syscall.Stat("/proc/"+strconv.Itoa(pid)+"/ns/"+kind, &stat); err != nil {
+		return 0
+	}
+	return stat.Ino
+}
+
+func trimLine(s string) string { return strings.TrimSpace(s) }
+
+// Attempt is one attempt's fork right as the reaper still holds it, for an executor that
+// reconnects after its own restart.
+type Attempt struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	State     State     `json:"state"`
+	Child     Child     `json:"child,omitzero"`
+	Live      bool      `json:"live"`
 }
 
 type attempt struct {
-	state state
+	state State
 	child Child
 }
 
 // Supervisor owns one generation's attempts and children.
 type Supervisor struct {
-	generation int64
-	listener   net.Listener
+	generation     int64
+	listener       net.Listener
+	reportsPath    string
+	generationPath string
 
-	mu       sync.Mutex
-	attempts map[uuid.UUID]*attempt
+	mu               sync.Mutex
+	attempts         map[uuid.UUID]*attempt
+	clients          int
+	since            time.Time
+	reports          map[string]Observation
+	generationRecord *generationRecord
+	paused           bool
 }
 
-// Listen captures a socket for generation and owns it until Close.
+// Listen captures a socket for generation and owns it until Close. It reads back what an earlier
+// reaper on this socket recorded: the cgroup instance this generation is bound to, and the drain
+// reports it already answered, so a restart repeats them rather than answering afresh.
 func Listen(socket string, generation int64) (*Supervisor, error) {
+	kept, err := readReports(reportsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	var bound *generationRecord
+	switch record, err := readGeneration(generationPath(socket)); {
+	case err == nil:
+		bound = &record
+	case !errors.Is(err, ErrNoInstance):
+		return nil, err
+	}
 	l, err := net.Listen("unix", socket)
 	if err != nil {
 		return nil, fmt.Errorf("reaper: listen: %w", err)
@@ -74,12 +136,52 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("reaper: socket mode: %w", err)
 	}
-	return &Supervisor{generation: generation, listener: l, attempts: map[uuid.UUID]*attempt{}}, nil
+	return &Supervisor{
+		generation:       generation,
+		listener:         l,
+		reportsPath:      reportsPath(socket),
+		generationPath:   generationPath(socket),
+		attempts:         map[uuid.UUID]*attempt{},
+		since:            time.Now(),
+		reports:          kept,
+		generationRecord: bound,
+	}, nil
+}
+
+// pause and resume make the supervisor stop answering without closing its socket, as a stopped
+// reaper does. They exist for the tests of the client's deadline.
+func (s *Supervisor) pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = true
+}
+
+func (s *Supervisor) resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
 }
 
 // Close stops answering. It kills nothing: the children outlive the socket, and the next
 // executor of this generation reattaches to them.
 func (s *Supervisor) Close() error { return s.listener.Close() }
+
+// Clients is how many clients are connected now.
+func (s *Supervisor) Clients() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clients
+}
+
+// Idle is how long the supervisor has had no client. It is zero while one is connected.
+func (s *Supervisor) Idle() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.clients > 0 {
+		return 0
+	}
+	return time.Since(s.since)
+}
 
 // Serve answers connections until Close.
 func (s *Supervisor) Serve() {
@@ -88,7 +190,20 @@ func (s *Supervisor) Serve() {
 		if err != nil {
 			return
 		}
-		go s.answer(conn)
+		s.mu.Lock()
+		s.clients++
+		s.mu.Unlock()
+		go func() {
+			defer func() {
+				s.mu.Lock()
+				s.clients--
+				if s.clients == 0 {
+					s.since = time.Now()
+				}
+				s.mu.Unlock()
+			}()
+			s.answer(conn)
+		}()
 	}
 }
 
@@ -98,12 +213,16 @@ type request struct {
 	Attempt    uuid.UUID `json:"attempt,omitzero"`
 	Argv       []string  `json:"argv,omitempty"`
 	Dir        string    `json:"dir,omitempty"`
+	Instance   uint64    `json:"instance,omitempty"`
 }
 
 type response struct {
-	Error string `json:"error,omitempty"`
-	Child Child  `json:"child,omitzero"`
-	Live  bool   `json:"live,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Child    Child     `json:"child,omitzero"`
+	Live     bool      `json:"live,omitempty"`
+	Attempts []Attempt `json:"attempts,omitempty"`
+	Instance uint64    `json:"instance,omitempty"`
+	NoFork   bool      `json:"no_fork,omitempty"`
 }
 
 func (s *Supervisor) answer(conn net.Conn) {
@@ -131,6 +250,14 @@ func (s *Supervisor) answer(conn net.Conn) {
 }
 
 func (s *Supervisor) do(req request) response {
+	s.mu.Lock()
+	stopped := s.paused
+	s.mu.Unlock()
+	if stopped {
+		// A stopped reaper answers nothing at all. What ends the caller's ask is its own
+		// deadline, which is the behaviour under test.
+		select {}
+	}
 	switch req.Op {
 	case "hello":
 		return response{}
@@ -146,6 +273,22 @@ func (s *Supervisor) do(req request) response {
 		return response{Child: child}
 	case "live":
 		return response{Live: s.Live()}
+	case "attempts":
+		return response{Attempts: s.Attempts()}
+	case "bind":
+		return fail(s.Bind(req.Instance))
+	case "instance":
+		instance, err := s.Instance()
+		if err != nil {
+			return fail(err)
+		}
+		return response{Instance: instance}
+	case "no-fork":
+		proof, err := s.NoFork(req.Attempt)
+		if err != nil {
+			return fail(err)
+		}
+		return response{NoFork: proof}
 	}
 	return response{Error: fmt.Sprintf("reaper: unknown operation %q", req.Op)}
 }
@@ -165,7 +308,7 @@ func (s *Supervisor) Claim(id uuid.UUID) error {
 	if _, held := s.attempts[id]; held {
 		return ErrClaimed
 	}
-	s.attempts[id] = &attempt{state: claimed}
+	s.attempts[id] = &attempt{state: StateClaimed}
 	return nil
 }
 
@@ -179,16 +322,17 @@ func (s *Supervisor) Abort(id uuid.UUID) error {
 		return ErrNoClaim
 	}
 	switch at.state {
-	case started:
+	case StateStarted:
 		return ErrStarted
 	default:
-		at.state = aborted
+		at.state = StateAborted
 		return nil
 	}
 }
 
 // Start forks the attempt's process and tracks it. It refuses an unclaimed attempt, an aborted
-// one, and a second start.
+// one, and a second start. It also refuses before the generation has durably named the cgroup
+// instance its children belong to, so no process can exist that no record covers.
 func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
 	s.mu.Lock()
 	at, held := s.attempts[id]
@@ -196,12 +340,21 @@ func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, erro
 	case !held:
 		s.mu.Unlock()
 		return Child{}, ErrNoClaim
-	case at.state == aborted:
+	case at.state == StateAborted:
 		s.mu.Unlock()
 		return Child{}, ErrAborted
-	case at.state == started:
+	case at.state == StateStarted:
 		s.mu.Unlock()
 		return Child{}, ErrStarted
+	case s.generationRecord == nil:
+		s.mu.Unlock()
+		return Child{}, ErrNoInstance
+	}
+	// The record says this generation has forked, written before the fork rather than after it,
+	// so a crash in between cannot leave a child no record covers.
+	if err := s.markStarted(); err != nil {
+		s.mu.Unlock()
+		return Child{}, err
 	}
 	s.mu.Unlock()
 	if len(argv) == 0 {
@@ -213,13 +366,70 @@ func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, erro
 	if err := cmd.Start(); err != nil {
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
-	start, _ := procreap.StartTime(cmd.Process.Pid)
-	child := Child{PID: cmd.Process.Pid, Start: start}
+	child := consumeIdentity(cmd.Process.Pid)
 	go func() { _ = cmd.Wait() }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	at.state, at.child = started, child
+	at.state, at.child = StateStarted, child
 	return child, nil
+}
+
+// NoFork answers whether this attempt's right proves no process of it can exist: the right was
+// claimed and never consumed, or it was irreversibly aborted. A started attempt is never such a
+// proof, whatever became of its child. An attempt this reaper never held is refused rather than
+// answered, so a caller cannot read silence as a proof.
+func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, held := s.attempts[id]
+	if !held {
+		return false, ErrNoClaim
+	}
+	return at.state != StateStarted, nil
+}
+
+// Report answers the drain's observation of the instance. The first answer for a DrainID is kept
+// and re-sent for every later ask, including after this reaper has restarted, so a retry can
+// never produce a second, different observation of the same drain.
+func (s *Supervisor) Report(i *Instance, c Challenge, generation int64, requestSeq int64) (Observation, error) {
+	if c.DrainID == "" {
+		return Observation{}, ErrNoChallenge
+	}
+	s.mu.Lock()
+	kept, found := s.reports[c.DrainID]
+	s.mu.Unlock()
+	if found {
+		return kept, nil
+	}
+	seen, err := i.Observe(c, generation, requestSeq)
+	if err != nil {
+		return Observation{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if kept, found := s.reports[c.DrainID]; found {
+		return kept, nil
+	}
+	if err := s.keepReport(c.DrainID, seen); err != nil {
+		return Observation{}, err
+	}
+	s.reports[c.DrainID] = seen
+	return seen, nil
+}
+
+// Attempts is every attempt this reaper still owns, for an executor that reconnects after its
+// own restart. Live says whether a started attempt's child is the process the reaper recorded.
+func (s *Supervisor) Attempts() []Attempt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := make([]Attempt, 0, len(s.attempts))
+	for id, at := range s.attempts {
+		found = append(found, Attempt{
+			AttemptID: id, State: at.state, Child: at.child,
+			Live: at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start),
+		})
+	}
+	return found
 }
 
 // Live reports whether any child of this generation is still running.
@@ -227,7 +437,7 @@ func (s *Supervisor) Live() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, at := range s.attempts {
-		if at.state == started && procreap.Alive(at.child.PID, at.child.Start) {
+		if at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start) {
 			return true
 		}
 	}
@@ -236,6 +446,11 @@ func (s *Supervisor) Live() bool {
 
 // Client talks to one generation's captured socket.
 type Client struct {
+	// Deadline bounds every ask. A reaper that cannot answer within it, because it was stopped
+	// or is wedged, is refused with ErrNoAnswer rather than waited for: the executor turns that
+	// into missing evidence, and nothing blocks on a reaper.
+	Deadline time.Duration
+
 	generation int64
 	conn       net.Conn
 	lines      *bufio.Reader
@@ -243,13 +458,22 @@ type Client struct {
 	mu         sync.Mutex
 }
 
+// AskDeadline is how long a client waits for an answer before refusing.
+const AskDeadline = 5 * time.Second
+
 // Dial reaches the reaper of generation on socket, and refuses a reaper of another generation.
 func Dial(socket string, generation int64) (*Client, error) {
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		return nil, fmt.Errorf("reaper: dial: %w", err)
 	}
-	c := &Client{generation: generation, conn: conn, lines: bufio.NewReader(conn), enc: json.NewEncoder(conn)}
+	c := &Client{
+		Deadline:   AskDeadline,
+		generation: generation,
+		conn:       conn,
+		lines:      bufio.NewReader(conn),
+		enc:        json.NewEncoder(conn),
+	}
 	if _, err := c.ask(request{Op: "hello"}); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -263,18 +487,34 @@ func (c *Client) ask(req request) (response, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	req.Generation = c.generation
+	if c.Deadline > 0 {
+		if err := c.conn.SetDeadline(time.Now().Add(c.Deadline)); err != nil {
+			return response{}, fmt.Errorf("reaper: %s: %w", req.Op, err)
+		}
+		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
+	}
 	if err := c.enc.Encode(req); err != nil {
-		return response{}, fmt.Errorf("reaper: send %s: %w", req.Op, err)
+		return response{}, noAnswer(req.Op, err)
 	}
 	line, err := c.lines.ReadBytes('\n')
 	if err != nil {
-		return response{}, fmt.Errorf("reaper: read %s: %w", req.Op, err)
+		return response{}, noAnswer(req.Op, err)
 	}
 	var res response
 	if err := json.Unmarshal(line, &res); err != nil {
 		return response{}, fmt.Errorf("reaper: decode %s: %w", req.Op, err)
 	}
 	return res, named(res.Error)
+}
+
+// noAnswer names a reaper that did not answer in time as exactly that, so the caller refuses
+// instead of waiting. A connection error is the same case: the reaper is not answering.
+func noAnswer(op string, err error) error {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return fmt.Errorf("%w: %s: %w", ErrNoAnswer, op, err)
+	}
+	return fmt.Errorf("reaper: %s: %w", op, err)
 }
 
 // named turns the reaper's answer back into this package's sentinels, so a caller can tell an
@@ -315,4 +555,30 @@ func (c *Client) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
 func (c *Client) Live() (bool, error) {
 	res, err := c.ask(request{Op: "live"})
 	return res.Live, err
+}
+
+// Attempts is every attempt the reaper still owns, for an executor reconnecting after a restart.
+func (c *Client) Attempts() ([]Attempt, error) {
+	res, err := c.ask(request{Op: "attempts"})
+	return res.Attempts, err
+}
+
+// Bind records the cgroup instance this generation's children belong to. It must be called
+// before the first start: the reaper refuses to fork until it is.
+func (c *Client) Bind(instance uint64) error {
+	_, err := c.ask(request{Op: "bind", Instance: instance})
+	return err
+}
+
+// Instance is the cgroup instance the reaper's generation is bound to. A reaper that recorded
+// none answers ErrNoInstance: unknown, not none.
+func (c *Client) Instance() (uint64, error) {
+	res, err := c.ask(request{Op: "instance"})
+	return res.Instance, err
+}
+
+// NoFork answers whether the attempt's right proves no process of it can exist.
+func (c *Client) NoFork(id uuid.UUID) (bool, error) {
+	res, err := c.ask(request{Op: "no-fork", Attempt: id})
+	return res.NoFork, err
 }

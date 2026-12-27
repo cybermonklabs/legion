@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legion-toolreap_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-toolreap",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/daemon/internal/agentsession/reaper"],
+)
+
+go_binary(
+    name = "legion-toolreap",
+    embed = [":legion-toolreap_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legion-toolreap_test",
+    srcs = ["main_test.go"],
+    data = [":legion-toolreap"],
+    env = {"LEGION_TEST_TOOLREAP": "$(rlocationpath :legion-toolreap)"},
+    deps = [
+        "//packages/daemon/internal/agentsession/reaper",
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

@@ -176,6 +176,11 @@ var (
 	// empty outcome list would read as "no incarnation owes evidence" and settle a stop whose
 	// processes were never examined, so the refusal is explicit.
 	ErrNoEvidence = errors.New("executor: this executor cannot collect process evidence for the stop request")
+	// ErrStaleGeneration is the log refusing to open this executor's generation, because the
+	// previous one is neither lost nor discharged. It arrives before the reaper is bound and so
+	// before any tool can fork: no process of this generation exists, and none ever did. The
+	// driver settles the call as not started and claims no evidence for the generation.
+	ErrStaleGeneration = errors.New("executor: the log refused this generation; the previous one is neither lost nor discharged")
 )
 
 const (

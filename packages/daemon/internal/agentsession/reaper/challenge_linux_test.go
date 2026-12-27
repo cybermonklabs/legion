@@ -12,20 +12,19 @@ func challengeFor(i *Instance, drain string, generation, request, cutoff int64) 
 	}
 }
 
-// A challenge names one instance. Two live instances each refuse the other's challenge, so a
-// drain issued for one cgroup can never settle a report about another.
+// A challenge names one instance. Two instances each refuse the other's challenge, so a drain
+// issued for one cgroup can never settle a report about another. The refusal is decided before
+// the instance is read, so this needs no cgroup delegation; the acceptance does, and is
+// TestObservationReadsThePinnedLeaf.
 func TestObserveRefusesAnotherInstancesChallenge(t *testing.T) {
 	t.Parallel()
 	first := pinFake(t, fakeCgroup(t, "0"))
 	second := pinFake(t, fakeCgroup(t, "0"))
 	if first.KernelID == second.KernelID {
-		t.Fatalf("two cgroups share identity %d; the test cannot tell them apart", first.KernelID)
+		t.Fatalf("two instances share identity %d; the test cannot tell them apart", first.KernelID)
 	}
 	ours := challengeFor(first, "d1", 7, 11, 9)
 	theirs := challengeFor(second, "d2", 7, 11, 9)
-	if _, err := first.Observe(ours, 7, 11); err != nil {
-		t.Fatalf("an instance refused its own challenge: %v", err)
-	}
 	if _, err := first.Observe(theirs, 7, 11); !errors.Is(err, ErrChallengeBinding) {
 		t.Fatalf("an instance accepted another instance's challenge: %v", err)
 	}
@@ -55,7 +54,7 @@ func TestObserveRefusesAStaleGenerationOrRequest(t *testing.T) {
 // observation and the log can reject it.
 func TestObservationCarriesTheIssuedCutoff(t *testing.T) {
 	t.Parallel()
-	i := pinFake(t, fakeCgroup(t, "0"))
+	i := pinLeaf(t)
 	issued := challengeFor(i, "d1", 7, 11, 9)
 	got, err := i.Observe(issued, 7, 11)
 	if err != nil {

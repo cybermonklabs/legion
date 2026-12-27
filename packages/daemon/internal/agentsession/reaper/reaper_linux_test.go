@@ -19,6 +19,9 @@ func dial(t *testing.T) (*Supervisor, *Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Bind(41); err != nil {
+		t.Fatal(err)
+	}
 	go s.Serve()
 	c, err := Dial(socket, 7)
 	if err != nil {
@@ -26,6 +29,30 @@ func dial(t *testing.T) (*Supervisor, *Client) {
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return s, c
+}
+
+// listenTest starts a supervisor on a socket in dir, bound to a cgroup instance, so a test can
+// restart one on the same socket and see what the first left behind. A test of the fork gate
+// itself uses listenUnbound.
+func listenTest(t *testing.T, dir string, generation int64) *Supervisor {
+	t.Helper()
+	s := listenUnbound(t, dir, generation)
+	if err := s.Bind(41); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// listenUnbound starts a supervisor that has not named its cgroup instance.
+func listenUnbound(t *testing.T, dir string, generation int64) *Supervisor {
+	t.Helper()
+	s, err := Listen(filepath.Join(dir, "reap.sock"), generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	go s.Serve()
+	return s
 }
 
 // A generation's socket answers only for the generation it was captured for: a client that asks
