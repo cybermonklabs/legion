@@ -218,7 +218,12 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
 		roundDecides(t, g, g.r, testTree, "uid-pod-old")
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "annotate", "annotate", "create secret", "write template", "run", "evict", "record addresses")
+		// The writes in order: the round's own mark (drift.go:533, recordEnding under the mark of
+		// replaceRoundPod), then this launch's secret, template and run, its eviction of the pod the
+		// round recorded, the clear of that round's mark once another pod stands (relaunch.go:537),
+		// and the addresses of the pod it made. The launch writes no mark of its own here, because
+		// the round's names the same pod and annotateChanged drops what does not change.
+		expectSteps(t, steps(t, g.writes(), name), "annotate", "create secret", "write template", "run", "evict", "annotate", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
 		}
