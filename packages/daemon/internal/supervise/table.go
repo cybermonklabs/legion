@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -107,17 +106,17 @@ type TaskPublishFailed struct {
 type TimerKind string
 
 const (
-	TimerBoot           TimerKind = "boot"
-	TimerRegistration   TimerKind = "registration"
-	TimerPublishRetry   TimerKind = "publish_retry"
-	TimerProbe          TimerKind = "probe"
-	TimerRelaunch       TimerKind = "relaunch"
-	TimerWake           TimerKind = "wake"
-	TimerPromptRetry    TimerKind = "prompt_retry"
-	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
-	TimerReread         TimerKind = "reread"
-	TimerWindowEnd      TimerKind = "window_end"
+	TimerBoot         TimerKind = "boot"
+	TimerRegistration TimerKind = "registration"
+	TimerPublishRetry TimerKind = "publish_retry"
+	TimerProbe        TimerKind = "probe"
+	TimerRelaunch     TimerKind = "relaunch"
+	TimerWake         TimerKind = "wake"
+	TimerPromptRetry  TimerKind = "prompt_retry"
+	TimerPause        TimerKind = "pause"
+	TimerPodStart     TimerKind = "pod_start"
+	TimerReread       TimerKind = "reread"
+	TimerWindowEnd    TimerKind = "window_end"
 )
 
 type Timer struct {
@@ -444,27 +443,27 @@ func (SessionConflict) isEvent()       {}
 type eventKind string
 
 const (
-	onObservation           eventKind = "runtime_observation"
-	onHello                 eventKind = "stream_hello"
-	onTurnStart             eventKind = "stream_turn_start"
-	onTurnEnd               eventKind = "stream_turn_end"
-	onToolStep              eventKind = "stream_tool_step"
-	onAnswered              eventKind = "stream_answered"
-	onCardTaken             eventKind = "stream_card_taken"
-	onClosed                eventKind = "stream_closed"
-	onPublished             eventKind = "task_published"
-	onRefused               eventKind = "prompt_refused"
-	onBootTimer             eventKind = timerPrefix + eventKind(TimerBoot)
-	onDeadline              eventKind = timerPrefix + eventKind(TimerRegistration)
-	onPublishRetryTimer     eventKind = timerPrefix + eventKind(TimerPublishRetry)
-	onProbeTimer            eventKind = timerPrefix + eventKind(TimerProbe)
-	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
-	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
-	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
-	onPodStartTimer         eventKind = timerPrefix + eventKind(TimerPodStart)
-	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
-	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	onObservation       eventKind = "runtime_observation"
+	onHello             eventKind = "stream_hello"
+	onTurnStart         eventKind = "stream_turn_start"
+	onTurnEnd           eventKind = "stream_turn_end"
+	onToolStep          eventKind = "stream_tool_step"
+	onAnswered          eventKind = "stream_answered"
+	onCardTaken         eventKind = "stream_card_taken"
+	onClosed            eventKind = "stream_closed"
+	onPublished         eventKind = "task_published"
+	onRefused           eventKind = "prompt_refused"
+	onBootTimer         eventKind = timerPrefix + eventKind(TimerBoot)
+	onDeadline          eventKind = timerPrefix + eventKind(TimerRegistration)
+	onPublishRetryTimer eventKind = timerPrefix + eventKind(TimerPublishRetry)
+	onProbeTimer        eventKind = timerPrefix + eventKind(TimerProbe)
+	onRelaunchTimer     eventKind = timerPrefix + eventKind(TimerRelaunch)
+	onWakeTimer         eventKind = timerPrefix + eventKind(TimerWake)
+	onPromptRetryTimer  eventKind = timerPrefix + eventKind(TimerPromptRetry)
+	onPauseTimer        eventKind = timerPrefix + eventKind(TimerPause)
+	onPodStartTimer     eventKind = timerPrefix + eventKind(TimerPodStart)
+	onRereadTimer       eventKind = timerPrefix + eventKind(TimerReread)
+	onWindowEndTimer    eventKind = timerPrefix + eventKind(TimerWindowEnd)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -743,7 +742,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.row(onCardTaken, "the agent took an Envoy card before it said ready: keep it, so the ready takes the task it names", cardBeforeReady,
 		nil, StateShimConnected, StateRegistered)
-	t.ignore(onCardTaken, "no process of this claim's is connected", StateQueued, StateLaunchUncertain, StateLaunching)
+	t.ignore(onCardTaken, "no process of this claim's is connected", StateQueued, StateLaunching)
 	t.ignore(onCardTaken, noProcess, gone...)
 
 	t.row(onLegacyPrompt, "read the result of a prompt sent by an earlier daemon", legacyPrompt, nil, live...)
@@ -754,7 +753,7 @@ func fillTable(t *builder) {
 	t.row(onTurnStart, "a turn is already in flight; the start of a turn the agent reported is decided as any start is, and a turn under a compaction is recorded for its end", turnStartedWhileBusy, nil, StateWorking)
 	t.row(onTurnStart, "a run started before the agent said ready: it reads what the stream showed it, a card kept for the ready among them", runBeforeReady,
 		nil, StateShimConnected, StateRegistered)
-	t.ignore(onTurnStart, "no process of this claim's is connected", StateQueued, StateLaunchUncertain, StateLaunching)
+	t.ignore(onTurnStart, "no process of this claim's is connected", StateQueued, StateLaunching)
 	t.ignore(onTurnStart, noProcess, gone...)
 
 	t.row(onTurnEnd, "the turn ended", turnEnded, turnEnd, StateWorking)
@@ -762,7 +761,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
 	t.row(onTurnEnd, "a run ended before the agent said ready: the cards kept for the ready are read", runEndedBeforeReady,
 		nil, StateShimConnected, StateRegistered)
-	t.ignore(onTurnEnd, "no process of this claim's is connected", StateQueued, StateLaunchUncertain, StateLaunching)
+	t.ignore(onTurnEnd, "no process of this claim's is connected", StateQueued, StateLaunching)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
 	t.row(onProjectReleaseCleared, "the project release mark cleared: reconsider a pending send",
@@ -935,7 +934,7 @@ func fillTable(t *builder) {
 
 	t.row(onDeliver, "queue the task; it goes when the claim is next ready, idle or working", deliverLater, nil,
 		StateQueued, StateLaunching, StateShimConnected, StateRegistered)
-	t.ignore(onDeliver, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.ignore(onDeliver, "the previous launch's pane is still uncertain")
 	t.row(onDeliver, "queue the task and publish it: a working agent takes its card at its next step", deliverNow,
 		[]ClaimState{StateWorking}, append(slices.Clone(prompted), StateWorking)...)
 	t.ignore(onDeliver, failedClaim, StateFailed)
@@ -1148,7 +1147,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 			return m.sendPending(ctx)
 		}
 	}
-	return errors.Join(turn, m.settleAnswer(ctx, a))
+	return nil
 }
 
 func turnStarted(m *Machine, ctx context.Context, _ Event) error {

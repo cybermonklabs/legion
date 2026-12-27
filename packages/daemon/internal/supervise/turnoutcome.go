@@ -58,7 +58,6 @@ type turnOutcomeRecovery struct {
 	until                   time.Time
 	asked                   askedTask
 	askConfirmed, turnsTask string
-	retired                 *taskRetirement
 	uncertain               *turnCommit
 }
 
@@ -83,7 +82,6 @@ func (r *turnOutcomeRecovery) restoreTaskEvidence(m *Machine) {
 	}
 	before, after := r.before.Pending, m.claim.Pending
 	if before == nil && after == nil {
-		m.retiredTask = r.retired
 	} else if before != nil && after != nil && before.ID == after.ID && before.EventID == after.EventID &&
 		before.ConfirmedAt.UnixMicro() == after.ConfirmedAt.UnixMicro() {
 		m.asked, m.askConfirmed, m.turnsDelivery = r.asked, r.askConfirmed, r.turnsTask
@@ -96,7 +94,7 @@ func (m *Machine) commitTurnOutcomes(ctx context.Context, reoffer bool, write fu
 	}
 	commit := &turnCommit{}
 	recovery := &turnOutcomeRecovery{before: copyClaim(m.claim), owed: m.owedWrite, until: m.writesWaitUntil,
-		asked: m.asked, askConfirmed: m.askConfirmed, turnsTask: m.turnsDelivery, retired: m.retiredTask}
+		asked: m.asked, askConfirmed: m.askConfirmed, turnsTask: m.turnsDelivery}
 	apply := func(ctx context.Context) error {
 		ctx = context.WithValue(ctx, turnCommitKey{}, commit)
 		if err := write(ctx); err != nil {
@@ -202,7 +200,7 @@ func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventI
 		m.asked = askedTask{}
 		m.stageTurnOutcome(ctx, r, true, true)
 		m.completeTaskRefusal(ctx, matched)
-		if err := m.applyUnpromptedTurnOutcome(ctx, r, askBackPending); err != nil {
+		if err := m.unpromptedTurnEnded(ctx, r, false, askBackPending); err != nil {
 			return err
 		}
 		m.discardTaskRefusals(ctx, nil)
@@ -345,7 +343,6 @@ func (c Claim) LastRefusal() string {
 
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
-	m.turnOutcomeFailed = false
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
 	unpromptedRefusal := r.Unprompted && r.Refused

@@ -46,27 +46,6 @@ func restoreParkedDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, d
 	return nil
 }
 
-func restoreRetiredKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
-	if len(kept) == 0 {
-		return nil
-	}
-	if err := restoreParkedDecisions(ctx, tx, token, delivery, kept); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into readmitted_approvals
-		(issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
-		select holder.tree, coalesce(nullif(named.step, ''), 'spec'), coalesce(named.artifact, ''),
-			named.approved, named.latest, $1, $2
-		from claims holder
-		join issues owner on owner.key = holder.tree
-		cross join jsonb_to_record($3::jsonb) as named (step text, artifact text, approved int, latest int)
-		where holder.token = $1 and named.approved > 0 and named.latest > named.approved
-		on conflict (issue) do nothing`, string(token), delivery, kept); err != nil {
-		return fmt.Errorf("restore the approval held by retired delivery %s on %s: %w", delivery, token, err)
-	}
-	return nil
-}
-
 func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
 		return nil

@@ -2064,7 +2064,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		holds = r.parkedWait(launch.turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
 			row.ID, architect, launch.turn.UTC().Format(time.RFC3339)))
 	case launch.bootStart:
-		holds = bootStartWait("a notice of "+row.Issue, launch.view, launch.bootUntil)
+		holds = bootStartWait("a notice of "+row.Issue, launch.view)
 	}
 	if holds != nil {
 		waits := fmt.Errorf("%w: %w", errNoticeWaits, holds)

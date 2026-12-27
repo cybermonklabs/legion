@@ -84,9 +84,6 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
-	RetirementRestore            *RetirementRestore `json:"-"`
-	RetirementMark               int64              `json:"-"`
-	RetireNoStop                 bool               `json:"-"`
 	SessionAgent                 plan.AgentID
 	Abandoned                    AbandonedSession
 	SessionRun                   SessionRun
@@ -546,7 +543,6 @@ type Machine struct {
 	taskRefusals          map[uint64]*taskRefusal
 	asked                 askedTask
 	askConfirmed          string
-	retiredTask           *taskRetirement
 	askRetired            *retiredAsk
 	unsaved               bool
 	owedWrite             *owedClaimWrite
@@ -663,7 +659,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 		deps.Log = slog.Default()
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
-	if c.State == StateRetired && c.AnsweredModel != "" {
+	if c.State == StateQueued && c.Launched() && c.AnsweredModel != "" {
 		m.answer.Store(&sessionAnswer{Answer: Answer{Model: c.AnsweredModel}, session: c.Session})
 	}
 	m.idle = sync.NewCond(&m.mu)
@@ -701,11 +697,11 @@ func (m *Machine) build(c Claim) {
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0
-	m.asked, m.askConfirmed, m.retiredTask, m.askRetired = askedTask{}, "", nil, nil
+	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
 	m.recoverable = ""
-	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint = nil, false, nil, nil
+	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried = "", false, "", sentences{}
-	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
+	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch = nil, nil
@@ -982,7 +978,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.oweWorkerEvent(*result)
 		result = nil
 	}
-	from, held := m.claim.State, m.held != nil
+	from := m.claim.State
 	err = r.act(m, ctx, ev)
 	if m.refusal == nil && !errors.Is(err, ErrTurnOutcomeUncommitted) {
 		err = errors.Join(err, m.settle(ctx))
@@ -1601,11 +1597,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		if ev.Generation < m.sessionFrom || ev.Generation > m.claim.Generation {
 			m.dropStale("StreamAnswered", "generation", fmt.Sprint(ev.Generation),
 				fmt.Sprintf("%d..%d", m.sessionFrom, m.claim.Generation))
-			return false, nil
-		}
-	case StreamTurnStart:
-		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
-			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
 	case TaskPublished:
@@ -2972,7 +2963,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.lapsed = p.ID
 	}
 	m.cards, m.runStopReason, m.runEnded = nil, "", false
-	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 		m.askConfirmed, m.askRetired = "", nil
@@ -3308,7 +3298,7 @@ func (m *Machine) disarmAll() {
 func (m *Machine) forgetSend() {
 	m.cancelTaskRefusals()
 	m.send, m.holderEpoch, m.restoredTurn = nil, 0, false
-	m.asked, m.askConfirmed, m.retiredTask = askedTask{}, "", nil
+	m.asked, m.askConfirmed = askedTask{}, ""
 	m.unknownPublishKey = ""
 	m.recoverable = ""
 	m.resetPublishRetry()
@@ -3370,12 +3360,6 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return m.putClaimAndPending(ctx)
 	}
 	c := m.stored()
-	if len(m.owedStops()) > 0 {
-		err := m.putStops(ctx, c)
-		m.publishAnswered(ctx, err)
-		m.recorded(ctx, err)
-		return err
-	}
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(ctx, err)
 	if err == nil {
@@ -3409,7 +3393,6 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 }
 
 func (m *Machine) forStore(d Delivery) Delivery {
-	d.ShimRecord, d.IssuedSends = m.shimRecord(d), m.issuedOf(d.ID)
 	return d
 }
 

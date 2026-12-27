@@ -23,22 +23,6 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
-func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
-	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
-	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
-		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
-		attrs:  []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
-		turn:   "this claim's turn",
-		next:   fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
-		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
-	})
-	if err != nil || failed {
-		return err
-	}
-	return m.providerErrorClears(ctx, cause, false)
-}
-
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {
 	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
@@ -139,7 +123,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string, restore
 	}
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
-	return err
+	return nil
 }
 
 func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {

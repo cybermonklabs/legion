@@ -489,7 +489,7 @@ func (m *Machine) taskErrored(ctx context.Context) error {
 	if err != nil && m.refusal != nil {
 		return err
 	}
-	return errors.Join(err, m.providerErrorClears(ctx, classifyProviderError(0, "").cause))
+	return errors.Join(err, m.providerErrorClears(ctx, classifyProviderError(0, "").cause, false))
 }
 
 func publishTask(ctx context.Context, tasks notify.TaskPublisher, session, key string, payload taskPayload) (notify.Stored, error) {

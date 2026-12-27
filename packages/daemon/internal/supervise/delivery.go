@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -523,9 +522,6 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if old := m.claim.Pending; old != nil && old.ID != d.ID {
 		m.cancelTaskRefusals()
 	}
-	if m.retiredTask != nil && m.retiredTask.delivery.ID != d.ID {
-		m.retiredTask = nil
-	}
 	m.claim.Pending, m.unsaved = &d, false
 	if codex {
 		m.askRetired = nil
@@ -579,7 +575,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	if !SaidReady(m.claim.State) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if !SaidReady(m.claim.State) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	if m.compacting != nil {
@@ -1182,9 +1178,6 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}
-	if m.retiredTask != nil {
-		m.retiredTask.owed = false
-	}
 	m.endPendingTaskHold(ctx)
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
@@ -1223,7 +1216,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 	}
 	d := *m.claim.Pending
 	token, generation, session := m.claim.Token, m.claim.Generation, m.claim.Session
-	prefix, body, carried := d.message(m.claim)
+	prefix, body, carried := d.message(m.claim, m.deps.CommentReviews)
 	message := prefix + body
 	hash := textHash(message)
 	if p := m.claim.Pending; p != nil && p.ID == d.ID && p.ConfirmedAt.IsZero() && p.EventID != "" &&
