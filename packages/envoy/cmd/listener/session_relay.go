@@ -857,6 +857,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.gaps.epoch = m.bindEpoch
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
+	delivery.recreation = m.recreatedByRestart
 	delivery.outcomes.follow(m)
 	m.gaps.delivery = delivery
 	delivery.gaps = &m.gaps
@@ -1035,6 +1036,7 @@ func (m *sessionRelays) loop() {
 				continue
 			}
 			m.gain, m.gaining = gain, true
+			m.delivery.consumers.ResumeReplacements(gain != nil && gain.branch() == bindBranchSame)
 			entries, err := m.sessions.List()
 			if err != nil {
 				m.logger.Warn("session relays could not list the session cache", slog.String("error", err.Error()))
@@ -1072,6 +1074,9 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, ended)
 			m.endRelayOf(run, ended)
+		}
+		if m.relayedElsewhere(sessionID) {
+			m.delivery.consumers.ForgetReplacement(sessionID)
 		}
 		m.consumerCounts().left(sessionID)
 		m.forgetRepositoryGap(sessionID)
@@ -1137,6 +1142,9 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 		m.consumerCounts().left(sessionID)
 		m.endRelayOf(run, ended)
 	}
+	if reason == relayCancelBindingLost {
+		m.delivery.consumers.SuspendReplacements()
+	}
 	observeStopAll(reason)
 }
 
@@ -1146,6 +1154,11 @@ func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEv
 	lost = m.ownershipLost
 	m.ownershipLost = false
 	return lost, m.owned.Load(), m.ownedBind
+}
+
+func (m *sessionRelays) relayedElsewhere(sessionID string) bool {
+	entry, err := m.sessions.Get(sessionID)
+	return err == nil && entry.MachineID != m.machineID
 }
 
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
@@ -1792,7 +1805,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
-			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart replaced a consumer with messages awaiting an acknowledgement, whichever call then found the new one), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
 		lacking: map[string]struct{}{},
 	}
@@ -1827,26 +1840,32 @@ func (c *sessionConsumerCounts) clear(sessionID string) bool {
 	return true
 }
 
-func (c *sessionConsumerCounts) registered(sessionID string, created bool) {
-	if c.clear(sessionID) && created {
+func (c *sessionConsumerCounts) registered(sessionID string, start bus.SessionConsumerStart) {
+	if c.clear(sessionID) && start.Created && start.Origin == bus.CreatedByCall {
 		c.restarts.Inc(consumerRestartLost)
 	}
 }
 
-func (c *sessionConsumerCounts) repaired(sessionID string) {
+func (c *sessionConsumerCounts) repaired(sessionID string, start bus.SessionConsumerStart) {
 	if c == nil {
 		return
 	}
 	c.clear(sessionID)
-	c.restarts.Inc(consumerRestartRepair)
+	if start.Origin == bus.CreatedByCall {
+		c.restarts.Inc(consumerRestartRepair)
+	}
 }
 
 func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsumerStart) {
 	if c == nil {
 		return
 	}
-	c.clear(sessionID)
+	lacked := c.clear(sessionID)
 	switch {
+	case start.Origin == bus.CreatedByRegistration:
+		if lacked {
+			c.restarts.Inc(consumerRestartLost)
+		}
 	case start.Redeliver:
 		c.restarts.Inc(consumerRestartRedeliver)
 	case start.Created:

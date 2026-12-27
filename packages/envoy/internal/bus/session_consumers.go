@@ -92,8 +92,9 @@ var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be 
 // create that the stream is the one the consumer's start names. A consumer is created by the
 // stream's name, so a stream made again since the restart's plan takes it, and that stream's
 // sequences name other messages. The read proves only that the stream was still the planned one
-// when it was answered. The consumer exists whatever the cause, so the caller keeps what Start
-// says of it, and pulls nothing on Start: the next restart reads the stream again.
+// when it was answered. The consumer exists, or did where the cause is ErrSessionConsumerNotFound,
+// so the caller keeps what Start says of it, and pulls nothing on Start: the next restart reads the
+// stream again.
 type UnconfirmedCreateError struct {
 	Start SessionConsumerStart
 	cause error
@@ -141,6 +142,8 @@ type SessionConsumers struct {
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
+	unreported                 map[string]unreportedReplace
+	unansweredCreates          map[string]string
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -282,7 +285,32 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 	return s.client.flushWithinRequestWait(s.client.Connection(), "the reply subscription to "+subject)
 }
 
+// CreateOrigin says whose create a SessionConsumerStart with Created answers, where it is not the
+// call's own.
+type CreateOrigin int
+
+const (
+	// CreatedByCall is the create the call itself began.
+	CreatedByCall CreateOrigin = iota
+	// CreatedByRestart is a registration's or a delete's answer: the consumer completes a
+	// replacement that a restart began, and the caller reports it as that restart's.
+	CreatedByRestart
+	// CreatedByOpenRestart is a registration's answer in the fresh mode: the consumer completes a
+	// replacement that a restart began, and a later restart or delete reports it.
+	CreatedByOpenRestart
+	// CreatedByRegistration is a restart's answer: the consumer completes a create that a
+	// registration began.
+	CreatedByRegistration
+)
+
+// SessionConsumerStart is where a session's consumer starts and what the call did to it. RelayID
+// and RunID name the relay and the run whose restart began the replacement (WithPullOrigin),
+// where this process knows them. Vanished is a restart's recreation that no call had reported when the
+// server no longer held its consumer.
 type SessionConsumerStart struct {
+	Origin         CreateOrigin
+	RelayID, RunID string
+	Vanished       *SessionConsumerStart
 	Name           string
 	CreatedAt      time.Time
 	Created        bool
@@ -323,12 +351,13 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			if err != nil {
+				return SessionConsumerStart{}, err
+			}
+			created, err := create.Send(ctx)
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
-			}
-			if err == nil {
-				s.setPendingStart(name, 0)
 			}
 			return created, err
 		}
@@ -415,6 +444,16 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
+	if err == nil {
+		if replaced, ok := s.takeRecreated(sessionID, info); ok {
+			changed, err := s.update(ctx, sessionID, name, info, filters)
+			replaced.Updated = changed
+			if err != nil {
+				return SessionConsumerStart{}, &UnconfirmedCreateError{Start: replaced, cause: err}
+			}
+			return s.confirmCreated(ctx, replaced)
+		}
+	}
 	var judged *judgedEnd
 	if err == nil && mayKeepAtFloor(info, dropRequests) {
 		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
@@ -425,15 +464,14 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
-	var prior *jetstream.ConsumerInfo
 	switch {
 	case err == nil:
 		startSeq = ackFloor(info) + 1
-		prior = info
 		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		s.beganReplace(ctx, sessionID, info)
 		s.setPendingStart(name, startSeq)
 		if _, err := s.delete(ctx, name); err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
@@ -456,26 +494,14 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
-	return s.confirmCreated(ctx, start, prior)
+	return s.confirmCreated(ctx, s.completing(sessionID, start))
 }
 
-func (s *SessionConsumers) confirmCreated(ctx context.Context, start SessionConsumerStart, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
+func (s *SessionConsumers) confirmCreated(ctx context.Context, start SessionConsumerStart) (SessionConsumerStart, error) {
 	if err := s.createdOnItsStream(ctx, start); err != nil {
-		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
+		return SessionConsumerStart{}, &UnconfirmedCreateError{Start: start, cause: err}
 	}
-	return start.replacing(prior), nil
-}
-
-func unconfirmedCreate(start SessionConsumerStart, prior *jetstream.ConsumerInfo, cause error) error {
-	return &UnconfirmedCreateError{Start: start.replacing(prior), cause: cause}
-}
-
-func (start SessionConsumerStart) replacing(prior *jetstream.ConsumerInfo) SessionConsumerStart {
-	if prior == nil {
-		return start
-	}
-	start.Redeliver = prior.NumAckPending > 0
-	return start.withPrior(prior)
+	return start, nil
 }
 
 func (s *SessionConsumers) createdOnItsStream(ctx context.Context, start SessionConsumerStart) error {
@@ -510,6 +536,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, false, nil, err
 	}
 	s.setPendingStart(name, 0)
+	s.forgetReplace(sessionID)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil, nil
 }
 
@@ -564,10 +591,13 @@ func (state sessionStreamState) firstStart() uint64 {
 }
 
 // SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
+// Recreated is that consumer where it was a restart's recreation that no call had reported. It is
+// answered once, with an error of a later step too.
 type SessionConsumerDelete struct {
-	Floor   uint64
-	Deleted bool
-	Owed    uint64
+	Floor     uint64
+	Deleted   bool
+	Owed      uint64
+	Recreated *SessionConsumerStart
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -650,7 +680,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		return SessionConsumerDelete{}, nil
 	}
 	info := listed
-	if info == nil {
+	if info == nil || s.replaceUnreported(sessionID) {
 		read, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
 			floor, err := s.recordDroppedStart(ctx, sessionID, name)
@@ -661,13 +691,17 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
+	var answer SessionConsumerDelete
+	if recreated, ok := s.takeRecreated(sessionID, info); ok {
+		answer.Recreated = &recreated
+	}
 	floor, err := s.recordResumeFloorAt(ctx, sessionID, ackFloor(info))
 	if err != nil {
-		return SessionConsumerDelete{}, err
+		return answer, err
 	}
 	s.setPendingStart(name, 0)
 	deleted, err := s.delete(ctx, name)
-	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	answer.Floor, answer.Deleted = floor, deleted
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 	}
@@ -675,6 +709,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
+	s.forgetReplace(sessionID)
 	pending, ok := s.pendingStart(name)
 	if !ok {
 		return 0, nil
@@ -830,7 +865,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if _, changed := s.updated(info.Config, filters); changed {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, pending := s.pendingStart(name); pending {
+	if _, pending := s.pendingStart(name); pending || s.replaceUnreported(sessionID) {
 		return SessionConsumerStart{}, false, nil
 	}
 	state, err := s.streamState(ctx)
@@ -1327,10 +1362,24 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 
 func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart, error) {
 	start, err := c.send(ctx)
-	if err == nil {
-		c.s.setPendingStart(c.Start.Name, 0)
+	if err != nil {
+		return start, err
 	}
-	return start, err
+	return c.Landed(start.CreatedAt), nil
+}
+
+// Landed is the answer of a registration's create whose consumer the server created at created. A
+// create that found the consumer missing after a restart of this process began to replace it
+// completes that replacement (CreatedByRestart).
+func (c *SessionConsumerCreate) Landed(created time.Time) SessionConsumerStart {
+	c.s.setPendingStart(c.Start.Name, 0)
+	start := c.Start
+	start.CreatedAt = created
+	if c.s.replaceUnreported(c.sessionID) {
+		start = c.s.completing(c.sessionID, start)
+		start.Origin = CreatedByRestart
+	}
+	return start
 }
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {

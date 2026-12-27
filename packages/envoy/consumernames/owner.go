@@ -90,12 +90,12 @@ func (n *Names) deleteOwnedRead(ctx context.Context, logical, name string) (*jet
 	return info, deleted, err
 }
 
-func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo, operation Operation) (Selection, error) {
+func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo, operation Operation, keepOpen bool) (Selection, error) {
 	if err := n.adoptable(ctx, sel, info); err != nil {
 		n.observeErr(operation, err)
 		return sel, stepError(sel.Logical, operation, sel.Record.Op.Candidate, err)
 	}
-	return n.publish(ctx, sel, info, operation, OutcomeAdopted)
+	return n.publish(ctx, sel, info, operation, OutcomeAdopted, keepOpen)
 }
 
 func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) error {

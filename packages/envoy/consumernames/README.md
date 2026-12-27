@@ -42,7 +42,7 @@ revision:
 | --- | --- |
 | `key` | the key the record is stored under (below); a read refuses a record carrying any other |
 | `current` | the selected physical name, or empty |
-| `op` | the operation in flight: `create`, `replace` or `delete`, with its owner, candidate, old name, reservation time, `floor_recorded`, `create_within` (the bound the reserving process's create of the candidate runs under, `Config.CreateBound`), and `start_pending` for a replace whose start is read from its old name after the reservation (the record's saved start stands until then, and stays if the replace closes without a create) |
+| `op` | the operation in flight: `create`, `replace` or `delete`, with its owner, candidate, old name, reservation time, `floor_recorded`, `create_within` (the bound the reserving process's create of the candidate runs under, `Config.CreateBound`), and `start_pending` for a replace whose start is read from its old name after the reservation (the record's saved start stands until then, and stays if the replace closes without a create). In the session family it also stays, with its candidate already the `current`, until a call reports it ("Unreported operations", below): then nothing is in flight and no reader waits for it |
 | `start` | the saved start, written before any destructive step |
 | `last_floor` | the current consumer's last ack floor, with the name and the stream identity it was read on |
 | `retired` | names never selected again; only these are ever deleted by a cleanup |
@@ -173,6 +173,18 @@ revision:
   instead, but closes a convert's replace of the fixed name only once that name is gone: with a
   saved start it deletes the fixed name first, a failed delete being the call's error with the
   replace kept open; with no saved start it leaves the replace open for a call that creates.
+- **Unreported operations** (`Config.KeepUnreported`, the session family). A family that counts each
+  consumer it makes again must learn of every operation, whichever call completes it. So Step 0 in
+  a call that does not report an operation publishes the candidate, retires and deletes the
+  predecessor, and leaves the operation in the record, its candidate now the `current`. A later
+  call that does not report it either writes nothing. One that does closes it and answers it
+  (`Selection.Created` with `Selection.Completed`), or answers it as `Selection.Vanished` where
+  the server no longer holds the consumer. The operation's kind says who reports it: `Ensure` and
+  `Select` with a create report a create, and `SelectExisting`, `Replace` and `Delete` (in
+  `Deletion.Completed`) report both. A convert's replace of the fixed name is closed as in every
+  other family. The record has no field of its own for this, since a build refuses a record with a
+  field it does not know. A build that knows no such state adopts the candidate again and closes
+  the operation, without reporting it unless the call is one that creates.
 - **Adoption.** A candidate this call did not see created (Step 0, or a create whose answer was
   lost) is published only when it is as the family creates it (`ErrUnexpectedConsumer` otherwise,
   naming it, and the operation stays open):

@@ -1398,8 +1398,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDo
 		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}}, 21_700)
 }
 
-// Three copies under separate frames must match the oracle, including forgotten notice tokens and a
-// copy the relay's run had pulled when a removal or a sweep dropped its message.
+// Three copies under separate frames must match the oracle, including forgotten notice tokens.
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
@@ -1411,6 +1410,12 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t 
 		}, false, 18_000
 	}
 	checkOrderScope(t, scope, floor)
+}
+
+// A copy the relay's run had pulled when a removal or a sweep dropped its message must match the
+// oracle.
+func TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
 	pulled := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}, {{frame: 0, notice: true}, {frame: 1}}}, plain: true, pulled: true, extras: 2, breaks: 1,
 		features: orderRemoving | orderSweeping | orderFailingHost, withholdings: orderEdgeNaks, forgets: []orderEventKind{orderRestart}, roles: []bool{true}}
 	checkOrderScope(t, pulled, 13_200)

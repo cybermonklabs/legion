@@ -372,6 +372,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
+		replaced := consumerInfo(t, consumers, session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
 		consumers.SetCreateFault(nil)
@@ -387,13 +388,13 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if err != nil {
 			t.Fatalf("restart at the pending start: %v", err)
 		}
-		if !start.Created || start.StartSeq != held || start.Redeliver {
-			t.Fatalf("RestartAtFloor of a consumer missing at a pending start = %+v, want it created at %d, reporting no recreation", start, held)
+		if !start.Created || start.StartSeq != held || !start.Redeliver {
+			t.Fatalf("RestartAtFloor of a consumer missing at a pending start = %+v, want it created at %d, delivering again what the one it replaces had delivered", start, held)
 		}
 		if last := lastSeqRead(t, owner); start.LastSeq != last {
 			t.Errorf("the consumer created at its pending start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
 		}
-		requireNoPrior(t, start)
+		requirePrior(t, start, replaced, held, 1)
 		requireConsumerCreated(t, consumers, session, start, false)
 	})
 

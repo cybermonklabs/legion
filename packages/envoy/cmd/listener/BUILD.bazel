@@ -874,6 +874,7 @@ go_test(
         "relay_receipt_result_test.go",
         "relay_receipt_test.go",
         "relay_record_bound_test.go",
+        "relay_recreation_moves_test.go",
         "relay_restart_closed_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",

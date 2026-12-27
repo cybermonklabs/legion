@@ -63,6 +63,7 @@ go_library(
         "session_consumers.go",
         "session_fresh.go",
         "session_pull.go",
+        "session_replace.go",
         "session_resume.go",
         "settings.go",
         "sever.go",

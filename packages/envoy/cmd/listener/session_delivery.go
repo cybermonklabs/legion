@@ -92,6 +92,7 @@ type sessionDelivery struct {
 	relay                  sessionRelay
 	admissions             edgeAdmissions
 	consumerCounts         *sessionConsumerCounts
+	recreation             func(sessionID string, created bus.SessionConsumerStart)
 	outcomes               *deliveryOutcomes
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
@@ -417,6 +418,9 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
+		if start.Created {
+			m.countCreate(sessionID, start, m.consumerCounts.repaired)
+		}
 		switch {
 		case err != nil:
 			m.registrations.mark(sessionID)
@@ -433,7 +437,6 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
-			m.consumerCounts.repaired(sessionID)
 		case start.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
@@ -829,10 +832,17 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
-	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+	prepare := func() (err error) {
 		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		if err != nil && start.Created {
+			m.countCreate(body.SessionID, start, m.consumerCounts.registered)
+		}
+		return err
+	}
+	if err := m.retryLeaderless(ctx, body.SessionID, func() error {
+		err := prepare()
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			err = prepare()
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
@@ -853,7 +863,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	answered := start
 	if create == nil {
 		m.granted()
-		m.consumerCounts.registered(body.SessionID, start.Created)
+		m.countCreate(body.SessionID, start, m.consumerCounts.registered)
 	} else {
 		answered = create.Start
 	}
@@ -959,6 +969,23 @@ func (m *sessionDelivery) inFlight(sessionID string) *consumerCreate {
 	return m.creates[sessionID]
 }
 
+func (m *sessionDelivery) countCreate(sessionID string, start bus.SessionConsumerStart, count func(string, bus.SessionConsumerStart)) {
+	count(sessionID, start)
+	if start.Created && start.Origin == bus.CreatedByRestart {
+		m.recreated(sessionID, start)
+	}
+	if start.Vanished != nil {
+		m.recreated(sessionID, *start.Vanished)
+	}
+}
+
+func (m *sessionDelivery) recreated(sessionID string, created bus.SessionConsumerStart) {
+	m.consumerCounts.started(sessionID, created)
+	if m.recreation != nil {
+		m.recreation(sessionID, created)
+	}
+}
+
 func (m *sessionDelivery) keptStart(sessionID string) keptCreate {
 	m.createsMu.Lock()
 	defer m.createsMu.Unlock()
@@ -1027,7 +1054,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		return sessionDeliveryOutcome{}, refusal
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, creating.landed.Created)
+	m.countCreate(sessionID, creating.landed, m.consumerCounts.registered)
 	return m.consumerAnswer(sessionID, streamID, epoch, creating.landed, gap, false, toldResume), nil
 }
 
@@ -1060,16 +1087,17 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	unconfirmed := err != nil && (mayHaveWritten || errors.Is(err, jetstream.ErrConsumerExists) || !consumerCallAnswered(err))
 	if unconfirmed {
 		if info, infoErr := m.consumers.Info(ctx, sessionID); infoErr == nil {
-			created := !errors.Is(err, jetstream.ErrConsumerExists)
+			exists, start := errors.Is(err, jetstream.ErrConsumerExists), info.Config.OptStartSeq
 			landed, err, unconfirmed = create.Start, nil, false
-			landed.CreatedAt = info.Created
-			if start := info.Config.OptStartSeq; start != create.Start.StartSeq {
+			landed.CreatedAt, landed.Created = info.Created, false
+			switch {
+			case start != create.Start.StartSeq:
 				m.logger.Warn("session consumer created by another call first, at a start of its own",
 					slog.String("session_id", sessionID), slog.Uint64("fixed_start", create.Start.StartSeq), slog.Uint64("consumer_start", start))
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
-				created = false
+			case !exists:
+				landed = create.Landed(info.Created)
 			}
-			landed.Created = created
 		}
 	}
 	m.createsMu.Lock()
@@ -1113,7 +1141,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 		return
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, creating.landed.Created)
+	m.countCreate(sessionID, creating.landed, m.consumerCounts.registered)
 	unlock := m.locks.lock(sessionID)
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()

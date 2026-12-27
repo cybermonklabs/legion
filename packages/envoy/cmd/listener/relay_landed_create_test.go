@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,10 +30,12 @@ const landedCreateSession = "ses_landed_create"
 type landedCreateRig struct {
 	*outcomeRig
 	stall *subjectStallRelay
+	hold  *testnats.ReplyHold
 	admin *natsgo.Conn
 	run   *relayRun
 	agent string
 	pulls func() int
+	held  atomic.Pointer[testnats.HeldReplies]
 	lines *cmdtest.LockedBuffer
 }
 
@@ -44,7 +48,8 @@ type landedRestart struct {
 func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig, *jetstream.ConsumerInfo) {
 	t.Helper()
 	url := testnats.URL(t)
-	r := &landedCreateRig{admin: testnats.Connect(t, url), stall: startSubjectStallRelay(t, url), agent: contracts.LegacyAgentSubject(landedCreateSession)}
+	hold := testnats.StartReplyHold(t, url)
+	r := &landedCreateRig{admin: testnats.Connect(t, url), hold: hold, stall: startSubjectStallRelay(t, hold.URL()), agent: contracts.LegacyAgentSubject(landedCreateSession)}
 	if mode == consumernames.ModeFresh {
 		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bus.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
@@ -104,9 +109,13 @@ func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 	})
 }
 
+func (r *landedCreateRig) origin(t *testing.T) context.Context {
+	return bus.WithPullOrigin(testwait.Context(t), bus.PullOrigin{SessionID: landedCreateSession, RelayID: r.run.relay.id, RunID: r.run.id})
+}
+
 func (r *landedCreateRig) restart(t *testing.T) landedRestart {
 	t.Helper()
-	start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+	start, pull, outcome := r.relays.restart(r.origin(t), r.run)
 	if pull != nil {
 		t.Cleanup(pull.Stop)
 	}
@@ -118,28 +127,11 @@ func (r *landedCreateRig) restartUnread(t *testing.T, answer []byte) landedResta
 	refuse := refuseStreamReadAfterCreate(t, r.stall, r.deps.consumers.consumers, r.admin, answer)
 	restarted := make(chan landedRestart, 1)
 	go func() {
-		start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+		start, pull, outcome := r.relays.restart(r.origin(t), r.run)
 		restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 	}()
 	refuse()
 	return testwait.Receive(t, "the restart to end", restarted)
-}
-
-func (r *landedCreateRig) requireRecreations(t *testing.T, what string, redelivering, others float64, records int) []map[string]any {
-	t.Helper()
-	want := map[string]float64{consumerRestartRedeliver: redelivering, metrics.Other: others}
-	for reason, count := range want {
-		if series := consumerRestartsMetric + `{reason="` + reason + `"}`; count > 0 {
-			requireCounts(t, r.met, outcomeCounts{series: count})
-		} else if got := seriesOf(t, string(r.met.Text()), consumerRestartsMetric)[`reason="`+reason+`"`]; got != 0 {
-			t.Errorf("%s: %s reads %g, want 0", what, series, got)
-		}
-	}
-	wrote := relayRecordsIn(r.lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession})
-	if len(wrote) != records {
-		t.Fatalf("%s: the relay wrote %d consumer_recreated records, want %d: %v", what, len(wrote), records, wrote)
-	}
-	return wrote
 }
 
 func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, boundary uint64, readings ...uint64) {
@@ -151,8 +143,9 @@ func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, 
 	}
 }
 
-func (r *landedCreateRig) loseCreatesAnswer(t *testing.T, config jetstream.ConsumerConfig) {
+func (r *landedCreateRig) createThen(t *testing.T, config jetstream.ConsumerConfig, start uint64, filters []string, then func() error) {
 	t.Helper()
+	config.OptStartSeq = start
 	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
@@ -162,14 +155,16 @@ func (r *landedCreateRig) loseCreatesAnswer(t *testing.T, config jetstream.Consu
 	consumers := r.deps.consumers.consumers
 	consumers.SetCreateFault(func(name string) error {
 		consumers.SetCreateFault(nil)
-		config.Name, config.Durable, config.OptStartSeq = name, name, 3
-		config.FilterSubject, config.FilterSubjects = "", []string{contracts.LegacyAgentSubject("ses_landed_create_other")}
+		config.Name, config.Durable = name, name
+		config.FilterSubject, config.FilterSubjects = "", filters
 		if _, err := js.CreateConsumer(testwait.Context(t), bus.Stream, config); err != nil {
-			t.Errorf("create the consumer whose answer is lost: %v", err)
+			t.Errorf("create the consumer in the restart's place: %v", err)
 		}
-		return errors.New("the create's answer was lost")
+		return then()
 	})
 }
+
+func answerLost() error { return errors.New("the create's answer was lost") }
 
 func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope {
 	t.Helper()
@@ -217,7 +212,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				r, replaced := newLandedCreateRig(t, mode)
 				consumers := r.deps.consumers.consumers
 				planned := r.streamID(t)
-				redelivering, others, records := 1.0, 0.0, 1
+				redelivering, records := 1.0, 1
 				addTopic := func() {
 					if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
 						t.Errorf("store a newer row for the session: %v", err)
@@ -247,13 +242,11 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					})
 					failed = r.restart(t)
 				case belowFirst:
-					redelivering, others = 0, 1
 					r.leaveStartBelowFirst(t)
 					failed = r.restartUnread(t, leaderlessStreamAnswer)
 				case uncorrected, recovered:
-					r.loseCreatesAnswer(t, replaced.Config)
+					r.createThen(t, replaced.Config, 3, []string{contracts.LegacyAgentSubject("ses_landed_create_other")}, answerLost)
 					if row == recovered {
-						redelivering, others = 0, 1
 						consumers.SetInfoFault(func(name string) error {
 							if name == replaced.Name {
 								return nil
@@ -264,7 +257,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 							t.Fatalf("the plant did not take: the restart whose create's answer was lost = %+v", first)
 						}
 						consumers.SetInfoFault(nil)
-						r.requireRecreations(t, "after the restart whose create's answer was lost", 0, 0, 0)
+						r.requireRestarts(t, "after the restart whose create's answer was lost", nil, 0)
 					}
 					consumers.SetUpdateFault(func(string) error {
 						consumers.SetUpdateFault(nil)
@@ -304,7 +297,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					}
 					requireConsumerStart(t, r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1")), created.Config.OptStartSeq, "the registration after the create landed")
 				}
-				r.requireRecreations(t, "after the create landed", redelivering, others, 0)
+				r.requireRestarts(t, "after the create landed", map[string]float64{consumerRestartRedeliver: redelivering}, 0)
 				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 				readings := []uint64{streamLastSeq(t, r.harness.client)}
 				if row == anotherCreate {
@@ -324,7 +317,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					redelivering, records, readings = 2, 2, append(readings, last)
 				case ended:
 					r.relays.runExited(r.run, relayCancelNotOurs)
-					r.requireReadings(t, r.requireRecreations(t, "after the relay ended", 1, 0, 1), 0, readings...)
+					r.requireReadings(t, r.requireRestarts(t, "after the relay ended", map[string]float64{consumerRestartRedeliver: 1}, 1), 0, readings...)
 					return
 				}
 				var filter []string
@@ -349,24 +342,322 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				}
 				want := facts{priorCreated: replaced.Created.UTC().String(), priorSent: replaced.Delivered.Consumer, priorDelivered: replaced.Delivered.Stream}
 				switch row {
-				case anotherStream, nameless, uncorrected:
+				case anotherStream, nameless, uncorrected, recovered:
 					want.priorDelivered = next.start.AckFloor
 				case anotherCreate:
 					want.priorCreated, want.priorSent = created.Created.UTC().String(), 1
-				case belowFirst, recovered:
-					want = facts{priorCreated: time.Time{}.String(), priorDelivered: next.start.AckFloor, gap: row == belowFirst}
+				case belowFirst:
+					want.gap = true
 				}
 				if got := of(next.start); got != want {
 					t.Errorf("the next start says %+v, want %+v", got, want)
 				}
-				wrote := r.requireRecreations(t, "after the next start", redelivering, others, records)
+				wrote := r.requireRestarts(t, "after the next start", map[string]float64{consumerRestartRedeliver: redelivering}, records)
 				r.requireReadings(t, wrote, last, readings...)
-				if row != belowFirst && row != recovered {
-					requireCounts(t, r.met, outcomeCounts{moveSeries(moveBinding): 1})
-				}
+				requireCounts(t, r.met, outcomeCounts{moveSeries(moveBinding): 1})
 			})
 		}
 	}
+}
+
+func TestARecreationARestartLeftUnfinishedIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		nothing         = "nothing comes between"
+		reads           = "the relay reads the consumer"
+		rowMoved        = "the session's row moved during the restart"
+		registered      = "the session registers"
+		pulled          = "the consumer holds a message with no answer"
+		uncreated       = "no consumer was created"
+		registerCreates = "no consumer was created, and the session registers"
+		repairCreates   = "no consumer was created, and a repair makes it"
+		deleteUnsent    = "the delete of the consumer never reached the server"
+		deleteLost      = "the delete's answer is lost"
+		swept           = "the sweep cleans the session's retired consumers"
+		listed          = "a gain of the binding listed the consumer"
+		readInCreate    = "another process reads the consumer before the restart records it"
+		anotherRelay    = "the relay ends, and the session registers with the next relay"
+		publishLost     = "the write that records the consumer lands, and its answer is lost"
+		closeLost       = "the relay reads the consumer, and the write that closes the replacement lands with its answer lost"
+	)
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		rows := []string{nothing, reads, rowMoved, registered, pulled, uncreated, registerCreates, repairCreates}
+		if mode == consumernames.ModeFixed {
+			rows = append(rows, deleteUnsent, deleteLost)
+		} else {
+			rows = append(rows, swept, listed, readInCreate, anotherRelay, publishLost, closeLost)
+		}
+		for _, row := range rows {
+			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
+				t.Parallel()
+				r, replaced := newLandedCreateRig(t, mode)
+				consumers := r.deps.consumers.consumers
+				r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
+				reason, records := consumerRestartRedeliver, 1
+				if row == rowMoved {
+					r.deps.consumers.afterStoredRowRead = func() {
+						r.deps.consumers.afterStoredRowRead = nil
+						if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
+							t.Errorf("store a newer row for the session: %v", err)
+						}
+					}
+				}
+				switch row {
+				case uncreated, registerCreates, repairCreates:
+					consumers.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+				case deleteUnsent:
+					consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
+				case publishLost:
+					consumers.SetCreateFault(func(string) error {
+						consumers.SetCreateFault(nil)
+						r.holdRecordWrites()
+						return nil
+					})
+				case deleteLost:
+					consumers.SetDeleteAnswerFault(func(string) error { return errors.New("the delete's answer was lost") })
+				case readInCreate:
+					r.createThen(t, replaced.Config, 3, replaced.Config.FilterSubjects, func() error {
+						if created := r.info(t); created.Created.Equal(replaced.Created) {
+							t.Errorf("the plant did not take: the read before the restart records its consumer found %s", created.Name)
+						}
+						return nil
+					})
+				default:
+					r.createThen(t, replaced.Config, 3, replaced.Config.FilterSubjects, answerLost)
+				}
+				switch row {
+				case readInCreate:
+				case publishLost:
+					r.restartUnanswered(t, replaced)
+				default:
+					consumers.SetInfoFault(func(name string) error {
+						if mode == consumernames.ModeFixed || name == replaced.Name {
+							return nil
+						}
+						return errors.New("the created consumer was not read")
+					})
+					if first := r.restart(t); first.pull != nil {
+						t.Fatalf("the plant did not take: the restart that was left unfinished = %+v", first)
+					}
+					consumers.SetInfoFault(nil)
+					consumers.SetCreateFault(nil)
+					consumers.SetDeleteSendFault(nil)
+					consumers.SetDeleteAnswerFault(nil)
+					r.requireRestarts(t, "after the restart that was left unfinished", nil, 0)
+				}
+				switch row {
+				case reads:
+					r.info(t)
+				case closeLost:
+					r.info(t)
+					r.holdRecordWrites()
+					r.restartUnanswered(t, replaced)
+				case pulled:
+					records = 2
+					r.takeHeld(t, r.pullNow(t))
+				case swept:
+					if _, err := consumers.CleanRetired(testwait.Context(t), landedCreateSession); err != nil {
+						t.Fatalf("clean the session's retired consumers: %v", err)
+					}
+				case listed:
+					all, err := consumers.ListSessionConsumers(testwait.Context(t))
+					if err != nil || all[landedCreateSession] == nil || all[landedCreateSession].Created.Equal(replaced.Created) {
+						t.Fatalf("the plant did not take: the listed consumer is %+v: %v", all[landedCreateSession], err)
+					}
+					r.run.listed = all[landedCreateSession]
+				case registered, registerCreates:
+					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+				case repairCreates:
+					r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterCreate)
+				case anotherRelay:
+					reason = metrics.Other
+					r.relays.runExited(r.run, relayCancelNotOurs)
+					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+					r.run = &relayRun{id: "run-another", sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{}}
+					r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
+				}
+				_, last := storeAs(t, r.relayRig, landedCreateSession, "since-")
+				next := r.restart(t)
+				for range 2 {
+					if next.pull == nil {
+						next = r.restart(t)
+					}
+				}
+				if next.pull == nil || r.info(t).Created.Equal(replaced.Created) {
+					t.Fatalf("the restart = %+v on the consumer created at %s, want a pull on another than %s", next, r.info(t).Created, replaced.Created)
+				}
+				readings := slices.Repeat([]uint64{last}, records)
+				if mode == consumernames.ModeFixed && (row == registerCreates || row == repairCreates) {
+					readings[0] = last - 1
+				}
+				r.requireReadings(t, r.requireRestarts(t, "after the relay's start", map[string]float64{reason: float64(records)}, records), last, readings...)
+				if view, _ := r.relayOf(landedCreateSession); view.boundary != last {
+					t.Errorf("the relay's boundary is %d, want %d, the stream's last sequence when it started on the recreated consumer", view.boundary, last)
+				}
+				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
+			})
+		}
+	}
+}
+
+func (r *landedCreateRig) holdRecordWrites() {
+	r.held.Store(r.hold.Hold("$KV." + consumernames.SessionBucket + "."))
+}
+
+func (r *landedCreateRig) restartUnanswered(t *testing.T, replaced *jetstream.ConsumerInfo) {
+	t.Helper()
+	restarted := make(chan landedRestart, 1)
+	go func() {
+		start, pull, outcome := r.relays.restart(r.origin(t), r.run)
+		restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+	}()
+	held := testwait.Until(t, "the restart to come to the write of the session's record", func() (*testnats.HeldReplies, bool) {
+		held := r.held.Load()
+		return held, held != nil
+	})
+	testwait.Receive(t, "the write of the session's record to go unanswered", held.Withheld())
+	if record, _ := freshSessionRecord(t, r.admin, landedCreateSession); record.Op != nil || record.Current == replaced.Name {
+		t.Fatalf("the plant did not take: the record is %+v, want another consumer than %s and no operation", record, replaced.Name)
+	}
+	r.hold.Cut()
+	if failed := testwait.Receive(t, "the restart to end", restarted); failed.pull != nil || failed.outcome != relayReconnected {
+		t.Fatalf("the plant did not take: the restart whose write went unanswered = %+v", failed)
+	}
+	r.hold.Restore()
+	if !bus.Reconnected(testwait.Context(t), r.run.connLost) {
+		t.Fatalf("the connection was not back by the test's deadline: %v", r.run.connLost)
+	}
+	r.run.connLost = nil
+}
+
+func TestARecreationThatVanishedIsReported(t *testing.T) {
+	t.Parallel()
+	for _, registers := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the session registers before the relay's restart: %t", registers), func(t *testing.T) {
+			t.Parallel()
+			r, replaced := newLandedCreateRig(t, consumernames.ModeFresh)
+			consumers := r.deps.consumers.consumers
+			r.createThen(t, replaced.Config, 3, replaced.Config.FilterSubjects, answerLost)
+			consumers.SetInfoFault(func(name string) error {
+				if name == replaced.Name {
+					return nil
+				}
+				return errors.New("the created consumer was not read")
+			})
+			if first := r.restart(t); first.pull != nil {
+				t.Fatalf("the plant did not take: the restart that was left unfinished = %+v", first)
+			}
+			consumers.SetInfoFault(nil)
+			if err := r.harness.client.JS().DeleteConsumer(bus.Stream, r.info(t).Name); err != nil {
+				t.Fatalf("delete the created consumer: %v", err)
+			}
+			want := map[string]float64{consumerRestartRedeliver: 1}
+			if !registers {
+				if ended := r.restart(t); ended.outcome != relayEnded {
+					t.Fatalf("the restart that found no consumer = %+v, want the relay paused", ended)
+				}
+				r.requireRestarts(t, "after the restart that found no consumer", want, 0)
+				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 1})
+				want[consumerRestartLost] = 1
+			}
+			r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+			r.requireRestarts(t, "after the registration", want, 0)
+			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
+			if next := r.restart(t); next.pull == nil {
+				t.Fatalf("the relay's restart = %+v, want a pull", next)
+			}
+			r.requireRestarts(t, "after the relay's start", want, 1)
+		})
+	}
+}
+
+func TestARegistrationsCreateIsNoRestartsRecreation(t *testing.T) {
+	t.Parallel()
+	const (
+		restarts    = "a restart adopts it"
+		readFirst   = "the consumer is read, and a restart takes it"
+		registers   = "the session registers again"
+		readThen    = "the consumer is read, and the session registers again"
+		uncorrected = "the next registration cannot give it its filter"
+	)
+	for _, row := range []string{restarts, readFirst, registers, readThen, uncorrected} {
+		for _, lacked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the relay found no consumer: %t", row, lacked), func(t *testing.T) {
+				t.Parallel()
+				r, first := newLandedCreateRig(t, consumernames.ModeFresh)
+				consumers := r.deps.consumers.consumers
+				if err := r.harness.client.JS().DeleteConsumer(bus.Stream, first.Name); err != nil {
+					t.Fatalf("delete the session's consumer: %v", err)
+				}
+				if lacked {
+					r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
+				}
+				filters := first.Config.FilterSubjects
+				if row == uncorrected {
+					filters = []string{contracts.LegacyAgentSubject("ses_landed_create_other")}
+				}
+				r.createThen(t, first.Config, first.Config.OptStartSeq, filters, answerLost)
+				consumers.SetInfoFault(func(name string) error {
+					if name == first.Name {
+						return nil
+					}
+					return errors.New("the created consumer was not read")
+				})
+				register := func() int {
+					return serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code
+				}
+				if code := register(); code == http.StatusOK {
+					t.Fatal("the plant did not take: the registration whose create's answer was lost was answered 200")
+				}
+				consumers.SetInfoFault(nil)
+				if row == readFirst || row == readThen {
+					r.info(t)
+				}
+				if row == uncorrected {
+					consumers.SetUpdateFault(func(string) error {
+						consumers.SetUpdateFault(nil)
+						return errors.New("the update was not sent")
+					})
+					if code := register(); code == http.StatusOK {
+						t.Fatal("the plant did not take: the registration that could not give the consumer its filter was answered 200")
+					}
+				}
+				if row != restarts && row != readFirst {
+					if code := register(); code != http.StatusOK {
+						t.Fatalf("the next registration was answered %d", code)
+					}
+				}
+				next := r.restart(t)
+				if next.pull == nil {
+					next = r.restart(t)
+				}
+				if next.pull == nil {
+					t.Fatalf("the relay's restart = %+v, want a pull", next)
+				}
+				want := map[string]float64{}
+				if lacked {
+					want[consumerRestartLost] = 1
+				}
+				r.requireRestarts(t, "after the relay's start", want, 0)
+				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
+			})
+		}
+	}
+}
+
+func (r *landedCreateRig) requireRestarts(t *testing.T, what string, want map[string]float64, records int) []map[string]any {
+	t.Helper()
+	series := seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric)
+	for _, reason := range []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair, metrics.Other} {
+		if got := series[`reason="`+reason+`"`]; got != want[reason] {
+			t.Errorf("%s: %s counts %g for %s, want %g", what, consumerRestartsMetric, got, reason, want[reason])
+		}
+	}
+	wrote := relayRecordsIn(r.lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession})
+	if len(wrote) != records {
+		t.Fatalf("%s: the relay wrote %d consumer_recreated records, want %d: %v", what, len(wrote), records, wrote)
+	}
+	return wrote
 }
 
 func (r *landedCreateRig) nameStream(t *testing.T, id string) {

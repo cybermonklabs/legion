@@ -101,13 +101,17 @@ body: |-
   receipt, where the relay took it for the old stream's message at that sequence. A restart that
   creates or adopts a consumer and cannot confirm its stream or give it its filter still counts
   and logs the recreation once, and the session's next heartbeat answers the consumer's new
-  `consumer_start`.
+  `consumer_start`. So does a restart whose create got no answer, whichever call finds the
+  consumer first: a later restart, a registration, a repair or the session's delete.
+  `envoy_session_consumer_restarts_total` counts such a recreation under `redeliver`, no longer
+  `other`, where the replaced consumer's messages awaited an acknowledgement, and a session's
+  first consumer that a restart adopts no longer counts at all.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
   relay holds for that stream, which lost the role receipt of a completed message removed since.
   A first-handling proof write that fails logs its storage error with the session and event.
-  The listener's eleven mode-dependent answer-order tests select their cuts at the top-level test
+  The listener's twelve mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing
   their checked orders or raising their deadlines.
   Their harness reuses drained metric registrations within a batch while keeping each order's

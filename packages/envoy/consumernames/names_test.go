@@ -273,7 +273,7 @@ func TestACreateFailureKeepsTheCandidateInfoFailure(t *testing.T) {
 			Record:  Record{Start: 1, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~candidate", ReservedAt: time.Now()}},
 		}, func(context.Context, string, Start) (*jetstream.ConsumerInfo, error) {
 			return nil, errAnswerLost
-		}, OperationCreate)
+		}, OperationCreate, false)
 		if !errors.Is(err, infoLost) {
 			t.Fatalf("the failed create followed by the lost candidate info returned %v, want the info's loss identifiable", err)
 		}

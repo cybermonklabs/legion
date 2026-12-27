@@ -210,8 +210,8 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	start, created := record.withLandedCreates(start, run.id)
 	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
-	if !seen {
-		position.boundary = start.LastSeq
+	if !seen || start.Created {
+		position.boundary = max(position.boundary, start.LastSeq)
 	}
 	for _, recreation := range created {
 		if recreation.start.StreamID == start.StreamID {
@@ -265,10 +265,36 @@ type landedCreate struct {
 
 func (m *sessionRelays) createLanded(run *relayRun, created bus.SessionConsumerStart) {
 	m.consumerCounts().started(run.sessionID, created)
+	if created.Origin == bus.CreatedByRegistration {
+		return
+	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if record := run.relay; record != nil && !record.ended {
 		record.landed = append(record.landed, landedCreate{start: created, runID: run.id})
+	}
+}
+
+func (m *sessionRelays) recreatedByRestart(sessionID string, created bus.SessionConsumerStart) {
+	m.framesMu.Lock()
+	for record := range m.records {
+		if record.sessionID == sessionID && !record.ended {
+			record.landed = append(record.landed, landedCreate{start: created, runID: record.owner.id})
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	m.framesMu.Unlock()
+	m.log.consumersRecreated([]relayRecreation{{sessionID: sessionID, relayID: created.RelayID, runID: created.RunID, lastSeq: created.LastSeq}})
+}
+
+func (m *sessionRelays) replacementEnds(sessionID string, cause relayCancelReason) {
+	switch consumers := m.delivery.consumers; {
+	case consumers == nil:
+	case cause == relayCancelNotOurs:
+		consumers.ForgetReplacement(sessionID)
+	case cause == relayCancelBindingLost && !m.owned.Load():
+		consumers.SuspendReplacements()
 	}
 }
 
@@ -285,7 +311,7 @@ func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart, runID st
 		case named && landed.StreamID == start.StreamID:
 			start.PriorDelivered = max(start.PriorDelivered, landed.PriorDelivered)
 			start.Gap = start.Gap || landed.Gap
-		case kept:
+		case kept || landed.StreamID == "":
 			landed.StreamID, landed.LastSeq = start.StreamID, start.LastSeq
 		}
 		if named {
@@ -295,7 +321,7 @@ func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart, runID st
 	if named {
 		r.landed = nil
 	}
-	if start.Created {
+	if start.Created && start.Origin != bus.CreatedByRegistration {
 		created = append(created, landedCreate{start: start, runID: runID})
 	}
 	return start, created
@@ -320,7 +346,11 @@ type relayRecreation struct {
 func (r *relayRecord) recreations(created []landedCreate) []relayRecreation {
 	recreations := make([]relayRecreation, 0, len(created))
 	for _, create := range created {
-		recreations = append(recreations, relayRecreation{sessionID: r.sessionID, relayID: r.id, runID: create.runID,
+		relayID, runID := r.id, create.runID
+		if create.start.RelayID != "" {
+			relayID, runID = create.start.RelayID, create.start.RunID
+		}
+		recreations = append(recreations, relayRecreation{sessionID: r.sessionID, relayID: relayID, runID: runID,
 			lastSeq: create.start.LastSeq, boundary: r.positions[create.start.StreamID].boundary})
 	}
 	return recreations
@@ -786,6 +816,7 @@ func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	recreations := record.recreations(record.landed)
 	open := m.finishLocked(record)
 	m.framesMu.Unlock()
+	m.replacementEnds(record.sessionID, cause)
 	m.log.consumersRecreated(recreations)
 	m.outcomes().relayEnded(open)
 	if started {

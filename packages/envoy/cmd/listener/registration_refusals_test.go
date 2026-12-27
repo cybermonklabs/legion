@@ -296,8 +296,8 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 		t.Fatalf("the stopped restart answered %v, want relayEnded", outcome)
 	}
 	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 2})
-	counts.registered(stopped, true)
+	counts.registered(stopped, bus.SessionConsumerStart{Created: true})
 	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
-	counts.registered(genuine, true)
+	counts.registered(genuine, bus.SessionConsumerStart{Created: true})
 	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerRestartsMetric + `{reason="lost"}`: 1})
 }

@@ -8,13 +8,20 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, waited func(string) bool) (Selection, error) {
+func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, by reporter, waited func(string) bool) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
 		return n.finishFixedDelete(ctx, sel)
 	}
 	if op.Kind == OpDelete {
 		return n.settleDelete(ctx, sel)
+	}
+	keepOpen := n.keepsOpen(sel.Logical, op, by)
+	if op.Candidate == sel.Record.Current {
+		if keepOpen {
+			return sel, nil
+		}
+		return n.closePublished(ctx, sel)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
 		if create == nil {
@@ -27,11 +34,11 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		if next, err = n.saveReplaceStart(ctx, next); err != nil {
 			return next, err
 		}
-		return n.launch(ctx, next, create, OperationRecover)
+		return n.launch(ctx, next, create, OperationRecover, keepOpen)
 	}
 	info, err := n.info(ctx, sel.Logical, op.Candidate)
 	if err == nil {
-		return n.adopt(ctx, sel, info, OperationRecover)
+		return n.adopt(ctx, sel, info, OperationRecover, keepOpen)
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
@@ -47,7 +54,27 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return next, err
 	}
 	n.observe(OperationRecover, OutcomeRetired)
-	return n.launch(ctx, next, create, OperationRecover)
+	return n.launch(ctx, next, create, OperationRecover, keepOpen)
+}
+
+func (n *Names) closePublished(ctx context.Context, sel Selection) (Selection, error) {
+	op := sel.Record.Op
+	info, err := n.info(ctx, sel.Logical, op.Candidate)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
+	}
+	record := sel.Record.clone()
+	record.Op = nil
+	next, werr := n.write(ctx, sel, record)
+	if werr != nil {
+		return next, werr
+	}
+	if err != nil {
+		next.Vanished = op
+		return next, nil
+	}
+	next.Info, next.Created, next.Completed = info, true, op
+	return next, nil
 }
 
 func (n *Names) abandon(ctx context.Context, sel Selection) (Selection, error) {
