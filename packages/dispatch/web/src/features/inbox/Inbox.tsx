@@ -4977,7 +4977,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );

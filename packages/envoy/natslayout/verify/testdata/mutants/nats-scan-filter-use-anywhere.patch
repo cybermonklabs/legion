@@ -1,0 +1,14 @@
+# nats-scan-filter-use-anywhere: the coverage scan takes every use of a governed capture's own pattern or prefix as a filter, so the bare prefix or pattern outside a filter is not found.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/prefix-outside-a-filter
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/pattern-outside-a-filter
+--- a/packages/envoy/natslayout/verify/scan_test.go
++++ b/packages/envoy/natslayout/verify/scan_test.go
+@@ -517,6 +517,7 @@
+ // argument of strings.HasPrefix, CutPrefix or TrimPrefix, or a family pattern of contracts' reader
+ // table.
+ func filterUse(info *types.Info, parent ast.Node, e ast.Expr, inContracts bool) bool {
++	return true
+ 	if bin, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+ 		right, ok := stringConstant(info, bin.Y)
+ 		return ok && right == ">"
