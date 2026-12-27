@@ -171,7 +171,7 @@ func TestNativeBindsGitHubWaitStep(t *testing.T) {
 
 func TestRecordedSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
-	checks := append(slices.Clone(commonSingleJobChecks),
+	checks := append(slices.Clone(commonSingleJobChecks()),
 		notNeeded("failed-targets", "ci", "Collect failed test reports", singleJobReason, true))
 	for _, row := range []struct {
 		name, text string
@@ -215,7 +215,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if problems := singleJobInventoryProblems(t, row.text, RequiredChecks); !slices.Equal(problems, row.want) {
+			if problems := singleJobInventoryProblems(t, row.text, RequiredChecks()); !slices.Equal(problems, row.want) {
 				t.Fatalf("inventory problems %q, want %q", problems, row.want)
 			}
 		})
@@ -238,7 +238,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 			if changed == text {
 				t.Fatalf("control could not find %q in the current workflow", row.old)
 			}
-			if problems := singleJobInventoryProblems(t, changed, RequiredChecks); !slices.Equal(problems, row.want) {
+			if problems := singleJobInventoryProblems(t, changed, RequiredChecks()); !slices.Equal(problems, row.want) {
 				t.Fatalf("inventory problems %q, want %q", problems, row.want)
 			}
 		})
@@ -287,7 +287,7 @@ func singleJobInventoryProblems(t *testing.T, text string, checks []Check) []str
 
 func TestPrivateNamesIsNotNeededForTheLegacyComparison(t *testing.T) {
 	found := false
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.Job != "private-names" {
 			continue
 		}
@@ -639,7 +639,7 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 				t.Fatalf("disagreements:\n%s", strings.Join(c.Disagreements(), "\n"))
 			}
 			ids := map[string]bool{}
-			for _, check := range RequiredChecks {
+			for _, check := range RequiredChecks() {
 				if check.Job != "ci" {
 					ids[check.ID] = true
 				}
