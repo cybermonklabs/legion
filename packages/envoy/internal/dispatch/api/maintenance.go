@@ -107,13 +107,6 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	} else if deleted > 0 {
 		slog.Info("dispatch: stale meaning vector copies deleted", "count", deleted)
 	}
-	if deleted, err := store.SweepMeaningVectorShrinkSeen(ctx, pool); err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: meaning vector shrink observation sweep failed; a later pass resumes it", "error", err)
-		}
-	} else if deleted > 0 {
-		slog.Info("dispatch: meaning vector shrink observations past their retention deleted", "count", deleted)
-	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}

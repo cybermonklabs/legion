@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -80,7 +79,6 @@ type startupState struct {
 	releaseEnv                releasePassEnv
 	fileStore                 files.Store
 	searchIndexesInBackground bool
-	giveWays                  indexupkeep.GiveWays
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore
@@ -149,7 +147,6 @@ type startupLeases struct {
 	referenceExcerpt        duty.Leases
 	documentCompaction      duty.Leases
 	hnswFreeze              duty.Leases
-	indexUpkeep             duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
 	refsForms               duty.Leases

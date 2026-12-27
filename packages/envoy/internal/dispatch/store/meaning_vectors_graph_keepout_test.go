@@ -150,30 +150,6 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 	}
 }
 
-// TestAGraphPassEndsWhileTheIndexUpkeepHoldsItsKey: on a store opened with WithGiveWay, while a
-// session holds the give-way's key (giveWayKey, 0), as each of the index upkeep's maintenance
-// statements does, a graph pass starts no build, answers nothing built and no error, and frees its
-// coordinator key and its connection. Once the key is free, the next pass builds the graph.
-func TestAGraphPassEndsWhileTheIndexUpkeepHoldsItsKey(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openGiveWayStore(t, openTestStore(t), &gaveWays{})
-	readyMeaningFill(t, ctx, s)
-	graph := graphTestBuild(t, ctx, s, "gb_beside_upkeep", 200, 65, "")
-	release := holdKey(t, ctx, s, fmt.Sprintf(`select pg_advisory_lock(%d, 0)`, giveWayKey), false)
-	built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{graph})
-	if err != nil || len(built) != 0 {
-		t.Fatalf("the pass beside the index upkeep built %v and answered %v, want nothing and no error", built, err)
-	}
-	if oid, _ := graphIndex(t, ctx, s, graph); oid != 0 {
-		t.Fatalf("the pass beside the index upkeep made %s", graph.Index.Index)
-	}
-	release()
-	if built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{graph}); err != nil || !slices.Equal(built, []string{graph.Index.Index}) {
-		t.Fatalf("the pass once the index upkeep's key was free built %v and answered %v, want %s", built, err, graph.Index.Index)
-	}
-}
-
 // TestAGraphPassThatGetsNoConnectionEnds: on a shared pool of two, the decisions step holds one
 // connection for its session lock, and a graph pass takes the other for its coordinator. With no
 // build in flight, the pass waits for a build connection only the store's Timeout, on the store's
@@ -228,7 +204,14 @@ func TestAPassStartsNothingBesideAnotherProcesssBuilds(t *testing.T) {
 	readyMeaningFill(t, ctx, a)
 	outlived := graphTestBuild(t, ctx, a, "gb_outlived", 200, 65, "")
 	rest := graphTestBuild(t, ctx, a, "gb_rest", 200, 130, "")
-	b := openGiveWayStore(t, a, nil)
+	b, err := Open(ctx, a.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open process B's store: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of process B's pool to come back, so the pool closes", b.Pool.Close)
+	})
+	withTestDeadline(t, b)
 
 	writer, err := pgx.ConnectConfig(ctx, a.Pool.Config().ConnConfig.Copy())
 	if err != nil {

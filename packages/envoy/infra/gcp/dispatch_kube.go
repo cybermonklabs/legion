@@ -706,12 +706,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.meaningGraphBuildWorkers != nil {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
 	}
-	if s.databaseGauge {
-		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_DATABASE_GAUGE"), Value: database.connectionName})
-	}
-	if len(s.indexUpkeepTables) > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_INDEX_UPKEEP_TABLES", strings.Join(s.indexUpkeepTables, ",")))
-	}
 	nativeRemovalStep := "off"
 	if s.nativeRemovalStep {
 		nativeRemovalStep = "on"

@@ -10,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -100,10 +98,6 @@ type bootConfig struct {
 	MaintenanceSweepInterval      time.Duration
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
-	IndexUpkeep                   indexupkeep.Config
-	DatabaseGauge                 dbgauge.Gauge
-	DatabaseGaugeConfig           string
-	DatabaseGaugeFile             string
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
 	CoverageFillTimeout           time.Duration
@@ -125,7 +119,6 @@ type bootConfig struct {
 	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
-	EmbedderFile                  string
 	CreateStaged                  bool
 	ReconcileAtStart              bool
 	PoolBudget                    int

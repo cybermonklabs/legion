@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -19,8 +18,6 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
-
-const indexUpkeepStartLine = "dispatch: starting the index upkeep"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -85,9 +82,6 @@ func (startup *startupState) startStoreLoops() {
 	}
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
-	if !boot.MigrateStep {
-		startup.startIndexUpkeep()
-	}
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
 	if wakes.blockIndexTest == nil {
 		go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
@@ -109,18 +103,6 @@ func (startup *startupState) startTextTreeFill() {
 func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
 	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
-}
-
-func (startup *startupState) startIndexUpkeep() {
-	slog.Info(indexUpkeepStartLine)
-	boot := startup.boot
-	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: startup.database, Gauge: boot.DatabaseGauge,
-		GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep})
-	if err != nil {
-		slog.Error("dispatch: build the index upkeep", "error", err)
-		startup.exitBoot()
-	}
-	go upkeep.Run(startup.ctx, startup.leases.indexUpkeep)
 }
 
 // kept for one release: decisions-step

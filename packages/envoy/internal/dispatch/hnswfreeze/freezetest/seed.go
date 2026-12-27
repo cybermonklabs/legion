@@ -202,7 +202,7 @@ func (h Harness) sizes(ctx context.Context) ([]heapSize, error) {
 		pg_relation_size(c.oid)/current_setting('block_size')::int,
 		case when c.reltoastrelid=0 then 0 else pg_relation_size(c.reltoastrelid)/current_setting('block_size')::int end,
 		c.reltuples::bigint from pg_class c join pg_namespace n on n.oid=c.relnamespace
-		where `+hnswfreeze.FreezePopulation+` and `+hnswfreeze.HNSWIndexed+` order by n.nspname,c.relname`)
+		where `+hnswfreeze.Population+` order by n.nspname,c.relname`)
 	if err != nil {
 		return nil, err
 	}

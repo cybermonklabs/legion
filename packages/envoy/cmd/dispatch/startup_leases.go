@@ -38,7 +38,6 @@ func (startup *startupState) reserveLeases() {
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
 	leases.hnswFreeze = reserve("HNSW freeze")
-	leases.indexUpkeep = reserve("index upkeep")
 	leases.blockIndex = reserve("block index")
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")

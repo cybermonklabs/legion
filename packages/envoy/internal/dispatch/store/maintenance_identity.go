@@ -1,18 +1,13 @@
 package store
 
 // MaintenanceApplicationPrefix begins the application_name of every maintenance backend of this
-// server: the freeze's VACUUM, a rebuild, the cycle's cleanup vacuum, a server-side index build,
-// a leftover's drop and the meaning vector prewarm pass's own transactions. A repair gate leaves
-// out a backend whose name begins with it (MaintenanceBackend); the lock watch's give-way cancels
-// one that also holds the maintenance key, which the pass never takes.
+// server: a server-side index build and the meaning vector prewarm pass's own transactions. The
+// meaning vector owner repair's wait for older transactions leaves out a backend whose name begins
+// with it (MaintenanceBackend).
 const MaintenanceApplicationPrefix = "dispatch-maintenance:"
 
 const (
-	MaintenanceFreezeApplication       = MaintenanceApplicationPrefix + "freeze"
-	MaintenanceReindexApplication      = MaintenanceApplicationPrefix + "reindex"
-	MaintenanceCleanupApplication      = MaintenanceApplicationPrefix + "cleanup"
-	MaintenanceIndexBuildApplication   = MaintenanceApplicationPrefix + "index-build"
-	MaintenanceLeftoverDropApplication = MaintenanceApplicationPrefix + "leftover-drop"
+	MaintenanceIndexBuildApplication = MaintenanceApplicationPrefix + "index-build"
 	// MeaningVectorPassApplicationName names the meaning vector prewarm pass's own transactions:
 	// its partition and row prewarms. Neither writes an embeddings row or a copy, so the owner
 	// repair's wait for older transactions leaves them out as it leaves out every maintenance
