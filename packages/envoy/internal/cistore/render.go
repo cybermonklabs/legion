@@ -130,6 +130,7 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
+// SummaryOf counts the checks of one state by what they concluded.
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
