@@ -59,6 +59,8 @@ Four questions exist for every language:
 
 The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
 Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
+It says nothing of the other rights, the owner or the times of the file.
+If a unit depends on one of those, ask a question of your own.
 
 You can say more than the answer:
 

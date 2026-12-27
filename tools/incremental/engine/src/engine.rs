@@ -8,7 +8,7 @@ use crate::message::{
 };
 use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
-use crate::today::{AskerNo, Back, Counts, Difference, Found, Key, Settled, Sources, Today, found};
+use crate::today::{AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found};
 use crate::world::{Moment, Since, World, question_of};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
@@ -23,9 +23,11 @@ const UNSEEN: &str = "nobody saw all that its run did";
 const OLDER: usize = 4;
 
 /// So many records at most wait to be written together, and none for longer than this. One file for each unit would be
-/// many files, and records of units with a standpoint share what has to be asked for them.
+/// many files. For records of units with a standpoint the plug-in has to be asked for the answers for all, and it is asked
+/// the same for each file, so they wait longer.
 const PENDING: usize = 256;
 const WAITS: Duration = Duration::from_secs(1);
+const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
@@ -563,7 +565,7 @@ impl<'a> Engine<'a> {
         let depends: Set<QuestionNo> = depends.collect();
         let mut seen = Map::default();
         let (today, from) = self.sources();
-        let mut is_same = |key| today.since(&from, key, at, true, &mut seen) == Since::Same;
+        let mut is_same = |key| today.since(&from, key, at, Made::Named, &mut seen) == Since::Same;
         // The two answers to a question were found one after the other. They belong together only if nothing changed.
         if !depends.iter().all(|question| is_same((None, *question)) && is_same((candidate.asker, *question))) {
             return None;
@@ -926,7 +928,8 @@ impl<'a> Engine<'a> {
         let mut changed = Set::default();
         for (key, then) in known {
             let is_other = *self.answer(key.0, key.1) != then;
-            let made = Some(key.1) == standpoint && key.0.is_none();
+            let is_standpoint = Some(key.1) == standpoint && key.0.is_none();
+            let made = if is_standpoint { Made::All } else { Made::Counts };
             let (today, from) = self.sources();
             if is_other || today.since(&from, key, at, made, &mut Map::default()) == Since::Changed {
                 changed.insert(key);
@@ -950,7 +953,11 @@ impl<'a> Engine<'a> {
     /// plug-in has to be asked first and cannot be now.
     pub fn write_by(&self) -> Option<Instant> {
         let asks = self.pending.iter().any(|record| record.standpoint.is_some());
-        let by = if self.pending.len() >= PENDING { self.pending_since } else { self.pending_since + WAITS };
+        let by = if self.pending.len() >= PENDING {
+            self.pending_since
+        } else {
+            self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }
+        };
         (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
     }
 
@@ -1163,7 +1170,7 @@ impl<'a> Engine<'a> {
         self.find(None, &questions)?;
         let mut seen = Map::default();
         let (today, from) = self.sources();
-        questions.retain(|question| today.since(&from, (None, *question), at, true, &mut seen) == Since::Same);
+        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
         let steady: Set<QuestionNo> = questions.into_iter().collect();
         let with = lists.into_iter().map(|(place, list)| {
             (place, with_for_all(&self.today, &mut self.store.facts, &list, |question| steady.contains(&question)))

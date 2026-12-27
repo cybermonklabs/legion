@@ -106,6 +106,18 @@ pub struct Difference {
     pub rests_on: Vec<Fact>,
 }
 
+/// Which changes count for nothing when [`Today::since`] says how an answer is, because units of this build made them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// None. Whoever read the answer may have read something half made.
+    Counts,
+    /// Those that a plug-in names with [`Question::Made`]. The engine hears of the end of a unit only between two
+    /// decisions, and a unit is decided when all that it can see is settled. So they are none within a decision.
+    Named,
+    /// Those, and what is at the path of an output of a unit that ended.
+    All,
+}
+
 /// Where answers come from.
 pub struct Sources<'a> {
     /// Files, variables and programs.
@@ -146,9 +158,8 @@ impl Today {
         self.began = Some(now);
     }
 
-    /// How an answer that was found is since a moment, as far as that shows in what it rests on. `made` says that a change
-    /// counts for nothing which a unit of this build made.
-    pub fn since(&self, from: &Sources, key: Key, moment: Moment, made: bool, seen: &mut Map<Key, Since>) -> Since {
+    /// How an answer that was found is since a moment, as far as that shows in what it rests on.
+    pub fn since(&self, from: &Sources, key: Key, moment: Moment, made: Made, seen: &mut Map<Key, Since>) -> Since {
         let key = self.key(key.0, key.1);
         if let Some(is) = seen.get(&key) {
             return *is;
@@ -156,13 +167,13 @@ impl Today {
         seen.insert(key, Since::CannotTell);
         let question = from.store.facts.questions.get(key.1);
         let is = match question {
-            Question::Made(()) if made => Since::Same,
+            Question::Made(()) if made != Made::Counts => Since::Same,
             Question::Output(unit, name) => match from.settled.get(unit).and_then(|one| one.outputs.get(name)) {
                 None => Since::CannotTell,
                 Some(Kept::Text(_)) => Since::Same,
                 Some(Kept::Path(path, content)) => match from.world.since(&question_of(path, content), moment, false) {
                     Since::Same => Since::Same,
-                    _ if made && from.world.has(path, content) => Since::Same,
+                    _ if made == Made::All && from.world.has(path, content) => Since::Same,
                     is => is,
                 },
             },
@@ -178,7 +189,7 @@ impl Today {
             Question::MayKeep(_) | Question::Made(()) => Since::CannotTell,
             _ => match from.world.since(question, moment, false) {
                 Since::Same => Since::Same,
-                _ if made && from.is_made(question) => Since::Same,
+                _ if made == Made::All && from.is_made(question) => Since::Same,
                 is => is,
             },
         };
@@ -198,7 +209,7 @@ impl Today {
                 seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
-        let changed = |key: &&Key| self.since(from, **key, began, false, &mut seen) == Since::Changed;
+        let changed = |key: &&Key| self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed;
         self.found.keys().filter(changed).copied().collect()
     }
 
@@ -499,7 +510,7 @@ impl Today {
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| self.since(from, (asker, rest), began, false, &mut seen));
+                let since = self.began.map(|began| self.since(from, (asker, rest), began, Made::Named, &mut seen));
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }

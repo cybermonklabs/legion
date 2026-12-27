@@ -858,3 +858,54 @@ fn a_unit_that_was_kept_before_another_one_made_what_it_reads() {
     scratch.drive(&mut plugin);
     assert_eq!(scratch.read("copy"), "2", "the same run makes it right");
 }
+
+#[test]
+fn an_answer_is_kept_over_one_that_only_the_ends_of_units_change() {
+    let scratch = Scratch::new();
+    let (graph, sees) = (own("graph", "m"), own("sees", "m"));
+    let now = Cell::new("1");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == graph {
+            layer(now.get(), &[Question::Made(())])
+        } else if *asked == sees {
+            layer(now.get(), std::slice::from_ref(&graph))
+        } else {
+            yes(asked)
+        }
+    };
+    let units = vec![Unit { standpoint: Some(sees.clone()), ..asker("m", "M") }];
+    let mut plugin = Closures::new(units, answer, |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let first = plugin.times(&sees);
+    assert_eq!(scratch.drive(&mut plugin)["m"], KEPT);
+    assert_eq!(plugin.times(&sees), first, "the graph is asked, and it is the same");
+    now.set("2");
+    scratch.drive(&mut plugin);
+    assert_eq!(plugin.times(&sees), first + 1);
+}
+
+#[test]
+fn the_answers_for_all_are_asked_once_for_many_records() {
+    let scratch = Scratch::new();
+    let question = own("who gives", "C");
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(..), _) => {
+            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
+            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        std::thread::sleep(Duration::from_millis(30));
+        done(name, vec![got(question.clone(), "x")])
+    };
+    let one = |number: usize| {
+        let name = format!("u{number:02}");
+        Unit { standpoint: Some(own("view", &name)), ..asker(&name, &name) }
+    };
+    let mut plugin = Closures::new((0..50).map(one).collect(), answer, run);
+    scratch.drive(&mut plugin);
+    assert_eq!(plugin.times(&question), 1);
+    assert_eq!(names(&scratch.store_dir().join("records")).len(), 1);
+}
