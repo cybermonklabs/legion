@@ -651,7 +651,117 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			return "go_library(\n    name = \"clock\",\n    deps = " + deps + ",\n)\n"
 		}
 		options := func(value string) string {
-			return "go_test(\n    name = \"pmdoc_tables_noinline_test\",\n    gc_goopts = " + value + ",\n)\n"
+			return "load(\"//bazel/go:defs.bzl\", \"go_test\")\n\ngo_test(\n    name = \"pmdoc_tables_noinline_test\",\n    gc_goopts = " + value + ",\n)\n"
+		}
+		goTestFrom := func(origin, name, attribute string) string {
+			return "load(\"" + origin + "\", \"go_test\")\n\ngo_test(\n    name = \"" + name + "\",\n    srcs = [\"" + name + ".go\"],\n" + attribute + ")\n"
+		}
+		goTest := func(name, attribute string) string {
+			return goTestFrom("//bazel/go:defs.bzl", name, attribute)
+		}
+		envTest := func(statement, forward string) string {
+			return load + "\ndef go_test(name, **kwargs):\n    env = {\"MODE\": \"1\"}\n" + statement + forward
+		}
+		typedForward := "    _go_test(name = name, env = env, **kwargs)\n"
+		opaqueForward := "    opaque(name = name, env = env)\n    _go_test(name = name, **kwargs)\n"
+		helperTest := func(deps string) string {
+			return "go_test(\n    name = \"cipher-helper_test\",\n    srcs = [\"main_test.go\"],\n    embed = [\":cipher-helper_lib\"],\n    deps = " + deps + ",\n)\n"
+		}
+		carriedSelect := "[\n        \"//packages/envoy/internal/cmdtest\",\n    ] + select({\n        \"@rules_go//go/platform:linux\": [\n            \"//packages/envoy/cipheraddr\",\n            \"//packages/envoy/internal/testwait\",\n        ],\n        \"//conditions:default\": [],\n    })"
+		outsideSelect := "select({\n        \"@rules_go//go/platform:darwin\": [\"@org_golang_x_sys//unix\"],\n        \"//conditions:default\": [],\n    })"
+		harness := func(src, args string) string {
+			return strings.NewReplacer("SRC", src, "ARGS", args).Replace(`load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+def harness_test(name, SRC, data = [], checkout = False, parts = None, deadline = None, ARGS, tags = [], **kwargs):
+    if checkout and parts:
+        fail("%s: checkout and parts are two runners; a harness takes one" % name)
+    if src.startswith("//"):
+        sh_test(
+            name = name,
+            srcs = [src],
+            data = data + ["//:bazel_pins"],
+            args = args,
+            tags = tags,
+            **kwargs
+        )
+        return
+    package = native.package_name()
+    path = package + "/" + src if package else src
+    if checkout:
+        runner = "//bazel/sh:checkout.sh"
+        runner_args = [path]
+    else:
+        runner = "//bazel/sh:harness.sh"
+        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline] if deadline else []) + [path]
+    sh_test(
+        name = name,
+        srcs = [runner],
+        data = [src] + data + ["//:bazel_pins"],
+        args = runner_args + args,
+        tags = tags,
+        **kwargs
+    )
+`)
+		}
+		bun := func(data, script string) string {
+			return strings.NewReplacer("DATA", data, "SCRIPT", script).Replace(`load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+_PINS = [
+    "@bun//:bun",
+    "//:.bun-version",
+    "//:bazel_pins",
+]
+
+_INSTALL = [
+    "@bun_deps//:package.json",
+    "//:bun_install_inputs",
+]
+
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, **kwargs):
+    options = []
+    if junit:
+        options.append("--junit")
+    env = dict(env or {})
+    if before:
+        env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
+    tags = list(tags or [])
+    sh_test(
+        name = name,
+        srcs = ["//bazel/bun:runner.sh"],
+        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
+        args = [
+            "$(rlocationpath @bun//:bun)",
+            "$(rlocationpath @bun_deps//:package.json)" if install else "-",
+            (directory if directory != None else native.package_name()) or ".",
+        ] + options + ["--"] + command,
+        env = env,
+        tags = tags,
+        **kwargs
+    )
+
+def bun_test(
+        name,
+        srcs,
+        data = DATA,
+        script = SCRIPT,
+        bun_args = [],
+        install = True,
+        directory = None,
+        before = None,
+        tmpdir_left_empty = False,
+        checkout = False,
+        git_index = False,
+        store_in_copy = False,
+        env = None,
+        tags = None,
+        **kwargs):
+    command = ["bun", "run", script] if script else ["bun", "test"]
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, **kwargs)
+`)
+		}
+		goFiles := func(exclude string) string {
+			return "def all_files():\n    if not native.existing_rule(\"go_files\"):\n        native.filegroup(\n            name = \"go_files\",\n            srcs = native.glob([\"**/*.go\"], exclude = " + exclude + ", allow_empty = True),\n            visibility = [\"//visibility:public\"],\n        )\n"
 		}
 		for _, tc := range []struct {
 			name, file, before, after string
@@ -785,9 +895,9 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			{"five_effects_default_spelling_unknown_macro", "BUILD.bazel", "opaque(name = \"clock\", setting = \"@example//:old\")\n", "opaque(name = \"clock\", setting = \"//conditions:default\")\n", false, 1},
 			{"five_effects_gc_goopts_addition", "BUILD.bazel", options(`["-l"]`), options("[\n        \"-l\",\n        \"-N\",\n    ]"), true, 0},
 			{"five_effects_gc_goopts_removal", "BUILD.bazel", options(`["-l", "-N"]`), options(`["-N"]`), true, 0},
-			{"five_effects_gc_goopts_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location //tools:go)"]`), false, 3},
+			{"five_effects_gc_goopts_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location //tools:go)"]`), false, 5},
 			{"five_effects_gc_goopts_outside_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location @example//:new)"]`), true, 0},
-			{"five_effects_gc_goopts_folded_path", "BUILD.bazel", options(`["-trimpath=example.com/old"]`), options(`["-trimpath=github.com/sjawhar/envoy/internal/clock"]`), false, 3},
+			{"five_effects_gc_goopts_folded_path", "BUILD.bazel", options(`["-trimpath=example.com/old"]`), options(`["-trimpath=github.com/sjawhar/envoy/internal/clock"]`), false, 5},
 			{"five_effects_opaque_options_stay_labels", "BUILD.bazel", "opaque(name = \"clock\", setting = [\"-l\"])\n", "opaque(name = \"clock\", setting = [\"-N\"])\n", false, 1},
 			{"five_effects_followup_default_attributes_self", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock @example//:clock"`), defaults(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), false, 7},
 			{"five_effects_followup_default_attributes_bare", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock clock"`), defaults(`"gazelle:resolve go example.com/clock new_clock"`), true, 0},
@@ -798,6 +908,63 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			{"five_effects_followup_native_exports_files_layout", "packages/envoy/internal/testnats/defs.bzl", "def testnats_files():\n    native.exports_files(\n        [\n            \"nats.go\",\n        ],\n        visibility = [\"//visibility:public\"],\n    )\n", "def testnats_files():\n    native.exports_files(['nats.go'], visibility = ['//visibility:public'])\n", true, 0},
 			{"five_effects_followup_multiline_directive_self", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), false, 8},
 			{"five_effects_followup_multiline_directive_outside", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @example//:clock"`), true, 0},
+			{"context_env_inherit_added", "packages/daemon/internal/launcher/BUILD.bazel", goTest("launcher_test", "    env_inherit = [\"HOME\"],  # keep\n"), goTest("launcher_test", "    env_inherit = [\n        \"HOME\",\n        \"TMPDIR\",\n    ],  # keep\n"), true, 0},
+			{"context_opaque_env_inherit", "BUILD.bazel", "opaque(name = \"clock\", env_inherit = [\"HOME\"])\n", "opaque(name = \"clock\", env_inherit = [\"HOME\", \"TMPDIR\"])\n", false, 1},
+			{"context_x_defs_value", "packages/daemon/internal/api/BUILD.bazel", goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER_V2}\"},\n"), true, 0},
+			{"context_x_defs_folded_key", "packages/daemon/internal/api/BUILD.bazel", goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractVersion\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), false, 6},
+			{"context_env_value", "packages/envoy/internal/dispatch/api/BUILD.bazel", goTest("api_test", "    env = {\"DISPATCH_XID_REQUIRE_GAP_JUDGMENT\": \"1\"},\n"), goTest("api_test", "    env = {\"DISPATCH_XID_REQUIRE_GAP_JUDGMENT\": \"0\"},\n"), true, 0},
+			{"context_env_key_named_deps", "packages/envoy/internal/dispatch/api/BUILD.bazel", goTest("api_test", "    env = {\"MODE\": \"old\"},\n"), goTest("api_test", "    env = {\"deps\": \"clock\"},\n"), true, 0},
+			{"context_env_key_named_visibility", "packages/envoy/internal/dispatch/api/BUILD.bazel", goTest("api_test", "    env = {\"visibility\": \"old\"},\n"), goTest("api_test", "    env = {\"visibility\": \"new\"},\n"), true, 0},
+			{"context_label_keyed_value", "bazel/control/BUILD.bazel", "config_setting(\n    name = \"library\",\n    flag_values = {\"//bazel/control:library\": \"old\"},\n)\n", "config_setting(\n    name = \"library\",\n    flag_values = {\"//bazel/control:library\": \"new\"},\n)\n", true, 0},
+			{"context_label_keyed_key", "bazel/control/BUILD.bazel", "config_setting(\n    name = \"library\",\n    flag_values = {\"//bazel/control:library\": \"old\"},\n)\n", "config_setting(\n    name = \"library\",\n    flag_values = {\"//bazel/control:other\": \"old\"},\n)\n", false, 3},
+			{"context_glob_exclude", "bazel/go/defs.bzl", goFiles(`["**/*_test.go"]`), goFiles(`["**/*_test.go", "**/testdata/**"]`), true, 0},
+			{"context_indexed_rhs_lookup", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"deps\"] = kwargs[\"deps\"] + [\"@org_golang_x_sync//errgroup\"]\n"), true, 0},
+			{"context_indexed_rhs_get", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"deps\"] = kwargs.get(\"deps\", []) + [\"@org_golang_x_sync//errgroup\"]\n"), true, 0},
+			{"context_indexed_rhs_local", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"deps\"] = kwargs[\"deps\"] + [\"clock\"]\n"), false, 9},
+			{"context_timeout_and_args", "packages/envoy/cmd/cipher/BUILD.bazel", goTest("cipher_test", "    timeout = \"long\",  # keep\n    args = [\"-test.run\", \"^(TestTable.*)$$\"],\n"), goTest("cipher_test", "    timeout = \"eternal\",  # keep\n    args = [\"-test.run\", \"^(TestTable.*|TestRender)$$\"],\n"), true, 0},
+			{"context_harness_src_default", "bazel/sh/defs.bzl", harness("src", "args = []"), harness(`src = "common.test.sh"`, "args = []"), false, 4},
+			{"context_harness_args_default", "bazel/sh/defs.bzl", harness("src", "args = []"), harness("src", `args = ["--verbose"]`), true, 0},
+			{"context_harness_src_outside", "bazel/sh/defs.bzl", harness(`src = "@example//:old.test.sh"`, "args = []"), harness(`src = "@example//:new.test.sh"`, "args = []"), true, 0},
+			{"context_bun_data_default", "bazel/bun/defs.bzl", bun("[]", `"test"`), bun(`["package.json"]`, `"test"`), false, 39},
+			{"context_bun_script_default", "bazel/bun/defs.bzl", bun("[]", `"test"`), bun("[]", `"check"`), true, 0},
+			{"context_bun_data_outside", "bazel/bun/defs.bzl", bun(`["@example//:old.json"]`, `"test"`), bun(`["@example//:new.json"]`, `"test"`), true, 0},
+			{"context_pop_visibility", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.pop(\"visibility\", None)\n"), false, 9},
+			{"context_pop_name", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.pop(\"name\", None)\n"), false, 9},
+			{"context_pop_default_visibility", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.pop(\"default_visibility\", None)\n"), false, 9},
+			{"context_pop_deleted", "bazel/go/defs.bzl", indexed("    kwargs.pop(\"visibility\", None)\n"), indexed(""), false, 9},
+			{"context_pop_owner", "defs.bzl", "def f(left, right):\n    left.pop(\"visibility\", None)\n    _go_library(**left)\n    _go_library(**right)\n", "def f(left, right):\n    right.pop(\"visibility\", None)\n    _go_library(**left)\n    _go_library(**right)\n", false, 2},
+			{"context_setdefault_visibility", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.setdefault(\"visibility\", [])\n"), false, 9},
+			{"context_pop_unrelated", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.pop(\"env\", None)\n"), true, 0},
+			{"context_protected_reads", "bazel/go/defs.bzl", indexed(""), indexed("    requested = kwargs.get(\"visibility\", [])\n    if \"visibility\" in kwargs:\n        requested = kwargs[\"visibility\"]\n"), true, 0},
+			{"context_clear_kwargs", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.clear()\n"), false, 9},
+			{"context_popitem_kwargs", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs.popitem()\n"), false, 9},
+			{"context_clear_local_list", "bazel/go/defs.bzl", indexed(""), indexed("    options = [\"--junit\"]\n    options.clear()\n"), true, 0},
+			{"context_select_inserted_before", "packages/envoy/cmd/cipher-helper/BUILD.bazel", helperTest(carriedSelect), helperTest(strings.Replace(carriedSelect, "] + select(", "] + "+outsideSelect+" + select(", 1)), true, 0},
+			{"context_select_appended_after", "packages/envoy/cmd/cipher-helper/BUILD.bazel", helperTest(carriedSelect), helperTest(carriedSelect + " + " + outsideSelect), true, 0},
+			{"context_select_label_moved_between_conditions", "packages/envoy/cmd/cipher-helper/BUILD.bazel", helperTest("select({\n        \"@rules_go//go/platform:darwin\": [\n            \"//packages/envoy/cipheraddr\",\n        ],\n        \"@rules_go//go/platform:linux\": [\n            \"//packages/envoy/cipheraddr\",\n            \"//packages/envoy/internal/testwait\",\n        ],\n        \"//conditions:default\": [],\n    })"), helperTest("select({\n        \"@rules_go//go/platform:darwin\": [\n            \"//packages/envoy/cipheraddr\",\n            \"//packages/envoy/internal/testwait\",\n        ],\n        \"@rules_go//go/platform:linux\": [\n            \"//packages/envoy/cipheraddr\",\n        ],\n        \"//conditions:default\": [],\n    })"), false, 8},
+			{"context_override_go_visibility_self", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:go_visibility @legion//packages/envoy:__subpackages__"`), false, 8},
+			{"context_override_go_visibility_outside", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:go_visibility @example//:visible"`), true, 0},
+			{"context_override_go_visibility_relative", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:go_visibility //:__subpackages__"`), true, 0},
+			{"context_override_map_kind_self", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:map_kind go_library go_library @legion//bazel/go:defs.bzl"`), false, 8},
+			{"context_override_map_kind_relative", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:map_kind go_library go_library //:defs.bzl"`), true, 0},
+			{"context_override_proto_compilers_self", "MODULE.bazel", override(`"gazelle:go_proto_compilers @io_bazel_rules_go//proto:go_proto"`), override(`"gazelle:go_proto_compilers @io_bazel_rules_go//proto:go_proto,@legion//tools/proto:go_proto"`), false, 8},
+			{"context_override_proto_compilers_outside", "MODULE.bazel", override(`"gazelle:go_proto_compilers @io_bazel_rules_go//proto:go_proto"`), override(`"gazelle:go_proto_compilers @io_bazel_rules_go//proto:go_proto,@io_bazel_rules_go//proto:go_grpc"`), true, 0},
+			{"context_default_attributes_grpc_compilers_order", "MODULE.bazel", defaults(`"gazelle:go_grpc_compilers @legion//tools/proto:first,@legion//tools/proto:second"`), defaults(`"gazelle:go_grpc_compilers @legion//tools/proto:second,@legion//tools/proto:first"`), false, 7},
+			{"context_comment_map_kind_bare", "BUILD.bazel", "# gazelle:map_kind go_library go_library defs.bzl\n" + library(`"example.com/x"`), "# gazelle:map_kind go_library go_library other.bzl\n" + library(`"example.com/x"`), false, 1},
+			{"context_override_map_kind_canonical_main", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:map_kind go_library go_library @@//bazel/go:defs.bzl"`), false, 8},
+			{"context_receiver_env_deps_value", "bazel/go/defs.bzl", envTest("", typedForward), envTest("    env[\"deps\"] = \"clock\"\n", typedForward), true, 0},
+			{"context_receiver_env_visibility_value", "bazel/go/defs.bzl", envTest("    env[\"visibility\"] = \"old\"\n", typedForward), envTest("    env[\"visibility\"] = \"new\"\n", typedForward), true, 0},
+			{"context_receiver_env_pop_visibility", "bazel/go/defs.bzl", envTest("", typedForward), envTest("    env.pop(\"visibility\", None)\n", typedForward), true, 0},
+			{"context_receiver_kwargs_pop_visibility", "bazel/go/defs.bzl", envTest("", typedForward), envTest("    kwargs.pop(\"visibility\", None)\n", typedForward), false, 10},
+			{"context_receiver_kwargs_deps_local", "bazel/go/defs.bzl", envTest("", typedForward), envTest("    kwargs[\"deps\"] = [\"clock\"]\n", typedForward), false, 10},
+			{"context_receiver_opaque_env_deps", "bazel/go/defs.bzl", envTest("", opaqueForward), envTest("    env[\"deps\"] = \"clock\"\n", opaqueForward), false, 10},
+			{"context_receiver_kwargs_env_dict", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"env\"] = {\"deps\": \"clock\"}\n"), true, 0},
+			{"context_receiver_kwargs_env_location", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"env\"] = {\"TOOL\": \"$(rlocationpath //tools:go)\"}\n"), false, 9},
+			{"context_receiver_kwargs_env_folded", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"env\"] = {\"MODULE\": \"github.com/sjawhar/envoy/internal/clock\"}\n"), false, 9},
+			{"context_receiver_aliased_opaque_go_test", "packages/daemon/internal/launcher/BUILD.bazel", goTestFrom("@example//:defs.bzl", "launcher_test", "    env_inherit = [\"HOME\"],\n"), goTestFrom("@example//:defs.bzl", "launcher_test", "    env_inherit = [\"HOME\", \"TMPDIR\"],\n"), false, 6},
+			{"context_receiver_aliased_rules_go", "packages/daemon/internal/launcher/BUILD.bazel", goTestFrom("@rules_go//go:def.bzl", "launcher_test", "    env_inherit = [\"HOME\"],\n"), goTestFrom("@rules_go//go:def.bzl", "launcher_test", "    env_inherit = [\"HOME\", \"TMPDIR\"],\n"), true, 0},
+			{"context_receiver_renamed_alias", "packages/daemon/internal/launcher/BUILD.bazel", "load(\"//bazel/go:defs.bzl\", launcher_test = \"go_test\")\n\nlauncher_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\"],\n)\n", "load(\"//bazel/go:defs.bzl\", launcher_test = \"go_test\")\n\nlauncher_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\", \"TMPDIR\"],\n)\n", true, 0},
+			{"context_receiver_unloaded_go_test", "packages/daemon/internal/launcher/BUILD.bazel", "go_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\"],\n)\n", "go_test(\n    name = \"launcher_test\",\n    env_inherit = [\"HOME\", \"TMPDIR\"],\n)\n", false, 3},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := testrepo.Init(t, map[string]string{tc.file: tc.before})
@@ -808,9 +975,9 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 					t.Fatalf("patch allowed = %v, want %v; problems: %v\n%s", got, tc.allowed, problems, diff)
 				}
 				if !tc.allowed && !slices.ContainsFunc(problems, func(problem string) bool {
-					return strings.Contains(problem, fmt.Sprintf("%s:%d:", tc.file, tc.line))
+					return strings.Contains(problem, fmt.Sprintf("%s:%d: ", tc.file, tc.line)) && (tc.name == "whole_file_parse_failure" || strings.Contains(problem, " changes protected "))
 				}) {
-					t.Errorf("protected change must identify %s:%d; problems: %v", tc.file, tc.line, problems)
+					t.Errorf("protected change must name a protected item at %s:%d; problems: %v", tc.file, tc.line, problems)
 				}
 			})
 		}
