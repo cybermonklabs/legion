@@ -79,6 +79,7 @@ go_test(
         "check_test.go",
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
+        "launch_model_check_test.go",
         "model_test.go",
         "random_test.go",
         "replay_test.go",
@@ -86,6 +87,7 @@ go_test(
         "sim_parts_test.go",
         "sim_test.go",
         "stop_model_check_test.go",
+        "stop_rows_check_test.go",
         "trace_invariants_check_test.go",
         "trace_invariants_test.go",
         "world_test.go",
@@ -96,7 +98,10 @@ go_test(
     ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
-    embedsrcs = ["testdata/n7-prefix.itf.json"],  # keep
+    embedsrcs = glob([
+        "testdata/n7-launch/*.itf.json",
+        "testdata/n7-rows/*.itf.json",
+    ]),  # keep
     gotags = ["simparts"],  # keep
     shared_inner = True,  # keep
     tags = SIM_TAGS,  # keep

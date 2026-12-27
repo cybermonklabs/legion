@@ -24,10 +24,17 @@ type entry struct {
 	Turn                   int64
 	Call, Status           string
 	Epoch, Covers          int64
+	// The stop request a row belongs to, and the executor identity an evidence row names.
+	Request, Inc, Generation, Instance, Cutoff int64
+	// What a stop_children roster or a stop_complete took; never nil, so a parser that drops it
+	// is not read as an empty roster.
+	Taken []string
 }
 
 func (e entry) String() string {
-	return fmt.Sprintf("{%s %s d=%q t=%d c=%q s=%q e=%d cov=%d}", e.Kind, e.Author, e.Delivery, e.Turn, e.Call, e.Status, e.Epoch, e.Covers)
+	return fmt.Sprintf("{%s %s d=%q t=%d c=%q s=%q e=%d cov=%d req=%d inc=%d gen=%d inst=%d cut=%d took=%v}",
+		e.Kind, e.Author, e.Delivery, e.Turn, e.Call, e.Status, e.Epoch, e.Covers,
+		e.Request, e.Inc, e.Generation, e.Instance, e.Cutoff, e.Taken)
 }
 
 type command struct {
@@ -40,6 +47,19 @@ type command struct {
 type start struct {
 	Call  string
 	Epoch int64
+}
+
+// process is a process the model counts as live or launched: its call ("" for a reaper or helper),
+// incarnation, reaper generation and cgroup instance.
+type process struct {
+	Call                      string
+	Inc, Generation, Instance int64
+}
+
+// drain is a drain challenge the log issued: the incarnation and instance it covers, the stop
+// request it answers and the retirement cutoff.
+type drain struct {
+	Inc, Instance, Request, Cutoff int64
 }
 
 type modelDriver struct {
@@ -67,6 +87,13 @@ type modelState struct {
 	SettledInputs            []string
 	ConsumedInputs           []string
 	RetryNeeded              bool
+	PhysicalLive             []process
+	ReservedLaunch           []process
+	ClaimedLaunch            []process
+	ClosedLaunch             []process
+	DupLaunch                []process
+	DrainIssued              []drain
+	BadLaunch, BadDrain      bool
 }
 
 func readModel(vars modelreplay.Record) (s modelState, err error) {
@@ -78,8 +105,12 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 	for _, v := range list(need(vars, "log")) {
 		r := record(v)
 		s.Log = append(s.Log, entry{
-			Kind: str(r["kind"]), Author: str(r["author"]), Delivery: str(r["delivery"]), Turn: num(r["turn"]),
-			Call: str(r["call"]), Status: str(r["status"]), Epoch: num(r["epoch"]), Covers: num(r["covers"]),
+			Kind: str(field(r, "kind")), Author: str(field(r, "author")), Delivery: str(field(r, "delivery")),
+			Turn: num(field(r, "turn")), Call: str(field(r, "call")), Status: str(field(r, "status")),
+			Epoch: num(field(r, "epoch")), Covers: num(field(r, "covers")),
+			Request: num(field(r, "request")), Inc: num(field(r, "inc")),
+			Generation: num(field(r, "generation")), Instance: num(field(r, "instance")),
+			Cutoff: num(field(r, "cutoff")), Taken: strSet(field(r, "taken")),
 		})
 	}
 	s.LeaseEpoch, s.LeaseLive = num(need(vars, protocolVar+"leaseEpoch")), boolean(need(vars, protocolVar+"leaseLive"))
@@ -108,6 +139,18 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 	s.SettledInputs = strSet(need(vars, protocolVar+"settledInputs"))
 	s.ConsumedInputs = strSet(need(vars, protocolVar+"consumedInputs"))
 	s.RetryNeeded = boolean(need(vars, protocolVar+"retryNeeded"))
+	s.PhysicalLive = processes(need(vars, protocolVar+"physicalLive"))
+	s.ReservedLaunch = processes(need(vars, protocolVar+"reservedLaunch"))
+	s.ClaimedLaunch = processes(need(vars, protocolVar+"claimedLaunch"))
+	s.ClosedLaunch = processes(need(vars, protocolVar+"closedLaunch"))
+	s.DupLaunch = processes(need(vars, protocolVar+"dupLaunch"))
+	for _, v := range set(need(vars, protocolVar+"drainIssued")) {
+		r := record(v)
+		s.DrainIssued = append(s.DrainIssued, drain{Inc: num(r["inc"]), Instance: num(r["instance"]), Request: num(r["request"]), Cutoff: num(r["cutoff"])})
+	}
+	slices.SortFunc(s.DrainIssued, func(a, b drain) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
+	s.BadLaunch = boolean(need(vars, protocolVar+"badLaunch"))
+	s.BadDrain = boolean(need(vars, protocolVar+"badDrain"))
 	for _, v := range list(need(vars, "startList")) {
 		r := record(v)
 		s.Starts = append(s.Starts, start{Call: str(r["call"]), Epoch: num(r["epoch"])})
@@ -121,6 +164,26 @@ func need(vars modelreplay.Record, name string) modelreplay.Value {
 		panic(fmt.Sprintf("the state has no variable %s", name))
 	}
 	return v
+}
+
+// field is a field of a record the model always writes, such as a log entry's.
+func field(r modelreplay.Record, name string) modelreplay.Value {
+	v, ok := r[name]
+	if !ok {
+		panic(fmt.Sprintf("the record has no field %s", name))
+	}
+	return v
+}
+
+// processes reads a set of the model's process records, sorted.
+func processes(v modelreplay.Value) []process {
+	var out []process
+	for _, x := range set(v) {
+		r := record(x)
+		out = append(out, process{Call: str(r["call"]), Inc: num(r["inc"]), Generation: num(r["generation"]), Instance: num(r["instance"])})
+	}
+	slices.SortFunc(out, func(a, b process) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
+	return out
 }
 
 func TestReadModelNamesMissingVariable(t *testing.T) {
@@ -149,6 +212,14 @@ func TestReadModelNamesMissingVariable(t *testing.T) {
 			protocolVar + "settledInputs":  modelreplay.Set{},
 			protocolVar + "consumedInputs": modelreplay.Set{},
 			protocolVar + "retryNeeded":    false,
+			protocolVar + "physicalLive":   modelreplay.Set{},
+			protocolVar + "reservedLaunch": modelreplay.Set{},
+			protocolVar + "claimedLaunch":  modelreplay.Set{},
+			protocolVar + "closedLaunch":   modelreplay.Set{},
+			protocolVar + "dupLaunch":      modelreplay.Set{},
+			protocolVar + "drainIssued":    modelreplay.Set{},
+			protocolVar + "badLaunch":      false,
+			protocolVar + "badDrain":       false,
 		}
 	}
 	names := []string{protocolVar + "leaseEpoch"}
