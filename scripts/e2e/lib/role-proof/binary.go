@@ -1056,7 +1056,7 @@ type startEdges struct {
 }
 
 type startClosure struct {
-	p         *program
+	b         *binary
 	starts    map[*funcNode]bool
 	bySig     typeutil.Map
 	synctest  []*types.Signature
@@ -1070,7 +1070,7 @@ func (b *binary) startClosure() *startClosure {
 		return b.startsState
 	}
 	p := b.p
-	c := &startClosure{p: p, starts: map[*funcNode]bool{}}
+	c := &startClosure{b: b, starts: map[*funcNode]bool{}}
 	c.bySig.SetHasher(typeutil.MakeHasher())
 	edges := map[*funcNode]*startEdges{}
 	var bodies []*funcNode
@@ -1218,7 +1218,7 @@ type sigCandidates struct {
 }
 
 func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
-	key := ifaceMethod{c.p.intern(iface), m}
+	key := ifaceMethod{c.b.p.intern(iface), m}
 	if known, ok := c.methMemo[key]; ok {
 		return known
 	}
@@ -1229,7 +1229,7 @@ func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
 		if starts || !ok || !types.Implements(t, it) {
 			continue
 		}
-		if body := c.p.methodBody(t, m, nil).body; body != nil {
+		if body := c.b.methodBody(t, m).body; body != nil {
 			starts = c.starts[body]
 		}
 	}

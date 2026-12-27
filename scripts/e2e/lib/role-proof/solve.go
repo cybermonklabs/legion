@@ -765,7 +765,7 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 		return
 	}
 	for i := range iface.NumMethods() {
-		target := s.p.methodBody(c.typ, iface.Method(i), holder.pkg)
+		target := s.bin.methodBody(c.typ, iface.Method(i))
 		o := s.p.targetObj(target)
 		if o == nil {
 			continue
@@ -802,7 +802,7 @@ func (s *state) ifaceDispatch(site *callSite, t types.Type) {
 	if !ok || !s.p.implements(t, site.iface, iface) {
 		return
 	}
-	if o := s.p.targetObj(s.p.methodBody(t, site.method, site.holder.pkg)); o != nil {
+	if o := s.p.targetObj(s.bin.methodBody(t, site.method)); o != nil {
 		s.dispatch(site, o)
 	}
 }
