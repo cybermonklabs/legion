@@ -16,21 +16,35 @@ jobs:
         with:
           driver-opts: |
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Write the stamp search
+        run: |
+          cat > "$RUNNER_TEMP/stamps.sh" <<'SH'
+          set -euo pipefail
+          id=$(docker create "$1")
+          docker cp "$id:/usr/local/bin/envoy-infra" "$RUNNER_TEMP/envoy-infra"
+          found=$( { LC_ALL=C grep -aoP '(?<!gitCommit=)9e6ca93(?!e0c1f)' "$RUNNER_TEMP/envoy-infra" || true; } | wc -l)
+          echo "PROBE $1: envoy-infra holds the stamp $found time(s)"
+          case $2 in stamped) [ "$found" -ge 1 ] ;; unstamped) [ "$found" -eq 0 ] ;; esac
+          SH
       - name: docker/Dockerfile
         run: |
           docker buildx build --load -t probe-envoy --build-arg LEGION_COMMIT="$GITHUB_SHA" -f packages/envoy/docker/Dockerfile .
-          id=$(docker create probe-envoy)
-          docker cp "$id:/usr/local/bin/envoy-infra" "$RUNNER_TEMP/envoy-infra-image"
-          grep -aq 9e6ca93 "$RUNNER_TEMP/envoy-infra-image" && echo "PROBE docker/Dockerfile: envoy-infra holds 9e6ca93"
+          bash "$RUNNER_TEMP/stamps.sh" probe-envoy stamped
           docker run --rm --entrypoint /usr/local/bin/envoy-infra probe-envoy --version
       - name: deploy/compose/buckets.Dockerfile
         if: always()
         run: |
           docker buildx build --load -t probe-buckets -f packages/envoy/deploy/compose/buckets.Dockerfile .
-          id=$(docker create probe-buckets)
-          docker cp "$id:/usr/local/bin/envoy-infra" "$RUNNER_TEMP/envoy-infra-buckets"
-          grep -aq 9e6ca93 "$RUNNER_TEMP/envoy-infra-buckets" && echo "PROBE buckets.Dockerfile: envoy-infra holds 9e6ca93"
+          bash "$RUNNER_TEMP/stamps.sh" probe-buckets stamped
           docker run --rm probe-buckets --version
+      - name: "Control: buckets.Dockerfile with no stamp on its build line"
+        if: always()
+        run: |
+          sed -i 's| $(../scripts/nats-server-stamp.sh)||' packages/envoy/deploy/compose/buckets.Dockerfile
+          git diff --exit-code --quiet && { echo "the control changed nothing"; exit 1; }
+          docker buildx build --load -t probe-unstamped -f packages/envoy/deploy/compose/buckets.Dockerfile .
+          bash "$RUNNER_TEMP/stamps.sh" probe-unstamped unstamped
+          git checkout -- .
       - name: "Control: buckets.Dockerfile without the layout tables"
         if: always()
         run: |
@@ -38,12 +52,12 @@ jobs:
           if docker buildx build -t probe-control -f packages/envoy/deploy/compose/buckets.Dockerfile . > "$RUNNER_TEMP/control.log" 2>&1; then echo "PROBE control built"; exit 1; fi
           grep -m1 'no matching files found' "$RUNNER_TEMP/control.log"
           echo "PROBE control: refused as expected"
-          git checkout -- packages/envoy/deploy/compose/buckets.Dockerfile.dockerignore
-      - name: "Control: docker/Dockerfile's stamp value gone"
+          git checkout -- .
+      - name: "Control: docker/Dockerfile with no stamp value"
         if: always()
         run: |
           printf 'NOTHING = 1\n' > bazel/go/nats_server_stamp.bzl
-          if docker buildx build -t probe-control -f packages/envoy/deploy/compose/buckets.Dockerfile . > "$RUNNER_TEMP/control.log" 2>&1; then echo "PROBE stamp control built"; exit 1; fi
+          if docker buildx build -t probe-control --build-arg LEGION_COMMIT="$GITHUB_SHA" -f packages/envoy/docker/Dockerfile . > "$RUNNER_TEMP/control.log" 2>&1; then echo "PROBE stamp control built"; exit 1; fi
           grep -m2 -E 'holds no single line|nats-server-stamp-unreadable' "$RUNNER_TEMP/control.log"
           echo "PROBE stamp control: refused as expected"
-          git checkout -- bazel/go/nats_server_stamp.bzl
+          git checkout -- .
