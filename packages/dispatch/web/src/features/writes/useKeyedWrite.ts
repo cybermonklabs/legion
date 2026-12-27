@@ -177,6 +177,8 @@ function madeNow(made: object): void {
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
+const rowOfPress = new WeakMap<object, number>();
+
 export interface KeyedPress<TVariables> {
   readonly variables: TVariables;
 }
@@ -355,10 +357,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         subject: subject?.(variables),
       } as const;
       const replaceStoppedRow = () => {
-        const stopped = writes
-          .picked({ pressedKey: key })
-          .find((row) => isStoppedRow(row) && !row.claimed);
-        if (stopped !== undefined) writes.supersede(stopped.id);
+        const id = rowOfPress.get(press);
+        const row = id === undefined ? undefined : writes.picked({ id })[0];
+        if (row !== undefined && isStoppedRow(row) && !row.claimed) writes.supersede(row.id);
       };
       let started: Promise<TData | null>;
       if (request !== undefined) {
@@ -380,6 +381,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           write: (bounds) => write(variables, bounds),
         });
       }
+      const ownRow = writes.picked({ pressedKey: key }).at(-1);
+      if (ownRow !== undefined) rowOfPress.set(press, ownRow.id);
       return started.then(
         (answer) => {
           if (answer === null) setUnanswered({ at: Date.now(), variables });
@@ -500,8 +503,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       ? methodOf(newest.variables)
       : undefined;
   const retry = useCallback(() => {
-    if (newest !== undefined && !again(newest)) mutate(newest.variables);
-  }, [again, mutate, newest]);
+    if (newest === undefined || again(newest)) return;
+    const press = newPress(newest.variables);
+    const row = rowOfPress.get(newest);
+    if (row !== undefined) rowOfPress.set(press, row);
+    makePress(press);
+  }, [again, makePress, newPress, newest]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({

@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
   onlineManager,
   type QueryClient,
@@ -9,7 +10,7 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
@@ -26,7 +27,7 @@ import {
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -1194,6 +1195,120 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
       expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }])
     );
     expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+async function stoppedAndTooOld(buildable: () => boolean = () => true) {
+  const answerAsk = answerAskAnswers().mockRejectedValue(refusal);
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { gcTime: Infinity, retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const hook = renderHook(
+    () =>
+      useKeyedWrite({
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        request: (choice: string) => {
+          if (!buildable()) throw new Error("request could not be built");
+          return answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] });
+        },
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    { wrapper: providerOf(client) }
+  );
+  const writes = writesOf(client);
+  act(() => hook.result.current.mutate("Ship"));
+  await stopTheLateWrite(client);
+  const oldKey = writes.rows()[0]?.key ?? "";
+  const tries = answerAsk.mock.calls.length;
+
+  await jump(IDEMPOTENCY_KEY_TTL_MS);
+  act(() => hook.result.current.retry());
+  await tick(0);
+  expect(hook.result.current.error).toBeInstanceOf(SendExpiredError);
+  expect(answerAsk, "a key too old went out").toHaveBeenCalledTimes(tries);
+  expect(writes.rows()).toMatchObject([{ key: oldKey, status: "refused" }]);
+
+  answerAsk.mockResolvedValue({ id: "ask-1" } as never);
+  const retry = async () => {
+    act(() => hook.result.current.retry());
+    await tick(0);
+  };
+  return { answerAsk, client, hook, oldKey, retry, tries, writes };
+}
+
+// If this test fails because it is brittle, delete it.
+test("a surface's Retry of a stopped write whose key is too old saves it under a new key and leaves no row of the old one", async () => {
+  jest.useFakeTimers();
+  const { answerAsk, hook, oldKey, retry, tries, writes } = await stoppedAndTooOld();
+
+  try {
+    await retry();
+
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+    expect(answerAsk.mock.calls.at(-1)?.[2].key).not.toBe(oldKey);
+    expect(writes.rows(), "the old row stayed, with a Retry of its own").toEqual([]);
+    expect(window.sessionStorage.getItem(`dispatch.write:${oldKey}`)).toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a too old write's row stays while its Retry cannot be built, and goes with the Retry that saves it", async () => {
+  jest.useFakeTimers();
+  let buildable = true;
+  const { answerAsk, hook, oldKey, retry, tries, writes } = await stoppedAndTooOld(() => buildable);
+
+  try {
+    buildable = false;
+    await retry();
+    expect(answerAsk).toHaveBeenCalledTimes(tries);
+    expect(writes.rows()).toMatchObject([{ key: oldKey, status: "refused" }]);
+    expect(window.sessionStorage.getItem(`dispatch.write:${oldKey}`)).not.toBeNull();
+
+    buildable = true;
+    await retry();
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+    expect(writes.rows(), "the old row stayed, with a Retry of its own").toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a too old write that the list's Retry sent and nobody answered leaves no row once the page's Retry saves it", async () => {
+  jest.useFakeTimers();
+  const { answerAsk, client, hook, oldKey, retry, writes } = await stoppedAndTooOld();
+
+  try {
+    answerAsk.mockRejectedValue(refusal);
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await stopTheLateWrite(client);
+    const [stopped, ...more] = writes.rows();
+    expect(stopped?.status).toBe("refused");
+    expect(stopped?.key).not.toBe(oldKey);
+    expect(more).toEqual([]);
+
+    answerAsk.mockResolvedValue({ id: "ask-1" } as never);
+    await retry();
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(writes.rows(), "the list's row stayed, with a Retry of its own").toEqual([]);
   } finally {
     hook.unmount();
     writes.clear();

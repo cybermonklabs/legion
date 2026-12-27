@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A change that you retry on its page leaves no second row in Pending changes. When Dispatch had not
+  confirmed a change and its first try was 24 hours old or more, Retry on the page sent the change
+  again, but the old row stayed in Pending changes, and its Retry saved the change once more. Now the
+  old row goes away when the page sends the change again.
+time: 2026-12-27T23:00:00Z
+custom:
+  Issue: INFRA-9373
