@@ -50,10 +50,8 @@ func (h *harness) wantRow(state ClaimState, why string) {
 }
 
 var (
-	operatorStop      = RequestStop{Claim: testToken, By: SuspendedByOperator, Asked: true}
-	operatorSuspend   = RequestSuspend{Claim: testToken, By: SuspendedByOperator, Asked: true}
-	controllerStop    = RequestStop{Claim: testToken, By: SuspendedByController, Asked: true}
-	controllerSuspend = RequestSuspend{Claim: testToken, By: SuspendedByController, Asked: true}
+	operatorStop   = RequestStop{Claim: testToken, By: AskedByOperator, Asked: true}
+	controllerStop = RequestStop{Claim: testToken, By: AskedByController, Asked: true}
 )
 
 func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
@@ -63,7 +61,7 @@ func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 	h.deps.Store = counted
 	h.token = rootToken
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -77,10 +75,8 @@ func TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce(t *testing.T) {
 		ask   Event
 		ended ClaimState
 	}{
-		{"the operator's stop", operatorStop, StateRetired},
-		{"the operator's suspension", operatorSuspend, StateSuspended},
-		{"the controller's stop", controllerStop, StateRetired},
-		{"the controller's suspension", controllerSuspend, StateSuspended},
+		{"the operator's stop", operatorStop, StateQueued},
+		{"the controller's stop", controllerStop, StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
@@ -109,13 +105,13 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 	}{
 		{"an outbox delivery", RequestDeliver{Claim: testToken, Task: "the phase's task", ID: "outbox:9", Generation: 1}},
 		{"the workflow's close", RequestTreeClose{Claim: testToken}},
-		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: SuspendedByOperator}},
-		{"a boot's session-conflict suspension, which names the operator", RequestSuspend{Claim: testToken, Reason: "session name not its own", By: SuspendedByOperator}},
+		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: AskedByDaemon}},
+		{"the daemon's suspension", RequestEnd{Claim: testToken, Reason: "the tree lingers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
 			h.reach(StateIdle)
-			refusedEnd(t, h, operatorStop, StateRetired)
+			refusedEnd(t, h, operatorStop, StateQueued)
 			attempted := counted.mark()
 
 			err := h.handle(tc.ev)
@@ -132,53 +128,17 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 }
 
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
-	t.Parallel()
-	t.Run("a suspension held for the agent's own turn", func(t *testing.T) {
-		h, counted := newCountedHarness(t)
-		h.reach(StateIdle)
-		h.must(StreamTurnStart{Claim: testToken})
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("the agent's own turn holds the task %s; this case needs a turn no settle retires a task after", p.ID)
-		}
-		if err := h.handle(operatorSuspend); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the operator's suspend of an agent in a turn returned %v, want it held", err)
-		}
-		h.refuseWrites(judgedRefusal())
-		if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
-			t.Fatal("the turn's end, whose suspension write the server refused, answered no error")
-		}
-		h.wantRow(StateWorking, "the turn's end whose suspension write the server refused")
-		h.takeWrites()
-		if err := h.handle(operatorSuspend); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the operator's suspension over the turn the row holds answered %v, want it held again", err)
-		}
-		if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errWritesWait) {
-			t.Fatalf("the turn's end in the window answered %v, want its write held back", err)
-		}
-		h.wantRow(StateWorking, "the turn's end in the window")
-		attempted := counted.mark()
-
-		if err := h.handle(operatorSuspend); err != nil {
-			t.Fatalf("the operator's suspension asked in the window answered %v", err)
-		}
-
-		if asked := counted.writes()[attempted:]; len(asked) == 0 {
-			t.Fatal("the operator's suspension asked after the held one's write was refused made no claim write")
-		}
-		h.wantRow(StateSuspended, "the operator's suspension asked after the held one's write was refused")
-	})
-
-	t.Run("a stop that retires an update round's ask", func(t *testing.T) {
+	t.Run("a stop of a claim holding an update round's ask", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateIdle)
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
 		h.refuseWrites(judgedRefusal())
 		if err := h.handle(operatorStop); err == nil {
-			t.Fatal("the stop whose retirement the server refused answered no error")
+			t.Fatal("the stop whose write the server refused answered no error")
 		}
-		if stored := h.store.load(testToken); stored.State == StateRetired {
-			t.Fatal("the store took the retirement it was set to refuse")
+		if stored := h.store.load(testToken); stored.State == StateQueued {
+			t.Fatal("the store took the end it was set to refuse")
 		}
 		h.takeWrites()
 
@@ -186,9 +146,10 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 			t.Fatalf("the operator's stop asked again in the window answered %v", err)
 		}
 
-		h.wantRow(StateRetired, "the operator's stop asked again after its retirement was refused")
-		if p := h.store.load(testToken).Pending; p != nil && p.ID == ask.ID {
-			t.Fatalf("the store still holds the round's ask %s for the retired claim", ask.ID)
+		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
+		if stored := h.store.load(testToken); stored.UpdateRound != testRound || stored.Pending == nil || stored.Pending.ID != ask.ID {
+			t.Fatalf("the store holds round %q and delivery %+v for the stopped claim, want the round %q and its ask %s kept for the round's end",
+				stored.UpdateRound, stored.Pending, testRound, ask.ID)
 		}
 	})
 }
@@ -200,7 +161,7 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 	t.Run("the close asked again", func(t *testing.T) {
 		h, counted := newCountedRootHarness(t)
 		h.reach(StateIdle)
-		refusedEnd(t, h, closeRoot, StateRetired)
+		refusedEnd(t, h, closeRoot, StateQueued)
 		attempted := counted.mark()
 
 		if err := h.handle(closeRoot); err != nil {
@@ -210,13 +171,13 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 		if asked := counted.writes()[attempted:]; len(asked) == 0 {
 			t.Fatalf("the operator's close asked again made no claim write; the store still holds %s", h.store.load(rootToken).State)
 		}
-		h.wantRow(StateRetired, "the operator's close asked again in the window")
+		h.wantRow(StateQueued, "the operator's close asked again in the window")
 	})
 
 	t.Run("a close closeRefusal refuses", func(t *testing.T) {
 		h, counted := newCountedRootHarness(t)
 		h.reach(StateIdle)
-		refusedEnd(t, h, closeRoot, StateRetired)
+		refusedEnd(t, h, closeRoot, StateQueued)
 		h.m.deps.TreeClosable = func(context.Context, Claim) (bool, error) { return false, nil }
 		attempted := counted.mark()
 
@@ -233,32 +194,37 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 	})
 }
 
-func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
+func TestAStopOfARootInTheWindowEndsItsSessionAndKeepsItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		stop RequestStop
 	}{
-		{"the controller's stop", RequestStop{Claim: rootToken, By: SuspendedByController, Asked: true}},
-		{"the operator's stop", RequestStop{Claim: rootToken, By: SuspendedByOperator, Asked: true}},
+		{"the controller's stop", RequestStop{Claim: rootToken, By: AskedByController, Asked: true}},
+		{"the operator's stop", RequestStop{Claim: rootToken, By: AskedByOperator, Asked: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedRootHarness(t)
 			h.reach(StateIdle)
-			refusedEnd(t, h, RequestOperatorClose{Claim: rootToken}, StateRetired)
+			refusedEnd(t, h, RequestOperatorClose{Claim: rootToken}, StateQueued)
 			attempted := counted.mark()
 
-			_ = h.handle(tc.stop)
-
-			if asked := counted.writes()[attempted:]; len(asked) != 0 {
-				t.Fatalf("%s of a root made the writes %v; only the root's close may write its retirement", tc.name, asked)
+			if err := h.handle(tc.stop); err != nil {
+				t.Fatalf("%s of a root in the window answered %v, want its session ended", tc.name, err)
 			}
-			h.wantRow(StateIdle, tc.name+" of a root in the window")
+
+			if asked := counted.writes()[attempted:]; len(asked) != 1 || asked[0] != "PutClaim" {
+				t.Fatalf("%s of a root made the writes %v, want the one write of its end", tc.name, asked)
+			}
+			h.wantRow(StateQueued, tc.name+" of a root in the window")
+			if c := h.claim(); c.Session != session {
+				t.Fatalf("the root records session %q after %s, want %q kept for its next start", c.Session, tc.name, session)
+			}
 
 			if err := h.handle(RequestOperatorClose{Claim: rootToken}); err != nil {
 				t.Fatalf("the close asked after %s answered %v", tc.name, err)
 			}
-			h.wantRow(StateRetired, "the close asked after "+tc.name)
+			h.wantRow(StateQueued, "the close asked after "+tc.name)
 		})
 	}
 }
@@ -271,10 +237,8 @@ func TestARequestItsOwnRowRefusesWritesNothingInTheWindow(t *testing.T) {
 		ended   ClaimState
 		ask     Event
 	}{
-		{"a stop naming a source askedBy refuses", operatorStop, StateRetired,
-			RequestStop{Claim: testToken, By: SuspendedByDaemon, Asked: true}},
-		{"an operator's suspension carrying a pause's id", operatorSuspend, StateSuspended,
-			RequestSuspend{Claim: testToken, By: SuspendedByOperator, Pause: 7, Asked: true}},
+		{"a stop naming an asker askedBy refuses", operatorStop, StateQueued,
+			RequestStop{Claim: testToken, By: "someone", Asked: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
@@ -301,8 +265,7 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 		ask   Event
 		ended ClaimState
 	}{
-		{"stop", operatorStop, StateRetired},
-		{"suspend", operatorSuspend, StateSuspended},
+		{"stop", operatorStop, StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
@@ -333,38 +296,20 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 	}
 }
 
-func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
+func TestAPausesEndWaitsOutTheWindowAndAnAskedStopPassesIt(t *testing.T) {
 	t.Parallel()
-	h, flag, stops := pauseHarness(t, queuedClaim())
+	h, flag := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
-	refusedEnd(t, h, operatorSuspend, StateSuspended)
+	refusedEnd(t, h, operatorStop, StateQueued)
 
 	flag.set(7)
-	before := len(stops.made())
-	if err := h.handleQuiet(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
-		t.Fatalf("the pause's stop in the window answered %v, want its write held back", err)
+	if err := h.handleQuiet(pauseEnd(h.token, 7)); !errors.Is(err, errWritesWait) {
+		t.Fatalf("the pause's end in the window answered %v, want its write held back", err)
 	}
-	if made := stops.made()[before:]; len(made) != 0 {
-		t.Fatalf("the pause's stop in the window made the stop-transaction writes %+v, want none sent to the store", made)
-	}
-	h.wantRow(StateIdle, "the pause's stop in the window")
-	if owed := h.owedStopsNow(); len(owed) != 1 {
-		t.Fatalf("the machine owes %+v after the window held the pause's stop, want that stop owed", owed)
-	}
+	h.wantRow(StateIdle, "the pause's end in the window")
 
-	before = len(stops.made())
-	if err := h.handle(operatorSuspend); err != nil {
-		t.Fatalf("the operator's suspension asked in the window answered %v", err)
+	if err := h.handle(operatorStop); err != nil {
+		t.Fatalf("the operator's stop in the window answered %v", err)
 	}
-
-	repairs := stops.made()[before:]
-	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByReleased || repairs[0].stop.Pause != 7 {
-		t.Fatalf("the asked suspension made the stop-transaction writes %+v, want the one repair of the pause's owed stop landing there", repairs)
-	}
-	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the store holds %s by %q after the asked suspension, want suspended by the operator", stored.State, stored.SuspendedBy)
-	}
-	if owed := h.owedStopsNow(); len(owed) != 0 {
-		t.Fatalf("the machine still owes %+v after the asked suspension's decision", owed)
-	}
+	h.wantRow(StateQueued, "the asked stop after the pause's end")
 }

@@ -227,7 +227,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (held bool, err error) {
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)
@@ -239,6 +239,11 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 	projectCopy := item
 	if shared.Duplicate {
 		readCtx, cancel := clk.WithTimeout(ctx, wakeReportAttemptBound())
+		if report.Role != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.RoleWakeReadOwner, report.Role)
+		} else if report.Session != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.SessionWakeReadOwner, report.Session)
+		}
 		projectCopy, _, err = storedCopy(readCtx, client, bus.LegionWakeTopic, item, shared.Sequence)
 		cancel()
 		if err != nil {
@@ -265,7 +270,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if held, err := storeWakeCopies(ctx, clk, client, item, project); err == nil {
+		if held, err := storeWakeCopies(ctx, clk, client, item, project, report); err == nil {
 			logStoredWake(logger, report, key, project, attempt, held)
 			return
 		} else if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
@@ -289,9 +294,9 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	}
 }
 
-func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, dedupeKey string, project wakeProject) error {
+func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string, key bus.MsgKey, project wakeProject) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
-	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, dedupeKey), project)
+	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, key), project)
 }
 
 func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Client, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
@@ -310,8 +315,8 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, projec
 		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", project.subjects()))
 }
 
-func agentWakeID(sessionID, dedupeKey string) string {
-	return "legion.wake.agent." + sessionID + "." + dedupeKey
+func agentWakeID(sessionID string, key bus.MsgKey) string {
+	return "legion.wake.agent." + sessionID + "." + key.String()
 }
 
 func freshWakeID() string {
@@ -344,7 +349,7 @@ func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Clien
 	if !ok {
 		return errWakeReportNotBuilt
 	}
-	held, err := storeWakeCopies(lifetime, clk, client, item, project)
+	held, err := storeWakeCopies(lifetime, clk, client, item, project, report)
 	if err != nil {
 		return err
 	}
@@ -402,11 +407,11 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 
-func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, dedupeKey string, read legionEntryRead) {
+func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, key bus.MsgKey, read legionEntryRead) {
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, dedupeKey),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key),
 		func(ctx context.Context, clk clock.Clock) wakeProject {
 			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
 		},

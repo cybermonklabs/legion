@@ -56,7 +56,7 @@ test("preloadRoute loads the lazy page the router draws at an address, and nothi
   expect(await at("/projects/CORE/issues")).toBe(await ROUTE_LOADERS.project());
   expect(await at("/issues/CORE-1/conversation")).toBe(await ROUTE_LOADERS.issue());
   expect(await at("/projects/CORE/documents/spec")).toBe(await ROUTE_LOADERS["project-document"]());
-  expect(at("/")).toBeUndefined();
+  expect(await at("/")).toBe(await ROUTE_LOADERS.inbox());
   expect(at("/credentials/machine")).toBeUndefined();
   expect(at("/no/such/page")).toBeUndefined();
 });

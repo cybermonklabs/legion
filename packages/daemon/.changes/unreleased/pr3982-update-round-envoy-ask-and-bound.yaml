@@ -12,7 +12,7 @@ body: |-
   any, since such a branch can hold another issue's commits; the daemon's message after an older
   shim's rescue says the same. The round ends `pod_update_grace_minutes` after it
   opened (30 by default), or earlier when every asked role has answered `ready_for_update` and no
-  turn runs. An operator's suspension still holds the round past that bound. The push check still
+  turn runs; a project pause holds the round until the project resumes. The push check still
   runs before every replacement, and a pod whose shim is older than the check is replaced
   unchecked, which the issue is told. The end of a turn is no longer an answer, and an answer
   stands through later turns. This release never sends the update task that an earlier release

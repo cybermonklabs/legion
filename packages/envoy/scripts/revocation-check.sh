@@ -483,7 +483,7 @@ await_logged() {
   local log="${BROKER_LOG[$1]}" waited=0
   LOGGED=""
   while :; do
-    LOGGED="$(jq -Rnr --arg message "$2" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$log" 2>/dev/null || true)"
+    LOGGED="$(jq -Rnr --arg message "$2" '[inputs | fromjson? | objects | select(.message == $message) | .addr][0] // empty' "$log" 2>/dev/null || true)"
     [ -z "$LOGGED" ] || return 0
     if ! kill -0 "${BROKER_PID[$1]}" 2>/dev/null; then
       WHY="the $1 broker exited before it logged \"$2\"; see $log"

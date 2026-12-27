@@ -109,7 +109,7 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 			if got := slices.Sorted(slices.Values(liveUpsertIDs(t, delta, "prs"))); !slices.Equal(got, []string{"acme/widgets#1", "acme/widgets#2"}) {
 				t.Fatalf("the recompute's delta upserts %v, want both merges", got)
 			}
-			requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+			requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 			rig.settlePastQuiet(t)
 			holdsSecond := func(note deliveryHubNote) bool {
 				return note.what == "recompute position" && note.through >= second
@@ -157,7 +157,7 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	if got := liveUpsertIDs(t, again, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the second recompute's delta upserts %v, want the merge after the read", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, again, "")
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and one after its read = %d, want 2", n)
@@ -204,7 +204,7 @@ func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	if got := liveUpsertIDs(t, again, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the recompute after the reset's delta upserts %v, want the merge after the read", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, again, "")
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes across a reset during a read = %d, want 2", n)
@@ -241,7 +241,7 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 	if got := liveMapValues(t, again, "issue_titles"); got[issue] != "Ship the widgets" {
 		t.Fatalf("the second recompute's issue_titles = %v, want %s retitled", got, issue)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, again, "")
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and a retitle during its read = %d, want 2", n)
@@ -282,7 +282,7 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	if got := liveMapValues(t, again, "session_titles"); got[session] != "Hub reader" {
 		t.Fatalf("the second recompute's session_titles = %v, want %s titled", got, session)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, again, "")
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and a session title during its read = %d, want 2", n)
