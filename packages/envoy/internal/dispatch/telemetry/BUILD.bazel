@@ -139,6 +139,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_parsed_test": [
         "TestTheParsedDeliveryFieldsEqualTheLiveParse",
     ],
+    "telemetry_containers_deliveries_repository_columns_test": [
+        "TestAPartOlderThanTheRepositoryColumnsStoresThem",
+    ],
     "telemetry_containers_tree_facts_test": [
         "TestTheStoredTreeFactsEqualTheLiveViews",
     ],
@@ -341,6 +344,7 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_mix_test": ("small", 60),
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
+    "telemetry_containers_deliveries_repository_columns_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
@@ -472,6 +476,7 @@ go_test(
         "export_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
+        "github_deliveries_repository_columns_test.go",
         "github_rate_example_test.go",
         "github_rate_parts_test.go",
         "github_rate_test.go",
