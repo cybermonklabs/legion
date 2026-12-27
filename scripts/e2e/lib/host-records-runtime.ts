@@ -132,9 +132,12 @@ async function settleChild<T>(child: ChildProcess, ended: Promise<T>, observe: (
     return await bounded(operation, ended, 5_000, observe);
   }
 }
-/** Runs a command to its end. At the deadline it kills the command's whole process tree. */
-export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS): Promise<string> {
-  const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+/** Runs a command to its end, with `input` as its standard input. At the deadline it kills the command's whole process tree. */
+export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS, input = ""): Promise<string> {
+  const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  // A command that ends before it read its input is judged by its exit status.
+  child.stdin.on("error", () => {});
+  child.stdin.end(input);
   const out: Buffer[] = [], err: Buffer[] = [];
   child.stdout.on("data", (bytes: Buffer) => { out.push(bytes); });
   child.stderr.on("data", (bytes: Buffer) => { err.push(bytes); });

@@ -56,8 +56,8 @@ export class Host {
     if (failures.length === 1) throw failures[0];
     throw new AggregateError(failures, `${operation} of ${this.where()} failed: ${failures.map((failure) => failure instanceof Error ? failure.message : String(failure)).join("; ")}`);
   }
-  private async execute(operation: string, argv: string[], env: NodeJS.ProcessEnv, ms: number): Promise<string> {
-    try { return await command(argv, undefined, env, ms); }
+  private async execute(operation: string, argv: string[], env: NodeJS.ProcessEnv, ms: number, input?: string): Promise<string> {
+    try { return await command(argv, undefined, env, ms, input); }
     catch (error) { if (error instanceof DeadlineError) this.note(operation, [error]); throw error; }
   }
   kubectl(...args: string[]): Promise<string> { return this.kubectlWithin(60_000, ...args); }
@@ -323,7 +323,8 @@ export class Host {
   async sqlFile(file: string, sql: string): Promise<Json[]> {
     const dsn = readFileSync(file, "utf8").trim();
     const url = new URL(dsn);
-    return jsonl(await this.execute("psql", ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql], cleanEnvironment({ PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1), PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c statement_timeout=50s" }), 60_000));
+    // One argument of a command holds at most 128 KiB, and a statement can carry a whole transcript.
+    return jsonl(await this.execute("psql", ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-f", "-"], cleanEnvironment({ PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1), PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c statement_timeout=50s" }), 60_000, sql));
   }
   sql(sql: string): Promise<Json[]> { return this.sqlFile(this.rig.databaseFile, sql); }
   dispatchSql(sql: string): Promise<Json[]> {
