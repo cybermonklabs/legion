@@ -1,0 +1,86 @@
+package workflow
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+func fixtureDump(t *testing.T, dsn string) {
+	t.Helper()
+	out, bin := os.Getenv("STORE_PRECHECK_FIXTURE_DUMP"), os.Getenv("STORE_PRECHECK_FIXTURE_PG_DUMP")
+	if out == "" || bin == "" {
+		t.Fatal("STORE_PRECHECK_FIXTURE_DUMP and STORE_PRECHECK_FIXTURE_PG_DUMP name the dump to write and the pg_dump that writes it")
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse the store's address: %v", err)
+	}
+	dump := exec.Command(bin, "--format=custom", "--no-owner", "--no-privileges",
+		"--host", config.Host, "--port", strconv.Itoa(int(config.Port)), "--username", config.User,
+		"--dbname", config.Database, "--file", out)
+	if text, err := dump.CombinedOutput(); err != nil {
+		t.Fatalf("pg_dump: %v\n%s", err, text)
+	}
+	t.Logf("dumped %s to %s", config.Database, out)
+}
+
+func TestFixtureObsoleteHolds(t *testing.T) {
+	const root, child = "LEGION-208", "LEGION-209"
+	ctx := context.Background()
+	dsn := testdb.PlainDatabase(t, "fixture_obsolete_holds")
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	version, err := st.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("migrate the store: %v", err)
+	}
+	if _, err := st.RecordWorkflowBoot(ctx, "LEGION", time.Now().UTC(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatalf("record the boot of LEGION: %v", err)
+	}
+	st.Close()
+	t.Logf("the release migrated its own store to version %d", version)
+	poolConfig, err := pg.PoolConfig(dsn)
+	if err != nil {
+		t.Fatalf("configure a pool: %v", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		t.Fatalf("open a pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	parent := root
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &parent,
+		Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
+	heldByFailure(t, pool, engine, child, claim.RoleImplementer, claim.Token(treeRoleToken(t, child, claim.RoleImplementer)))
+
+	var issuePhase, taskState string
+	if err := pool.QueryRow(ctx, `select i.phase, t.state from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
+		where i.key = $1`, child).Scan(&issuePhase, &taskState); err != nil {
+		t.Fatalf("read the hold of %s: %v", child, err)
+	}
+	if issuePhase != "held" || taskState != "held" {
+		t.Fatalf("%s is %s with its task %s, want both held", child, issuePhase, taskState)
+	}
+	fixtureDump(t, dsn)
+}

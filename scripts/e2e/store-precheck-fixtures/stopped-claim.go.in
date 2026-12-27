@@ -1,0 +1,76 @@
+package daemon
+
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+func fixtureLegion(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv("STORE_PRECHECK_FIXTURE_LEGION")
+	if path == "" {
+		t.Fatal("STORE_PRECHECK_FIXTURE_LEGION names the release's own legion binary the driver runs")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return path
+}
+
+func fixtureDump(t *testing.T, dsn string) {
+	t.Helper()
+	out, bin := os.Getenv("STORE_PRECHECK_FIXTURE_DUMP"), os.Getenv("STORE_PRECHECK_FIXTURE_PG_DUMP")
+	if out == "" || bin == "" {
+		t.Fatal("STORE_PRECHECK_FIXTURE_DUMP and STORE_PRECHECK_FIXTURE_PG_DUMP name the dump to write and the pg_dump that writes it")
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse the store's address: %v", err)
+	}
+	dump := exec.Command(bin, "--format=custom", "--no-owner", "--no-privileges",
+		"--host", config.Host, "--port", strconv.Itoa(int(config.Port)), "--username", config.User,
+		"--dbname", config.Database, "--file", out)
+	if text, err := dump.CombinedOutput(); err != nil {
+		t.Fatalf("pg_dump: %v\n%s", err, text)
+	}
+	t.Logf("dumped %s to %s", config.Database, out)
+}
+
+func TestFixtureStoppedClaim(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Project = "PROOF"
+	cfg.PostgresDSN = testdb.PlainDatabase(t, "fixture_stopped_claim")
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	architect := d.spawn(api.SpawnRequest{Tree: "PROOF-1", Issue: "PROOF-1", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	readyClaim(t, d, rt, architect)
+	implementer := d.spawn(api.SpawnRequest{Tree: "PROOF-1", Issue: "PROOF-1", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
+	readyClaim(t, d, rt, implementer)
+
+	stop := exec.Command(fixtureLegion(t), "claims", "stop", "--claim", string(implementer), "--json",
+		"--operator-token-file", cfg.OperatorTokenFile, "--port", strconv.Itoa(cfg.Port), "--wait", "600s")
+	out, err := stop.CombinedOutput()
+	if err != nil {
+		t.Fatalf("legion claims stop %s: %v\n%s", implementer, err, out)
+	}
+	t.Logf("legion claims stop %s: %s", implementer, out)
+
+	if held := d.claim(implementer); held.State != "retired" || held.SuspendedBy != "" {
+		t.Fatalf("%s is %s by %q, want retired by its stop", implementer, held.State, held.SuspendedBy)
+	}
+	if held := d.claim(architect); held.State != "ready" {
+		t.Fatalf("%s is %s, want ready", architect, held.State)
+	}
+	d.stop()
+	fixtureDump(t, cfg.PostgresDSN)
+}

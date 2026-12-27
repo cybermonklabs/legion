@@ -1,0 +1,208 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+type fixtureTeardownRuntime struct {
+	*releaseRuntime
+	before map[string]error
+	after  map[string]error
+}
+
+func (r *fixtureTeardownRuntime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	writing func(context.Context) error) (bool, error) {
+	if err := r.before[issue]; err != nil {
+		return false, err
+	}
+	released, err := r.releaseRuntime.ReleaseIssue(ctx, issue, tree, authorize, writing)
+	if err != nil {
+		return released, err
+	}
+	if err := r.after[issue]; err != nil {
+		return false, err
+	}
+	return released, nil
+}
+
+func fixtureDump(t *testing.T, dsn string) {
+	t.Helper()
+	out, bin := os.Getenv("STORE_PRECHECK_FIXTURE_DUMP"), os.Getenv("STORE_PRECHECK_FIXTURE_PG_DUMP")
+	if out == "" || bin == "" {
+		t.Fatal("STORE_PRECHECK_FIXTURE_DUMP and STORE_PRECHECK_FIXTURE_PG_DUMP name the dump to write and the pg_dump that writes it")
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse the store's address: %v", err)
+	}
+	dump := exec.Command(bin, "--format=custom", "--no-owner", "--no-privileges",
+		"--host", config.Host, "--port", strconv.Itoa(int(config.Port)), "--username", config.User,
+		"--dbname", config.Database, "--file", out)
+	if text, err := dump.CombinedOutput(); err != nil {
+		t.Fatalf("pg_dump: %v\n%s", err, text)
+	}
+	t.Logf("dumped %s to %s", config.Database, out)
+}
+
+func TestFixtureIdleReleaseSessions(t *testing.T) {
+	ctx := context.Background()
+	dsn := testdb.PlainDatabase(t, "fixture_idle_release_sessions")
+	migrating, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	if _, err := migrating.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store: %v", err)
+	}
+	if err := migrating.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build the claim indexes: %v", err)
+	}
+	if _, err := migrating.RecordWorkflowBoot(ctx, "PROOF", time.Now().UTC(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatalf("record the boot of PROOF: %v", err)
+	}
+	migrating.Close()
+
+	config, err := pg.PoolConfig(dsn)
+	if err != nil {
+		t.Fatalf("configure a pool: %v", err)
+	}
+	raw, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool: %v", err)
+	}
+	t.Cleanup(raw.Close)
+	pool := store.NewPool(raw)
+	pool.UseProject(testpg.Project)
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	st.PublishRoleHolders(nil)
+	records := record.NewStore()
+
+	uncommitted, committed := "PROOF-1", "PROOF-2"
+	rt := &fixtureTeardownRuntime{
+		releaseRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured},
+		before:         map[string]error{uncommitted: errors.New("the runtime could not reach the pod's cluster")},
+		after:          map[string]error{committed: errors.New("the Secrets of the issue's Sandbox could not be deleted")},
+	}
+	sup, _ := newOutboxSupervisor(t, "proof", t.TempDir())
+	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.store = st
+
+	hour := func() time.Time { return time.Now().Add(time.Hour) }
+	runner := &outbox{
+		pool: pool, records: records, project: "proof", dispatchProject: "PROOF", supervisor: sup, trees: st,
+		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
+		now: hour, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: hour,
+	}
+	w := &workflowRuntime{pool: pool, records: records, projectID: "proof", dispatchProject: "PROOF", log: quietLogger(),
+		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute, now: hour, stateRun: stateTestRun}
+	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{recordedRepository: recordedRepositoryOf(w.recordedIssue)}}
+	w.idleRepositoryDrifted = s.podRepositoryDrifted
+	st.PublishWorkerEvents(w.queueWorkerEvent)
+
+	machines := map[string]*supervise.Machine{}
+	for _, key := range []string{uncommitted, committed} {
+		issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "PROOF", Tree: key, Title: "root", Phase: phase.Implementing, Generation: 1,
+			Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+		putOutboxIssue(t, pool, records, issue)
+		if _, err := st.OpenTreeLifecycle(ctx, "proof", key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("admit the tree of %s: %v", key, err)
+		}
+		token, err := claim.NewToken("proof", key, claim.RoleImplementer)
+		if err != nil {
+			t.Fatalf("claim token of %s: %v", key, err)
+		}
+		locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleImplementer})
+		if err != nil {
+			t.Fatalf("mint a locator for %s: %v", token, err)
+		}
+		rt.sandboxName = sandbox.SandboxName(token)
+		pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
+			Generation: issue.Generation, QueuedAt: time.Now().UTC()}
+		stored := supervise.Claim{Token: token, Project: "proof", Tree: key, Issue: key,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
+			State: supervise.StateIdle, Locator: &locator, Session: "ses-" + key + "-implementer",
+			SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
+		if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
+			t.Fatalf("seed the idle implementer of %s: %v", key, err)
+		}
+		if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+			t.Fatalf("restore the idle implementer of %s: %v", key, err)
+		}
+		machine, ok := sup.Machine(token)
+		if !ok {
+			t.Fatalf("no machine for %s", token)
+		}
+		if known, err := st.PutClaimActivity(ctx, token, issue.Generation, claim.SessionActivity{At: time.Now().UTC()}); err != nil || !known {
+			t.Fatalf("report the settled session of %s: known %t, %v", token, known, err)
+		}
+		machines[key] = machine
+		rt.ScriptPodRepository(token, issue.Repo)
+		rt.ScriptIssuePod(key, "pod-of-"+key)
+	}
+
+	for _, key := range []string{uncommitted, committed} {
+		w.releaseIdlePod(ctx, key)
+		var marked bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from issue_releases where issue = $1)`, key).Scan(&marked); err != nil {
+			t.Fatalf("read the mark of %s: %v", key, err)
+		}
+		if !marked {
+			kept, err := st.PodReleaseRecords(ctx, "proof", time.Time{})
+			t.Fatalf("the idle release of %s marked nothing; the pod's holds: %+v (%v)", key, kept.Holds, err)
+		}
+		for range 6 {
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox: %v", err)
+			}
+		}
+		if got := machines[key].Claim(); !got.Released() || got.Session == "" {
+			t.Fatalf("the implementer of %s = %s by %q with session %q, want it suspended by its release with its session kept",
+				key, got.State, got.SuspendedBy, got.Session)
+		}
+	}
+
+	for key, want := range map[string]bool{uncommitted: false, committed: true} {
+		var marks, sessions, podReleases int
+		var isCommitted bool
+		if err := pool.QueryRow(ctx, `select
+			(select count(*) from issue_releases where issue = $1),
+			(select coalesce(bool_or(committed), false) from issue_releases where issue = $1),
+			(select count(*) from issue_release_worker_sessions s join issue_releases m on m.id = s.issue_release_id where m.issue = $1),
+			(select count(*) from pod_releases where issue = $1)`, key).Scan(&marks, &isCommitted, &sessions, &podReleases); err != nil {
+			t.Fatalf("read the release of %s: %v", key, err)
+		}
+		if marks != 1 || isCommitted != want || sessions != 1 || podReleases != 0 {
+			t.Fatalf("%s: marks %d, committed %t, released sessions %d, pod releases %d; want one mark, committed %t, one session and no pod release",
+				key, marks, isCommitted, sessions, podReleases, want)
+		}
+	}
+	fixtureDump(t, dsn)
+}
