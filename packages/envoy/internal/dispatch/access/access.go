@@ -25,13 +25,13 @@
 // closing mark and its visibility_revision, an integer of microseconds that only rises: the
 // database raises it above the row's last value and its own clock at each write of the project's
 // visibility or closing mark, whoever writes it (next_visibility_revision). A process answers a
-// project's visibility or closing mark with the revision that labels it, and never below the
-// highest revision it answered for the project before (ServedRevisions), also after a restore of
-// the database put the row back below it: an answer below that floor raises the row above it
-// first, under the project's owner lock, and reads the project again (ReadAtServedRevision,
-// WrittenAnswerAtServedRevision). A new process remembers no answer, so it raises every project
-// before it answers one (RaiseEveryVisibilityRevision), and a raise that ends unfinished releases
-// every answer waiting on it (ServedRevisions.End).
+// project's visibility or closing mark with the revision that labels it. Its first answer requires
+// a committed raise for that project in this process. Reads share that raise with the background
+// start pass and read the answer after commit; access writes raise under their existing owner lock
+// and record only after commit. The highest actually answered revision and highest committed raise
+// are kept separately (ServedRevisions): a restore below either requires another raise. The start
+// pass gates no other project's answers. The shared raise and each access write take the project's
+// owner lock under a one-second idle limit (BoundVisibilityRaise).
 package access
 
 import (

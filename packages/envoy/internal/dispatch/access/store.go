@@ -199,10 +199,9 @@ func readProject(ctx context.Context, q store.Queryer, key string) (model.Projec
 // binds, whose sight the statement resolves in its own snapshot (ResolveArgumentSQL), and whether
 // that sight is a restricted member's. admin is whether the caller is an administrator whose
 // credential reaches the project (api's adminCredentialReaches): such a caller reads the project whatever
-// its sight, unless the statement finds them a restricted member. A wait before the read, such as on
-// the start raise, then answers what the credential sees at the read: a person taken off the
-// project's list during it is refused, and one narrowed to restricted, an administrator too, is
-// answered as restricted.
+// its sight, unless the statement finds them a restricted member. Each read after a shared revision
+// raise resolves sight again: a person taken off the project's list during the wait is refused,
+// and one narrowed to restricted, an administrator too, is answered as restricted.
 func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte, admin bool) (model.ProjectAccess, bool, error) {
 	reach := `(` + ProjectClause("p.key", "viewer.arg") + ` or $3::boolean and ` + ViewerFlag("viewer.arg", "open") + `)`
 	return queryProjectAccess(ctx, q, key, ResolveArgumentSQL("$2"), reach, key, credential, admin)
@@ -210,8 +209,8 @@ func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, 
 
 // CallerSight answers whether the credential CredentialArgument binds sees project key and whether
 // it is a restricted member's, resolved in q's snapshot (ResolveArgumentSQL). An access write reads
-// it under the project's lock, after its wait for the start raise, so a change of the caller's kind,
-// of their list or of the project's visibility during that wait decides the write.
+// it under the project's lock, so a change of the caller's kind, their list or the project's
+// visibility during the lock wait decides the write.
 func CallerSight(ctx context.Context, q store.Queryer, key string, credential []byte) (sees, restricted bool, err error) {
 	if err := q.QueryRow(ctx, `
 		select `+ProjectClause("$1::text", "viewer.arg")+`, not `+ViewerFlag("viewer.arg", "open")+`

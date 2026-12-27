@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,11 +46,13 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"restore_of_a_closing_project", restoreOfAClosingProject},
 		{"metrics_count_the_closing_projects", metricsCountTheClosingProjects},
 		{"a_refused_or_rolled_back_visibility_write_changes_nothing", aRefusedOrRolledBackVisibilityWriteChangesNothing},
-		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
+		{"a_failed_raise_refuses_its_project_alone", aFailedRaiseRefusesItsProjectAlone},
 		{"every_answer_path_keeps_its_rules_alone", everyAnswerPathKeepsItsRulesAlone},
 		{"a_raised_write_answer_reads_its_project_again", aRaisedWriteAnswerReadsItsProjectAgain},
 		{"a_held_read_answers_the_sight_after_its_wait", aHeldReadAnswersTheSightAfterItsWait},
 		{"a_held_write_answers_the_authority_after_its_wait", aHeldWriteAnswersTheAuthorityAfterItsWait},
+		{"a_new_process_raises_a_project_before_its_first_read", aNewProcessRaisesAProjectBeforeItsFirstRead},
+		{"a_held_project_holds_up_no_other_project", aHeldProjectHoldsUpNoOtherProject},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -430,11 +433,11 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 				map[string]any{"visibility": model.ProjectPrivate}, accessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 		}},
 	} {
-		stateBefore := storetest.VisibilityStateOf(t, f.database, "CLOSE")
 		answersBefore := map[string]visibilityFieldsAnswer{}
 		for _, answer := range f.answersOf(t, f.handler, "CLOSE") {
 			answersBefore[answer.what] = answer
 		}
+		stateBefore := storetest.VisibilityStateOf(t, f.database, "CLOSE")
 		changesBefore := f.accessRowsAndChanges(t, "CLOSE")
 		floorBefore := f.served.revisions.Floor("CLOSE")
 		step.act(step.name)
@@ -456,22 +459,43 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 	}
 }
 
-func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
+func aFailedRaiseRefusesItsProjectAlone(t *testing.T) {
 	f := newPathFixture(t, "AA")
 	before, _ := f.servedPublicThenRestored(t, "PRIV")
+	failedBefore := highestOf(0, f.answersOf(t, f.handler, "AA")...)
 
 	setVisibilityRevision(t, f.database, "AA", math.MaxInt64)
-	b := f.startServerB(t, true)
-	readTarget := "/api/v2/projects/PRIV/membership?person=" + accessFull
-	read := startResultRequest(b, f.accountRequest(readTarget))
-	testwait.Quiet(t, "step 2: B's GET "+readTarget, read, 2*time.Second, "AA's revision at the bigint ceiling makes each pass of "+
-		"B's start raise fail on AA, the first key, before it reaches PRIV, and B holds its read inside its own process: the test "+
-		"reads no state of that hold, and the span covers two of the raise's one-second retries")
+	b, _ := f.startServerBWith(t, func(options *testServerOptions) {
+		options.floorUnwaited = true
+		options.deploymentVisibilityReadWait = true
+	})
+	membership := visibilityAnswerPathNamed(t, "membership")
+	send := func(key string) (string, *httptest.ResponseRecorder) {
+		request := membership.request(t, f, key)
+		return "B's " + request.Method + " " + request.URL.String(), awaitResponse(t, startResultRequest(b, request))
+	}
+
+	failing, response := send("AA")
+	wantAccess(t, "step 2: "+failing+", whose raise would pass the bigint ceiling", response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
+		t.Errorf("step 2: %s answered Retry-After %q, want %d", failing, retry, startRaiseRetryAfter)
+	}
+	what, response := send("PRIV")
+	if answer, ok := visibilityAnswerOf(t, "step 2: "+what+", while AA's raise fails", response); ok {
+		answers := []visibilityFieldsAnswer{answer}
+		wantVisibility(t, "step 2", answers, model.ProjectPrivate)
+		wantAbove(t, "step 2", answers, before, "the highest revision A answered for PRIV before the restore")
+	}
 
 	setVisibilityRevision(t, f.database, "AA", 1)
-	if answer, ok := visibilityAnswerOf(t, "step 3: B's GET "+readTarget, awaitResponse(t, read)); ok {
-		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
-		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
+	again := testwait.Until(t, "step 3: "+failing+", sent again as its Retry-After asks, once AA's revision can rise", func() (*httptest.ResponseRecorder, bool) {
+		_, response := send("AA")
+		return response, response.Code != http.StatusServiceUnavailable
+	})
+	if answer, ok := visibilityAnswerOf(t, "step 3: "+failing+", sent again once AA's revision can rise", again); ok {
+		answers := []visibilityFieldsAnswer{answer}
+		wantVisibility(t, "step 3", answers, model.ProjectPublic)
+		wantAbove(t, "step 3", answers, failedBefore, "the highest revision A answered for AA before its raise failed")
 	}
 }
 
@@ -490,7 +514,7 @@ func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
 func aHeldReadAnswersTheSightAfterItsWait(t *testing.T) {
 	const narrowed, group = "narrowed@example.com", "ab-readers"
 	ctx := context.Background()
-	f := newPathFixture(t, "AA", "AB")
+	f := newPathFixture(t, "AB")
 	seedMember(t, f.database, f.deps, narrowed, "full", "")
 	f.listWithNoAnswer(t, "PRIV", accessFull)
 	f.listWithNoAnswer(t, "PRIV", narrowed)
@@ -517,7 +541,7 @@ func aHeldReadAnswersTheSightAfterItsWait(t *testing.T) {
 	for i, read := range reads {
 		requests[i] = newDispatchRequest(t, http.MethodGet, read.target, nil, read.login)
 	}
-	answers, release := f.holdRequests(t, "step 1: the four reads", requests...)
+	answers, release := f.holdReads(t, "step 1: the four reads", requests...)
 
 	for _, change := range []struct{ what, statement, login string }{
 		{"take " + accessFull + " off PRIV's list", `delete from project_access where project_key = 'PRIV' and principal_kind = 'person' and principal = $1`, accessFull},
@@ -587,7 +611,7 @@ func aHeldWriteAnswersTheAuthorityAfterItsWait(t *testing.T) {
 	for i, write := range writes {
 		requests[i] = write.request
 	}
-	answers, release := f.holdRequests(t, "step 2: the three writes", requests...)
+	answers, release := f.holdWrites(t, "step 2: the three writes", requests...)
 
 	for _, write := range writes {
 		if tag, err := f.database.Pool.Exec(ctx, write.change, write.changed); err != nil || tag.RowsAffected() != 1 {
@@ -602,6 +626,71 @@ func aHeldWriteAnswersTheAuthorityAfterItsWait(t *testing.T) {
 	}
 	if after := f.accessRowsAndChanges(t, "AB", "AC", "AD"); after != before {
 		t.Errorf("step 4: AB, AC and AD's lists and access changes are %s, want %s as before the writes: each refused write changes nothing", after, before)
+	}
+}
+
+func aNewProcessRaisesAProjectBeforeItsFirstRead(t *testing.T) {
+	for _, path := range visibilityAnswerPaths {
+		if path.write {
+			continue
+		}
+		t.Run(path.name, func(t *testing.T) {
+			f := newPathFixture(t, "AA")
+			before, _ := f.servedPublicThenRestored(t, "PRIV")
+			b, _ := f.serverBStuckOnAA(t, "step 2", before)
+			times := &visibilityReadTimes{}
+			request := path.request(t, f, "PRIV")
+			request = request.WithContext(context.WithValue(request.Context(), visibilityReadTimesKey{}, times))
+			sent := testwait.Now()
+			if !f.wantRaisedAnswer(t, "step 2", b, request, before) {
+				return
+			}
+			callerRead, readBy := times.seen()
+			if callerRead.IsZero() || readBy.IsZero() {
+				t.Fatalf("step 2: B read its caller by %v and read PRIV after its raise under the deadline %v; want both", callerRead, readBy)
+			}
+			if began := readBy.Add(-deploymentRaiseWait); began.Before(sent) || !began.Before(callerRead) {
+				t.Errorf("step 2: the %s window of B's first read of PRIV began %s after the request was sent, and the read of its caller ended %s after; "+
+					"want the window to begin once the request is sent and before that read ends", deploymentRaiseWait, began.Sub(sent), callerRead.Sub(sent))
+			}
+		})
+	}
+}
+
+func aHeldProjectHoldsUpNoOtherProject(t *testing.T) {
+	f := newPathFixture(t, "AA")
+	before, snapshot := f.servedPublicThenRestored(t, "PRIV")
+	f.writePublic(t, "step 1: the owner's write of public on AA", "AA")
+	heldBefore := highestOf(0, f.answersOf(t, f.handler, "AA")...)
+	restoreProjectRows(t, f.database, snapshot)
+
+	b, hold := f.serverBStuckOnAA(t, "step 2", before)
+	write, read := visibilityAnswerPathNamed(t, "write"), visibilityAnswerPathNamed(t, "access")
+	f.wantRaisedAnswer(t, "step 2", b, write.request(t, f, "PRIV"), before)
+	f.wantRaisedAnswer(t, "step 2", b, read.request(t, f, "PRIV"), before)
+	rows := f.accessRowsAndChanges(t, "PRIV")
+
+	watched := &watchedWrite{}
+	heldWrite := write.request(t, f, "AA")
+	heldWrite = heldWrite.WithContext(context.WithValue(heldWrite.Context(), watchedWriteKey{}, watched))
+	writeName := "B's " + heldWrite.Method + " " + heldWrite.URL.String()
+	written := startResultRequest(b, heldWrite)
+	backend := awaitQueuedWrite(t, hold, "step 2: "+writeName, watched, written)
+
+	heldRead := read.request(t, f, "AA")
+	readName := "B's " + heldRead.Method + " " + heldRead.URL.String()
+	sent := testwait.Now()
+	f.wantRefusedPastTheWait(t, startResultRequest(b, heldRead), sent, deploymentRaiseWait, readName, "the test holds AA's owner lock", rows)
+	if early, ended := storetest.WaitForQueuedBehind(t, hold.Tx, backend, written); ended {
+		t.Fatalf("step 2: %s answered %d (%.400s) while the test holds AA's owner lock, want it to outwait the refused read of AA",
+			writeName, early.Code, early.Body.String())
+	}
+
+	hold.Release()
+	if answer, ok := visibilityAnswerOf(t, "step 3: "+writeName+", once AA's owner lock is free", awaitResponse(t, written)); ok {
+		answers := []visibilityFieldsAnswer{answer}
+		wantVisibility(t, "step 3", answers, model.ProjectPublic)
+		wantAbove(t, "step 3", answers, heldBefore, "the highest revision A answered for AA before the restore")
 	}
 }
 
@@ -620,47 +709,135 @@ func (f visibilityFieldsFixture) accessRowsAndChanges(t *testing.T, keys ...stri
 	return "lists [" + rows + "], changes [" + changes + "]"
 }
 
-func (f visibilityFieldsFixture) heldServerB(t *testing.T, what string, set func(*testServerOptions)) (http.Handler, func()) {
-	t.Helper()
-	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
-	b, _ := f.startServerBWith(t, func(options *testServerOptions) {
-		options.floorUnwaited = true
-		set(options)
-	})
-	if _, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, what+": B's start raise", (<-chan struct{})(nil)); ok {
-		t.Fatalf("%s: B's start raise ended without waiting on AA's owner lock, which the test holds", what)
+type heldProjects map[string]*lockstep.Hold
+
+func (h heldProjects) release() {
+	for _, hold := range h {
+		hold.Release()
 	}
-	return b, hold.Release
 }
 
-func (f visibilityFieldsFixture) holdRequests(t *testing.T, what string, requests ...*http.Request) ([]<-chan *httptest.ResponseRecorder, func()) {
+func (f visibilityFieldsFixture) holdProjects(t *testing.T, keys ...string) heldProjects {
 	t.Helper()
-	b, release := f.heldServerB(t, what, func(options *testServerOptions) { options.tracer = heldCallerReads{} })
+	holds := heldProjects{}
+	for _, key := range keys {
+		if holds[key] == nil {
+			holds[key] = lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: key + "'s owner lock"}, store.ProjectOwner(key))
+		}
+	}
+	return holds
+}
+
+func projectNamedBy(request *http.Request) string {
+	return strings.Split(request.URL.Path, "/")[4]
+}
+
+func projectsNamedBy(requests []*http.Request) []string {
+	keys := make([]string, len(requests))
+	for i, request := range requests {
+		keys[i] = projectNamedBy(request)
+	}
+	return keys
+}
+
+func (f visibilityFieldsFixture) heldServerB(t *testing.T, what string, keys []string, set func(*testServerOptions)) (http.Handler, heldProjects) {
+	t.Helper()
+	holds := f.holdProjects(t, keys...)
+	b, _ := f.startServerBWith(t, func(options *testServerOptions) {
+		options.floorUnwaited = true
+		options.lifetime = context.WithValue(t.Context(), startRaiseKey{}, true)
+		set(options)
+	})
+	testcleanup.Add(t, holds.release)
+	if _, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, what+": B's start raise", (<-chan struct{})(nil)); ok {
+		t.Fatalf("%s: B's start raise ended without waiting on an owner lock of %v, which the test holds", what, keys)
+	}
+	return b, holds
+}
+
+func (f visibilityFieldsFixture) serverBStuckOnAA(t *testing.T, step string, before int64) (http.Handler, *lockstep.Hold) {
+	t.Helper()
+	b, holds := f.heldServerB(t, step, []string{"AA"}, func(options *testServerOptions) {
+		options.deploymentVisibilityReadWait = true
+		options.tracer = multitracer.New(unboundedStartRaise{}, visibilityReadTrace{})
+		options.oidc = visibilityReadTokens{options.oidc}
+	})
+	if held := storetest.VisibilityStateOf(t, f.database, "PRIV").Revision; held >= before {
+		t.Fatalf("%s: PRIV's row holds revision %d while B's start raise waits on AA's owner lock, want the restored one, below %d: "+
+			"a start raise that reached PRIV first would hide a missing raise at B's first answer", step, held, before)
+	}
+	return b, holds["AA"]
+}
+
+func (f visibilityFieldsFixture) wantRaisedAnswer(t *testing.T, step string, b http.Handler, request *http.Request, before int64) bool {
+	t.Helper()
+	what := step + ": B's " + request.Method + " " + request.URL.String() + ", while its start raise waits on AA's owner lock"
+	answer, ok := visibilityAnswerOf(t, what, awaitResponse(t, startResultRequest(b, request)))
+	if !ok {
+		return false
+	}
+	answers := []visibilityFieldsAnswer{answer}
+	wantVisibility(t, step, answers, model.ProjectPrivate)
+	wantAbove(t, step, answers, before, "the highest revision A answered for PRIV before the restore")
+	wantStored(t, step, f.database, "PRIV", answers)
+	return true
+}
+
+func (f visibilityFieldsFixture) holdWrites(t *testing.T, what string, requests ...*http.Request) ([]<-chan *httptest.ResponseRecorder, func()) {
+	t.Helper()
+	b, _ := f.startServerBWith(t, func(options *testServerOptions) { options.tracer = connectionWatch{} })
+	holds := f.holdProjects(t, projectsNamedBy(requests)...)
+	answers := make([]<-chan *httptest.ResponseRecorder, len(requests))
+	for i, request := range requests {
+		watched := &watchedWrite{}
+		answers[i] = startResultRequest(b, request.WithContext(context.WithValue(request.Context(), watchedWriteKey{}, watched)))
+		awaitQueuedWrite(t, holds[projectNamedBy(request)], what+": B's "+request.Method+" "+request.URL.String(), watched, answers[i])
+	}
+	return answers, holds.release
+}
+
+func awaitQueuedWrite(t *testing.T, hold *lockstep.Hold, what string, watched *watchedWrite, answered <-chan *httptest.ResponseRecorder) uint32 {
+	t.Helper()
+	return testwait.UntilBeforeAnswer(t, "its transaction to wait on "+hold.Name+", as any access write does", what, answered, func() (uint32, bool) {
+		for _, statement := range watched.all() {
+			if statement.sql != "begin" {
+				continue
+			}
+			queued, err := storetest.QueuedBehind(context.Background(), hold.Tx, statement.pid)
+			if err != nil {
+				t.Fatalf("%s: read what its transaction waits on: %v", what, err)
+			}
+			if queued {
+				return statement.pid, true
+			}
+		}
+		return 0, false
+	})
+}
+
+func (f visibilityFieldsFixture) holdReads(t *testing.T, what string, requests ...*http.Request) ([]<-chan *httptest.ResponseRecorder, func()) {
+	t.Helper()
+	b, holds := f.heldServerB(t, what, projectsNamedBy(requests), func(options *testServerOptions) {
+		options.tracer = multitracer.New(unboundedStartRaise{}, heldCallerReads{})
+	})
 	resolved := make([]*atomic.Bool, len(requests))
 	answers := make([]<-chan *httptest.ResponseRecorder, len(requests))
 	for i, request := range requests {
 		resolved[i] = &atomic.Bool{}
 		answers[i] = startResultRequest(b, request.WithContext(context.WithValue(request.Context(), heldCallerKey{}, resolved[i])))
 	}
-	early := testwait.Until(t, what+": each request's caller resolved at authentication", func() (*httptest.ResponseRecorder, bool) {
-		for _, answer := range answers {
-			select {
-			case response := <-answer:
-				return response, true
-			default:
+	for i, request := range requests {
+		hold := holds[projectNamedBy(request)]
+		read := what + ": B's " + request.Method + " " + request.URL.String()
+		testwait.UntilBeforeAnswer(t, "its caller to resolve at authentication and its project's raise to wait on "+hold.Name, read, answers[i], func() (int, bool) {
+			raises, err := storetest.LockWaiters(context.Background(), hold.Tx)
+			if err != nil {
+				t.Fatalf("%s: count the raises that wait on %s: %v", read, hold.Name, err)
 			}
-		}
-		for _, read := range resolved {
-			if !read.Load() {
-				return nil, false
-			}
-		}
-		return nil, true
-	})
-	if early != nil {
-		t.Fatalf("%s: a held request answered (%d %.400s) while B's start raise waits on AA's owner lock", what, early.Code, early.Body.String())
+			return raises, resolved[i].Load() && raises > 0
+		})
 	}
-	return answers, release
+	return answers, holds.release
 }
 
 type heldCallerKey struct{}
@@ -679,6 +856,26 @@ func (heldCallerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 func (heldCallerReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if resolved, ok := ctx.Value(heldCallerReadKey{}).(*atomic.Bool); ok && data.Err == nil {
 		resolved.Store(true)
+	}
+}
+
+type startRaiseKey struct{}
+
+type startRaiseBoundKey struct{}
+
+type unboundedStartRaise struct{ connectionWatch }
+
+func (u unboundedStartRaise) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = u.connectionWatch.TraceQueryStart(ctx, conn, data)
+	if ctx.Value(startRaiseKey{}) != nil && strings.Contains(data.SQL, "lock_timeout") {
+		return context.WithValue(ctx, startRaiseBoundKey{}, true)
+	}
+	return ctx
+}
+
+func (unboundedStartRaise) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(startRaiseBoundKey{}) != nil && data.Err == nil {
+		_ = conn.PgConn().Exec(ctx, `set local lock_timeout = 0`).Close()
 	}
 }
 

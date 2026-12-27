@@ -14,7 +14,7 @@ const startRaiseLockBound = 5 * time.Second
 
 const startRaiseRetry = time.Second
 
-const startRaiseWait = time.Second
+const visibilityReadWait = time.Second
 
 const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
 
@@ -46,27 +46,20 @@ type closingGaugesRead struct {
 }
 
 func (s *server) startServedRevisions() {
-	wait := cmp.Or(s.deps.StartRaiseWait, startRaiseWait)
-	s.revisions = access.NewServedRevisions(wait)
+	s.revisions = access.NewServedRevisions(cmp.Or(s.deps.VisibilityReadWait, visibilityReadWait))
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		s.revisions.MarkReady()
 		return
 	}
 	pool := s.deps.Store.Pool
 	s.detached.Go(func() {
-		defer s.revisions.End()
 		polls := s.pollClock()
 		for {
-			err := access.RaiseEveryVisibilityRevision(s.lifetime, pool, startRaiseLockBound)
-			if err == nil {
-				s.revisions.MarkReady()
+			err := s.revisions.RaiseEveryVisibilityRevision(s.lifetime, pool, startRaiseLockBound)
+			if err == nil || s.lifetime.Err() != nil {
 				return
 			}
-			if s.lifetime.Err() != nil {
-				return
-			}
-			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, requests that answer a project's visibility revision are refused 503 VISIBILITY_NOT_READY after startup_wait from the raise's start",
-				"retry_in", startRaiseRetry, "startup_wait", wait, "error", err)
+			s.log().Error("dispatch: the start raise of every project's visibility revision failed; a project this process has not raised is raised before this process first answers its visibility revision",
+				"retry_in", startRaiseRetry, "error", err)
 			if polls.Sleep(s.lifetime, startRaiseRetry) != nil {
 				return
 			}

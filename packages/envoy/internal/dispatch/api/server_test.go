@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -287,12 +286,12 @@ type testServerOptions struct {
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
 	floorUnwaited                bool
-	deploymentStartRaiseWait     bool
+	deploymentVisibilityReadWait bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
 
-const testStartRaiseWait = 10 * time.Minute
+const testVisibilityReadWait = 10 * time.Minute
 
 const takeOverWaitBound = 2 * time.Second
 
@@ -551,8 +550,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
-	if !options.deploymentStartRaiseWait {
-		deps.StartRaiseWait = testStartRaiseWait
+	if !options.deploymentVisibilityReadWait {
+		deps.VisibilityReadWait = testVisibilityReadWait
 	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
@@ -621,13 +620,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 
 func awaitStartRaise(t testing.TB, served *server) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	settled := testwait.Until(t, "the start raise of every project's visibility revision", func() (error, bool) {
-		err := served.revisions.Ready(ctx)
-		return err, !errors.Is(err, access.ErrRaisePending)
-	})
-	if settled != nil {
-		t.Errorf("the start raise of every project's visibility revision: %v", settled)
+	if err := served.detached.WaitContext(testwait.Context(t)); err != nil {
+		t.Errorf("the start raise of every project's visibility revision did not end: %v", err)
 	}
 }
 

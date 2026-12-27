@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's access and membership API descriptions state the per-project visibility gate:
+  the first answer waits for that project's committed revision raise, not for every project's
+  startup raise. Reads that cannot raise or reread within their own deadline return
+  `503 VISIBILITY_NOT_READY` with `Retry-After: 1`. Access writes wait for their own project's
+  lock and raise in their transaction when needed. The response fields and refusal code stay
+  unchanged.
+time: 2026-12-27T12:15:00Z
+custom:
+    Issue: INFRA-9504

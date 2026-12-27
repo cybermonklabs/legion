@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,8 +61,8 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 		run   func(t *testing.T, path visibilityAnswerPath)
 		reads bool
 	}{
-		{name: "wait", run: anAnswerWaitsForTheStartRaise}, {name: "raise", run: anAnswerBelowTheFloorRaisesTheRow},
-		{name: "record", run: anAnswerIsRecordedAsServed}, {name: "bound", run: anAnswerPastItsWaitIsRefused},
+		{name: "wait", run: anAnswerWaitsForItsOwnProject}, {name: "raise", run: anAnswerBelowTheFloorRaisesTheRow},
+		{name: "record", run: anAnswerIsRecordedAsServed}, {name: "bound", run: anAnswerPastItsWaitIsRefused, reads: true},
 		{name: "repair", run: aRepairPastItsWaitIsRefused, reads: true},
 		{name: "arrival", run: aRereadsWindowBeginsAtTheRequestsArrival, reads: true},
 	} {
@@ -72,6 +74,8 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 		}
 	}
 	t.Run("repair_then_write", aRepairLeavesALaterWriteItsLockWait)
+	t.Run("write_whose_raise_fails", aWriteWhoseRaiseFailsChangesNothing)
+	t.Run("write_that_stops", aStoppedWriteFreesItsProjectsLock)
 }
 
 func visibilityAnswerPathNamed(t *testing.T, name string) visibilityAnswerPath {
@@ -231,70 +235,72 @@ func wantFloorUnset(t *testing.T, f visibilityFieldsFixture) {
 	}
 }
 
-func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
-	f := newPathFixture(t, "AA")
-	before, _ := f.servedPublicThenRestored(t, "PRIV")
-
-	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
-	b := f.startServerB(t, true)
-	request := path.request(t, f, "PRIV")
-	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
-	answered := startResultRequest(b, request)
-	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 3: B's start raise", answered); ok {
-		t.Fatalf("step 3: %s answered (%d %.400s) before B's start raise waited on AA's owner lock, which the test holds",
-			what, early.Code, early.Body.String())
+func anAnswerWaitsForItsOwnProject(t *testing.T, path visibilityAnswerPath) {
+	f := newPathFixture(t)
+	b, served := f.startServerBWith(t, func(options *testServerOptions) {
+		options.tracer = connectionWatch{}
+	})
+	wait, quiet := testVisibilityReadWait, time.Second
+	if path.write {
+		wait, quiet = visibilityReadWait, deploymentRaiseWait+time.Second
 	}
-	testwait.Quiet(t, "step 3: "+what, answered, time.Second, "AA sorts before PRIV, so the held lock keeps B's start raise from "+
-		"PRIV, and B holds the answer inside its own process until the raise ends: the test reads no state of that hold, and "+
-		"synctest does not reach B's database connections")
+	served.revisions = access.NewServedRevisions(wait)
+	state := storetest.VisibilityStateOf(t, f.database, "PRIV")
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+	request := path.request(t, f, "PRIV")
+	what := "B's first " + request.Method + " " + request.URL.String() + ", alone"
+	watched := &watchedWrite{}
+	answered := startResultRequest(b, request.WithContext(context.WithValue(request.Context(), watchedWriteKey{}, watched)))
+	if path.write {
+		awaitQueuedWrite(t, hold, what, watched, answered)
+	} else if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, what, answered); ok {
+		t.Fatalf("%s answered %d %.400s before its first raise waited on PRIV's owner lock", what, early.Code, early.Body.String())
+	}
+	testwait.Quiet(t, what, answered, quiet, "the request needs its own project's owner lock, which the test holds")
 
 	hold.Release()
-	if answer, ok := visibilityAnswerOf(t, "step 4: "+what, awaitResponse(t, answered)); ok {
-		wantVisibility(t, "step 4", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
-		wantAbove(t, "step 4", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
+	if answer, ok := visibilityAnswerOf(t, what+" once PRIV's owner lock is free", awaitResponse(t, answered)); ok {
+		answers := []visibilityFieldsAnswer{answer}
+		wantVisibility(t, what, answers, model.ProjectPrivate)
+		wantAbove(t, what, answers, state.Revision, "PRIV's revision before this process's first answer")
+		wantStored(t, what, f.database, "PRIV", answers)
 	}
 }
 
 func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
-	f := newPathFixture(t, "AA")
-	b, served := f.startServerBWith(t, func(options *testServerOptions) {
-		options.deploymentStartRaiseWait = true
-	})
-	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
+	f := newPathFixture(t)
 	rows := f.accessRowsAndChanges(t, "PRIV")
 	state := storetest.VisibilityStateOf(t, f.database, "PRIV")
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
-	sent := testwait.Now()
-	served.startServedRevisions()
-	answered := startResultRequest(b, request)
-	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", answered); ok {
-		t.Fatalf("step 1: %s answered %d before B's start raise waited on AA's owner lock", what, early.Code)
-	}
-	t.Run("first_request", func(t *testing.T) {
-		f.wantRefusedPastTheWait(t, answered, sent, deploymentRaiseWait, what,
-			"B's start raise waits on AA's owner lock", rows)
+	b, holds := f.heldServerB(t, what, []string{"PRIV"}, func(options *testServerOptions) {
+		options.deploymentVisibilityReadWait = true
+		options.tracer = unboundedStartRaise{}
 	})
-	t.Run("after_startup_window", func(t *testing.T) {
-		later := path.request(t, f, "PRIV")
+	t.Run("first_request", func(t *testing.T) {
 		sent := testwait.Now()
-		f.wantRefusedPastTheWait(t, startResultRequest(b, later), sent, 0, what+" sent after the startup window",
-			"the same start raise still waits on AA's owner lock", rows)
+		f.wantRefusedPastTheWait(t, startResultRequest(b, request), sent, deploymentRaiseWait, what,
+			"B's shared first raise waits on PRIV's owner lock", rows)
+	})
+	t.Run("later_request_gets_its_own_window", func(t *testing.T) {
+		sent := testwait.Now()
+		f.wantRefusedPastTheWait(t, startResultRequest(b, path.request(t, f, "PRIV")), sent, deploymentRaiseWait, what+" sent again",
+			"the same shared first raise still waits on PRIV's owner lock", rows)
 	})
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
-		t.Errorf("step 2: PRIV's state row is %+v after the two refusals, want %+v", after, state)
+		t.Errorf("PRIV's state row is %+v after the two refusals, want %+v", after, state)
 	}
 
-	hold.Release()
-	if answer, ok := f.answerSentAgain(t, b, path, what, "B's start raise could end"); ok {
-		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
-		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, state.Revision, "PRIV's revision before B's real start raise could reach it")
+	holds.release()
+	if answer, ok := f.answerSentAgain(t, b, path, what, "PRIV's owner lock is free"); ok {
+		wantVisibility(t, what, []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
+		wantAbove(t, what, []visibilityFieldsAnswer{answer}, state.Revision, "PRIV's revision before its first committed raise")
 	}
 }
 
 func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t)
-	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.deploymentStartRaiseWait = true })
+	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.deploymentVisibilityReadWait = true })
 	floor := f.floorAboveTheClock(t, served, "PRIV")
 	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
@@ -337,11 +343,11 @@ func aRereadsWindowBeginsAtTheRequestsArrival(t *testing.T, path visibilityAnswe
 	if callerRead.IsZero() || rereadBy.IsZero() {
 		t.Fatalf("%s read its caller by %v and read PRIV again under the deadline %v; want both", what, callerRead, rereadBy)
 	}
-	began := rereadBy.Add(-testStartRaiseWait)
+	began := rereadBy.Add(-testVisibilityReadWait)
 	if began.Before(sent) || !began.Before(callerRead) {
 		t.Errorf("%s: its reread's %s window began %s after the request was sent, and the first read of its caller ended %s after; "+
 			"want the window to begin once the request is sent and before that read ends, so the read uses the window up",
-			what, testStartRaiseWait, began.Sub(sent), callerRead.Sub(sent))
+			what, testVisibilityReadWait, began.Sub(sent), callerRead.Sub(sent))
 	}
 }
 
@@ -411,7 +417,7 @@ func (visibilityReadTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 func aRepairLeavesALaterWriteItsLockWait(t *testing.T) {
 	f := newPathFixture(t)
 	b, served := f.startServerBWith(t, func(options *testServerOptions) {
-		options.deploymentStartRaiseWait = true
+		options.deploymentVisibilityReadWait = true
 		options.store = storetest.SingleConnection(t, f.database)
 	})
 	floor := f.floorAboveTheClock(t, served, "PRIV")
@@ -465,4 +471,118 @@ func anAnswerIsRecordedAsServed(t *testing.T, path visibilityAnswerPath) {
 		t.Errorf("step 3: A's floor for PRIV after %s is %d, want %d, the revision it answered: the handler records its answer "+
 			"as served before it writes it, so the returned response orders this read after that record", answer.what, floor, answer.VisibilityRevision)
 	}
+}
+
+func aWriteWhoseRaiseFailsChangesNothing(t *testing.T) {
+	f := newPathFixture(t)
+	wantFloorUnset(t, f)
+	setVisibilityRevision(t, f.database, "PRIV", math.MaxInt64)
+	rows := f.accessRowsAndChanges(t, "PRIV")
+	state := storetest.VisibilityStateOf(t, f.database, "PRIV")
+	for _, write := range []struct {
+		name, method, target string
+		body                 any
+	}{
+		{"add a person", http.MethodPut, "/api/v2/projects/PRIV/access/persons/" + accessFull, nil},
+		{"remove a person", http.MethodDelete, "/api/v2/projects/PRIV/access/persons/" + accessRestricted, nil},
+		{"change the owner", http.MethodPut, "/api/v2/projects/PRIV/access", map[string]any{"owner": accessFull}},
+	} {
+		response := f.send(t, write.method, write.target, write.body, accessOwner)
+		what := write.name + ", whose raise would pass the bigint ceiling"
+		wantAccess(t, what, response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+		if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
+			t.Errorf("%s answered Retry-After %q, want %d", what, retry, startRaiseRetryAfter)
+		}
+		if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
+			t.Errorf("%s left %s, want %s: a rolled-back write changes nothing", what, after, rows)
+		}
+		if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
+			t.Errorf("%s left PRIV's state row %+v, want %+v", what, after, state)
+		}
+		if owner, err := access.ReadOwner(context.Background(), f.database.Pool, "PRIV"); err != nil || owner == nil || *owner != accessOwner {
+			t.Errorf("%s changed PRIV's owner (%v), want it still %s", what, err, accessOwner)
+		}
+		if floor := f.served.revisions.Floor("PRIV"); floor != 0 {
+			t.Errorf("%s left PRIV's served floor at %d, want 0", what, floor)
+		}
+	}
+
+	setVisibilityRevision(t, f.database, "PRIV", 1)
+	again := "add a person, once PRIV's revision can rise"
+	if answer, ok := f.answerAlone(t, again, f.handler, visibilityAnswerPathNamed(t, "write"), "PRIV"); ok {
+		answers := []visibilityFieldsAnswer{answer}
+		wantVisibility(t, again, answers, model.ProjectPrivate)
+		wantAbove(t, again, answers, 1, "PRIV's revision before the write")
+		wantStored(t, again, f.database, "PRIV", answers)
+		if floor := f.served.revisions.Floor("PRIV"); floor != answer.VisibilityRevision {
+			t.Errorf("%s: PRIV's served floor is %d after the commit, want %d", again, floor, answer.VisibilityRevision)
+		}
+	}
+}
+
+type stoppedWriteKey struct{}
+
+type stoppedWrite struct {
+	stopped bool
+	backend chan uint32
+	resume  chan struct{}
+}
+
+type stopOnceLocked struct{}
+
+func (stopOnceLocked) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	const stoppedFor = 10 * time.Second
+	write, ok := ctx.Value(stoppedWriteKey{}).(*stoppedWrite)
+	if !ok || write.stopped {
+		return ctx
+	}
+	var locks int
+	if err := conn.QueryRow(context.Background(), `
+		select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
+	`).Scan(&locks); err != nil || locks == 0 {
+		return ctx
+	}
+	write.stopped = true
+	write.backend <- conn.PgConn().PID()
+	testwait.Within(write.resume, stoppedFor)
+	return ctx
+}
+
+func (stopOnceLocked) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func aStoppedWriteFreesItsProjectsLock(t *testing.T) {
+	f := newPathFixture(t)
+	b, _ := f.startServerBWith(t, func(options *testServerOptions) { options.tracer = stopOnceLocked{} })
+	path := visibilityAnswerPathNamed(t, "write")
+	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
+	write := &stoppedWrite{backend: make(chan uint32, 1), resume: make(chan struct{})}
+	request := path.request(t, f, "PRIV")
+	what := request.Method + " " + request.URL.Path + ", stopped once it holds PRIV's owner lock,"
+	answered := startResultRequest(b, request.WithContext(context.WithValue(request.Context(), stoppedWriteKey{}, write)))
+	backend := testwait.UntilBeforeAnswer(t, "it to stop with PRIV's owner lock", what, answered, func() (uint32, bool) {
+		select {
+		case backend := <-write.backend:
+			return backend, true
+		default:
+			return 0, false
+		}
+	})
+	testwait.UntilBeforeAnswer(t, "PostgreSQL to end its session", what, answered, func() (int, bool) {
+		var sessions int
+		if err := f.database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where pid = $1`, int64(backend)).Scan(&sessions); err != nil {
+			t.Fatalf("read whether backend %d is there: %v", backend, err)
+		}
+		return sessions, sessions == 0
+	})
+	close(write.resume)
+	if response := testwait.Receive(t, what+" to fail once it goes on", answered); response.Code < http.StatusInternalServerError {
+		t.Errorf("%s answered %d %.400s after PostgreSQL ended its session, want a failure", what, response.Code, response.Body.String())
+	}
+	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
+		t.Errorf("%s left %s, want %s", what, after, rows)
+	}
+	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
+		t.Errorf("%s left PRIV's state row %+v, want %+v", what, after, state)
+	}
+	f.answerAlone(t, "a later write, with the freed lock", b, path, "PRIV")
 }

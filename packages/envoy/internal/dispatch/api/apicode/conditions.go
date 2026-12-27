@@ -1084,8 +1084,8 @@ var (
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}
 	// VisibilityRaisePending is an answer whose visibility revision cannot be served because the
-	// start raise is unfinished or stopped, a read or an access write that does not set visibility
-	// finds no state row, or its read's repair transaction failed.
+	// project's raise or the reread after it failed, a read's deadline for them passed, or a read
+	// or an access write that does not set visibility finds no state row.
 	VisibilityRaisePending = Condition{"visibility revision raise not finished"}
 )
 

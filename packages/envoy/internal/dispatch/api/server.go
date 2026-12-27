@@ -393,14 +393,13 @@ type Deps struct {
 	// Clock, so a test that holds the server's clock still, as many of this package's do, still has
 	// these waits end on the wall clock.
 	PollClock clock.Clock
-	// StartRaiseWait is the process-wide window from its start raise's beginning in which
-	// visibility answers wait for that raise; after it, an unfinished raise is refused at once.
-	// It also bounds each visibility read's wait for a shared repair and every reread, counted
-	// from request arrival before authentication or sight reads. The shared repair belongs to
-	// the project, not the request: each of its two waiting statements gets half this window,
-	// and its own backstop is twice this window so PostgreSQL ends a wait before the client does.
-	// Zero uses the deployment's startRaiseWait; tests may set a longer window.
-	StartRaiseWait time.Duration
+	// VisibilityReadWait bounds each visibility read's wait for its project's shared raise and
+	// every reread, counted from request arrival before authentication or sight reads. The shared
+	// raise belongs to the project, not the request: where a read starts it, each of its two
+	// waiting statements gets half this window, and its own backstop is twice this window so
+	// PostgreSQL ends a wait before the client does.
+	// Zero uses the deployment's visibilityReadWait; tests may set a longer window.
+	VisibilityReadWait time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster

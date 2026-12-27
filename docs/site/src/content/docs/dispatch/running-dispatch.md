@@ -748,9 +748,16 @@ attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 Each server process reads both from the database at its start and every 15 seconds after, on a timer of its own, and a scrape answers the last read that succeeded and runs no SQL; every process answers the same values, so an alert takes their `max`, not their `sum`.
 A read that fails, or takes longer than 2 seconds, logs a warning and leaves the last read in place; until a first read succeeds, a scrape writes no sample of either, so a reader sees both series absent rather than a number nothing read.
 
-After a start, a server process refuses every read and write of a project's access and every membership read with `503 VISIBILITY_NOT_READY` and `Retry-After: 1`, for every project, until it has raised the visibility revision of each project once.
-It raises a project under that project's owner lock, so one project whose lock stays held keeps the process refusing these requests for all projects, with no bound on how long.
-`/readyz` does not wait for the raise, so a release can end the old processes before a new one answers these requests.
+After a start, a server process answers a read or write of a project's access, or a membership read, only once it has committed a raise of that project's visibility revision.
+A background pass raises every project once, and a project's first read or access write raises it earlier where the pass has not reached it.
+Each raise takes that project's owner lock, so a lock that stays held affects its own project alone, and no other project's read or access write waits for it.
+While another session holds the lock of a project that the process has not raised yet, that project's access and membership reads share one raise, hold no connection while they wait, and are refused for as long as the lock stays held.
+Each such read waits for the raise and reads again no later than one second after it arrived; if the raise fails or that deadline passes, it gets `503 VISIBILITY_NOT_READY` and `Retry-After: 1`.
+After a successful raise, the read reads the row again after the raise has committed.
+The first database read runs without that deadline and keeps ordinary database errors.
+An access write does not wait for the pass: it waits for its own project's owner lock and raises the revision under that lock as needed, in the write's own transaction.
+The shared raise and each access write set transaction-local `idle_in_transaction_session_timeout` to one second before they take the lock, so PostgreSQL frees it if the server is lost while idle with its connection still open.
+`/readyz` does not wait for the pass, so a release can end the old processes while a new one still refuses the reads of a held project.
 Each pass that fails logs `dispatch: the start raise of every project's visibility revision failed` at ERROR, and its `error` names each project that is still held.
 This query, run in Dispatch's database, answers the session that holds the lock of the project `ACME`:
 

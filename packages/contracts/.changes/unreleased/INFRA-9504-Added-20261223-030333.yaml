@@ -6,19 +6,20 @@ body: |-
   `visibility_revision`, an integer of microseconds that only rises, at each write of the
   project's visibility or closing mark and at each Dispatch process's start, and never goes below
   one the same Dispatch process answered for the project before the request's read, apart from
-  the stored first answer that a keyed write's repeat returns. The routes that answer either schema
-  declare a new refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, while the start raise is
-  unfinished or stopped, a visibility-state row is missing on a read or an access write that
-  does not set visibility, or a read's revision repair fails. A visibility write restores a
-  missing state row with closing false. The startup waiting window is one second for the
-  process; later requests are refused at once until the raise succeeds. A visibility read's
-  deadline for repair waits and rereads is request arrival plus one second, recorded before the
-  caller's sight is read; its first database read runs without it. Each process shares one
-  repair per project, independent of every request. It only raises the row, with a 500-millisecond
-  PostgreSQL statement_timeout for the owner lock and row update separately, and its own
-  two-second backstop. Waiting reads hold no connection, read again after success within their
-  own deadlines, and are refused immediately after failure. Every reread checks the served
-  revision again, including after another restore.
+  the stored first answer that a keyed write's repeat returns. Before a Dispatch process first
+  answers a project's visibility revision, it commits a raise of that project's revision, without
+  holding up any other project's requests. The routes that answer either schema declare a new
+  refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, when a raise or reread fails, a read's
+  deadline for them passes, or a visibility-state row is missing on a read or an access write that
+  does not set visibility. A visibility write raises the revision in its own update, whose failure
+  is an ordinary database error, and restores a missing state row with closing false. A visibility
+  read's deadline for raise waits and rereads is request arrival plus one
+  second, recorded before the caller's sight is read; its first database read runs without it.
+  Each process shares one raise per project, independent of every request. A raise that a read
+  starts has a 500-millisecond PostgreSQL statement_timeout for the owner lock and row update
+  separately, and its own two-second backstop. Waiting reads hold no connection, read again after
+  success within their own deadlines, and are refused immediately after failure. Every reread
+  compares the revision again, including after another restore.
 time: 2026-12-23T03:03:33Z
 custom:
     Issue: INFRA-9504

@@ -26,15 +26,18 @@ var (
 	visibilityNotReadyRefusal  = apicode.Refusal{Condition: apicode.VisibilityRaisePending, Code: apicode.VisibilityNotReady}
 )
 
-var visibilityNotReadyNote = fmt.Sprintf("While this process's start raise is unfinished, requests wait only until %s after that raise began; "+
-	"later requests are refused at once. A read's deadline for repair waits and rereads is request arrival plus %s, recorded before the "+
-	"caller's sight is read; its first database read runs without that deadline. This process shares one repair per project, independent "+
-	"of every request. A repair only raises the row, with half that interval as PostgreSQL's statement_timeout for the owner lock and "+
-	"the row update separately, and twice that interval as its own backstop. Waiting reads hold no connection, read again after success "+
-	"within their own deadlines, and are refused immediately after failure. Every reread checks the served revision again. An unfinished or stopped start raise, a missing "+
-	"visibility-state row on a read or an access write that does not set visibility, or a failed repair is 503 VISIBILITY_NOT_READY with "+
-	"Retry-After: %d; a refused write writes nothing. A visibility write restores a missing state row.", secondsDescription(startRaiseWait),
-	secondsDescription(startRaiseWait), startRaiseRetryAfter)
+var visibilityNotReadyNote = fmt.Sprintf("Before this process first answers a project's visibility revision, it commits a raise of that project's "+
+	"revision. It raises the revision again where the project's row holds one below the highest this process answered or raised for the "+
+	"project. One project's raise keeps no other project's request waiting. A read's deadline for raise waits and rereads is request "+
+	"arrival plus %s, recorded before the caller's sight is read; its first database read runs without that deadline. This process shares "+
+	"one raise per project, independent of every request. A raise that a read starts has half that interval as PostgreSQL's "+
+	"statement_timeout for the owner lock and the row update separately, and twice that interval as its own backstop. Waiting reads hold "+
+	"no connection, read again after success within their own deadlines, and are refused immediately after failure. Every reread compares "+
+	"the revision again. An access write waits for its project's owner lock without that deadline, and raises the revision in its own "+
+	"transaction when needed. A read whose deadline passes, a missing visibility-state row on a read or an access write that does not set "+
+	"visibility, or a failed raise or reread is 503 VISIBILITY_NOT_READY with Retry-After: %d; a refused write writes nothing. A "+
+	"visibility write raises the revision in its own update, whose failure is an ordinary database error, and restores a missing state "+
+	"row.", secondsDescription(visibilityReadWait), startRaiseRetryAfter)
 
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal, visibilityNotReadyRefusal}, more...)

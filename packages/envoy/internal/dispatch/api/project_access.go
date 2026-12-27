@@ -208,10 +208,6 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
-	if err := s.revisions.Ready(ctx); err != nil {
-		s.writeAccessError(w, r, err)
-		return
-	}
 	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -223,6 +219,10 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := access.BoundVisibilityRaise(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
 	if err != nil {
 		s.writeAccessError(w, r, err)
@@ -259,7 +259,7 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: access.ErrRaisePending.Error(), retryAfter: startRaiseRetryAfter})
 		return
 	}
-	if errors.Is(err, access.ErrStartRaiseEnded) || errors.Is(err, access.ErrProjectVisibilityStateMissing) {
+	if errors.Is(err, access.ErrProjectVisibilityStateMissing) {
 		s.log().Error("dispatch: the project's visibility revision cannot be served", "project", r.PathValue("key"), "error", err)
 		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: access.ErrRaisePending.Error(), retryAfter: startRaiseRetryAfter})
 		return

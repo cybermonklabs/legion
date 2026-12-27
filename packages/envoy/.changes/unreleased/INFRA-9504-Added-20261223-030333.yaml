@@ -8,19 +8,21 @@ body: |-
   `closing: true` while the project's switch to private is closing; a reader takes an absent
   `closing` as false. The revision is an integer of microseconds that only rises: the database
   raises it at every write of a visibility or a closing mark, whoever writes it. Each process
-  raises every project's at its start; visibility answers wait only until one second after that
-  raise begins, then are refused at once until it succeeds. A visibility read's deadline for
+  commits a raise of a project's revision before its first answer for that project, and raises
+  every project's in the background at its start. A visibility read's deadline for
   repair waits and rereads is request arrival plus one second, recorded before the caller's
   sight is read; its first database read runs without that deadline. Each process shares one
-  repair per project, independent of every request. It only raises the row, with a 500-millisecond
-  PostgreSQL statement_timeout for the owner lock and row update separately, and its own
-  two-second backstop. Waiting reads hold no connection, read again after success within their
-  own deadlines, and are refused immediately after failure. Every reread checks the served
-  revision again, including after another restore. Shutdown joins shared repairs before closing
-  the pool. An unfinished or stopped start raise, a missing state row on a read or an
-  access write that does not set visibility, or a failed repair returns 503 `VISIBILITY_NOT_READY`
-  with `Retry-After: 1`; a refused write writes nothing. A visibility write restores a missing
-  state row with closing false. Cipher treats that code as a refusal and serves no kept
+  repair per project, independent of every request. A raise that a read starts has a
+  500-millisecond PostgreSQL statement_timeout for the owner lock and row update separately, and
+  its own two-second backstop; a raise the start pass began keeps the pass's five-second lock
+  limit while waiting reads still leave at their own deadlines. Waiting reads hold no connection,
+  read again after success within their own deadlines, and are refused immediately after failure.
+  Every reread checks the served revision again, including after another restore. Shutdown joins
+  shared repairs before closing the pool. A missing state row on a read or an access write that
+  does not set visibility, a failed raise or reread, or a read's deadline that passes before they
+  end returns 503 `VISIBILITY_NOT_READY` with `Retry-After: 1`; a refused write writes nothing. A
+  visibility write raises the revision in its own update, whose failure is an ordinary database
+  error, and restores a missing state row with closing false. Cipher treats that code as a refusal and serves no kept
   membership answer for it; that refusal never lets a group approver revoke a grant that names
   a project on a kept answer. A revoke by the grant's named operator or approver still needs no
   project read. No process answers a revision below the highest it answered for the project
@@ -30,8 +32,9 @@ body: |-
   sees, and whether an administrator reaches the whole record, in its own statement, and each
   access write decides its caller's sight, kind and authority under the project's lock; so a
   caller taken off a private project's list, made a restricted member, or whose token no longer
-  reaches the project while the request waits for the start raise is answered or refused as they
-  are once it runs. `/metrics` adds `envoy_dispatch_projects_closing` and
+  reaches the project while a read waits for the project's raise, or a write for its lock, is
+  answered or refused as they are once it runs. `/metrics` adds
+  `envoy_dispatch_projects_closing` and
   `envoy_dispatch_projects_closing_oldest_seconds`, which each process reads from the database
   every 15 seconds; a scrape runs no SQL.
 time: 2026-12-23T03:03:33Z

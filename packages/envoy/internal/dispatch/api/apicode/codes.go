@@ -885,9 +885,9 @@ var (
 	// RestrictedMemberUnavailable refuses every making of a person into a restricted member, which
 	// no release before E6b's makes.
 	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
-	// VisibilityNotReady refuses an answer whose visibility revision cannot be served: the start
-	// raise is unfinished or stopped, a read or an access write that does not set visibility finds
-	// no state row, or the read's repair transaction failed.
+	// VisibilityNotReady refuses an answer whose visibility revision cannot be served: the
+	// project's raise or the reread after it failed, a read's deadline for them passed, or a read
+	// or an access write that does not set visibility finds no state row.
 	VisibilityNotReady = both("VISIBILITY_NOT_READY", http.StatusServiceUnavailable)
 )
 

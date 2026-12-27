@@ -47,7 +47,7 @@ const visibilityCauseWindow = 10 * time.Second
 
 func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 	for _, name := range []string{
-		"startup_pending", "startup_ended", "restored_state_held",
+		"first_raise_locked", "first_raise_stopped", "restored_state_held",
 		"restored_read_only", "missing_state", "database_unavailable",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 				t.Errorf("the project-free approval and named approver/operator revokes made %d membership requests; want none", got)
 			}
 
-			if name == "startup_ended" || name == "missing_state" {
+			if name == "missing_state" {
 				f.wantFaultLogged(t)
 			}
 			release()
@@ -176,8 +176,8 @@ func TestDispatchVisibilityWaitLeavesCipherMembershipReadMargin(t *testing.T) {
 			t.Fatal("the membership request carried no deadline")
 		}
 		readWindow := wire.RelayedDeadline - routeDeadline.Sub(read.deadline)
-		if startRaiseWait+400*time.Millisecond > readWindow {
-			t.Errorf("Dispatch's visibility wait %s leaves less than 400ms of Cipher's actual membership-read window %s", startRaiseWait, readWindow)
+		if visibilityReadWait+400*time.Millisecond > readWindow {
+			t.Errorf("Dispatch's visibility wait %s leaves less than 400ms of Cipher's actual membership-read window %s", visibilityReadWait, readWindow)
 		}
 	}
 }
@@ -221,7 +221,7 @@ func newVisibilityCipherFixture(t *testing.T) *visibilityCipherFixture {
 	f.database = storetest.SingleConnection(t, &store.Store{Pool: traced})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: f.database, oidc: f.dispatch.issuer.verifier(t), logger: slog.New(f.logs),
-		accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, deploymentStartRaiseWait: true,
+		accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, deploymentVisibilityReadWait: true,
 	})
 	f.handler, f.served = handler, served
 	server := httptest.NewServer(handler)
@@ -348,13 +348,15 @@ func (f *visibilityCipherFixture) wantGrantRevoked(t *testing.T, id string, want
 func (f *visibilityCipherFixture) installFault(t *testing.T, name string) func() {
 	t.Helper()
 	switch name {
-	case "startup_pending", "startup_ended":
-		ready := f.served.revisions
-		f.served.revisions = access.NewServedRevisions(startRaiseWait)
-		if name == "startup_ended" {
-			f.served.revisions.End()
-		}
-		return sync.OnceFunc(func() { f.served.revisions = ready })
+	case "first_raise_locked":
+		f.served.revisions = access.NewServedRevisions(visibilityReadWait)
+		hold := lockstep.HoldOwner(t, f.dispatch.rig.database, &lockstep.Hold{Name: "the project's owner lock"}, store.ProjectOwner(privateTestProject))
+		return sync.OnceFunc(hold.Release)
+	case "first_raise_stopped":
+		deployed, stopped := f.served.revisions, access.NewServedRevisions(visibilityReadWait)
+		stopped.WaitRepairs()
+		f.served.revisions = stopped
+		return sync.OnceFunc(func() { f.served.revisions = deployed })
 	case "restored_state_held", "restored_read_only":
 		restoreProjectRows(t, f.dispatch.rig.database, f.snapshot)
 		state := storetest.VisibilityStateOf(t, f.dispatch.rig.database, privateTestProject)
@@ -480,7 +482,6 @@ func (f *visibilityCipherFixture) wantRepairEndedBy(t *testing.T, sqlState strin
 	account := f.dispatch.issuer.mint(t, serviceTokenAudience)
 	deployed := f.served.revisions
 	probed := access.NewServedRevisions(visibilityCauseWindow)
-	probed.MarkReady()
 	probed.Served(privateTestProject, deployed.Floor(privateTestProject))
 	f.served.revisions = probed
 	response := agentRequest(t, f.handler, http.MethodGet,
