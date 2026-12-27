@@ -83,7 +83,7 @@ notice() {
   acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends // "abort"' "$plan")
   : >"$run/fake-omp.streaming"
   echo '{"type":"agent_start"}'
-  while { [ "$ends" = abort ] || [ "$i" -lt "$ends" ]; } && [ ! -e "$run/fake-omp.aborted" ]; do
+  while { [ "$ends" = abort ] || [ "$i" -lt "$ends" ]; } && [ ! -e "$run/fake-omp.aborted" ] && kill -0 $$ 2>/dev/null; do
     [ "$i" != "$acts" ] || : >"$run/acts-made"
     sleep 0.1
     i=$((i + 1))
@@ -192,7 +192,6 @@ function rpcRun(
     env?: Record<string, string>;
     start?: string;
     afterReady?: string[];
-    /** The run's bound passes when the abort is on record, however long the look before it took. */
     endsAtAbort?: boolean;
   } = {}
 ) {
@@ -242,15 +241,15 @@ function rpcRun(
       : [
           "rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl",
         ]),
+    "rpc_fixture_cleanup() {",
+    '  [ -z "$omp_pid" ] || { stop_tree "$omp_pid" || true; wait "$omp_pid" 2>/dev/null || true; }',
+    "}",
+    "trap rpc_fixture_cleanup EXIT",
     ...(afterReady.length === 0
       ? []
       : [
           "ready_definition=$(declare -f rpc_ready)",
           `eval "\${ready_definition/rpc_ready/rpc_fixture_ready}"`,
-          "rpc_fixture_cleanup() {",
-          '  [ -z "$omp_pid" ] || { stop_tree "$omp_pid" || true; wait "$omp_pid" 2>/dev/null || true; }',
-          "}",
-          "trap rpc_fixture_cleanup EXIT",
           "rpc_ready() {",
           '  rpc_fixture_ready || return "$?"',
           ...afterReady,
@@ -1040,36 +1039,43 @@ describe("launch_rpc", () => {
     });
   });
 
-  test("a launcher that exits after a wait looked for it, with no byte left to wake the wait, ends the wait before its deadline", () => {
-    for (const [wait, stdout] of [
-      ['(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n"],
-      ['rpc_answer none success "$deadline"', ""],
-      [
-        '(rpc_prompt "$R/start.txt" "$deadline") 2>&1 | sed "s#$R/##g"; status=${PIPESTATUS[0]}',
-        "skill-scenarios: Oh My Pi exited before it answered the prompt of start.txt; see omp-stderr.txt\n",
-      ],
-    ] as const) {
+  const promptWait = [
+    '(rpc_prompt "$R/start.txt" "$deadline") 2>&1 | sed "s#$R/##g"; status=${PIPESTATUS[0]}',
+    "skill-scenarios: Oh My Pi exited before it answered the prompt of start.txt; see omp-stderr.txt\n",
+  ] as const;
+  const refuseAndExit = [
+    'jq -cn --arg id "$id" \'{got: {type: "response", id: $id, success: false}}\' >>"$R/rpc-events.jsonl"',
+    'printf . >&"$rpc_answered"',
+    "exit",
+  ].join("\n");
+  test.each([
+    ["an await", '(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n"],
+    ["a wait for an answer", 'rpc_answer none success "$deadline"', ""],
+    ["a prompt", ...promptWait],
+    ["a prompt it had refused", ...promptWait, refuseAndExit],
+  ] as [name: string, wait: string, stdout: string, response?: string][])(
+    "a launcher that exits after %s looked for it, with no byte left to wake the wait, ends it before its deadline",
+    (_name, wait, stdout, response = "continue") => {
       const run = framedRpcRun({
-        response: "continue",
+        response,
         script: [
           'echo "Do the work." >"$R/start.txt"',
           "until_definition=$(declare -f rpc_until)",
           `eval "\${until_definition/rpc_until/rpc_clock_until}"`,
           'rpc_until() { kill "$omp_pid" 2>/dev/null; while kill -0 "$omp_pid" 2>/dev/null; do sleep 0.05; done; rpc_clock_until "$@"; }',
           "now=$(rpc_now)",
-          "deadline=$((${now#* } + 20000))",
+          `deadline=$((\${now#* } + ${row.secondsLeft() * 1000}))`,
           `status=0; ${wait} || status=$?`,
           'if rpc_clock_until "$deadline" >/dev/null; then echo "$status, before the deadline"; else echo "$status, at the deadline"; fi',
         ].join("\n"),
       });
-      expect({ wait, code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
-        wait,
+      expect({ code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
         code: 0,
         stdout: `${stdout}1, before the deadline\n`,
         stderr: "",
       });
     }
-  });
+  );
 
   test("a late first turn ends at its bound without sending a later prompt", () => {
     const run = rpcRun(
@@ -1286,13 +1292,7 @@ describe("launch_rpc", () => {
     );
     const check = `bash ${JSON.stringify(counter)} "$R"`;
     for (const [name, notice, why, turn, sent] of [
-      [
-        "rpc-part-mark-acts",
-        { acts: 5 },
-        "each act of the case was made",
-        "running",
-        ["abort"],
-      ],
+      ["rpc-part-mark-acts", { acts: 5 }, "each act of the case was made", "running", ["abort"]],
       ["rpc-part-mark-ended", { ends: 5, held: true }, "the turn ended", "ended", []],
       [
         "rpc-part-mark-acts-ended",
@@ -1489,7 +1489,7 @@ describe("launch_rpc", () => {
     });
   });
 
-  test("launch_rpc waits on the claim's ready, each answer and Oh My Pi's exit, and polls for none", () => {
+  test("launch_rpc waits on the claim's ready, each answer and Oh My Pi's exit without a sleep", () => {
     const bin = freshDir("rpc-no-poll-bin");
     const sleeps = path.join(bin, "sleeps");
     const sleep = Bun.which("sleep", { PATH: callerPath });
