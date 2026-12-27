@@ -14,9 +14,7 @@ ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
 
-printf 'bun-output phase=install-publication-begin elapsed_s=%s\n' "$SECONDS" >&2 || :
 bash "$publisher" publish "$install" "$ws"
-printf 'bun-output phase=install-publication-end elapsed_s=%s\n' "$SECONDS" >&2 || :
 
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 for tool in ${BUN_OUTPUT_TOOLS:-}; do ln -s "$(readlink -f "$tool")" "$work/bin/${tool##*/}"; done
@@ -27,9 +25,7 @@ export BUN_INSTALL_CACHE_DIR=$work/bun-cache
 export DO_NOT_TRACK=1
 export NO_COLOR=1
 
-printf 'bun-output phase=payload-begin elapsed_s=%s\n' "$SECONDS" >&2 || :
 (cd "$ws" && "$@" "$output")
-printf 'bun-output phase=payload-end elapsed_s=%s\n' "$SECONDS" >&2 || :
 if [ -z "$(ls -A "$output")" ]; then
   echo "output.sh: $* wrote nothing into $output" >&2
   exit 1

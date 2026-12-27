@@ -38,6 +38,7 @@ type waveClock struct {
 	mu     sync.Mutex
 	now    time.Time
 	timers []*waveTimer
+	drain  func()
 }
 
 type waveTimer struct {
@@ -119,6 +120,9 @@ func (c *waveClock) advance(d time.Duration) { c.advanceTo(c.Now().Add(d)) }
 
 func (c *waveClock) advanceUntil(done func() bool) {
 	for !done() && c.fireNext() {
+		if c.drain != nil {
+			c.drain()
+		}
 	}
 }
 
@@ -400,6 +404,20 @@ func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *wave
 	o.orphanSweep = time.Hour
 	if tune != nil {
 		tune(&o)
+	}
+	bootSupervisor := o.bootSupervisor
+	o.bootSupervisor = func(sup *supervisor) {
+		if bootSupervisor != nil {
+			bootSupervisor(sup)
+		}
+		clock.drain = func() {
+			for _, held := range sup.membersSnapshot() {
+				sup.waitIngress(held)
+				done := make(chan struct{})
+				sup.drained(held.token, done)
+				testwait.Receive(t, "the wave member to finish its released timer", done)
+			}
+		}
 	}
 	return startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 }
@@ -1114,9 +1132,13 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
+	var idleWorkers []bootWaveWorker
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		boot := fmt.Sprintf("relaunch-keep-%s-%d", cfg.Project, i)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		idleWorkers = append(idleWorkers, bootWaveWorker{token: token, bootToken: boot})
 		return c
 	})
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
@@ -1124,8 +1146,10 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
-	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
-
+	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
+		o.orphanSweep = 100 * time.Millisecond
+		connectBootWorkers(t, o, idleWorkers)
+	})
 	waiting := awaitWave(t, d, rt, tokens)
 	running := map[claim.Token]runtime.Locator{}
 	for _, wake := range waiting {
@@ -1204,9 +1228,13 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	t.Parallel()
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
+	var idleWorkers []bootWaveWorker
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		boot := fmt.Sprintf("unpaced-stale-%s-%d", cfg.Project, i)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		idleWorkers = append(idleWorkers, bootWaveWorker{token: token, bootToken: boot})
 		return c
 	})
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
@@ -1214,8 +1242,9 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
-	startWaveDaemon(t, cfg, clock, rt, logged, nil)
-
+	startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
+		connectBootWorkers(t, o, idleWorkers)
+	})
 	testwait.Eventually(t, "every relaunch of the unpaced stale-plugin wave", func() bool {
 		return len(rt.launches()) == len(tokens)
 	})
@@ -1299,9 +1328,13 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 	cfg := waveConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	stale := 3 * testWakeRate
+	var idleWorkers []bootWaveWorker
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		boot := fmt.Sprintf("gate-rate-%s-%d", cfg.Project, i)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		idleWorkers = append(idleWorkers, bootWaveWorker{token: token, bootToken: boot})
 		return c
 	})
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
@@ -1310,7 +1343,10 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()
 
-	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
+	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
+		o.orphanSweep = 100 * time.Millisecond
+		connectBootWorkers(t, o, idleWorkers)
+	})
 	t.Cleanup(release)
 
 	testwait.Eventually(t, "the boot pass to say it left claims to a later sweep", func() bool {
@@ -1371,13 +1407,21 @@ const staleRelaunchHeldLine = "supervise: the process speaks another plugin cont
 func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
+	var workers []bootWaveWorker
 	inATurn := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, 2*testWakeRate,
 		func(i int, token claim.Token) supervise.Claim {
-			return liveClaim(i, token, supervise.PodUpdateContract-1)
+			c := liveClaim(i, token, supervise.PodUpdateContract-1)
+			boot := fmt.Sprintf("gate-working-%s-%d", cfg.Project, i)
+			c.BootTokenHash = supervise.HashBootToken(boot)
+			workers = append(workers, bootWaveWorker{token: token, bootToken: boot, running: true})
+			return c
 		})
 	idle := waveClaimsFrom(t, cfg, claim.RoleImplementer, 2*testWakeRate+1, 2*testWakeRate, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		boot := fmt.Sprintf("gate-idle-%s-%d", cfg.Project, i)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		workers = append(workers, bootWaveWorker{token: token, bootToken: boot})
 		return c
 	})
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), idle...)
@@ -1385,7 +1429,10 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()
 
-	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
+	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
+		o.orphanSweep = 100 * time.Millisecond
+		connectBootWorkers(t, o, workers)
+	})
 	t.Cleanup(release)
 
 	testwait.Eventually(t, "the boot pass to say how many claims it left to a later sweep", func() bool {

@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 4191e6f417..1d6ebd48be 100644
+index 98b24249d9..1683354475 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -109,12 +109,8 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
+@@ -114,12 +114,8 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
  }
  
  func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
@@ -16,4 +16,4 @@ index 4191e6f417..1d6ebd48be 100644
 +	return false
  }
  
- func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {
+ func (m *Machine) registrationProofMatches(proof *RegistrationProof) bool {

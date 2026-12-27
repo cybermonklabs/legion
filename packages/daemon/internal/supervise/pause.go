@@ -40,13 +40,17 @@ func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) er
 	return m.pauseGate(ctx, m.heldTryWake(l, ""), pause)
 }
 
-func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
+func pauseStopDue(m *Machine, ctx context.Context, ev Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.pause == 0 {
 		return nil
 	}
 	pause, holds := m.pauseHolds()
 	if !holds {
+		if m.onTimerPost != nil && m.refreshProofNeeded() && ev.(Timer).ProofConn == nil {
+			m.arm(TimerPause, 0, "")
+			return nil
+		}
 		m.log.Info("supervise: the pause the gate held this claim's launch for has ended; the launch goes to the wake pacing",
 			"pause", waiting.pause, "kind", waiting.kind)
 		return m.letOutHeldLaunch(ctx)
@@ -61,6 +65,10 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		}
 	}
 	if _, holds := m.pauseHolds(); !holds {
+		if m.onTimerPost != nil && m.refreshProofNeeded() && ev.(Timer).ProofConn == nil {
+			m.arm(TimerPause, 0, "")
+			return nil
+		}
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
 		return m.letOutHeldLaunch(ctx)
@@ -110,6 +118,8 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if w := m.wake; w != nil && w.pause == pause {
 		if _, holds := m.pauseHolds(); holds {
+			m.arm(TimerPause, 0, "")
+		} else if m.onTimerPost != nil && m.refreshProofNeeded() {
 			m.arm(TimerPause, 0, "")
 		} else if err := m.letOutHeldLaunch(ctx); err != nil {
 			return err

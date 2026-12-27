@@ -520,6 +520,8 @@ type Machine struct {
 	evicted         atomic.Bool
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
+	onTimerPost     func(Timer)
+	onRefreshPost   func(StalePlugin)
 
 	keptPlace wakepace.KeptPlace
 
@@ -1533,6 +1535,28 @@ func (m *Machine) OnDurableState(callback func(Claim, ClaimState)) {
 	m.onDurableState = callback
 }
 
+// OnTimerPost sets the member inbox that receives asynchronous wake and pause timers.
+func (m *Machine) OnTimerPost(callback func(Timer)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onTimerPost = callback
+}
+
+// OnRefreshPost sets the member ingress that orders automatic refresh requests.
+func (m *Machine) OnRefreshPost(callback func(StalePlugin)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRefreshPost = callback
+}
+
+// StopTimers cancels this machine's timers and returns its held refresh credit.
+func (m *Machine) StopTimers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.disarmAll()
+	m.releaseRefresh()
+}
+
 func (m *Machine) report(c Claim, state ClaimState) {
 	if m.onDurableState != nil {
 		m.onDurableState(c, state)
@@ -1650,12 +1674,33 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case PromptRefused:
 		m.notePrompt(ev.DeliveryID, ev.SendID, false)
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
+	case StalePlugin:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StalePlugin", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
+		incarnation := ""
+		if m.claim.Locator != nil {
+			incarnation = m.claim.Locator.Incarnation
+		}
+		if ev.Incarnation != "" && ev.Incarnation != incarnation {
+			m.dropStale("StalePlugin", "incarnation", ev.Incarnation, incarnation)
+			return false, nil
+		}
+		if ev.ProofConn != nil && !m.sameProofConn(ev.ProofConn, ev.ProofSequence) {
+			m.dropStale("StalePlugin", "connection", fmt.Sprint(ev.ProofSequence), "changed")
+			return false, nil
+		}
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
 			(timesADelivery(ev.Kind) && pendingID(pending) != ev.DeliveryID) {
 			m.dropStale("Timer", "timer", fmt.Sprintf("%s#%d", ev.Kind, ev.Seq), fmt.Sprintf("%s#%d", ev.Kind, a.seq))
 			return false, nil
+		}
+		if m.onTimerPost != nil && m.refreshProofNeeded() && (ev.Kind == TimerWake || ev.Kind == TimerPause) &&
+			(ev.ProofConn == nil || !m.sameProofConn(ev.ProofConn, ev.ProofSequence)) {
+			return false, m.retryTimer(ctx, ev)
 		}
 		delete(m.timers, ev.Kind)
 	case RequestRegister:
@@ -3313,6 +3358,15 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 }
 
 func (m *Machine) fire(ev Timer) {
+	if (ev.Kind == TimerWake || ev.Kind == TimerPause) && m.onTimerPost != nil {
+		m.onTimerPost(ev)
+		return
+	}
+	m.HandleTimer(ev)
+}
+
+// HandleTimer decides a released timer without posting it to the member inbox again.
+func (m *Machine) HandleTimer(ev Timer) {
 	ctx := m.worker()
 	switch err := m.Handle(ctx, ev); {
 	case err == nil:
@@ -3323,6 +3377,81 @@ func (m *Machine) fire(ev Timer) {
 	default:
 		m.log.Log(ctx, DecisionErrorLevel(err), timerLine, "timer", string(ev.Kind), "error", err)
 	}
+}
+
+// TimerNeedsRefreshProof reports whether this timer can replace a live process automatically.
+func (m *Machine) TimerNeedsRefreshProof(ctx context.Context, ev Timer) bool {
+	if err := m.lockWithin(ctx); err != nil {
+		return true
+	}
+	defer m.mu.Unlock()
+	return m.ownsTimer(ev) && m.refreshProofNeeded()
+}
+
+// RetryTimer ends an unproved WakePluginRefresh wake or re-arms another still-owned timer.
+func (m *Machine) RetryTimer(ctx context.Context, ev Timer) {
+	if err := m.lockWithin(ctx); err != nil {
+		m.deps.Clock.AfterFunc(m.deps.Timeouts.Probe, func() { m.fire(ev) })
+		return
+	}
+	m.section = "RetryTimer"
+	defer m.unlock()
+	if err := m.retryTimer(ctx, ev); err != nil {
+		m.log.Log(ctx, DecisionErrorLevel(err), timerLine, "timer", string(ev.Kind), "error", err)
+	}
+}
+
+func (m *Machine) refreshProofNeeded() bool {
+	if m.wake == nil || !m.wake.rereadsHold() || m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() ||
+		claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		return false
+	}
+	_, paused := m.pauseHolds()
+	return !paused
+}
+
+func (m *Machine) retryTimer(ctx context.Context, ev Timer) error {
+	if !m.ownsTimer(ev) {
+		return nil
+	}
+	if m.refreshProofNeeded() && m.wake.kind == WakePluginRefresh {
+		return m.endUnprovedRefreshWake(ctx)
+	}
+	ev.ProofConn, ev.ProofSequence = nil, 0
+	a := m.timers[ev.Kind]
+	a.due = m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)
+	a.cancel = m.deps.Clock.AfterFunc(m.deps.Timeouts.Probe, func() { m.fire(ev) })
+	m.timers[ev.Kind] = a
+	return nil
+}
+
+func (m *Machine) endUnprovedRefreshWake(ctx context.Context) error {
+	waiting := m.wake
+	m.detachWake()
+	m.disarm(TimerPause)
+	m.wake = nil
+	if _, out := waiting.letOut(); out {
+		m.endKeptPlace()
+	} else {
+		waiting.leave()
+	}
+	m.log.Info("supervise: the process could not be proved idle for its plugin refresh; its relaunch is left to the next stale-plugin pass",
+		"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+	m.watchAgain()
+	if m.spendStart() {
+		return m.persistSpentStart(ctx)
+	}
+	return nil
+}
+
+func (m *Machine) sameProofConn(proof runtime.Conn, sequence uint64) bool {
+	current, ok := m.deps.Conns.Conn(m.claim.Token)
+	return ok && current == proof && current.Sequence() == sequence
+}
+
+func (m *Machine) ownsTimer(ev Timer) bool {
+	a, ok := m.timers[ev.Kind]
+	return !m.evicted.Load() && ok && a.seq == ev.Seq && ev.Generation == m.claim.Generation && a.deliveryID == ev.DeliveryID
 }
 
 const timerLine = "supervise: timer"

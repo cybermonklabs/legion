@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 4191e6f417..040a3be656 100644
+index 98b24249d9..f88492f517 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -114,7 +114,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+@@ -119,7 +119,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
  			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
  		return true
  	}
@@ -11,4 +11,4 @@ index 4191e6f417..040a3be656 100644
 +	return false
  }
  
- func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {
+ func (m *Machine) registrationProofMatches(proof *RegistrationProof) bool {

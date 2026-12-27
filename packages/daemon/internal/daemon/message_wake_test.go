@@ -173,6 +173,12 @@ func (r *priorityWakeRig) run(n int) []waveLaunch {
 		if !r.clock.fireNext() {
 			break
 		}
+		for _, held := range r.sup.membersSnapshot() {
+			r.sup.waitIngress(held)
+			done := make(chan struct{})
+			r.sup.drained(held.token, done)
+			testwait.Receive(r.t, "the released wake to finish its member decision", done)
+		}
 	}
 	got := r.rt.launches()
 	if len(got) != n {

@@ -121,7 +121,7 @@ This precision rule applies only to the driver's command and marker bounds, not 
 
 | check | driven by | read back as |
 | :--- | :--- | :--- |
-| `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` and `hold=background` and M's with `hold=unreported`, at their generations; B and L at theirs too; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` hold line, and a claim the boot relaunched, with its child [observed](#a-relaunch-at-the-boot) where it has one |
+| `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` or `trigger=sweep` and `hold=background` and M's with `hold=unreported`, at their generations; B and L at theirs too; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` or `trigger=sweep` hold line, and a claim the boot relaunched, with its child [observed](#a-relaunch-at-the-boot) where it has one |
 | `absence-armed` | L's acknowledged background hold and unconfirmed waiting task | original role, child, session and task identities pinned; first 21-minute window begins |
 | `controller-relaunch` | the controller in its turn, held at its model request | the controller relaunched at once, with no wake waiting and no hold line, and its new process registered at the fixed contract |
 | `missing-report` | two pass lines of the stale-plugin lane | M kept its generation |
@@ -130,7 +130,7 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | `race` | an Envoy message on R's session's consumer subject whose turn starts child R, its next model request held | child R running and R's wake still waiting |
 | `race-report` | the plugin's own 5 s report, then the held request let go | the report naming child R at R's generation and after its last turn start, and R idle, both before R's due time, or the run is void |
 | `race-child-alive` | R's wake's turn | child R running, R not relaunched, and R's hold line with `trigger=wake` and `hold=background` |
-| `sweep-hold` | two pass lines after `boot-hold` | W kept its generation and has the boot's hold line alone |
+| `sweep-hold` | two pass lines after `boot-hold` | W kept its generation and has the first hold line alone |
 | `w-refresh-once` | W's flag | one relaunch bound to child W's marker, the same session, the fixed contract, `launch_failures` unchanged, and no further relaunch over two more pass lines |
 | `r-refresh-once` | child R's flag | the same for R |
 | `initial-registration` | I's flag | I's first registration at the old contract, its relaunch uncharged, and its replacement registered at the fixed contract |
@@ -294,7 +294,7 @@ The sweep's own claim read, every store write and the activity route keep the tr
 
 | check | driven by | read back as |
 | :--- | :--- | :--- |
-| `fault-boot-hold` | worker F's task turn starting child F1 under the old daemon, then the faulted fixed daemon's boot | F's hold line with `trigger=boot` and `hold=background` |
+| `fault-boot-hold` | worker F's task turn starting child F1 under the old daemon, then the faulted fixed daemon's boot | F's hold line with `trigger=boot` or `trigger=sweep` and `hold=background` |
 | `read-failed-hold` | the fault file | within two pass lines, F's hold line with `hold=read-failed` and the overlay's error, F not relaunched, child F1 running, and a pass line, which shows the sweep still read the claims |
 | `read-failed-marker` | F1's flag | F's settled report recorded, F not relaunched over two pass lines after its turn's end, and every hold line of F since the fault file naming `read-failed` |
 | `read-recovered` | the fault file deleted | one relaunch of F bound to F1's marker, and its new process registered at the fixed contract |

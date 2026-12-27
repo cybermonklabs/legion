@@ -1105,23 +1105,21 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		u := r.machines[0]
 
 		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "A13 initial park")
+		waiting := wantWaitingKind(t, u, WakePluginRefresh, "A13 initial park")
 		r.wantEveryWaitingRefreshCredited("road A13 after admission")
 		queueAhead(r.h, queueDepth)
 
-		r.h.store.fail("PutClaim", errBoom)
-		if err := r.h.postTo(u, RequestDeliver{Claim: u.View().Token, Task: "operator task"}); err == nil {
-			t.Fatal("setup: A13 operator RequestDeliver with failing PutClaim succeeded, want error")
-		}
-		r.h.store.fail("PutClaim", nil)
+		r.h.mustPostTo(u, RequestDeliver{Claim: u.View().Token, Task: "operator task"})
 		if lines := r.h.logs.lines("an operator's task reached a claim whose paced launch waits over the process it replaces",
-			"claim="+string(u.View().Token)); len(lines) != 1 {
-			t.Fatalf("setup: A13 runParkedLaunchNow lines = %v, want 1", lines)
+			"claim="+string(u.View().Token)); len(lines) != 0 {
+			t.Fatalf("A13 runParkedLaunchNow bypassed parked WakePluginRefresh: %v", lines)
 		}
-		wantRetrySetup(t, u, "A13 path 1 retry after runParkedLaunchNow")
-
-		r.advance(testProbe)
-		wantWaitingKind(t, u, WakePluginRefresh, "A13 retry entered pacing")
+		if got := wantWaitingKind(t, u, WakePluginRefresh, "A13 wake stays parked after operator delivery"); !got.At.Equal(waiting.At) {
+			t.Fatalf("A13 wake due = %v, want %v", got.At, waiting.At)
+		}
+		if p := u.View().Pending; p == nil || p.Task != "operator task" || !p.DeliveredAt.IsZero() {
+			t.Fatalf("A13 pending = %+v, want operator task queued unread", p)
+		}
 		r.wantEveryWaitingRefreshCredited("road A13")
 	})
 

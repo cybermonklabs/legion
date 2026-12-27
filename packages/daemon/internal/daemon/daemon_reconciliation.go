@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -44,7 +45,32 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	noInstall := noPluginInstall(s.cfg)
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
-	refused, posted, credited := 0, 0, 0
+	var mu sync.Mutex
+	refused, posted, credited, pending := 0, 0, 0, 1
+	finished := func(wasPosted, hadCredit bool) {
+		mu.Lock()
+		if wasPosted {
+			posted++
+			if hadCredit {
+				credited++
+			}
+		}
+		pending--
+		last := pending == 0
+		denied, sent, paid := refused, posted, credited
+		mu.Unlock()
+		if !last {
+			return
+		}
+		if denied > 0 {
+			s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
+				"claims", denied, "trigger", trigger)
+		}
+		if sent > 0 {
+			s.log.Info("daemon: the stale-plugin pass posted its claims",
+				"trigger", trigger, "posted", sent, "credited", paid, "uncredited", sent-paid)
+		}
+	}
 	for _, row := range claims {
 		if ctx.Err() != nil {
 			break
@@ -66,36 +92,35 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 			}
 			continue
 		}
+		mu.Lock()
+		pending++
+		mu.Unlock()
+		if claim.IsController(c.Role, c.Issue, c.Tree) {
+			finished(s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}), false)
+			continue
+		}
+		var ready func() *supervise.RefreshCredit
+		hadCredit := false
 		report := supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}
-		if claim.IsController(c.Role, c.Issue, c.Tree) || supervise.ReplacementHold(c, report, nil) != supervise.HoldNone {
-			if s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}) {
-				posted++
+		if supervise.ReplacementHold(c, report, nil) == supervise.HoldNone {
+			ready = func() *supervise.RefreshCredit {
+				credit := s.refreshGate.Admit()
+				if credit == nil {
+					mu.Lock()
+					refused++
+					mu.Unlock()
+					return nil
+				}
+				hadCredit = true
+				if s.afterRefreshAdmit != nil {
+					s.afterRefreshAdmit(c.Token, credit)
+				}
+				return credit
 			}
-			continue
 		}
-		credit := s.refreshGate.Admit()
-		if credit == nil {
-			refused++
-			continue
-		}
-		if s.afterRefreshAdmit != nil {
-			s.afterRefreshAdmit(c.Token, credit)
-		}
-		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
-			credit.Release()
-			continue
-		}
-		posted++
-		credited++
+		s.supervisor.postRefresh(ctx, c, trigger, ready, func(accepted bool) { finished(accepted, hadCredit) })
 	}
-	if refused > 0 {
-		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
-			"claims", refused, "trigger", trigger)
-	}
-	if posted > 0 {
-		s.log.Info("daemon: the stale-plugin pass posted its claims",
-			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
-	}
+	finished(false, false)
 }
 
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {

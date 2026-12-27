@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,10 +14,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -82,40 +87,179 @@ type waveTurn struct {
 	running bool
 }
 
-func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *waveTurn {
+type bootWaveWorker struct {
+	token     claim.Token
+	bootToken string
+	running   bool
+}
+
+type bootWavePeers struct {
+	mu    sync.Mutex
+	peers map[claim.Token]*waveTurn
+}
+
+func (p *bootWavePeers) get(token claim.Token) *waveTurn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.peers[token]
+}
+
+func (p *bootWavePeers) take(token claim.Token) *waveTurn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	peer := p.peers[token]
+	delete(p.peers, token)
+	return peer
+}
+
+type observeHookRuntime struct {
+	runtime.Runtime
+	onObserve func() error
+	onStop    func(context.Context, runtime.Locator)
+}
+
+func (r *observeHookRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	if r.onObserve != nil {
+		if err := r.onObserve(); err != nil {
+			return nil, err
+		}
+	}
+	return r.Runtime.Observe(ctx)
+}
+
+func (r *observeHookRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
+	if err == nil && r.onStop != nil {
+		r.onStop(ctx, loc)
+	}
+	return err
+}
+
+func connectBootWorkers(t *testing.T, o *overrides, workers []bootWaveWorker) *bootWavePeers {
 	t.Helper()
+	peers := &bootWavePeers{peers: map[claim.Token]*waveTurn{}}
+	if len(workers) == 0 {
+		return peers
+	}
+	base := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		rt, err := base(ctx, listener, address, apps, roleApps, repository, st, cached, held)
+		if err != nil {
+			return nil, err
+		}
+		return &observeHookRuntime{
+			Runtime: rt,
+			onObserve: func() error {
+				return connectWaveWorkers(t, listener.Addr(), workers, peers)
+			},
+			onStop: func(stopCtx context.Context, loc runtime.Locator) {
+				peer := peers.take(loc.Claim)
+				if peer == nil {
+					return
+				}
+				_ = peer.conn.Close()
+				testwait.Holds(5*time.Second, time.Millisecond, func() bool {
+					if stopCtx.Err() != nil {
+						return true
+					}
+					_, connected := listener.Conn(loc.Claim)
+					return !connected
+				})
+			},
+		}, nil
+	}
+	return peers
+}
+
+func connectWaveWorkers(t *testing.T, address string, workers []bootWaveWorker, peers *bootWavePeers) error {
+	t.Helper()
+	const limit = 16
+	sem := make(chan struct{}, limit)
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		conns []net.Conn
+		first error
+	)
+	for _, worker := range workers {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(w bootWaveWorker) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			peer, err := connectWaveTurn(address, w.bootToken, w.token, w.running)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if first == nil {
+					first = err
+				}
+				return
+			}
+			peers.mu.Lock()
+			peers.peers[w.token] = peer
+			peers.mu.Unlock()
+			conns = append(conns, peer.conn)
+		}(worker)
+	}
+	wg.Wait()
+	t.Cleanup(func() {
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	return first
+}
+
+func connectWaveTurn(address, bootToken string, token claim.Token, running bool) (*waveTurn, error) {
 	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
 	if path, isUnix := strings.CutPrefix(address, "unix://"); isUnix {
 		network, socket = "unix", path
 	}
 	conn, err := net.Dial(network, socket)
 	if err != nil {
-		t.Fatalf("dial the worker stream %s for %s: %v", address, token, err)
+		return nil, fmt.Errorf("dial the worker stream %s for %s: %w", address, token, err)
 	}
-	t.Cleanup(func() { conn.Close() })
-	w := &waveTurn{t: t, token: token, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), running: true}
+	w := &waveTurn{token: token, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), running: running}
 	w.send(shimwire.Hello2{BootToken: bootToken})
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatalf("set the read deadline of %s: %v", token, err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("set the read deadline of %s: %w", token, err)
 	}
 	line, err := w.lines.ReadBytes('\n')
 	if err != nil {
-		t.Fatalf("read the daemon's answer to the hello of %s: %v", token, err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("read the daemon's answer to the hello of %s: %w", token, err)
 	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
-		t.Fatalf("decode the daemon's answer to the hello of %s: %v", token, err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("decode the daemon's answer to the hello of %s: %w", token, err)
 	}
 	if frame.FrameType() != shimwire.TypeHelloAck {
-		t.Fatalf("the daemon answered the hello of %s with %#v, want hello_ack", token, frame)
+		_ = conn.Close()
+		return nil, fmt.Errorf("the daemon answered the hello of %s with %#v, want hello_ack", token, frame)
 	}
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		t.Fatalf("clear the read deadline of %s: %v", token, err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("clear the read deadline of %s: %w", token, err)
 	}
 	go w.serve()
-	return w
+	return w, nil
 }
 
+func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *waveTurn {
+	t.Helper()
+	w, err := connectWaveTurn(address, bootToken, token, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.t = t
+	t.Cleanup(func() { w.conn.Close() })
+	return w
+}
 func (w *waveTurn) serve() {
 	for {
 		line, err := w.lines.ReadBytes('\n')
@@ -146,6 +290,13 @@ func (w *waveTurn) send(frame shimwire.Frame) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_ = w.writer.WriteFrame(frame)
+}
+
+func (w *waveTurn) startTurn() {
+	w.mu.Lock()
+	w.running = true
+	w.mu.Unlock()
+	w.send(shimwire.AgentStart{})
 }
 
 func (w *waveTurn) endTurn() {
@@ -311,15 +462,18 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 
 	cfg := refreshWaveConfig(t)
 	bootTokenOf := func(i int) string { return fmt.Sprintf("the-turn-of-%s-%d", cfg.Project, i) }
+	var idleWorkers []bootWaveWorker
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, refreshWaveStale-1, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		c.BootTokenHash = supervise.HashBootToken(bootTokenOf(i))
 		switch {
 		case i <= refreshWaveTurns:
 			c.State = supervise.StateWorking
-			c.BootTokenHash = supervise.HashBootToken(bootTokenOf(i))
 		case i == refreshWaveRounded:
 			c.UpdateRound = supervise.PodRound(fmt.Sprintf("pod-of-%s-%d", cfg.Project, i))
+		default:
+			idleWorkers = append(idleWorkers, bootWaveWorker{token: token, bootToken: bootTokenOf(i)})
 		}
 		return c
 	})
@@ -337,7 +491,12 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
-	d := startRefreshWaveDaemon(t, cfg, clock, rt, logged)
+	relaunchable := true
+	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
+		o.orphanSweep = refreshWaveSweep
+		o.pluginRelaunchable = &relaunchable
+		connectBootWorkers(t, o, idleWorkers)
+	})
 
 	address := waveStreamAddress(t, logged)
 	turns := make([]*waveTurn, 0, refreshWaveTurns)
@@ -579,9 +738,13 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	cfg := waveConfig(t)
 	paceStale := 3 * testWakeRate
 	const paceRoots = 4
+	var idleWorkers []bootWaveWorker
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.State = supervise.StateIdle
+		boot := fmt.Sprintf("pace-idle-%s-%d", cfg.Project, i)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		idleWorkers = append(idleWorkers, bootWaveWorker{token: token, bootToken: boot})
 		return c
 	})
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale...)
@@ -594,6 +757,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
 		o.orphanSweep = refreshWaveSweep
 		o.pluginRelaunchable = &relaunchable
+		connectBootWorkers(t, o, idleWorkers)
 	})
 
 	wave := append(append([]claim.Token{}, stale...), roots...)

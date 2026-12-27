@@ -64,7 +64,6 @@ Input identities are hashes, not copied manifest contents, request URLs or envir
 Missing, unreadable, oversized or time-limited observations are incomplete evidence, not an empty result.
 The fetch emits no diagnostic dump on success.
 
-The Bun output wrapper records install publication and payload boundaries on stderr.
 The OMP cache preparer separately records native-cache preparation, the models command phase and complete parse retention.
 Native-cache preparation includes locking, validation and publication, not only extraction.
 Complete parse retention includes its existence check, normalization and size marker.

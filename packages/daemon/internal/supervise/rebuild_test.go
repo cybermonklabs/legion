@@ -340,6 +340,8 @@ var rebuildFields = map[string]string{
 	"log":                   "kept: the value NewMachine was given",
 	"onDurableState":        "kept: the daemon installs it after NewMachine",
 	"onQuiescent":           "kept: the supervisor installs it after NewMachine, to evict the machine once it is quiescent",
+	"onTimerPost":           "kept: the supervisor binds it to this member's inbox before its feed starts",
+	"onRefreshPost":         "kept: the supervisor binds automatic refreshes to this member before its feed starts",
 	"evicted":               "kept: an evicted machine decides nothing, whatever its row reads",
 	"evictionWaiting":       "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":             "kept: the waiting launch position, independent of a claim write",

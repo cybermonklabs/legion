@@ -48,6 +48,7 @@ type Options struct {
 	Intake                  GiveUps
 	Supervisor              Supervisor
 	AwaitStream             func(ctx context.Context, token claim.Token)
+	RegistrationOrdered     func(context.Context, *supervise.Machine) *supervise.RegistrationProof
 	StreamPoint             func(ctx context.Context) (intake.StreamPoint, error)
 	PodUpdateRounds         func() PodUpdateRounds
 	RequestPodUpdate        func(ctx context.Context, issue string) (PodUpdateResponse, error)
@@ -141,6 +142,7 @@ type server struct {
 	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor               Supervisor
 	awaitStream              func(ctx context.Context, token claim.Token)
+	registrationOrdered      func(context.Context, *supervise.Machine) *supervise.RegistrationProof
 	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
 	podUpdateRounds          func() PodUpdateRounds
 	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
@@ -238,6 +240,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
+		registrationOrdered:      opts.RegistrationOrdered,
 		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
 		requestPodUpdate:         opts.RequestPodUpdate,

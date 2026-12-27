@@ -86,7 +86,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if m.Claim().Role == claim.RoleController {
+	c := m.Claim()
+	if c.Role == claim.RoleController {
 		if !s.controllerLaunched {
 			s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 			return
@@ -94,18 +95,30 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.registerLaunchedController(w, r, req, launch, m)
 		return
 	}
-	if s.refusedPlanRole(w, r, m.Claim(), launch, req.PluginContract) {
+	if s.refusedPlanRole(w, r, c, launch, req.PluginContract) {
 		return
+	}
+	var proof *supervise.RegistrationProof
+	unordered := false
+	if s.registrationOrdered != nil && req.PluginContract != DaemonAPIVersion() {
+		if c.State == supervise.StateLaunching || c.State == supervise.StateShimConnected || c.Locator == nil {
+			unordered = true
+		} else {
+			proof = s.registrationOrdered(r.Context(), m)
+			unordered = proof == nil
+		}
 	}
 	secret := rand.Text()
 	ctx, decided := s.decision(r, launch.Claim)
 	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
-		Claim:          launch.Claim,
-		Generation:     launch.Generation,
-		Session:        req.SessionID,
-		SessionFile:    req.OmpSessionFile,
-		CapabilityHash: capabilityHash(secret),
-		PluginContract: req.PluginContract,
+		Claim:            launch.Claim,
+		Generation:       launch.Generation,
+		Session:          req.SessionID,
+		SessionFile:      req.OmpSessionFile,
+		CapabilityHash:   capabilityHash(secret),
+		PluginContract:   req.PluginContract,
+		RefreshUnordered: unordered,
+		RefreshProof:     proof,
 	})
 	if !ended {
 		return
@@ -115,7 +128,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
-	c := m.Claim()
+	c = m.Claim()
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{

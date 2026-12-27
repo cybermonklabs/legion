@@ -551,6 +551,12 @@ func holdLine(token claim.Token, hold, trigger string) func(loggedRecord) bool {
 	}
 }
 
+func bootOrSweepHoldLine(token claim.Token, hold string) func(loggedRecord) bool {
+	return func(rec loggedRecord) bool {
+		return holdLine(token, hold, "")(rec) && (rec.Attrs["trigger"] == "boot" || rec.Attrs["trigger"] == "sweep")
+	}
+}
+
 func passLine(rec loggedRecord) bool { return rec.Message == stalePassLine }
 
 func (r *staleBackgroundLive) keepDiagnostics() {

@@ -73,7 +73,7 @@ func (r *staleBackgroundLive) queueAbsenceTask() {
 
 func (r *staleBackgroundLive) armAbsence() {
 	l := r.byName["L"]
-	r.awaitLogFrom("L's original generation held for background work", 0, staleSweepWithin, holdLine(l.token, string(supervise.HoldBackground), "boot"))
+	r.awaitLogFrom("L's original generation held for background work", 0, staleSweepWithin, bootOrSweepHoldLine(l.token, string(supervise.HoldBackground)))
 	row := r.row(l.token)
 	if row.Generation != r.before[l.token].Generation || row.PluginContract != r.oldContract || !reportNames(row, "async-job", time.Time{}) {
 		r.fail("L's absence witness is not held old-plugin work: %s", row.describe())
@@ -221,7 +221,7 @@ func (r *staleBackgroundLive) restartHeldDaemon() {
 	r.assertAbsenceHeld()
 	r.startDaemon("fixed", r.fixedLegion)
 	r.daemon = r.fixed.log
-	r.awaitLogFrom("the restarted daemon's background hold of L", 0, staleSweepWithin, holdLine(r.byName["L"].token, string(supervise.HoldBackground), "boot"))
+	r.awaitLogFrom("the restarted daemon's background hold of L", 0, staleSweepWithin, bootOrSweepHoldLine(r.byName["L"].token, string(supervise.HoldBackground)))
 	r.assertAbsenceHeld()
 	r.await("the stopped and restarted daemon's raw log records", staleReportWithin, func() bool {
 		return old.log.firstAfter(0, func(line loggedRecord) bool { return line.Message == "legion daemon stopped" }) != nil &&

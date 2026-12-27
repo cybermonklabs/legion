@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -43,6 +42,11 @@ func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity,
 	rows := sup.deps.Store.(*outboxClaimStore)
 	reported := make([]supervise.Claim, 0, len(claims))
 	for _, c := range claims {
+		if conns, ok := sup.deps.Conns.(*fake.Conns); ok && c.Locator != nil {
+			if _, connected := conns.Conn(c.Token); !connected {
+				conns.Register(c.Token, fake.NewConn())
+			}
+		}
 		if _, err := rows.PutClaim(ctx, c); err != nil {
 			t.Fatalf("store %s: %v", c.Token, err)
 		}
@@ -173,8 +177,9 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.PostgresDSN = pool.Config().ConnString()
 			w := seedHeldWorker(t, cfg)
-			rt, logs, bound := fake.NewRuntime(), &syncBuffer{}, &built{}
-			o := fakeRuntime(rt, bound)
+			rt, logs := fake.NewRuntime(), &syncBuffer{}
+			o := fakeRuntime(rt, &built{})
+			peers := connectBootWorkers(t, &o, []bootWaveWorker{{token: w.token, bootToken: w.bootToken}})
 			o.orphanSweep = 100 * time.Millisecond
 			if tc.inTurn {
 				o.clock = supervise.RealClock{}
@@ -184,11 +189,8 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			heldAt(t, d, rt, logs, w, "boot")
 
 			if tc.inTurn {
-				bound.mu.Lock()
-				address := bound.address
-				bound.mu.Unlock()
-				agent := dialStreamAgent(t, address, w.bootToken)
-				agent.send(shimwire.AgentStart{})
+				agent := peers.get(w.token)
+				agent.startTurn()
 				testwait.Eventually(t, string(w.token)+" to be in its turn", func() bool {
 					return d.claim(w.token).InTurn
 				})
@@ -206,7 +208,7 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				if resumes := resumesOf(rt, w.token); len(resumes) != 0 {
 					t.Fatalf("%s was relaunched %d times inside its turn, want none: the turn's end is what raises the refresh", w.token, len(resumes))
 				}
-				agent.send(shimwire.AgentEnd{})
+				agent.endTurn()
 			} else if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
 				t.Fatalf("the report that nothing runs any more: %v", err)
 			}
@@ -241,13 +243,17 @@ func TestADaemonRestartOverAHeldStaleClaimHoldsItAgain(t *testing.T) {
 	w := seedHeldWorker(t, cfg)
 	rt, logs := fake.NewRuntime(), &syncBuffer{}
 
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), jsonLogger(logs))
+	o := fakeRuntime(rt, &built{})
+	connectBootWorkers(t, &o, []bootWaveWorker{{token: w.token, bootToken: w.bootToken}})
+	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 	heldAt(t, d, rt, logs, w, "boot")
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
 	restarted, relogs := fake.NewRuntime(), &syncBuffer{}
-	second := startDaemonLogging(t, cfg, fakeRuntime(restarted, &built{}), jsonLogger(relogs))
+	restart := fakeRuntime(restarted, &built{})
+	connectBootWorkers(t, &restart, []bootWaveWorker{{token: w.token, bootToken: w.bootToken}})
+	second := startDaemonLogging(t, cfg, restart, jsonLogger(relogs))
 	heldAt(t, second, restarted, relogs, w, "boot")
 	if c := storedClaim(t, cfg, w.token); c.Generation != 1 || c.PluginContract != 0 {
 		t.Fatalf("the held claim after the restart = generation %d on contract %d, want generation 1 on contract 0: its refresh is still owed", c.Generation, c.PluginContract)
@@ -314,6 +320,7 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	}
 	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[0])[0]
 	working := claims[1]
+	sup.deps.Conns.(*fake.Conns).Register(working.Token, fake.NewConn())
 	settled := reportedSettled(t, sup, claims[2:]...)
 	claims = append([]supervise.Claim{held, working}, settled...)
 	for _, c := range []supervise.Claim{held, settled[0], settled[1]} {

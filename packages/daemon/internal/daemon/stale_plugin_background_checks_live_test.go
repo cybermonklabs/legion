@@ -21,7 +21,7 @@ func (r *staleBackgroundLive) bootHold() {
 	unheld := func() []string {
 		var missing []string
 		for _, name := range names {
-			if r.daemon.firstAfter(0, holdLine(r.byName[name].token, want[name], "boot")) == nil {
+			if r.daemon.firstAfter(0, bootOrSweepHoldLine(r.byName[name].token, want[name])) == nil {
 				missing = append(missing, name)
 			}
 		}
@@ -41,13 +41,13 @@ func (r *staleBackgroundLive) bootHold() {
 				r.relaunchedAtBoot(w, was, now.Generation, unheld())
 			}
 			if ended {
-				r.fail("no hold line with trigger=boot for %v; child %s ended before its marker", unheld(), w.child.name)
+				r.fail("no hold line with trigger=boot or sweep for %v; child %s ended before its marker", unheld(), w.child.name)
 			}
 		}
 		missing = unheld()
 		return len(missing) == 0
 	}) {
-		r.fail("no hold line with trigger=boot for %v within %s of the fixed daemon's boot", missing, staleSweepWithin)
+		r.fail("no hold line with trigger=boot or sweep for %v within %s of the fixed daemon's boot", missing, staleSweepWithin)
 	}
 	for _, name := range names {
 		if wake, waiting := r.wakeOf(r.byName[name].token, ""); waiting {
@@ -56,7 +56,7 @@ func (r *staleBackgroundLive) bootHold() {
 	}
 	for _, name := range names {
 		w := r.byName[name]
-		line := r.daemon.firstAfter(0, holdLine(w.token, want[name], "boot"))
+		line := r.daemon.firstAfter(0, bootOrSweepHoldLine(w.token, want[name]))
 		if !sameNumber(line.Attrs["generation"], r.before[w.token].Generation) {
 			r.fail("%s's hold line names generation %v, and its row %d", w.token, line.Attrs["generation"], r.before[w.token].Generation)
 		}
@@ -66,7 +66,7 @@ func (r *staleBackgroundLive) bootHold() {
 }
 
 func (r *staleBackgroundLive) relaunchedAtBoot(w *staleWorker, from, to uint64, unheld []string) {
-	relaunched := fmt.Sprintf("no hold line with trigger=boot for %v; %s was relaunched while boot-hold waited for the boot's hold lines: generation %d, was %d", unheld, w.token, to, from)
+	relaunched := fmt.Sprintf("no hold line with trigger=boot or sweep for %v; %s was relaunched while boot-hold waited for the boot or sweep hold lines: generation %d, was %d", unheld, w.token, to, from)
 	if w.child == nil {
 		r.fail("%s", relaunched)
 	}
@@ -216,7 +216,7 @@ func (r *staleBackgroundLive) sweepHold() {
 		r.fail("W was relaunched: generation %d, was %d", now.Generation, r.before[w.token].Generation)
 	}
 	if lines := r.daemon.matching(holdLine(w.token, "", "")); len(lines) != 1 {
-		r.fail("W has %d hold lines, want the boot's alone: %v", len(lines), recordAttrs(lines))
+		r.fail("W has %d hold lines, want the first hold alone: %v", len(lines), recordAttrs(lines))
 	}
 	r.pass("W kept generation %d and one hold line over %d pass lines", r.before[w.token].Generation, r.daemon.countFrom(r.holdMark, passLine))
 }
@@ -480,7 +480,7 @@ func (r *staleBackgroundLive) noRefusal() {
 
 func (r *staleBackgroundLive) faultBootHold() {
 	f := r.byName["F"]
-	line := r.awaitLogFrom("F's boot hold line", 0, staleSweepWithin, holdLine(f.token, string(supervise.HoldBackground), "boot"))
+	line := r.awaitLogFrom("F's boot or sweep hold line", 0, staleSweepWithin, bootOrSweepHoldLine(f.token, string(supervise.HoldBackground)))
 	if now := r.row(f.token); now.Generation != r.before[f.token].Generation {
 		r.fail("F was relaunched after its boot hold line: generation %d, was %d", now.Generation, r.before[f.token].Generation)
 	}

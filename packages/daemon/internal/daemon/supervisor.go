@@ -41,6 +41,7 @@ type supervisor struct {
 	claimCall       func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 	finals          pendingFinals
 	streamPassed    func() <-chan struct{}
+	streamOrdered   func(context.Context) bool
 	pumping         atomic.Bool
 
 	mu               sync.RWMutex
@@ -58,6 +59,22 @@ type member struct {
 	machine *supervise.Machine
 	inbox   *inbox
 	pins    int
+
+	ingressMu     sync.Mutex
+	ingressSeq    uint64
+	ingress       [3]memberIngress
+	ingressActive memberIngress
+	ingressDone   chan struct{}
+}
+
+type memberIngress struct {
+	order       uint64
+	ctx         context.Context
+	event       supervise.Event
+	generation  uint64
+	incarnation string
+	ready       func() *supervise.RefreshCredit
+	result      func(bool)
 }
 
 func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
@@ -364,6 +381,13 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnQuiescent(s.evict)
 	queue := newInbox()
 	held := &member{token: token, machine: m, inbox: queue}
+	m.OnTimerPost(func(ev supervise.Timer) {
+		c := m.Published()
+		s.queueIngress(held, memberIngress{ctx: s.ctx, event: ev, generation: ev.Generation, incarnation: claimIncarnation(c)}, true)
+	})
+	m.OnRefreshPost(func(ev supervise.StalePlugin) {
+		s.queueIngress(held, memberIngress{ctx: s.ctx, event: ev, generation: ev.Generation, incarnation: ev.Incarnation}, true)
+	})
 	s.members.Store(token, held)
 	var all []*supervise.Machine
 	if held := s.all.Load(); held != nil {
@@ -375,6 +399,10 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	working := pg.Worker(s.ctx, pg.ClassSupervise)
 	go func() {
 		defer s.feeding.Done()
+		defer func() {
+			s.waitIngress(held)
+			m.StopTimers()
+		}()
 		for {
 			item, ok := queue.take()
 			if !ok {
@@ -387,6 +415,10 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 			ev := item.ev
 			if s.beforeDecision != nil {
 				s.beforeDecision(token, ev)
+			}
+			if timer, ok := ev.(supervise.Timer); ok {
+				m.HandleTimer(timer)
+				continue
 			}
 			if err := m.Handle(working, ev); err != nil {
 				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
@@ -438,8 +470,7 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 			"event", fmt.Sprintf("%T", ev))
 		return false
 	}
-	m.inbox.put(ev)
-	return true
+	return m.inbox.put(ev)
 }
 
 func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
@@ -451,6 +482,297 @@ func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 		return
 	}
 	m.inbox.mark(done)
+}
+
+func (s *supervisor) liveMemberLocked(held *member) bool {
+	current, ok := s.supervisedMember(held.token)
+	if s.stopped || s.ctx.Err() != nil || !ok || current != held {
+		return false
+	}
+	select {
+	case <-held.inbox.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *supervisor) orderedMember(ctx context.Context, held *member, post func() bool) bool {
+	s.mu.RLock()
+	live := s.liveMemberLocked(held)
+	s.mu.RUnlock()
+	if !live || ctx.Err() != nil {
+		return false
+	}
+	if s.streamOrdered == nil && s.streamPassed != nil {
+		return false
+	}
+	if s.streamOrdered != nil && !s.streamOrdered(ctx) {
+		return false
+	}
+	s.mu.RLock()
+	live = ctx.Err() == nil && s.liveMemberLocked(held)
+	s.mu.RUnlock()
+	return live && post()
+}
+
+func claimIncarnation(c supervise.Claim) string {
+	if c.Locator == nil {
+		return ""
+	}
+	return c.Locator.Incarnation
+}
+
+func (s *supervisor) postRefresh(ctx context.Context, c supervise.Claim, trigger string, ready func() *supervise.RefreshCredit, result func(bool)) bool {
+	s.mu.RLock()
+	held, ok := s.supervisedMember(c.Token)
+	live := ok && s.liveMemberLocked(held)
+	s.mu.RUnlock()
+	if ctx.Err() != nil || !live {
+		if result != nil {
+			result(false)
+		}
+		return false
+	}
+	ev := supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Generation: c.Generation, Incarnation: claimIncarnation(c)}
+	return s.queueIngress(held, memberIngress{ctx: ctx, event: ev, generation: c.Generation, incarnation: ev.Incarnation, ready: ready, result: result}, false)
+}
+
+func sameIngress(a, b memberIngress) bool {
+	if a.event == nil {
+		return false
+	}
+	if timer, ok := a.event.(supervise.Timer); ok {
+		next, timed := b.event.(supervise.Timer)
+		return timed && timer.Kind == next.Kind && timer.Seq >= next.Seq
+	}
+	if a.generation != b.generation || a.incarnation != b.incarnation {
+		return false
+	}
+	_, stale := b.event.(supervise.StalePlugin)
+	return stale
+}
+
+func (s *supervisor) queueIngress(held *member, request memberIngress, asynchronous bool) bool {
+	if !asynchronous && s.streamOrdered == nil && s.streamPassed == nil {
+		return s.decideIngress(held, request)
+	}
+	held.ingressMu.Lock()
+	select {
+	case <-held.inbox.done:
+		held.ingressMu.Unlock()
+		if request.result != nil {
+			request.result(false)
+		}
+		return false
+	default:
+	}
+	slot := 2
+	if timer, ok := request.event.(supervise.Timer); ok {
+		slot = 0
+		if timer.Kind == supervise.TimerPause {
+			slot = 1
+		}
+	}
+	if sameIngress(held.ingress[slot], request) || sameIngress(held.ingressActive, request) {
+		held.ingressMu.Unlock()
+		if request.result != nil {
+			request.result(false)
+		}
+		return true
+	}
+	dropped := held.ingress[slot].result
+	held.ingressSeq++
+	request.order = held.ingressSeq
+	held.ingress[slot] = request
+	if held.ingressDone == nil {
+		held.ingressDone = make(chan struct{})
+		go s.runIngress(held)
+	}
+	held.ingressMu.Unlock()
+	if dropped != nil {
+		dropped(false)
+	}
+	return true
+}
+
+func (s *supervisor) runIngress(held *member) {
+	for {
+		held.ingressMu.Lock()
+		slot := -1
+		for i, request := range held.ingress {
+			if request.order != 0 && (slot == -1 || request.order < held.ingress[slot].order) {
+				slot = i
+			}
+		}
+		if slot == -1 {
+			held.ingressActive = memberIngress{}
+			close(held.ingressDone)
+			held.ingressDone = nil
+			held.ingressMu.Unlock()
+			return
+		}
+		request := held.ingress[slot]
+		held.ingressActive, held.ingress[slot] = request, memberIngress{}
+		held.ingressMu.Unlock()
+		s.decideIngress(held, request)
+		held.ingressMu.Lock()
+		held.ingressActive = memberIngress{}
+		held.ingressMu.Unlock()
+	}
+}
+
+func (s *supervisor) decideIngress(held *member, request memberIngress) bool {
+	ctx, cancel := context.WithTimeout(request.ctx, streamDrainBound)
+	defer cancel()
+	stop := context.AfterFunc(held.inbox.ctx, cancel)
+	defer stop()
+	timer, timed := request.event.(supervise.Timer)
+	probe := !timed || held.machine.TimerNeedsRefreshProof(ctx, timer)
+	posted := s.refreshIngress(ctx, held, request, probe)
+	if timed && !posted {
+		s.mu.RLock()
+		live := s.liveMemberLocked(held)
+		s.mu.RUnlock()
+		if live {
+			retry, endRetry := context.WithTimeout(s.ctx, streamDrainBound)
+			held.machine.RetryTimer(retry, timer)
+			endRetry()
+		}
+	}
+	if request.result != nil {
+		request.result(posted)
+	}
+	return posted
+}
+
+func (s *supervisor) waitIngress(held *member) {
+	held.ingressMu.Lock()
+	done := held.ingressDone
+	held.ingressMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *supervisor) refreshIngress(ctx context.Context, held *member, request memberIngress, probe bool) bool {
+	return s.refreshOrdered(ctx, held, request, probe, func(captured runtime.Conn, sequence uint64, streaming bool) bool {
+		ev := request.event
+		switch proven := ev.(type) {
+		case supervise.Timer:
+			if streaming {
+				return false
+			}
+			proven.ProofConn, proven.ProofSequence = captured, sequence
+			ev = proven
+		case supervise.StalePlugin:
+			proven.ProofConn, proven.ProofSequence = captured, sequence
+			if streaming {
+				proven.HoldOnly = true
+			} else if request.ready != nil {
+				proven.Credit = request.ready()
+				if proven.Credit == nil {
+					return false
+				}
+			}
+			ev = proven
+		}
+		return held.inbox.put(ev)
+	})
+}
+
+func (s *supervisor) refreshOrdered(ctx context.Context, held *member, request memberIngress, probe bool,
+	post func(runtime.Conn, uint64, bool) bool) bool {
+	matches := func() bool {
+		c := held.machine.Published()
+		return c.Generation == request.generation && claimIncarnation(c) == request.incarnation
+	}
+	if !matches() {
+		return false
+	}
+	var captured runtime.Conn
+	var sequence uint64
+	streaming := false
+	c := held.machine.Published()
+	if probe && c.Locator != nil && c.ProcessEndedAt().IsZero() && !claim.IsController(c.Role, c.Issue, c.Tree) {
+		var ok bool
+		captured, ok = s.deps.Conns.Conn(held.token)
+		if !ok {
+			return false
+		}
+		sequence = captured.Sequence()
+		rpc, cancel := context.WithTimeout(ctx, s.deps.Timeouts.RPC)
+		state, err := captured.GetState(rpc)
+		cancel()
+		if err != nil {
+			return false
+		}
+		streaming = state.IsStreaming
+	}
+	return s.orderedMember(ctx, held, func() bool {
+		if !matches() {
+			return false
+		}
+		if captured != nil {
+			current, ok := s.deps.Conns.Conn(held.token)
+			if !ok || current != captured || current.Sequence() != sequence {
+				return false
+			}
+		}
+		return post(captured, sequence, streaming)
+	})
+}
+
+func (s *supervisor) registrationOrdered(ctx context.Context, machine *supervise.Machine) *supervise.RegistrationProof {
+	s.mu.RLock()
+	held, ok := s.supervisedMember(machine.Published().Token)
+	live := ok && held.machine == machine && s.liveMemberLocked(held)
+	s.mu.RUnlock()
+	if !live {
+		return nil
+	}
+	waiting, cancel := context.WithTimeout(ctx, streamDrainBound)
+	defer cancel()
+	done := make(chan struct{})
+	c := machine.Published()
+	if c.Locator == nil {
+		return nil
+	}
+	request := memberIngress{generation: c.Generation, incarnation: claimIncarnation(c)}
+	var captured runtime.Conn
+	var sequence uint64
+	if !s.refreshOrdered(waiting, held, request, true, func(conn runtime.Conn, seq uint64, streaming bool) bool {
+		if streaming {
+			return false
+		}
+		captured, sequence = conn, seq
+		return held.inbox.mark(done)
+	}) {
+		return nil
+	}
+	select {
+	case <-done:
+	case <-waiting.Done():
+		return nil
+	case <-s.ctx.Done():
+		return nil
+	case <-held.inbox.done:
+		return nil
+	}
+	s.mu.RLock()
+	live = s.liveMemberLocked(held)
+	s.mu.RUnlock()
+	now := machine.Published()
+	if waiting.Err() != nil || !live || now.Generation != c.Generation || claimIncarnation(now) != request.incarnation {
+		return nil
+	}
+	if captured != nil {
+		current, ok := s.deps.Conns.Conn(held.token)
+		if !ok || current != captured || current.Sequence() != sequence {
+			return nil
+		}
+	}
+	return &supervise.RegistrationProof{Generation: c.Generation, Incarnation: request.incarnation, Connection: captured, Sequence: sequence}
 }
 
 func (s *supervision) pump() {
@@ -772,6 +1094,9 @@ type inbox struct {
 	items  []inboxItem
 	closed bool
 	wake   chan struct{}
+	done   chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type inboxItem struct {
@@ -779,20 +1104,37 @@ type inboxItem struct {
 	drained chan<- struct{}
 }
 
-func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
+func newInbox() *inbox {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &inbox{wake: make(chan struct{}, 1), done: make(chan struct{}), ctx: ctx, cancel: cancel}
+}
 
-func (b *inbox) put(ev supervise.Event) {
+func (b *inbox) put(ev supervise.Event) bool {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		if stale, ok := ev.(supervise.StalePlugin); ok {
+			stale.Credit.Release()
+		}
+		return false
+	}
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()
+	return true
 }
 
-func (b *inbox) mark(done chan<- struct{}) {
+func (b *inbox) mark(done chan<- struct{}) bool {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(done)
+		return false
+	}
 	b.items = append(b.items, inboxItem{drained: done})
 	b.mu.Unlock()
 	b.signal()
+	return true
 }
 
 func (b *inbox) signal() {
@@ -822,7 +1164,13 @@ func (b *inbox) take() (inboxItem, bool) {
 
 func (b *inbox) close() {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.closed = true
+	b.cancel()
+	close(b.done)
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)

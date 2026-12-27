@@ -120,17 +120,24 @@ const (
 )
 
 type Timer struct {
-	Claim      claim.Token
-	Kind       TimerKind
-	Generation uint64
-	Seq        uint64
-	DeliveryID string
+	Claim         claim.Token
+	Kind          TimerKind
+	Generation    uint64
+	Seq           uint64
+	DeliveryID    string
+	ProofConn     runtime.Conn
+	ProofSequence uint64
 }
 
 type StalePlugin struct {
-	Claim   claim.Token
-	Trigger string
-	Credit  *RefreshCredit
+	Claim         claim.Token
+	Trigger       string
+	Credit        *RefreshCredit
+	Generation    uint64
+	Incarnation   string
+	HoldOnly      bool
+	ProofConn     runtime.Conn
+	ProofSequence uint64
 }
 
 type RecordedDeath struct {
@@ -242,12 +249,21 @@ type RequestSpawn struct {
 }
 
 type RequestRegister struct {
-	Claim          claim.Token
-	Generation     uint64
-	Session        string
-	SessionFile    string
-	CapabilityHash []byte
-	PluginContract int
+	Claim            claim.Token
+	Generation       uint64
+	Session          string
+	SessionFile      string
+	CapabilityHash   []byte
+	PluginContract   int
+	RefreshUnordered bool
+	RefreshProof     *RegistrationProof
+}
+
+type RegistrationProof struct {
+	Generation  uint64
+	Incarnation string
+	Connection  runtime.Conn
+	Sequence    uint64
 }
 
 type RequestReady struct {
@@ -1596,7 +1612,12 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if m.onRefreshPost != nil {
+			if loc := m.claim.Locator; loc != nil {
+				m.onRefreshPost(StalePlugin{Claim: m.claim.Token, Trigger: *held,
+					Generation: m.claim.Generation, Incarnation: loc.Incarnation})
+			}
+		} else if err := m.refreshPlugin(ctx, *held, nil); err != nil {
 			return err
 		}
 	}
@@ -1967,7 +1988,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if err := m.finishRegistration(ctx, r.PluginContract, false, activate); err != nil {
+	if err := m.finishRegistration(ctx, r.PluginContract, false, r.RefreshUnordered, activate); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -1988,7 +2009,8 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.finishRegistration(ctx, r.PluginContract, true, activate)
+	unordered := r.RefreshUnordered || r.RefreshProof != nil && !m.registrationProofMatches(r.RefreshProof)
+	return m.finishRegistration(ctx, r.PluginContract, true, unordered, activate)
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
@@ -2013,12 +2035,12 @@ func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (f
 	return activate, nil
 }
 
-func (m *Machine) finishRegistration(ctx context.Context, plugin int, reregistration bool, activate func(context.Context) error) error {
+func (m *Machine) finishRegistration(ctx context.Context, plugin int, reregistration, refreshUnordered bool, activate func(context.Context) error) error {
 	if activate == nil {
 		m.registered(ctx)
-		return m.staleRegistration(ctx, plugin, reregistration)
+		return m.staleRegistration(ctx, plugin, reregistration, refreshUnordered)
 	}
-	if err := m.staleRegistration(ctx, plugin, reregistration); err != nil {
+	if err := m.staleRegistration(ctx, plugin, reregistration, refreshUnordered); err != nil {
 		return err
 	}
 	if err := activate(ctx); err != nil {

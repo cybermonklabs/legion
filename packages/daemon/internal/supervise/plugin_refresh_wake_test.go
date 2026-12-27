@@ -150,26 +150,28 @@ func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
 func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T) {
 	t.Parallel()
 	const task = "look at the production check"
-	h, _ := refreshParked(t)
+	h, waiting := refreshParked(t)
 	replaced := h.locator()
 
 	h.advance(wakePart)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 
 	h.wantPrompts(0)
+	h.wantState(StateReady)
+	h.wantStarts(h.token, 1)
+	h.wantWakeDueAt(waiting)
+	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process the waiting refresh starts", p, task)
+	}
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
-		t.Fatalf("the relaunch the operator's task ran replaced %+v, want the process the gate left running, %+v",
+		t.Fatalf("the relaunch at its wake replaced %+v, want the process the gate left running, %+v",
 			resume.Previous, replaced)
 	}
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
-	}
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process this relaunch starts", p, task)
-	}
-	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
+	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 
 	h.relaunched()
 

@@ -23,6 +23,12 @@ package api
 // other, where it was refused the stale `409`. A re-registration while the refresh waits is
 // answered 200 with a secret and relaunches nothing.
 //
+// For an accepted launch's recorded live process, automatic replacement also requires a fresh
+// non-streaming answer on its exact worker connection followed by the listener and member
+// ordering barriers. Unproved foreground or replay ordering preserves the ordinary valid
+// re-registration answer and capability renewal without replacement from that request.
+// Initial registration and the project controller keep their existing rules.
+//
 // Every other existing route keeps its stale refusal: `claims/exit`, `claims/task`, the secret
 // form of `claims/turn-outcome`, `claims/owed`, the claim form of `POST /legion/v1/grants` and every
 // route a grant bears, and the controller's stale checks. Removed routes keep their removal

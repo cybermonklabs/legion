@@ -64,6 +64,11 @@ A fact passes through one pipeline:
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
+  Automatic refresh of an accepted live process first obtains an uncached non-streaming answer on its exact worker connection, passes the listener's earlier facts, and enters its captured member inbox.
+  Member, launch and connection identity remain fenced at the decision; this foreground/replay proof does not settle store-owned background activity.
+  Each member coalesces bounded asynchronous inquiries without serializing fleet RPC waits or admitting refresh credits on unknown evidence.
+  An unproved inquiry preserves the live process and any queued task; an unproved `WakePluginRefresh` ends its wake, restores liveness timers, and returns its refresh credit to the next sweep while a non-refresh wake keeps bounded retry, and a valid re-registration still renews its secret and receives its normal response.
+  A closed member cancels its inquiries, timers and held credits rather than directing late work to a successor; standalone machines dispatch their timers directly.
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 

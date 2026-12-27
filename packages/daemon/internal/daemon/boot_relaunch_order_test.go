@@ -292,6 +292,12 @@ func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	}
 	for range 10 {
 		r.clock.advance(testWakeInterval)
+		for _, held := range r.sup.membersSnapshot() {
+			r.sup.waitIngress(held)
+			done := make(chan struct{})
+			r.sup.drained(held.token, done)
+			testwait.Receive(t, "the released boot wake to finish its member decision", done)
+		}
 	}
 	for _, c := range r.claims {
 		m, _ := r.sup.Machine(c.Token)

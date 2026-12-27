@@ -32,19 +32,26 @@ Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, w
 Two relaunches stand outside the gate.
 The project controller's own claim is relaunched at once, whatever contract it records, mid-turn and with whatever background work it runs: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
 An initial registration that still differs from the daemon's is relaunched at once too, under the plain `launch` kind, because it is that one claim's own launch rather than a wave: its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
-A re-registration of the recorded session that still differs comes from a process that can hold reported work, so it reads the hold below first.
-Where the hold stands, the re-registration is accepted, with no refusal, no relaunch and no charge, except while the initial registration's relaunch still waits (no accepted work can exist before the first registration succeeds, so that repeated registration is refused as an initial one is).
-Where it does not, the re-registration is refused and relaunched as an initial one is, and the wake that relaunch parks reads the hold again before it launches.
+A re-registration of the recorded session that still differs comes from a process that can hold reported work, so it first waits for a fresh foreground-state answer and the earlier stream and member facts.
+An unanswered, streaming, changed or disconnected process leaves that ordering unproved: a valid re-registration still receives its normal 200 response and renewed secret, without automatic replacement or charge from that request.
+Where the background hold stands, the re-registration is accepted on the same terms, except while the initial registration's relaunch still waits (no accepted work can exist before the first registration succeeds, so that repeated registration is refused as an initial one is).
+Only a proved non-streaming process with no background hold is refused and relaunched as an initial one is; a parked wake repeats the proof and hold read before launching.
 
 A worker's turn is waited out:
-a stale claim in a turn is left running, its relaunch held until the turn ends (`holdStaleRelaunch` records it, `turnEnded` runs it back through `refreshPlugin`, both in `packages/daemon/internal/supervise/`), because a worker the lane asks nothing is exactly the worker whose unpushed turn the relaunch would throw away.
-That end asks the gate for a credit of its own, and takes the next sweep's where the gate is full.
+a stale claim in a turn is left running, its relaunch held until the turn ends.
+That end requests an asynchronous refresh through the same foreground/replay inquiry and ordered member inbox as the sweep, preserving its trigger and leaving its tasks owed.
+Credit admission follows that proof; a full gate leaves the refresh to a later sweep.
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end` once, and goes with the process it was made for if that process dies or is stopped first.
 The admitted wake re-reads its claim before it launches: a claim no longer stale, in a turn since it was admitted, or held since by the rule below is relaunched not at all, keeps its turn, its work and whatever task it holds, gives its credit back, and is admitted again once nothing holds it.
+A recorded live process must answer the uncached worker-stream state inquiry as non-streaming before its already-read frames pass the listener and the refresh enters its own member inbox.
+A missing, malformed, failed or streaming answer holds automatic refresh without treating foreground state as background settlement.
+A worker that never answers stays on its old plugin until ordinary later evidence or explicit operator action permits replacement.
 Each relaunch is made once, uncharged, through the moved-address relaunch path (`interrupted` → `launch`;
 the task of a turn in flight goes back to waiting and is delivered again, while a turn that was waited out has already retired its own finished task;
 a claim still launching is left to its registration, which decides it the moment it arrives).
-Under tmux, the runtime's `Resume` only waits out the process it replaces and never stops it, so a stale-plugin replacement stops the old process first (`stopFirst`): a start over a process still running fails, is charged a launch failure and moves the claim two generations. Under Kubernetes, a start whose pod's launcher is connected stops an older recorded generation of the role before launching the new one (`packages/daemon/internal/runtime/sandbox/relaunch.go`).
+A stale-plugin replacement stops the old process before its start (`stopFirst`), under either runtime.
+Under tmux, `Resume` only waits out the process it replaces, so a start over one still running fails, is charged a launch failure and moves the claim two generations.
+Under Kubernetes, a start whose pod's launcher is connected also stops an older generation of the role first (`packages/daemon/internal/runtime/sandbox/relaunch.go`).
 Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, or `sweep`:
 a relaunch the tree lifecycle or the store refuses leaves the claim live and stale, so the orphan sweep
 — the one periodic pass that already reads every claim — posts it again until one attempt starts).

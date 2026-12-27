@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -18,7 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const podSessionRetention = 24 * time.Hour
@@ -181,5 +185,124 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	}
 	if after := broker.taken(); len(after) != len(writes) {
 		t.Errorf("the broker took %d writes of session %s after the claim ended, want none", len(after)-len(writes), session)
+	}
+}
+
+func TestReregistrationOrdersTheStreamWithoutFailingAnUnknownBarrier(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"ordered", "unknown", "streaming"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			unknown := mode == "unknown"
+			sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+			listening, stop := context.WithCancel(t.Context())
+			defer stop()
+			c := staleIdleClaims(t, 1)[0]
+			c.CapabilityHash = supervise.HashBootToken("previous-registration-secret")
+			listener, err := stream.Listen(listening, "tcp://127.0.0.1:0",
+				func(string) (claim.Token, uint64, bool, bool, error) {
+					return c.Token, c.Generation, false, true, nil
+				}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.deps.Conns = listener
+			sup.deps.Clock = supervise.RealClock{}
+			sup.deps.Timeouts.Probe = time.Hour
+			c = reportedWith(t, sup, settledAt(time.Now().Add(-time.Second)), c)[0]
+			if _, err := sup.restore(t.Context(), []supervise.Claim{c}); err != nil {
+				t.Fatal(err)
+			}
+			pumped := make(chan struct{})
+			s := &supervision{stream: listener, supervisor: sup, log: quietLogger()}
+			go func() { defer close(pumped); s.pump() }()
+			t.Cleanup(func() { stop(); testwait.Receive(t, "the stopped stream pump", pumped) })
+			peer := dialWaveTurn(t, listener.Addr(), "registration-boot", c.Token)
+			peer.mu.Lock()
+			peer.running = mode == "streaming"
+			peer.mu.Unlock()
+			drain := func() {
+				done := make(chan struct{})
+				sup.drained(c.Token, done)
+				testwait.Receive(t, "the registration member inbox", done)
+			}
+			testwait.Receive(t, "the initial stream hello", listener.Drain(c.Token))
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
+			sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+				if _, start := ev.(supervise.StreamTurnStart); start {
+					close(entered)
+					<-release
+				}
+			}
+			peer.send(shimwire.AgentStart{})
+			testwait.Receive(t, "the earlier start dequeued before its decision", entered)
+			marked := make(chan struct{})
+			var markerOnce sync.Once
+			sup.streamOrdered = func(ctx context.Context) bool {
+				markerOnce.Do(func() { close(marked) })
+				return listener.PassOrdered(ctx)
+			}
+			if mode == "streaming" {
+				markerOnce.Do(func() { close(marked) })
+			}
+			order := func(ctx context.Context, machine *supervise.Machine) *supervise.RegistrationProof {
+				return sup.registrationOrdered(ctx, machine)
+			}
+			handler := api.NewServer("127.0.0.1", 0, api.Options{
+				Supervisor: sup, BootTokens: api.NewBootTokens(fixedClaimStore{claim: c, found: true}),
+				Project: "legion", PluginRelaunchable: true, RegistrationOrdered: order, Log: quietLogger(),
+			}).Handler
+			body, err := json.Marshal(claim.RegisterRequest{
+				BootToken: "registration-boot", SessionID: c.Session, OmpSessionFile: c.SessionFile,
+				AgentID: "registration-agent", PluginContract: c.PluginContract,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/register", bytes.NewReader(body)))
+				response <- recorder
+			}()
+			testwait.Receive(t, "the registration stream marker", marked)
+			if !unknown {
+				letGo()
+			}
+			recorder := testwait.Receive(t, "the bounded registration answer", response)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("registration behind the earlier start = %d %s, want 200", recorder.Code, recorder.Body)
+			}
+			var answer claim.RegisterResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			machine, _ := sup.Machine(c.Token)
+			after := machine.Published()
+			if answer.Secret == "" || !bytes.Equal(after.CapabilityHash, supervise.HashBootToken(answer.Secret)) ||
+				after.Generation != c.Generation || after.Locator == nil || after.Locator.Incarnation != c.Locator.Incarnation ||
+				after.Budgets != c.Budgets || len(rt.CallsOf("Stop")) != 0 || len(rt.CallsOf("Resume")) != 0 {
+				t.Fatalf("registration failed to renew the unchanged launch: answer %+v, claim %+v", answer, after)
+			}
+			if !unknown && after.State != supervise.StateWorking {
+				t.Fatalf("ordered registration answered before applying the earlier start: %s", after.State)
+			}
+			letGo()
+			drain()
+			peer.endTurn()
+			testwait.Receive(t, "the settled turn's end", listener.Drain(c.Token))
+			reportedWith(t, sup, settledAt(time.Now()), machine.Published())
+			s.plan.pluginRelaunchable = true
+			s.refreshGate = supervise.NewRefreshGate(0)
+			s.refreshStalePlugins(t.Context(), []supervise.Claim{machine.Published()}, "sweep")
+			testwait.Eventually(t, "one later eligible refresh", func() bool { return len(rt.CallsOf("Resume")) == 1 })
+			drain()
+			if got := machine.Published(); got.Generation != c.Generation+1 || got.Budgets != c.Budgets {
+				t.Fatalf("later settled refresh = %+v, want one uncharged replacement", got)
+			}
+		})
 	}
 }

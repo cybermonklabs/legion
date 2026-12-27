@@ -79,19 +79,26 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 		implementer: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 	}
 	contracts := map[claim.Token]int{architect: 0, implementer: 23}
+	architectBoot, implementerBoot := "boot-architect-"+randomSuffix(t), "boot-implementer-"+randomSuffix(t)
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: architect, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: sessionFiles[architect],
-			PluginContract: contracts[architect], Locator: pluginTestLocator(architect)},
+			PluginContract: contracts[architect], Locator: pluginTestLocator(architect),
+			BootTokenHash: supervise.HashBootToken(architectBoot)},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
-			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
+			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer),
+			BootTokenHash: supervise.HashBootToken(implementerBoot)},
 	)
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), architect, implementer)
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
 	o := fakeRuntime(rt, &built{})
+	connectBootWorkers(t, &o, []bootWaveWorker{
+		{token: architect, bootToken: architectBoot},
+		{token: implementer, bootToken: implementerBoot},
+	})
 	logs := &syncBuffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
@@ -152,12 +159,14 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 		t.Fatal(err)
 	}
 	sessionFile := filepath.Join(cfg.StateDir, "implementer.jsonl")
+	staleBoot := "boot-stale-" + randomSuffix(t)
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer", SessionFile: sessionFile,
 			PluginContract: 0, Locator: pluginTestLocator(stale),
-			Pending: &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now().Add(-time.Minute)},
+			BootTokenHash: supervise.HashBootToken(staleBoot),
+			Pending:       &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now().Add(-time.Minute)},
 		},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
@@ -166,6 +175,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
+	connectBootWorkers(t, &o, []bootWaveWorker{{token: stale, bootToken: staleBoot}})
 	o.orphanSweep = 20 * time.Millisecond
 	var refuse atomic.Bool
 	refuse.Store(true)
@@ -239,6 +249,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	currentSessionFile := filepath.Join(cfg.StateDir, "architect.jsonl")
+	staleBoot := "boot-stale-alone-" + randomSuffix(t)
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
@@ -246,11 +257,13 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			PluginContract: 0, Locator: pluginTestLocator(stale)},
+			PluginContract: 0, Locator: pluginTestLocator(stale),
+			BootTokenHash: supervise.HashBootToken(staleBoot)},
 	)
 	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
+	connectBootWorkers(t, &o, []bootWaveWorker{{token: stale, bootToken: staleBoot}})
 	logs := &syncBuffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))

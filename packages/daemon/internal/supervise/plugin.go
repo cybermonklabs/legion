@@ -104,6 +104,12 @@ func (m *Machine) commitPluginRelaunch() {
 
 func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
 	stale := ev.(StalePlugin)
+	if stale.HoldOnly {
+		if m.claim.State == StateWorking && !claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+			m.holdStaleRelaunch(stale.Trigger)
+		}
+		return nil
+	}
 	return m.refreshPlugin(ctx, stale.Trigger, stale.Credit)
 }
 
@@ -116,7 +122,15 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
 	return m.holdsReplacement(ctx, "wake")
 }
 
-func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {
+func (m *Machine) registrationProofMatches(proof *RegistrationProof) bool {
+	if proof.Generation != m.claim.Generation || m.claim.Locator == nil ||
+		proof.Incarnation != m.claim.Locator.Incarnation {
+		return false
+	}
+	return proof.Connection == nil || m.sameProofConn(proof.Connection, proof.Sequence)
+}
+
+func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration, refreshUnordered bool) error {
 	if got == m.deps.PluginContract {
 		return m.endCurrentPluginRound(ctx)
 	}
@@ -131,6 +145,12 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
 		return nil
 	}
 	if reregistration && !m.initialRelaunchWaits() {
+		if refreshUnordered && !claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+			if m.claim.State == StateWorking {
+				m.holdStaleRelaunch("registration")
+			}
+			return nil
+		}
 		if m.holdsReplacement(ctx, "registration") {
 			return nil
 		}

@@ -702,3 +702,43 @@ func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
 		t.Fatal("an ended listener's mark is not answered at once")
 	}
 }
+
+func TestOrderedStreamPassRequiresALiveConsumedMark(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"consumed", "cancelled", "closed before", "closed during"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			h := startListener(t, harnessOptions{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if state == "closed before" {
+				h.stop()
+				if h.listener.PassOrdered(ctx) {
+					t.Fatal("a closed listener established refresh ordering")
+				}
+				return
+			}
+			ordered := make(chan bool, 1)
+			go func() { ordered <- h.listener.PassOrdered(ctx) }()
+			mark, ok := h.next().(Passed)
+			if !ok {
+				t.Fatalf("the ordering request queued %T, want its stream mark", mark)
+			}
+			select {
+			case <-ordered:
+				t.Fatal("an unread mark established refresh ordering")
+			default:
+			}
+			switch state {
+			case "cancelled":
+				cancel()
+			case "closed during":
+				h.stop()
+			}
+			close(mark.Done)
+			if got := testwait.Receive(t, "the stream ordering decision", ordered); got != (state == "consumed") {
+				t.Fatalf("ordering with the mark %s = %t, want %t", state, got, state == "consumed")
+			}
+		})
+	}
+}

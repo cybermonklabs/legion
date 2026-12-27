@@ -149,6 +149,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, err
 	}
 	sup.streamPassed = listener.Pass
+	sup.streamOrdered = listener.PassOrdered
 	dial, err := shimAddress(listener.Addr(), cfg.AdvertiseHost)
 	if err != nil {
 		cancel()

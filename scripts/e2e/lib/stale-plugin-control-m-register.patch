@@ -1,15 +1,21 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 7eb134d910..067dbc6bd3 100644
+index 98b24249d9..0ebba1a195 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -131,9 +131,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
+@@ -145,15 +145,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
  		return nil
  	}
  	if reregistration && !m.initialRelaunchWaits() {
+-		if refreshUnordered && !claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+-			if m.claim.State == StateWorking {
+-				m.holdStaleRelaunch("registration")
+-			}
+-			return nil
+-		}
 -		if m.holdsReplacement(ctx, "registration") {
 -			return nil
 -		}
-+		// Control arm m-register: no replacement hold is read here.
++		// Control arm m-register: neither an unproved order nor a replacement hold is read here.
  		m.reregistering = true
  		defer func() { m.reregistering = false }()
  	}

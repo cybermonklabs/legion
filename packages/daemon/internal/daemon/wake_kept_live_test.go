@@ -136,22 +136,30 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	operatorStopped := launch(206, "operator stopped/retried launch", ordinary, false)
 	operatorWaiting := launch(207, "operator retry of still-waiting launch", own, false)
 	marked := launch(220, "Second launch marked after a turn", inherited, false)
+	var idleWorkers []bootWaveWorker
+	staleIdle := func(n int, issue string) supervise.Claim {
+		c := r.stale(n, issue)
+		boot := fmt.Sprintf("kept-idle-%d-%s", n, c.Token)
+		c.BootTokenHash = supervise.HashBootToken(boot)
+		idleWorkers = append(idleWorkers, bootWaveWorker{token: c.Token, bootToken: boot})
+		return c
+	}
 	var refreshes []*pacingWake
 	for i := 301; i <= 303; i++ {
 		refreshes = append(refreshes, r.pacedWake(i, fmt.Sprintf("Second plugin refresh %d", i), levels[i-301],
-			false, supervise.WakePluginRefresh, r.stale))
+			false, supervise.WakePluginRefresh, staleIdle))
 	}
 	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
-		false, supervise.WakePluginRefresh, r.stale)
+		false, supervise.WakePluginRefresh, staleIdle)
 	reportsActivity(t, r.cfg, 1, settledAt(time.Now()),
 		refreshes[0].key.claim, refreshes[1].key.claim, refreshes[2].key.claim, markedRefresh.key.claim)
-
 	heldRefresh := r.stale(305, r.key(305))
 	heldRefresh.State = supervise.StateWorking
 	heldBootToken := "the-turn-of-" + string(heldRefresh.Token)
 	heldRefresh.BootTokenHash = supervise.HashBootToken(heldBootToken)
 	r.root(305, ordinary, heldRefresh)
-
+	idleWorkers = append(idleWorkers, bootWaveWorker{token: heldRefresh.Token, bootToken: heldBootToken, running: true})
+	peers := connectBootWorkers(t, &r.o, idleWorkers)
 	live := map[int]supervise.Claim{}
 	for i, n := range []int{401, 402, 403, 404, 405, 406, 501, 502} {
 		issue := r.key(n)
@@ -164,7 +172,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
 		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
-	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
+	refreshTurn := peers.get(heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
 	burstTurn := r.burstOut(burst)
 	r.lineOf(burstTurn)

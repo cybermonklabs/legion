@@ -58,6 +58,7 @@ type Listener struct {
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
+	stopped           chan struct{}
 	launcherInstalled chan struct{}
 	launcherWait      time.Duration
 	launcherWaits     uint64
@@ -109,6 +110,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		conns:             map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
+		stopped:           make(chan struct{}),
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
@@ -145,6 +147,22 @@ func (l *Listener) Pass() <-chan struct{} {
 	}
 	l.events.push(Passed{Done: done})
 	return done
+}
+
+// PassOrdered reports whether earlier stream events passed a consumer while the listener remained live.
+func (l *Listener) PassOrdered(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	done := l.Pass()
+	select {
+	case <-done:
+		return ctx.Err() == nil && !l.isClosed()
+	case <-ctx.Done():
+		return false
+	case <-l.stopped:
+		return false
+	}
 }
 
 func (l *Listener) SetLauncherResolver(resolver LauncherResolver) {
@@ -468,6 +486,7 @@ func (l *Listener) Narrow(keep func(claim.Token) bool) {
 func (l *Listener) shutdown() {
 	l.mu.Lock()
 	l.closed = true
+	close(l.stopped)
 	close(l.registered)
 	close(l.launcherInstalled)
 	l.ln.Close()

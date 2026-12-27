@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -66,6 +67,366 @@ func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, wa
 		!slices.Equal(report.Kinds, want.BackgroundWork.KnownKinds()) {
 		t.Errorf("%s the row of %s at generation %d holds %+v (held %t, %v), want the report read at %s, running %t, kinds %v",
 			when, token, generation, report, held, err, want.At, want.BackgroundWork.Running, want.BackgroundWork.KnownKinds())
+	}
+}
+
+func registrationProofOf(machine *supervise.Machine) *supervise.RegistrationProof {
+	c := machine.Published()
+	return &supervise.RegistrationProof{Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+}
+
+func TestAnUnorderedStaleReregistrationRenewsItsCapabilityWithoutReplacingItsProcess(t *testing.T) {
+	h := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	before := h.stored(worker.token)
+	settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
+	if known, err := h.store.PutClaimActivity(h.ctx, worker.token, before.Generation, settled); err != nil || !known {
+		t.Fatalf("record settled activity = %t, %v", known, err)
+	}
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+		PluginRelaunchable: true, ClaimActivity: h.store, PromptAgents: testPromptAgents,
+		RegistrationOrdered: func(context.Context, *supervise.Machine) *supervise.RegistrationProof { return nil },
+	})
+	stops, resumes := len(h.runtime.CallsOf("Stop")), len(h.runtime.CallsOf("Resume"))
+	file := "/sessions/" + worker.session + "-again.jsonl"
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: h.bootToken(worker.token), SessionID: worker.session, OmpSessionFile: file,
+		AgentID: "agent-" + worker.session, PluginContract: DaemonAPIVersion() - 1,
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("unordered stale re-registration = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	var response claim.RegisterResponse
+	decodeInto(t, recorder, &response)
+	want := claim.RegisterResponse{
+		ClaimToken: worker.token, Tree: worker.tree, Issue: worker.issue, Role: claim.RoleImplementer,
+		Generation: before.Generation, Secret: response.Secret, PromptAgents: testPromptAgents,
+	}
+	if response.Secret == "" || response.Secret == worker.secret || !reflect.DeepEqual(response, want) {
+		t.Fatalf("re-registration answered %+v, want %+v with a renewed secret", response, want)
+	}
+	after := h.stored(worker.token)
+	if after.SessionFile != file || !slices.Equal(after.CapabilityHash, secretHash(response.Secret)) {
+		t.Fatalf("registration did not durably renew its file and capability: %+v", after)
+	}
+	if after.State != before.State || after.Generation != before.Generation || !reflect.DeepEqual(after.Locator, before.Locator) ||
+		after.Budgets != before.Budgets || after.PluginRelaunchFor != before.PluginRelaunchFor ||
+		!after.LastTurnStart.Equal(before.LastTurnStart) {
+		t.Fatalf("unordered registration changed its accepted launch: before %+v, after %+v", before, after)
+	}
+	if len(h.runtime.CallsOf("Stop")) != stops || len(h.runtime.CallsOf("Resume")) != resumes {
+		t.Fatal("unordered registration replaced its process")
+	}
+	rowReads(t, h, worker.token, before.Generation, settled, "after unordered registration")
+	wantRefusal(t, worker.reportOver(worker.secret, settled), http.StatusForbidden, claim.InvalidSecret.Message)
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: response.Secret, Generation: before.Generation,
+	}, nil); ready.Code != http.StatusNoContent || ready.Body.Len() != 0 {
+		t.Fatalf("ready with renewed secret = %d %s, want empty 204", ready.Code, ready.Body)
+	}
+	machine, _ := h.supervisor.Machine(worker.token)
+	for pass := range 2 {
+		if err := machine.Handle(h.ctx, supervise.StalePlugin{Claim: worker.token, Trigger: "sweep"}); err != nil {
+			t.Fatalf("later sweep %d: %v", pass+1, err)
+		}
+	}
+	if c := h.stored(worker.token); c.Generation != before.Generation+1 || c.Budgets != before.Budgets {
+		t.Fatalf("later sweeps left generation %d and budgets %+v, want %d and %+v",
+			c.Generation, c.Budgets, before.Generation+1, before.Budgets)
+	}
+	if len(h.runtime.CallsOf("Stop")) != stops+1 || len(h.runtime.CallsOf("Resume")) != resumes+1 {
+		t.Fatal("later settled sweeps did not replace the process exactly once")
+	}
+}
+
+func TestRegistrationRechecksItsProofAfterTheOrderingPortReturns(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []string{"connection", "launch"} {
+		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
+			h := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			before := h.stored(worker.token)
+			if _, err := h.store.PutClaimActivity(h.ctx, worker.token, before.Generation,
+				claim.SessionActivity{At: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			conn := fake.NewConn()
+			h.conns.Register(worker.token, conn)
+			resumes := len(h.runtime.CallsOf("Resume"))
+			var changedClaim supervise.Claim
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+				PluginRelaunchable: true, ClaimActivity: h.store,
+				RegistrationOrdered: func(_ context.Context, machine *supervise.Machine) *supervise.RegistrationProof {
+					c := machine.Published()
+					proof := &supervise.RegistrationProof{Generation: c.Generation, Incarnation: c.Locator.Incarnation,
+						Connection: conn, Sequence: conn.Sequence()}
+					if changed == "connection" {
+						h.conns.Register(worker.token, fake.NewConn())
+					} else {
+						h.relaunch(worker.token)
+					}
+					changedClaim = h.stored(worker.token)
+					return proof
+				},
+			})
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+				BootToken: h.bootToken(worker.token), SessionID: worker.session, OmpSessionFile: before.SessionFile,
+				AgentID: "registration-agent", PluginContract: DaemonAPIVersion() - 1,
+			}, nil)
+			if changed == "launch" {
+				wantRefusal(t, recorder, http.StatusConflict, claim.StaleGeneration.Message)
+				if got := h.stored(worker.token); !reflect.DeepEqual(got, changedClaim) {
+					t.Fatalf("superseded registration changed the current launch: %+v", got)
+				}
+				return
+			}
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("connection-only proof change = %d %s, want normal 200", recorder.Code, recorder.Body)
+			}
+			var answer claim.RegisterResponse
+			decodeInto(t, recorder, &answer)
+			after := h.stored(worker.token)
+			if answer.Secret == "" || !slices.Equal(after.CapabilityHash, secretHash(answer.Secret)) ||
+				after.Generation != before.Generation || !reflect.DeepEqual(after.Locator, before.Locator) ||
+				after.Budgets != before.Budgets || len(h.runtime.CallsOf("Resume")) != resumes {
+				t.Fatalf("changed connection did not preserve the accepted launch and renew its secret: %+v", after)
+			}
+		})
+	}
+}
+
+func TestRegistrationAppliesOrderedFactsBeforeItsStaleRefreshDecision(t *testing.T) {
+	h := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	before := h.stored(worker.token)
+	if known, err := h.store.PutClaimActivity(h.ctx, worker.token, before.Generation,
+		claim.SessionActivity{At: time.Now().UTC()}); err != nil || !known {
+		t.Fatalf("record settled activity = %t, %v", known, err)
+	}
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+		PluginRelaunchable: true, ClaimActivity: h.store,
+		RegistrationOrdered: func(ctx context.Context, machine *supervise.Machine) *supervise.RegistrationProof {
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker.token}); err != nil {
+				t.Errorf("apply earlier turn start: %v", err)
+				return nil
+			}
+			return registrationProofOf(machine)
+		},
+	})
+	stops, resumes := len(h.runtime.CallsOf("Stop")), len(h.runtime.CallsOf("Resume"))
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: h.bootToken(worker.token), SessionID: worker.session, OmpSessionFile: before.SessionFile,
+		AgentID: "agent-" + worker.session, PluginContract: DaemonAPIVersion() - 1,
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("registration behind the earlier turn = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	var response claim.RegisterResponse
+	decodeInto(t, recorder, &response)
+	after := h.stored(worker.token)
+	if after.State != supervise.StateWorking || after.Generation != before.Generation ||
+		!reflect.DeepEqual(after.Locator, before.Locator) || after.Budgets != before.Budgets ||
+		response.Secret == "" || response.Secret == worker.secret || !slices.Equal(after.CapabilityHash, secretHash(response.Secret)) {
+		t.Fatalf("ordered re-registration did not preserve the turn and renew its capability: response %+v, claim %+v", response, after)
+	}
+	if len(h.runtime.CallsOf("Stop")) != stops || len(h.runtime.CallsOf("Resume")) != resumes {
+		t.Fatal("registration overtook the earlier turn and replaced its process")
+	}
+}
+
+func TestRegistrationOrderingLeavesCurrentAndStandaloneDecisionsUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		current bool
+		ordered func(context.Context, *supervise.Machine) *supervise.RegistrationProof
+		want    int
+	}{
+		{name: "current-unordered", current: true, ordered: func(context.Context, *supervise.Machine) *supervise.RegistrationProof { return nil }, want: http.StatusOK},
+		{name: "current-standalone", current: true, want: http.StatusOK},
+		{name: "stale-ordered", ordered: func(_ context.Context, machine *supervise.Machine) *supervise.RegistrationProof {
+			return registrationProofOf(machine)
+		}, want: http.StatusConflict},
+		{name: "stale-standalone", want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			before := h.stored(worker.token)
+			if known, err := h.store.PutClaimActivity(h.ctx, worker.token, before.Generation,
+				claim.SessionActivity{At: time.Now().UTC()}); err != nil || !known {
+				t.Fatalf("record settled activity = %t, %v", known, err)
+			}
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+				PluginRelaunchable: true, ClaimActivity: h.store, RegistrationOrdered: tc.ordered,
+			})
+			plugin := DaemonAPIVersion() - 1
+			if tc.current {
+				plugin = DaemonAPIVersion()
+			}
+			resumes := len(h.runtime.CallsOf("Resume"))
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+				BootToken: h.bootToken(worker.token), SessionID: worker.session, OmpSessionFile: before.SessionFile,
+				AgentID: "agent-" + worker.session, PluginContract: plugin,
+			}, nil)
+			if recorder.Code != tc.want {
+				t.Fatalf("registration = %d %s, want %d", recorder.Code, recorder.Body, tc.want)
+			}
+			machine, _ := h.supervisor.Machine(worker.token)
+			testwait.Returns(t, "the registration decision", machine.Wait)
+			generation, replacements := before.Generation, resumes
+			if !tc.current {
+				generation++
+				replacements++
+			}
+			if c := h.stored(worker.token); c.Generation != generation || c.Budgets != before.Budgets {
+				t.Fatalf("registration left generation %d and budgets %+v, want %d and %+v",
+					c.Generation, c.Budgets, generation, before.Budgets)
+			}
+			if got := len(h.runtime.CallsOf("Resume")); got != replacements {
+				t.Fatalf("registration made %d total resumes, want %d", got, replacements)
+			}
+		})
+	}
+}
+
+func TestUnorderedRegistrationKeepsItsBootSessionAndInitialLaunchFences(t *testing.T) {
+	for _, name := range []string{"invalid-boot", "another-session", "old-generation", "initial-stale"} {
+		t.Run(name, func(t *testing.T) {
+			h := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			req := claim.RegisterRequest{
+				BootToken: h.bootToken(worker.token), SessionID: worker.session,
+				OmpSessionFile: "/sessions/" + worker.session + ".jsonl",
+				AgentID:        "agent-" + worker.session, PluginContract: DaemonAPIVersion() - 1,
+			}
+			want, message := http.StatusConflict, claim.SameAgentRefusal.Message
+			switch name {
+			case "invalid-boot":
+				req.BootToken = "not-a-boot-token"
+				want, message = http.StatusForbidden, claim.InvalidBootToken.Message
+			case "another-session":
+				req.SessionID = "ses_someone_else"
+			case "old-generation":
+				h.relaunch(worker.token)
+				message = claim.StaleGeneration.Message
+			case "initial-stale":
+				token, boot := h.launch("LEGION-209", claim.RoleImplementer)
+				worker.token, req.BootToken, req.SessionID = token, boot, "ses_initial"
+				req.OmpSessionFile = "/sessions/ses_initial.jsonl"
+				message = claim.StalePluginContract(DaemonAPIVersion()-1, DaemonAPIVersion()).Message
+			}
+			before := h.stored(worker.token)
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+				PluginRelaunchable: true, ClaimActivity: h.store,
+				RegistrationOrdered: func(context.Context, *supervise.Machine) *supervise.RegistrationProof { return nil },
+			})
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/register", req, nil)
+			wantRefusal(t, recorder, want, message)
+			machine, _ := h.supervisor.Machine(worker.token)
+			testwait.Returns(t, "the refused registration decision", machine.Wait)
+			after := h.stored(worker.token)
+			if name == "initial-stale" {
+				if after.Generation != before.Generation+1 || after.Budgets != before.Budgets {
+					t.Fatalf("initial stale registration did not keep its uncharged relaunch: %+v", after)
+				}
+			} else if !reflect.DeepEqual(after, before) {
+				t.Fatalf("invalid registration changed its claim: before %+v, after %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestCurrentAndInitialRegistrationsSkipTheStaleRefreshOrderingPort(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		initial   bool
+		connected bool
+		current   bool
+		want      int
+	}{
+		{name: "current-reregistration", current: true, want: http.StatusOK},
+		{name: "current-initial", initial: true, current: true, want: http.StatusOK},
+		{name: "stale-initial-launching", initial: true, want: http.StatusConflict},
+		{name: "stale-initial-connected", initial: true, connected: true, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newDrainHarness(t)
+			var (
+				token   claim.Token
+				boot    string
+				session string
+				file    string
+			)
+			if tc.initial {
+				token, boot = h.launch("LEGION-209", claim.RoleImplementer)
+				session, file = "ses_initial", "/sessions/ses_initial.jsonl"
+				if tc.connected {
+					m, _ := h.supervisor.Machine(token)
+					if err := m.Handle(h.ctx, supervise.StreamHello{Claim: token, Generation: h.stored(token).Generation}); err != nil {
+						t.Fatalf("connect initial shim: %v", err)
+					}
+				}
+			} else {
+				worker := staleIdleWorker(t, h)
+				token, boot, session = worker.token, h.bootToken(worker.token), worker.session
+				file = h.stored(token).SessionFile
+			}
+			plugin := DaemonAPIVersion() - 1
+			if tc.current {
+				plugin = DaemonAPIVersion()
+			}
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+				PluginRelaunchable: true, ClaimActivity: h.store,
+				RegistrationOrdered: func(context.Context, *supervise.Machine) *supervise.RegistrationProof {
+					t.Errorf("%s registration invoked RegistrationOrdered", tc.name)
+					return nil
+				},
+			})
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+				BootToken: boot, SessionID: session, OmpSessionFile: file,
+				AgentID: "agent-" + session, PluginContract: plugin,
+			}, nil)
+			if recorder.Code != tc.want {
+				t.Fatalf("registration = %d %s, want %d", recorder.Code, recorder.Body, tc.want)
+			}
+			machine, _ := h.supervisor.Machine(token)
+			testwait.Returns(t, "the registration decision", machine.Wait)
+		})
+	}
+}
+
+func TestControllerRegistrationDoesNotUseTheWorkerOrderingHold(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("launched=%t", launched), func(t *testing.T) {
+			h := newControllerHarness(t, launched)
+			var boot string
+			if launched {
+				_, boot = h.launchController()
+			} else {
+				boot = h.mintedSecret()
+			}
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Controller: h.store,
+				ControllerLaunched: launched, PluginRelaunchable: true,
+				RegistrationOrdered: func(context.Context, *supervise.Machine) *supervise.RegistrationProof {
+					t.Error("controller registration used the worker ordering hold")
+					return nil
+				},
+			})
+			registered := h.registeredController(boot, "ses_controller")
+			if registered.ClaimToken != claim.ControllerToken(testProject) || registered.Generation != 1 || registered.Secret == "" {
+				t.Fatalf("controller registration = %+v, want its normal capability at generation 1", registered)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -256,6 +257,328 @@ func (r *holdRig) wantRelaunchedAtItsWake(kind WakeKind) {
 	}
 }
 
+func TestAnUnorderedStaleReregistrationKeepsItsLaunchUntilALaterSweep(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateRegistered, StateIdle} {
+		for _, paced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/paced=%t", state, paced), func(t *testing.T) {
+				r := newHoldRig(t, state)
+				if !paced {
+					r.m.deps.WakePace = WakePace{}
+				}
+				r.reportActivity()
+				r.mark()
+				live, generation := r.liveUntilStopped()
+				before := r.claim()
+				report := ActivityReport{At: r.clock.Now()}
+				notices := 0
+				r.m.deps.Registered = func(_ context.Context, c Claim) {
+					notices++
+					stored := r.store.load(r.token)
+					if string(stored.CapabilityHash) != "renewed" || stored.SessionFile != "/state/sessions/again.jsonl" ||
+						c.Generation != generation || c.Locator == nil || *c.Locator != live {
+						t.Errorf("registration was announced before its capability and file were durable: notice %+v, stored %+v", c, stored)
+					}
+				}
+				r.must(RequestRegister{Claim: r.token, Generation: generation, Session: session,
+					SessionFile: "/state/sessions/again.jsonl", CapabilityHash: []byte("renewed"),
+					PluginContract: staleContract, RefreshUnordered: true})
+
+				r.wantNothingReplaced()
+				r.wantCalls("Stop", 0)
+				r.wantCalls("Resume", 0)
+				r.gate.wantAsks(t, "unordered registration", refreshAsks{})
+				r.wantStoredReport(report)
+				for where, c := range map[string]Claim{"machine": r.claim(), "store": r.store.load(r.token)} {
+					if c.Generation != generation || c.State != state || c.Session != before.Session ||
+						c.SessionFile != "/state/sessions/again.jsonl" || string(c.CapabilityHash) != "renewed" ||
+						!c.LastTurnStart.Equal(before.LastTurnStart) {
+						t.Errorf("%s did not preserve the launch and renew its registration: %+v", where, c)
+					}
+				}
+				if notices != 1 {
+					t.Fatalf("registration produced %d notices, want one", notices)
+				}
+
+				r.pass("sweep")
+				if paced {
+					r.wantRelaunchedAtItsWake(WakePluginRefresh)
+				}
+				r.wantStoppedOnceBeforeItsResume(live, generation, before.Budgets)
+				r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+				r.wantStarts(r.token, r.started+1)
+				if notices != 1 {
+					t.Fatalf("later sweeps repeated registration: %d notices", notices)
+				}
+			})
+		}
+	}
+}
+
+func TestAnUnorderedStaleReregistrationCannotReactivateAParkedRefresh(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, StateIdle)
+	r.reportActivity()
+	r.mark()
+	live, generation := r.liveUntilStopped()
+	r.pass("sweep")
+	waiting := r.wantWaitingWake(WakePluginRefresh)
+	r.clock.setNow(waiting.At)
+	r.must(RequestRegister{Claim: r.token, Generation: generation, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("renewed"), PluginContract: staleContract,
+		RefreshUnordered: true})
+
+	r.wantWakeDueAt(waiting)
+	r.wantStarts(r.token, r.started)
+	r.wantCalls("Stop", 0)
+	r.wantCalls("Resume", 0)
+	r.wantBudgets(r.budgets)
+	if c := r.claim(); c.Generation != generation || c.Locator == nil || *c.Locator != live ||
+		string(c.CapabilityHash) != "renewed" {
+		t.Fatalf("unordered registration revived or lost the parked launch: %+v", c)
+	}
+	r.gate.wantAsks(t, "the parked refresh after unordered registration", refreshAsks{asked: 1, granted: 1})
+
+	r.advance(0)
+	r.wantStoppedOnceBeforeItsResume(live, generation, r.budgets)
+	r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+	r.wantStarts(r.token, r.started+1)
+}
+
+func TestAnUnorderedRegistrationStillValidatesAndActivatesItsSession(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, StateIdle)
+	r.m.deps.WakePace = WakePace{}
+	r.reportActivity()
+	r.mark()
+	before := r.claim()
+	r.m.deps.PaneDataDirs = func(Claim) []string { return []string{"/state"} }
+	activated, notified := 0, 0
+	r.m.deps.Runtime = registrationRuntime{Runtime: r.rt, prepare: func(adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+		if adoption.SessionFile != sessionFile || adoption.PreviousSessionFile != before.SessionFile ||
+			adoption.Generation != before.Generation || adoption.Session != before.Session {
+			return nil, claim.SameAgentRefusal
+		}
+		return func(context.Context) error {
+			if c := r.store.load(r.token); string(c.CapabilityHash) != "renewed" || c.Generation != before.Generation {
+				t.Errorf("activation preceded durable capability renewal: %+v", c)
+			}
+			activated++
+			return nil
+		}, nil
+	}}
+	r.m.deps.Registered = func(context.Context, Claim) {
+		notified++
+		if activated != 1 {
+			t.Errorf("registration notice preceded activation: %d activations", activated)
+		}
+	}
+	req := RequestRegister{Claim: r.token, Generation: before.Generation, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("renewed"), PluginContract: staleContract,
+		RefreshUnordered: true}
+	for _, tc := range []struct {
+		name string
+		edit func(*RequestRegister)
+		want error
+	}{
+		{name: "generation", edit: func(req *RequestRegister) { req.Generation++ }, want: claim.StaleGeneration},
+		{name: "session", edit: func(req *RequestRegister) { req.Session = "ses_foreign" }, want: claim.SameAgentRefusal},
+		{name: "file", edit: func(req *RequestRegister) { req.SessionFile = "/outside/session.jsonl" },
+			want: claim.SessionFileOutsideThePanesData("/outside/session.jsonl", []string{"/state"})},
+		{name: "adoption", edit: func(req *RequestRegister) { req.SessionFile = "/state/sessions/foreign.jsonl" },
+			want: claim.SameAgentRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrong := req
+			tc.edit(&wrong)
+			if err := r.handle(wrong); !errors.Is(err, tc.want) {
+				t.Fatalf("invalid unordered registration = %v, want %v", err, tc.want)
+			}
+			if c := r.store.load(r.token); c.SessionFile != before.SessionFile ||
+				!slices.Equal(c.CapabilityHash, before.CapabilityHash) || activated != 0 || notified != 0 {
+				t.Fatalf("invalid registration changed or activated its session: %+v, activations %d, notices %d", c, activated, notified)
+			}
+		})
+	}
+	r.must(req)
+	r.wantNothingReplaced()
+	if activated != 1 || notified != 1 {
+		t.Fatalf("valid unordered registration made %d activations and %d notices, want one each", activated, notified)
+	}
+}
+
+func TestAnUnorderedRegistrationDoesNotHoldInitialOrControllerRelaunches(t *testing.T) {
+	t.Parallel()
+	t.Run("unrelated-restart", func(t *testing.T) {
+		r := newHoldRig(t, StateIdle)
+		r.reportActivity("async-job")
+		r.mark()
+		r.observe(runtime.StaleAddress)
+		waiting := r.wantWaitingWake(WakeLaunch)
+		r.must(RequestRegister{Claim: r.token, Generation: r.generation(), Session: session,
+			SessionFile: sessionFile, CapabilityHash: []byte("renewed"), PluginContract: staleContract,
+			RefreshUnordered: true})
+		r.wantWakeDueAt(waiting)
+		r.advance(waiting.At.Sub(r.clock.Now()))
+		r.wantStarts(r.token, r.started+1)
+		r.wantBudgets(r.budgets)
+	})
+	t.Run("initial-and-pending-initial", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
+		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
+		h.launch()
+		h.connect()
+		req := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract,
+			RefreshUnordered: true}
+		wantStaleRefusal(t, h.handle(req))
+		waiting := h.wantWaitingWake(WakeLaunch)
+		budgets := h.claim().Budgets
+		wantStaleRefusal(t, h.handle(req))
+		h.wantWakeDueAt(waiting)
+		h.wantBudgets(budgets)
+		h.advance(waiting.At.Sub(h.clock.Now()))
+		h.wantStarts(h.token, 2)
+		h.wantBudgets(budgets)
+	})
+	t.Run("controller", func(t *testing.T) {
+		h := newHarnessOf(t, controllerClaim())
+		h.reach(StateIdle)
+		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
+		live, generation := h.liveUntilStopped()
+		wantStaleRefusal(t, h.handle(RequestRegister{Claim: h.token, Generation: generation, Session: session,
+			SessionFile: sessionFile, CapabilityHash: []byte("renewed"), PluginContract: staleContract,
+			RefreshUnordered: true}))
+		h.wantStoppedOnceBeforeItsResume(live, generation, Budgets{})
+	})
+}
+
+func TestATurnEndRefreshWaitsForTheFactsAheadOfItsMemberIntent(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, StateWorking)
+	r.mark()
+	live, generation := r.liveUntilStopped()
+	queued := make(chan StalePlugin, 2)
+	r.m.OnRefreshPost(func(stale StalePlugin) { queued <- stale })
+	if err := r.reregister(); err != nil {
+		t.Fatalf("stale registration during the turn: %v", err)
+	}
+	r.reportActivity()
+	r.must(StreamTurnEnd{Claim: r.token})
+	r.wantState(StateIdle)
+	if waiting := r.m.View().WakeWaiting; waiting != nil || r.starts(r.token) != r.started {
+		t.Fatalf("turn-end refresh acted before its member intent: wake %+v, starts %d", waiting, r.starts(r.token))
+	}
+	r.wantNothingReplaced()
+	r.wantCalls("Stop", 0)
+	r.gate.wantAsks(t, "turn-end deferral", refreshAsks{})
+	stale := testwait.Receive(t, "the turn-end refresh intent", queued)
+
+	r.must(StreamTurnStart{Claim: r.token})
+	r.must(stale)
+	r.wantState(StateWorking)
+	r.wantNothingReplaced()
+	r.wantCalls("Stop", 0)
+	r.gate.wantAsks(t, "intent behind the next turn start", refreshAsks{})
+	r.reportActivity()
+	r.must(StreamTurnEnd{Claim: r.token})
+	r.must(testwait.Receive(t, "the refresh intent after the next turn", queued))
+	r.wantRelaunchedAtItsWake(WakePluginRefresh)
+	r.wantStoppedOnceBeforeItsResume(live, generation, r.budgets)
+	r.gate.wantAsks(t, "one refresh after both turns", refreshAsks{asked: 1, granted: 1, released: 1})
+	select {
+	case extra := <-queued:
+		t.Fatalf("turn settlement duplicated its refresh intent: %+v", extra)
+	default:
+	}
+}
+
+func TestATurnEndRefreshIntentCannotReplaceAnotherLaunch(t *testing.T) {
+	t.Parallel()
+	for _, fence := range []string{"generation", "incarnation"} {
+		t.Run(fence, func(t *testing.T) {
+			r := newHoldRig(t, StateWorking)
+			queued := make(chan StalePlugin, 1)
+			r.m.OnRefreshPost(func(stale StalePlugin) { queued <- stale })
+			if err := r.reregister(); err != nil {
+				t.Fatalf("stale registration during the turn: %v", err)
+			}
+			r.reportActivity()
+			r.must(StreamTurnEnd{Claim: r.token})
+			stale := testwait.Receive(t, "the old launch's refresh intent", queued)
+			r.m.mu.Lock()
+			if fence == "generation" {
+				r.m.claim.Generation++
+			} else {
+				loc := *r.m.claim.Locator
+				loc.Incarnation = "successor-process"
+				r.m.claim.Locator = &loc
+			}
+			err := r.m.persist(r.ctx)
+			r.m.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.reportActivity()
+			r.mark()
+			before := r.claim()
+			r.must(stale)
+			r.wantNothingReplaced()
+			r.wantCalls("Stop", 0)
+			r.wantCalls("Resume", 0)
+			r.gate.wantAsks(t, "the old launch's refresh intent", refreshAsks{})
+			if c := r.claim(); c.Generation != before.Generation {
+				t.Fatalf("old intent moved generation %d to %d", before.Generation, c.Generation)
+			}
+		})
+	}
+}
+
+func TestAHoldOnlyRefreshRetainsATurnWithoutPermissionToReplaceAnIdleProcess(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateWorking, StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			r := newHoldRig(t, state)
+			r.reportActivity()
+			r.mark()
+			live, generation := r.liveUntilStopped()
+			r.must(StalePlugin{Claim: r.token, Trigger: "sweep", Generation: generation,
+				Incarnation: live.Incarnation, HoldOnly: true})
+			r.wantCalls("Stop", 0)
+			r.wantCalls("Resume", 0)
+			r.gate.wantAsks(t, "hold-only refresh", refreshAsks{})
+			if state == StateIdle {
+				r.wantNothingReplaced()
+				if r.m.staleRelaunch != nil {
+					t.Fatal("an idle hold-only request retained a turn-end refresh")
+				}
+				r.pass("sweep")
+			} else {
+				r.wantTurnHeld("sweep")
+				r.must(StreamTurnEnd{Claim: r.token})
+			}
+			r.wantRelaunchedAtItsWake(WakePluginRefresh)
+			r.wantStoppedOnceBeforeItsResume(live, generation, r.budgets)
+			r.gate.wantAsks(t, "the later eligible refresh", refreshAsks{asked: 1, granted: 1, released: 1})
+		})
+	}
+}
+
+func TestAnUnorderedStaleReregistrationRetainsItsTurnEndRefresh(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, StateWorking)
+	r.mark()
+	live, generation := r.liveUntilStopped()
+	r.must(RequestRegister{Claim: r.token, Generation: generation, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("renewed"), PluginContract: staleContract,
+		RefreshUnordered: true})
+	r.wantTurnHeld("registration")
+	r.reportActivity()
+	r.must(StreamTurnEnd{Claim: r.token})
+	r.wantRelaunchedAtItsWake(WakePluginRefresh)
+	r.wantStoppedOnceBeforeItsResume(live, generation, r.budgets)
+}
+
 // Every launch that starts a stale-plugin replacement reads the hold at its turn, whatever lets
 // that turn come: a relaunch refused at its turn and raised again, the turn a project pause's end
 // lets out, and an operator's task over the parked launch, each over a claim whose process
@@ -343,6 +666,8 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		r.mark()
 
 		r.must(RequestDeliver{Claim: r.token, Task: task})
+		waiting := r.wantWaitingWake(WakePluginRefresh)
+		r.advance(waiting.At.Sub(r.clock.Now()))
 
 		r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
 		if p := r.pending(); p.Task != task || !p.DeliveredAt.IsZero() {

@@ -131,6 +131,7 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	old.PluginContract = floor - 1
 	seedOwedPhase(t, r, issue, old)
 	reportsNothingRunning(t, r, old)
+	connectBootWorkers(t, &r.o, []bootWaveWorker{{token: old.Token, bootToken: pauseRigBootToken(old.Token)}})
 	r.boot()
 
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
@@ -205,6 +206,7 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 	old.Pending = &task
 	r.seed(r.root(issue, phase.Implementing), old)
 	reportsNothingRunning(t, r, old)
+	connectBootWorkers(t, &r.o, []bootWaveWorker{{token: old.Token, bootToken: pauseRigBootToken(old.Token)}})
 	r.boot()
 
 	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
@@ -292,6 +294,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			}
 		}
 		reportsNothingRunning(t, r, old)
+		connectBootWorkers(t, &r.o, []bootWaveWorker{{token: old.Token, bootToken: pauseRigBootToken(old.Token)}})
 		r.boot()
 		r.eventually("the stale-plugin lane's relaunch of the older plugin's architect", func() bool {
 			return len(r.rt.launchesOf(old.Token)) >= 1
