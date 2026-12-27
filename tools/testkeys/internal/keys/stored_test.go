@@ -3,7 +3,10 @@ package keys
 import (
 	"context"
 	"go/token"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -128,6 +131,61 @@ func TestAPackageNewToTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
 	}
 }
 
+// Every record a run writes is read back only under the key it answers. This walks what one run
+// put in the store, whatever kinds those are, and gives each key the record of the one after it:
+// a kind added later is walked too, so none can be left out of the check. A run that believed any
+// of them would differ from a run that reads no store.
+func TestNoRecordIsBelievedUnderAnotherRecordsKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCheckout(t)
+	e := &Engine{Store: st, Analyser: "test"}
+	first := byName(c.run(e))
+	records := map[string][]byte{}
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		// A record a run wrote is first opened under a name with a suffix; the record itself is
+		// the bare key.
+		if name := d.Name(); len(name) == 64 {
+			records[name] = b
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) < 4 {
+		t.Fatalf("the store holds %d records, too few for this to walk anything", len(records))
+	}
+	keys := slices.Sorted(maps.Keys(records))
+	for i, key := range keys {
+		if err := st.Put(context.Background(), key, records[keys[(i+1)%len(keys)]]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := byName(c.run(e))
+	nothing := *e
+	nothing.Fresh = true
+	fresh := byName(c.run(&nothing))
+	if !maps.Equal(kept, fresh) {
+		t.Errorf("with every record under the key of another, the kept run gives %v and a run that reads no store gives %v",
+			kept, fresh)
+	}
+	if !maps.Equal(kept, first) {
+		t.Errorf("the keys moved although the tree did not: %v against %v", kept, first)
+	}
+}
+
 func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
@@ -201,7 +259,10 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 	}
 }
 
-func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.T) {
+// A record of the same package, made before an edit and written under the key the edit gives it,
+// is of another question: the run makes the summary again. This is the shape of the fault a
+// reviewer found, where a + b and b + a reported one key.
+func TestAnOlderRecordOfThePackageUnderItsNewKeyIsNotBelieved(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
@@ -211,7 +272,7 @@ func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.
 	if err != nil || !ok {
 		t.Fatalf("the store holds no record of lib: %v", err)
 	}
-	c.edit("lib/lib.go", "func Add(a, b int) int { return a + b }", "func Add(a, b int) int { return a + b + 0 }")
+	c.edit("lib/lib.go", "func Add(a, b int) int { return a + b }", "func Add(a, b int) int { return b + a }")
 	after := recordKeys(t, e, c)
 	if after["example.com/fixture/lib"] == keys["example.com/fixture/lib"] {
 		t.Fatal("the edit left the record key of lib as it was, so nothing here can go stale")
@@ -220,16 +281,16 @@ func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.
 		t.Fatal(err)
 	}
 	kept := c.run(e)
-	if slices.Contains(kept.Analysed, "example.com/fixture/lib") {
-		t.Fatal("the run analysed lib although a record sat under its key, so this plants nothing")
-	}
-	if got := changedTests(before, kept); len(got) != 0 {
-		t.Errorf("a run that took the stale summary changed the keys of %v, want the keys of before the edit", got)
+	if !slices.Contains(kept.Analysed, "example.com/fixture/lib") {
+		t.Error("the run took the record made before the edit, so a + b and b + a report the same key")
 	}
 	fresh := *e
 	fresh.Fresh = true
-	if got := changedTests(kept, c.run(&fresh)); len(got) == 0 {
-		t.Error("the run that took the stale summary gives the keys of a run from nothing, so the comparison cannot fail")
+	if got := changedTests(kept, c.run(&fresh)); len(got) != 0 {
+		t.Errorf("the kept run and a run that reads no store differ for %v", got)
+	}
+	if got := changedTests(before, kept); len(got) == 0 {
+		t.Error("the edit moved no key, so this plants nothing")
 	}
 }
 

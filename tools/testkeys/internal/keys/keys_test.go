@@ -1082,17 +1082,13 @@ exec gcc "$@"
 	// of this build holds. A run that takes the preamble from the store asks the compiler about
 	// that and has no key; a run that parses the file again never sees it.
 	key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
-	put := func(rec preambleRecord) {
+	put := func(b []byte) {
 		t.Helper()
-		b, err := json.Marshal(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if err := e.Store.Put(context.Background(), key, b); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("#include \"ghost.h\"\n")})
+	put(written(t, key, preambleRecord{Format: preambleFormat, Text: []byte("#include \"ghost.h\"\n")}))
 	for name, got := range byName(c.run(e)) {
 		if !strings.Contains(got, "includes ghost.h, which the compiler does not find") {
 			t.Errorf("%s has %q, want no key: the run parsed the file again rather than reading the preamble of the store", name, got)
@@ -1109,24 +1105,17 @@ exec gcc "$@"
 // the key moves with the header as it does with no store at all.
 func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 	t.Parallel()
-	encoded := func(rec preambleRecord) []byte {
-		b, err := json.Marshal(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	for name, damaged := range map[string]func(source string) []byte{
-		"an empty record": func(string) []byte { return nil },
-		"a record cut short": func(source string) []byte {
-			b := encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+	for name, damaged := range map[string]func(key, source string) []byte{
+		"an empty record": func(string, string) []byte { return nil },
+		"a record cut short": func(key, _ string) []byte {
+			b := written(t, key, preambleRecord{Format: preambleFormat, Text: []byte("\n")})
 			return b[:len(b)/2]
 		},
-		"a record made from another file": func(string) []byte {
-			return encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte("other")), Text: []byte("\n")})
+		"a record written under another key": func(_, _ string) []byte {
+			return written(t, "another key", preambleRecord{Format: preambleFormat, Text: []byte("\n")})
 		},
-		"a record of another format": func(source string) []byte {
-			return encoded(preambleRecord{Format: preambleFormat - 1, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+		"a record of another format": func(key, _ string) []byte {
+			return written(t, key, preambleRecord{Format: preambleFormat - 1, Text: []byte("\n")})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1149,7 +1138,7 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 			e := engine()
 			e.NeedGraph = false
 			key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
-			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+			if err := e.Store.Put(context.Background(), key, damaged(key, source)); err != nil {
 				t.Fatal(err)
 			}
 			// The record is damaged before the first run, so a run that believes it never learns
@@ -1158,7 +1147,7 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 			if len(first["TestN"]) != 64 {
 				t.Fatalf("TestN has no key: %s", first["TestN"])
 			}
-			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+			if err := e.Store.Put(context.Background(), key, damaged(key, source)); err != nil {
 				t.Fatal(err)
 			}
 			define("2")
@@ -1175,9 +1164,14 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, rec preambleRecord) []byte {
+// written is one record in the form the tool writes it: the key it answers, and the record.
+func written(t *testing.T, key string, v any) []byte {
 	t.Helper()
-	b, err := json.Marshal(rec)
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := encode(envelope{Key: key, Record: raw})
 	if err != nil {
 		t.Fatal(err)
 	}

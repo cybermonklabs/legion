@@ -196,3 +196,4 @@ A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workf
 The store holds the summaries, the keys of each binary and the candidate passes, each under a key that starts with its kind and format.
 A candidate pass names its target, test, key, binary, commit, run, shard and attempt; it is written only when the whole shard attempt passed.
 Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.
+A record with the right key and false content is believed, so what protects against a forged record is who may write the store, not the record.

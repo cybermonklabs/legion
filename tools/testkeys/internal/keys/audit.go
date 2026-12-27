@@ -3,7 +3,6 @@ package keys
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -76,16 +75,14 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	}
 	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
 	var a audit
-	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil || a.Format != auditFormat || a.Module != st.pkg.Module {
+	if !r.readRecord(ctx, key, &a) || a.Format != auditFormat {
 		found, err := auditC(st.pkg.Root)
 		if err != nil {
 			return "", err
 		}
 		a = found
-		a.Format, a.Module = auditFormat, st.pkg.Module
-		if b, err := json.Marshal(a); err == nil {
-			r.put(ctx, key, b)
-		}
+		a.Format = auditFormat
+		r.keepRecord(ctx, key, a)
 	}
 	if a.Why != "" {
 		return built + "its module fails the audit: " + a.Why, nil

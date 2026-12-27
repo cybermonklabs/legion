@@ -159,11 +159,10 @@ func (r *run) lookUp(ctx context.Context, fset *token.FileSet, st *pkgState) {
 	}
 	st.key = store.Key(key...)
 	if st.pkg.Own {
-		if b, ok := r.get(ctx, st.key); ok {
-			if rec, err := decodeRecord(b, st.pkg.Path); err == nil {
-				st.shape, st.sum = rec.Shape, rec.Summary
-				return
-			}
+		var rec record
+		if r.readRecord(ctx, st.key, &rec) && soundRecord(&rec, st.pkg.Path) {
+			st.shape, st.sum = rec.Shape, rec.Summary
+			return
 		}
 		if st.parse(fset, st.files); st.err != nil {
 			return
@@ -215,12 +214,11 @@ func (r *run) plan(ctx context.Context) {
 func (st *pkgState) exportsKey() string { return store.Key("exports/v1", st.key) }
 
 func (r *run) storedExports(ctx context.Context, st *pkgState) *exportsRecord {
-	b, ok := r.get(ctx, st.exportsKey())
-	if !ok {
+	var rec exportsRecord
+	if !r.readRecord(ctx, st.exportsKey(), &rec) {
 		return nil
 	}
-	var rec exportsRecord
-	if err := decode(b, &rec); err != nil || rec.Format != recordFormat || rec.Path != st.pkg.Path || rec.Failed == "" && len(rec.Data) == 0 {
+	if rec.Format != recordFormat || rec.Path != st.pkg.Path || rec.Failed == "" && len(rec.Data) == 0 {
 		return nil
 	}
 	return &rec
@@ -326,9 +324,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	} else {
 		st.exports.Data = data
 	}
-	if b, err := encode(st.exports); err == nil {
-		r.put(ctx, st.exportsKey(), b)
-	}
+	r.keepRecord(ctx, st.exportsKey(), st.exports)
 	if st.check == checkDecls {
 		return
 	}
@@ -338,9 +334,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	}
 	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
 		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
-	if b, err := encode(&record{Format: recordFormat, Shape: st.shape, Summary: st.sum}); err == nil {
-		r.put(ctx, st.key, b)
-	}
+	r.keepRecord(ctx, st.key, &record{Format: recordFormat, Shape: st.shape, Summary: st.sum})
 }
 
 // exportData recovers because gcexportdata panics on a package it cannot write.
