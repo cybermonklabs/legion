@@ -344,6 +344,7 @@ go_test(
         "stream_start_test.go",
         "stream_state_test.go",
         "stream_subjects_test.go",
+        "stream_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
         "subject_guard_test.go",
