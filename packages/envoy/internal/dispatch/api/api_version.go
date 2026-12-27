@@ -24,7 +24,8 @@ type mount struct {
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, route.refusalPolicy(), handler)
+	policy := route.refusalPolicy()
+	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, policy, route.planWritePolicy(policy), handler)
 	hold := heldV2Answers
 	if route.Version != apiV2 || hold == nil {
 		return mounted
@@ -39,14 +40,18 @@ func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.Handler
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route apiRoute) (http.ResponseWriter, func())
 
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: version}, nil, handler)
+	return withMount(&mount{version: version}, nil, nil, handler)
 }
 
-func withMount(served *mount, policy *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
+func withMount(served *mount, policy, planWrite *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), mountKey{}, served)
-		if policy != nil {
-			ctx = apirefusal.WithRoutePolicy(ctx, policy)
+		chosen := policy
+		if goingMutation(ctx) != nil {
+			chosen = planWrite
+		}
+		if chosen != nil {
+			ctx = apirefusal.WithRoutePolicy(ctx, chosen)
 		}
 		handler(w, r.WithContext(ctx))
 	}

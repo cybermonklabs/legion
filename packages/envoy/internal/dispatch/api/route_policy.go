@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 
@@ -56,19 +57,12 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	if route.Version != apiV2 || !route.columns {
 		return nil
 	}
-	handlerCodes := append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)
-	if goingWriteRoute(route.Method, route.Pattern) {
-		handlerCodes = append(handlerCodes, apicode.GoingPlanChanged)
-	}
 	policy := &apirefusal.RoutePolicy{
 		Route: route.Method + " " + route.Pattern,
 		// A server built with no store answers DATABASE_UNAVAILABLE from any handler
 		// (writeHandlerError), so every handler is held to it, though no row declares it and the
-		// published document leaves it out: no deployment builds such a server. A command plan's
-		// review or reversal writes through a route goingWriteRoute names with a mutation whose
-		// checks answer GOING_PLAN_CHANGED, which the plan's own route declares and relays; no
-		// request from outside carries that mutation, so the route's document leaves it out too.
-		HandlerCodes: codeSet(handlerCodes),
+		// published document leaves it out: no deployment builds such a server.
+		HandlerCodes: codeSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,
 	}
@@ -76,6 +70,20 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 		policy.LayerCodes = codeSet(route.layerRefusalCodes())
 	}
 	return policy
+}
+
+// planWritePolicy is the policy of a command plan's review or reversal that writes through the
+// route (serveGoingWrite): the plan's mutation rides on that request alone, and its checks answer
+// GOING_PLAN_CHANGED, which the plan's own route declares and relays, so the route's document
+// leaves it out.
+func (route apiRoute) planWritePolicy(policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
+	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+		return policy
+	}
+	planned := *policy
+	planned.HandlerCodes = maps.Clone(policy.HandlerCodes)
+	planned.HandlerCodes[apicode.GoingPlanChanged] = true
+	return &planned
 }
 
 func codeSet(codes []apicode.Code) map[apicode.Code]bool {
