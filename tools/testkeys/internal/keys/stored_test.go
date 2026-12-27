@@ -189,10 +189,10 @@ func storeUses(t *testing.T) (kept, reached int) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				pkg, _ := sel.X.(*ast.Ident)
-				switch {
-				case sel.Sel.Name == "keepRecord":
+				switch name := sel.Sel.Name; {
+				case name == "keepRecord":
 					kept++
-				case sel.Sel.Name == "Store" && (pkg == nil || pkg.Name != "store"):
+				case name == "Get", name == "Put", name == "Store" && (pkg == nil || pkg.Name != "store"):
 					reached++
 				}
 			}
@@ -266,8 +266,8 @@ func TestNoKindOfRecordIsBelievedUnderAnotherKeyOrInAnotherForm(t *testing.T) {
 	if len(kinds) != kept {
 		t.Fatalf("the package keeps records in %d places and this run kept the kinds %v: give each place a kind of its own, and the module above what makes a run keep it", kept, kinds)
 	}
-	if reached != 2 {
-		t.Fatalf("the package reaches its store in %d places, want keepRecord and readRecord alone", reached)
+	if reached != 4 {
+		t.Fatalf("the package names a Store, a Get or a Put %d times, want r.e.Store.Put in keepRecord and r.e.Store.Get in readRecord alone", reached)
 	}
 
 	type planting struct {
