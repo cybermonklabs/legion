@@ -70,8 +70,9 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   );
   try {
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Use Aside instead" }));
     await user.click(screen.getByRole("button", { name: "Use BTW instead" }));
-    expect(sent).toEqual(["steer", "btw"]);
+    expect(sent).toEqual(["steer", "aside", "btw"]);
   } finally {
     view.unmount();
   }
@@ -83,6 +84,26 @@ test("Retry is disabled with a visible reason when the recipient dropped the att
   );
   try {
     expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("another mode the recipient does not take is held with its reason, and the rest are free", () => {
+  const view = render(
+    card({ attempts: [attempt({ delivery: "steer" })], capabilities: ["btw", "steer"] })
+  );
+  try {
+    expect(
+      screen
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("aria-disabled")])
+    ).toEqual([
+      ["Retry", null],
+      ["Use Aside instead", "true"],
+      ["Use BTW instead", null],
+    ]);
     expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
   } finally {
     view.unmount();

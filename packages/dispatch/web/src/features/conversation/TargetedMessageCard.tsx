@@ -1,5 +1,6 @@
 import {
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_CAPABILITIES,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
 import { Button, type ButtonVariant } from "@legion/design/ui";
@@ -171,33 +172,31 @@ export function OtherModes({
   used: MessageDeliveryMode;
   variant: ButtonVariant;
 }): ReactNode {
-  return (["btw", "steer"] as const)
-    .filter((mode) => mode !== used)
-    .map((mode) => (
-      <div key={mode}>
-        <Button
-          {...heldPress(retrying, () => onRetry(mode))}
-          pending={retrying}
-          refused={
-            takes(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
-          }
-          variant={variant}
-        >
-          {`Use ${MODE_LABELS[mode]} instead`}
-        </Button>
-        {takes(capabilities, mode) ? null : (
-          <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-            <AgentParts
-              parts={[
-                targetName,
-                ` does not support ${MODE_LABELS[mode]}`,
-                mode === "steer" && takes(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".",
-              ]}
-            />
-          </p>
-        )}
-      </div>
-    ));
+  return DELIVERY_CAPABILITIES.filter((mode) => mode !== used).map((mode) => (
+    <div key={mode}>
+      <Button
+        {...heldPress(retrying, () => onRetry(mode))}
+        pending={retrying}
+        refused={
+          takes(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
+        }
+        variant={variant}
+      >
+        {`Use ${MODE_LABELS[mode]} instead`}
+      </Button>
+      {takes(capabilities, mode) ? null : (
+        <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+          <AgentParts
+            parts={[
+              targetName,
+              ` does not support ${MODE_LABELS[mode]}`,
+              mode === "steer" && takes(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".",
+            ]}
+          />
+        </p>
+      )}
+    </div>
+  ));
 }
 
 export function DeliveryRetry({

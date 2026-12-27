@@ -1787,7 +1787,7 @@ test.each([
     which: "message's",
   },
   {
-    drawn: ["Retry", "Use BTW instead"],
+    drawn: ["Retry", "Use Aside instead", "Use BTW instead"],
     exchange: {
       message: message("Can this ship?"),
       replies: [
@@ -1903,7 +1903,7 @@ test.each([
   }
 );
 
-test("Agents offers a failed post's Retry and its other mode, and says the agent may see it again", async () => {
+test("Agents offers a failed post's Retry and its other modes, and says the agent may see it again", async () => {
   const user = userEvent.setup();
   const failed = failedAttempt("message-1", "btw");
   const root = message("Can this ship?", {
@@ -1919,6 +1919,7 @@ test("Agents offers a failed post's Retry and its other mode, and says the agent
     await expand(user, planner, "Planner");
     await within(planner).findByText(`Failed: ${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
     expect(within(planner).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(planner).getByRole("button", { name: "Use Aside instead" })).toBeEnabled();
     expect(within(planner).getByRole("button", { name: "Use Send instead" })).toBeEnabled();
   } finally {
     page.view.unmount();

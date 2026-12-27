@@ -7,8 +7,8 @@ body: |-
   new one was delivered. Before, a Retry in the same mode took a waiting attempt over or repeated its
   key, and the listener dropped it where the first send had landed.
 
-  The web app offers Retry on every failed attempt and the other delivery modes on every post, and
-  says beside them that a Retry is a new request.
+  The web app offers Retry on every failed attempt and the other delivery modes, Aside among them, on
+  every post, and says beside them that a Retry is a new request.
 time: 2026-12-27T19:30:00Z
 custom:
     Issue: INFRA-9373

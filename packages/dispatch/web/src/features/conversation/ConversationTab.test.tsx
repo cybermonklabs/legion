@@ -2922,8 +2922,6 @@ test("a withdrawn mention attempt reads withdrawn", async () => {
   }
 });
 
-const OTHER_MODE = /^Use .* instead$/;
-
 function mentionRows(list: HTMLElement): { buttons: string[]; text: string }[] {
   return within(list)
     .getAllByRole("listitem")
@@ -2952,8 +2950,8 @@ test.each([
   async (_name, kind) => {
     const stub = stubLists({
       agents: [
-        agent("worker-session", "Worker", ["steer", "btw"]),
-        agent("reviewer-session", "Reviewer", ["steer", "btw"]),
+        agent("worker-session", "Worker", ["aside", "btw", "steer"]),
+        agent("reviewer-session", "Reviewer", ["aside", "btw", "steer"]),
       ],
       comments: [comment("comment-1", { ...kind, deliveries: [missed, reached] })],
     });
@@ -2963,8 +2961,8 @@ test.each([
       await waitFor(() => expect(list).toHaveTextContent("Worker · failed"));
       const [worker, reviewer] = mentionRows(list);
       expect(worker?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
-      expect(worker?.buttons).toEqual(["Retry", "Use BTW instead"]);
-      expect(reviewer?.buttons).toEqual(["Use Send instead"]);
+      expect(worker?.buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
+      expect(reviewer?.buttons).toEqual(["Use Aside instead", "Use Send instead"]);
     } finally {
       view.unmount();
       stub.restore();
@@ -3005,9 +3003,9 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
     expect(mentionRows(list).map(({ buttons }) => buttons)).toEqual([
       [],
-      ["Use BTW instead"],
-      ["Use BTW instead"],
-      ["Use BTW instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Use Aside instead", "Use BTW instead"],
       [],
       [],
       [],
@@ -3018,18 +3016,21 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
   }
 });
 
-test("a mention's other mode its agent does not take is held, and says why", async () => {
+test("a mention's other mode its agent does not take is held, and says why, beside one it takes", async () => {
   const stub = stubLists({
-    agents: [agent("worker-session", "Worker", ["steer"])],
+    agents: [agent("worker-session", "Worker", ["aside", "steer"])],
     comments: [comment("comment-1", { deliveries: [missed] })],
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
     await within(list).findByText(wholeText("Worker does not support BTW."));
-    expect(within(list).getByRole("button", { name: OTHER_MODE })).toHaveAttribute(
+    expect(within(list).getByRole("button", { name: "Use BTW instead" })).toHaveAttribute(
       "aria-disabled",
       "true"
+    );
+    expect(within(list).getByRole("button", { name: "Use Aside instead" })).not.toHaveAttribute(
+      "aria-disabled"
     );
     expect(within(list).getByRole("button", { name: "Retry" })).toBeEnabled();
   } finally {
@@ -3038,42 +3039,50 @@ test("a mention's other mode its agent does not take is held, and says why", asy
   }
 });
 
-test("a mention row sends its post again in another mode to the attempt's target", async () => {
-  const user = userEvent.setup();
-  const stub = stubLists({
-    agents: [agent("worker-session", "Worker", ["steer", "btw"])],
-    comments: [
-      comment("comment-1", {
-        body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
-        mentions: [
-          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
-        ],
-      }),
-    ],
-  });
-  const answer = Promise.withResolvers<CommentDelivery>();
-  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
-  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  try {
-    const list = await screen.findByRole("list", { name: "Mention deliveries" });
-    await user.click(await within(list).findByRole("button", { name: "Use BTW instead" }));
-    expect(createCommentDelivery).toHaveBeenCalledWith(
-      "comment-1",
-      "session:worker-session",
-      "btw",
-      keyedAttempt
+test.each([
+  ["Use Aside instead", "aside"],
+  ["Use BTW instead", "btw"],
+] as const)(
+  "a mention row's %s sends its post again to the attempt's target",
+  async (name, mode) => {
+    const user = userEvent.setup();
+    const stub = stubLists({
+      agents: [agent("worker-session", "Worker", ["aside", "btw", "steer"])],
+      comments: [
+        comment("comment-1", {
+          body: "@Worker take a look",
+          deliveries: [mentionAttempt({ error: "no live session worker" })],
+          mentions: [
+            { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+          ],
+        }),
+      ],
+    });
+    const answer = Promise.withResolvers<CommentDelivery>();
+    const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(
+      answer.promise
     );
-    expect(within(list).queryByRole("button", { name: "Use Send instead" })).toBeNull();
-  } finally {
-    await act(async () =>
-      answer.resolve(mentionAttempt({ attempt: 2, delivery: "btw", error: null, state: "sent" }))
-    );
-    view.unmount();
-    createCommentDelivery.mockRestore();
-    stub.restore();
+    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+    try {
+      const list = await screen.findByRole("list", { name: "Mention deliveries" });
+      await user.click(await within(list).findByRole("button", { name }));
+      expect(createCommentDelivery).toHaveBeenCalledWith(
+        "comment-1",
+        "session:worker-session",
+        mode,
+        keyedAttempt
+      );
+      expect(within(list).queryByRole("button", { name: "Use Send instead" })).toBeNull();
+    } finally {
+      await act(async () =>
+        answer.resolve(mentionAttempt({ attempt: 2, delivery: mode, error: null, state: "sent" }))
+      );
+      view.unmount();
+      createCommentDelivery.mockRestore();
+      stub.restore();
+    }
   }
-});
+);
 
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
@@ -3398,7 +3407,12 @@ test("a comment keeps each target's attempts but offers Retry only on its latest
 });
 
 for (const location of ["root", "reply"] as const) {
-  for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
+  for (const [control, mode] of [
+    ["Retry", "steer"],
+    ["Use Aside instead", "aside"],
+    ["Use BTW instead", "btw"],
+    ["Use Send instead", "steer"],
+  ] as const) {
     test(`${control} hands the focus on once its write lands`, async () => {
       const user = userEvent.setup();
       const stopFocusFixup = emulateChromiumFocusFixup();
@@ -3411,7 +3425,7 @@ for (const location of ["root", "reply"] as const) {
       });
       const success = attempt({
         attempt: 2,
-        delivery: control === "Use BTW instead" ? "btw" : "steer",
+        delivery: mode,
         message_id: id,
         state: "sent",
       });
@@ -3421,7 +3435,7 @@ for (const location of ["root", "reply"] as const) {
           ? thread({ ...parent, deliveries })
           : thread(parent, [message(id, { deliveries, in_reply_to: parent.id })]);
       const stub = stubLists({
-        agents: [agent("s1", "Planner", ["btw", "steer"])],
+        agents: [agent("s1", "Planner", ["aside", "btw", "steer"])],
         comments: movedThreads([post([failed])]),
       });
       const reread = Promise.withResolvers<CommentThreadPage>();

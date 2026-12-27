@@ -556,7 +556,7 @@ async function expectRetried(
   page: Page,
   id: string,
   control: Locator,
-  mode: "btw" | "steer"
+  mode: "aside" | "btw" | "steer"
 ): Promise<void> {
   const asked = page.waitForRequest(
     (request) =>
@@ -649,8 +649,8 @@ test("Retry from a conversation card makes a new attempt of the comment in the m
     await expectRetried(
       page,
       id,
-      deliveries.getByRole("button", { name: "Use BTW instead" }),
-      "btw"
+      deliveries.getByRole("button", { name: "Use Aside instead" }),
+      "aside"
     );
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {

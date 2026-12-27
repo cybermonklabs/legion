@@ -313,7 +313,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
     const buttons = within(row)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(buttons).toEqual(["Retry", "Use BTW instead"]);
+    expect(buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -322,6 +322,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
 
 test.each([
   ["Retry", "steer", "failed"],
+  ["Use Aside instead", "steer", "failed"],
   ["Use BTW instead", "steer", "failed"],
   ["Use Send instead", "btw", "failed"],
   ["Retry", "steer", "pending"],

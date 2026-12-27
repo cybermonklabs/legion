@@ -1815,9 +1815,9 @@ test("the facts of a comment say what each mention's Retry is and offer its othe
     await facts.landed();
     expect(buttons()).toEqual([
       [],
-      [CONTROL_LABELS.retry, "Use Send instead"],
-      ["Use BTW instead"],
-      ["Use Send instead"],
+      [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Use Aside instead", "Use Send instead"],
     ]);
     expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
 
