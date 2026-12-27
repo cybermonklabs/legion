@@ -981,7 +981,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
 	if !m.lines.wait(ctx) {
-		m.logger.Warn("session relay lines still being written at shutdown")
+		m.logger.Warn("session relay lines, acknowledgements or role receipts still out at shutdown")
 	}
 }
 
@@ -2922,9 +2922,8 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		frame.wholeDone = !notice && !withheld
 		if !frame.probed {
-			if owed = m.receiptInFrameLocked(frame); owed != nil {
-				m.lines.Add()
-			}
+			owed = m.receiptInFrameLocked(frame)
+			m.lines.Add()
 		}
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
@@ -2944,9 +2943,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		default:
 		}
 		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
-	}
-	if reply == bus.RelayReplyDone && !probed && owed == nil {
-		m.lines.Add()
 	}
 	m.framesMu.Unlock()
 	var err error

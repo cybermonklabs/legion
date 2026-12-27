@@ -172,12 +172,11 @@ type registrationAnswer struct {
 	http.ResponseWriter
 	status  int
 	counted bool
-	caused  bool
 }
 
 func (a *registrationAnswer) answered(status int) {
 	if a.status == 0 {
-		a.status, a.caused = status, a.counted
+		a.status = status
 	}
 }
 
@@ -205,7 +204,7 @@ func (c *registrationRefusals) countUncaused(logger *logging.Logger, next http.H
 		}
 		answer := &registrationAnswer{ResponseWriter: w}
 		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), registrationAnswerKey{}, answer)))
-		if answer.caused || answer.status < http.StatusBadRequest {
+		if answer.counted || answer.status < http.StatusBadRequest {
 			return
 		}
 		logger.Warn(uncausedRegistrationAnswer, slog.String("route", subscribeRoute), slog.Int("status", answer.status))

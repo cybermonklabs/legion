@@ -867,7 +867,7 @@ A completed message keeps no entry once the relay has acknowledged it with `Ack(
 Until then it keeps its entry, completed, and its forgotten reply tokens, until the floor passes it, whatever client entry of it is open, since nothing counts after the completion: a completion through a forgotten token acknowledges nothing, and a live `done` whose role receipt's publish failed naks the message instead, so a copy sent after a later `nak` of it still counts in `nak`.
 Done sequences are kept as sorted ranges, and two join one range only where they are adjacent in the stream, so a session whose messages fall between another session's holds one range for each completion, however orderly its answers.
 A done range goes once the consumer can no longer hand its messages back, which the record learns from the consumer's ack floor.
-Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream.
+Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream: a run ends its earlier pull before it starts, so no copy of another stream comes after it.
 Within a pass, a full registration whose consumer call found the session's consumer standing hands the relay what that call read of it: when the server created it, its ack floor and the last sequence it delivered (`relayConsumerFloor`).
 A heartbeat on the unchanged path reads no consumer and hands none.
 So that the ranges and the settled entries stay bounded while heartbeats stay unchanged, the relay reads its own consumer once a stream's done ranges and settled entries together pass 256 (`relayDoneRangesBound`, about 4 KiB), at most once every 90 seconds (`relayFloorReadInterval`, the heartbeat), off the lock and on no registration's path, and hands that read on as a registration's would.
@@ -994,8 +994,11 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
 4. A not-found answer proves the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry; a message the relay acknowledged counts none and stays.
    A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
 
-5. A new stream identity retires every record of the old stream, with no expiry.
-   A read that began before a relay started on a stream says nothing of that stream, so it retires none of its records (`streamStartedLocked`), and the next cycle's read decides.
+5. A new stream identity retires every message of the old stream, with no expiry: none of them counts in an owed gauge any more, and a completed one claims the role receipt it owes and leaves the record.
+   A copy of an old message can still wait in the pull of a run that started on the old stream.
+   So while the relay's latest start is on the old stream, the record keeps that stream's done sequences and its messages with no completion (`relayRecord.streamRetired`), and such a copy counts as one more copy of its message: a completion counts once, and a receipt counts once.
+   The relay's next start on another stream drops them (`streamLeftLocked`); a receipt still open among them stays in the relay's count until its end.
+   A read that began before a relay started on a stream says nothing of that stream, so it retires none of its messages (`streamStartedLocked`), and the next cycle's read decides.
 
 The observer changes no acknowledgement, and with no hole in the stream, or under interest retention, it costs one stream info read a minute.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
@@ -1697,9 +1700,10 @@ A floor's drop of a completed message, or its removal below the stream's first s
 A retryable failure of that publish is given up at once as `not_stored`, since no later frame can retry it.
 Where the relay acknowledged the message before its completion, the completion claims the receipt itself with the same result rule.
 The publish's result reads the message as it stands at the result (`receiptResultLocked`): a receipt claimed in a frame's answer of a message still unacknowledged acknowledges that frame once it is stored, refused or given up, and a failure that can pass leaves it owed to the message's next `done` and naks the frame; a message another path acknowledged while the publish ran answers no frame and gives such a failure up.
-A message that a floor, a removal or the relay's end drops with its receipt unsettled stays findable by its stream and sequence until the receipt settles (`relayRecord.receipting`), after the relay's end too.
-Each acknowledgement finds its message before the `Ack()` (`messageHeld`), so one of any copy, a copy framed after the drop included, reaches the receipt's result, whether it came before the drop or after it.
+A message that a floor or a removal drops while its receipt is being sent stays findable by its stream and sequence until that publish's result (`relayRecord.receipting`).
+Each acknowledgement finds its message before the `Ack()` (`messageHeld`, `ackFrame`), so one of any copy, a copy framed after the drop included, reaches the receipt's result, whether it came before the drop or after it, or after the relay's end.
 Such a message is no part of the record otherwise: a copy framed meanwhile makes no new entry and counts no second completion, and no floor or limit reads it.
+The relay's end keeps no message: an acknowledgement or a publish still out holds its own, and a returned run lets its ended record go (`releaseEndedLocked`).
 A floor or a removal also ends the retry of a message the relay never acknowledged (`lastCopySent`): the server sends no further copy of it, so a failure that can pass counts `not_stored` and acknowledges the claiming frame, as at the twentieth delivery.
 The relay's end alone proves no such thing, since the next relay receives the message, so there a failure that can pass counts nothing and naks the frame.
 An acknowledgement that another path sent between its `Ack()` and its transition under the relay's lock is not yet in the record at the result, so a retryable failure there leaves the receipt owed and naks the frame; the acknowledgement's transition then claims and publishes it again, after the relay's end too.

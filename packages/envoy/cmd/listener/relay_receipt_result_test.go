@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"weak"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,7 +73,7 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 			c.m.framePublished(c.framed(), true)
 			c.reply("F2", bus.RelayReplyDone, nil)
 		}}
-		retired  = receiptDrop{"a read of another stream", func(c *cellRig) { c.m.presenceSweep("stream-replacing", 1, c.m.presenceReadStarts()) }}
+		retired  = receiptDrop{"a read of another stream", (*cellRig).retire}
 		withheld = receiptDrop{"a copy the relay withholds", func(c *cellRig) { c.refuse(orderAcker{relay: c.r}) }}
 		absent   = receiptDrop{"an absent CI copy", func(c *cellRig) { c.ackAbsentCopy(orderAcker{relay: c.r}) }}
 	)
@@ -174,8 +178,8 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 			if row.role != "" && role != row.role {
 				t.Errorf("E11 %s: role receipt %s, want %s", name, role, row.role)
 			}
-			if want := row.next == "G" && role == "owed"; detached != want {
-				t.Errorf("E11 %s: with its role receipt %s, the dropped message is still found by its sequence: %t, want %t", name, role, detached, want)
+			if detached {
+				t.Errorf("E11 %s: with its role receipt %s, the dropped message is still found by its sequence after the result", name, role)
 			}
 		})
 	}
@@ -192,6 +196,39 @@ func (a cellHeldAcker) Ack() error {
 	return a.SessionAcker.Ack()
 }
 
+func (c *cellRig) answerReceiptInBubble(result error, meanwhile func(*cellRig)) {
+	call := <-c.r.receiptCalls
+	if meanwhile != nil {
+		meanwhile(c)
+	}
+	call.result <- result
+	synctest.Wait()
+}
+
+func inBubble(t *testing.T, run func(*testing.T, *cellRig)) {
+	t.Helper()
+	orderWaitDone()
+	synctest.Test(t, func(t *testing.T) {
+		c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight})
+		c.r.wait = nil
+		run(t, c)
+	})
+}
+
+func (c *cellRig) stop() *atomic.Bool {
+	c.m.stopChange, c.m.handOverEnd, c.m.cancel = func() {}, func(error) {}, func(error) {}
+	c.m.loopDone = make(chan struct{})
+	close(c.m.loopDone)
+	stopped := &atomic.Bool{}
+	go func() {
+		c.m.stop(c.ctx)
+		stopped.Store(true)
+	}()
+	return stopped
+}
+
+// The listener's stop joins an acknowledgement still before its transition, and the role receipt
+// that the transition sends again, to that receipt's counted result.
 func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
@@ -213,75 +250,100 @@ func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s, then %v", end.name, row.result), func(t *testing.T) {
 				t.Parallel()
-				c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight})
-				before := cellCounted(c.r.counts())
-				acker := cellHeldAcker{orderAcker{relay: c.r}, make(chan struct{}), make(chan struct{})}
-				if row.result == errCellAck {
-					acker.SessionAcker = cellRefusingAcker{orderAcker{relay: c.r}}
-				}
-				release := sync.OnceFunc(func() { close(acker.release) })
-				defer release()
-				second := c.framed()
-				second.acker = acker
-				c.m.framePublished(second, true)
-				c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
-				answered := make(chan struct{})
-				go func() {
-					defer close(answered)
-					c.reply("F2", bus.RelayReplyDone, nil)
-				}()
-				testwait.Receive(t, "the second copy's Ack()", acker.entered)
-				c.answerReceipt(t, errOrderReceiptUnstored, end.during)
-				testwait.Until(t, "the first copy's nak", func() (int32, bool) {
-					naks := c.r.naks.Load()
-					return naks, naks == 1
+				inBubble(t, func(t *testing.T, c *cellRig) {
+					before := cellCounted(c.r.counts())
+					acker := cellHeldAcker{orderAcker{relay: c.r}, make(chan struct{}), make(chan struct{})}
+					if row.result == errCellAck {
+						acker.SessionAcker = cellRefusingAcker{orderAcker{relay: c.r}}
+					}
+					release := sync.OnceFunc(func() { close(acker.release) })
+					defer release()
+					second := c.framed()
+					second.acker = acker
+					c.m.framePublished(second, true)
+					c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
+					go c.reply("F2", bus.RelayReplyDone, nil)
+					<-acker.entered
+					stopped := c.stop()
+					waits := func(what string) {
+						t.Helper()
+						synctest.Wait()
+						if stopped.Load() {
+							t.Fatalf("the listener's stop returned with %s", what)
+						}
+					}
+					waits("the first receipt's publish out")
+					c.answerReceiptInBubble(errOrderReceiptUnstored, end.during)
+					waits("an Ack() before its transition")
+					if naks := c.r.naks.Load(); naks != 1 {
+						t.Fatalf("the first copy was naked %d times after its receipt's failed write, want once", naks)
+					}
+					if end.after != nil {
+						end.after(c)
+					}
+					release()
+					if row.result != errCellAck {
+						waits("the receipt sent again still out")
+						c.answerReceiptInBubble(row.result, nil)
+					}
+					synctest.Wait()
+					if !stopped.Load() {
+						t.Fatal("the listener's stop still waits with no work out")
+					}
+					if got := cellDelta(before, cellCounted(c.r.counts())); got != row.counts {
+						t.Errorf("counts %+v, want %+v", got, row.counts)
+					}
+					c.m.framesMu.Lock()
+					detached := len(c.record.receipting)
+					c.m.framesMu.Unlock()
+					if detached != 0 {
+						t.Errorf("the record still names %d dropped messages after the acknowledgement and every receipt ended, want none", detached)
+					}
 				})
-				if end.after != nil {
-					end.after(c)
-				}
-				if pending := c.m.lines.pending(); pending == 0 {
-					t.Error("a shutdown's wait for the relays' work would end with an Ack() still out, and lose the receipt it then sends")
-				}
-				release()
-				if row.result != errCellAck {
-					c.answerReceipt(t, row.result, nil)
-				}
-				testwait.Receive(t, "the second copy's reply to end", answered)
-				c.r.quiet()
-				if got := cellDelta(before, cellCounted(c.r.counts())); got != row.counts {
-					t.Errorf("counts %+v, want %+v", got, row.counts)
-				}
 			})
 		}
 	}
 }
 
-func TestAnAcknowledgementNamedBySequenceFindsAReceiptLeftOwedAtTheRelaysEnd(t *testing.T) {
+func TestAStopWithNoAcknowledgementOutWaitsForTheReceiptBeingSent(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name          string
-		during, after func(*cellRig)
-	}{
-		{"the relay's end before the result", (*cellRig).end, nil},
-		{"the relay's end after the result", nil, (*cellRig).end},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight})
-			before := cellCounted(c.r.counts())
-			c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
-			c.answerReceipt(t, errOrderReceiptUnstored, row.during)
-			c.r.quiet()
-			if row.after != nil {
-				row.after(c)
-			}
-			c.m.acknowledged(c.m.messageHeld(c.r.run, orderStream, orderSeq))
-			c.answerReceipt(t, nil, nil)
-			c.r.quiet()
-			if got, want := cellDelta(before, cellCounted(c.r.counts())), (orderCounts{consumerNaks: 1, roleReceipts: 1}); got != want {
-				t.Errorf("counts %+v, want %+v", got, want)
-			}
-		})
+	inBubble(t, func(t *testing.T, c *cellRig) {
+		before := cellCounted(c.r.counts())
+		c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
+		stopped := c.stop()
+		synctest.Wait()
+		if stopped.Load() {
+			t.Fatal("the listener's stop returned with the receipt's publish out")
+		}
+		c.answerReceiptInBubble(nil, (*cellRig).end)
+		if got, want := cellDelta(before, cellCounted(c.r.counts())), (orderCounts{acks: 1, roleReceipts: 1}); !stopped.Load() || got != want {
+			t.Errorf("the listener's stop returned %t with counts %+v, want true with %+v", stopped.Load(), got, want)
+		}
+	})
+}
+
+func endedRecordOfAReturnedRun(m *sessionRelays, run *relayRun) weak.Pointer[relayRecord] {
+	m.relays = map[string]*relayRun{orderSessionID: run}
+	record := weak.Make(run.relay)
+	m.runExited(run, relayCancelNotOurs)
+	return record
+}
+
+// A run that ended because its session moved away, and whose session came back before the loop saw
+// the move, stays the session's run until a registration. It keeps none of its ended record.
+func TestAReturnedRunKeepsNothingOfItsEndedRelay(t *testing.T) {
+	t.Parallel()
+	c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed})
+	m := c.m
+	record := endedRecordOfAReturnedRun(m, c.r.run)
+	c = nil
+	runtime.GC()
+	if record.Value() != nil {
+		t.Error("the ended relay's record is still reachable, so the receipt it owed and its message stay with it")
+	}
+	next := &relayRun{sessionID: orderSessionID}
+	if started, joined := m.relayFor(orderSessionID, m.relays[orderSessionID], next, relayStartRegistration); joined || started.sessionID != orderSessionID {
+		t.Errorf("the session's next run took relay %+v, joined %t, want a relay of its own", started, joined)
 	}
 }
 

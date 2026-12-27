@@ -139,14 +139,20 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) [
 	m.framesMu.Lock()
 	unseen := m.unseenLocked()
 	for record := range m.records {
+		switch {
+		case record.stream == streamID:
+			record.streamRetired = false
+		case m.streamStarts[record.stream] <= since:
+			record.streamRetired = true
+		}
 		for key, identity := range record.identities {
 			if key.streamID != streamID {
-				if m.streamStarts[key.streamID] <= since {
+				if m.streamStarts[key.streamID] <= since && (identity.phase.completed() || !record.retiredLocked(identity)) {
 					m.dropAfterReceiptCheckLocked(record, identity)
 				}
 				continue
 			}
-			owes := owedNow(identity, unseen)
+			owes := owedNow(record, identity, unseen)
 			switch {
 			case key.seq < firstSeq:
 				if m.removedLocked(record, identity, relayRemovalBelowFirst, owes) {
@@ -154,11 +160,6 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) [
 				}
 			case owes && !identity.phase.acknowledged():
 				owed = append(owed, key.seq)
-			}
-		}
-		for id := range record.done {
-			if id != streamID && m.streamStarts[id] <= since {
-				delete(record.done, id)
 			}
 		}
 	}
@@ -186,7 +187,7 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 		if unseen == nil && identity.phase.settled() && !identity.phase.completed() {
 			unseen = m.unseenLocked()
 		}
-		if m.removedLocked(record, identity, relayRemovalNotFound, owedNow(identity, unseen)) {
+		if m.removedLocked(record, identity, relayRemovalNotFound, owedNow(record, identity, unseen)) {
 			removed++
 		}
 	}

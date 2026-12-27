@@ -145,6 +145,7 @@ func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 	if run == nil {
 		run = &relayRun{sessionID: sessionID}
 		r.relays.relayFor(sessionID, nil, run, relayStartRegistration)
+		r.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: streamID, CreatedAt: presenceStart})
 		r.runs[sessionID] = run
 	}
 	for _, seq := range seqs {
@@ -161,7 +162,7 @@ func (r *presenceRig) owedOf(sessionID string) []uint64 {
 	defer r.relays.framesMu.Unlock()
 	var owed []uint64
 	for key, identity := range r.runs[sessionID].relay.identities {
-		if identity.sends > 0 {
+		if identity.sends > 0 && !r.runs[sessionID].relay.retiredLocked(identity) {
 			owed = append(owed, key.seq)
 		}
 	}
@@ -452,8 +453,10 @@ func TestPresenceReadsAreSharedAcrossSessions(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0})
 }
 
-// A new stream identity, the stream made again, retires every owed message and done range of the
-// old stream's, with no expiry and no read: none of the new stream's messages is the old one's.
+// A new stream identity, the stream made again, retires every owed message of the old stream's, with
+// no expiry and no read: none of the new stream's messages is the old one's. The old stream's done
+// sequences stay for the copies the relay's run can still frame, and go at the relay's start on the
+// new stream.
 func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
@@ -461,6 +464,7 @@ func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 	rig.owe(sessionID, presenceStream, 7, 8)
 	rig.cycle(t)
 	rig.requireReads(t, "the cycle over the old stream", 7, 8)
+	rig.relays.acknowledged(rig.relays.messageHeld(rig.runs[sessionID], presenceStream, 8))
 	rig.stream.set(bus.StreamPresence{StreamID: "stream-made-again", FirstSeq: 1, NumDeleted: 1})
 	rig.cycle(t)
 	rig.requireReads(t, "the cycle over the new stream")
@@ -469,6 +473,77 @@ func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 		t.Fatalf("after the new stream the relay owes %v, want nothing", owed)
 	}
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, owedSeries(recipientUnresponsive): 0})
+	run := rig.runs[sessionID]
+	kept := func() bool {
+		rig.relays.framesMu.Lock()
+		defer rig.relays.framesMu.Unlock()
+		done := run.relay.done[presenceStream]
+		return done != nil && done.contains(8)
+	}
+	if !kept() {
+		t.Error("the new stream took the done sequence of the settled message, so a copy of it still in the run's pull would count as a new message")
+	}
+	rig.owe(sessionID, presenceStream, 9)
+	if owed := rig.owedOf(sessionID); len(owed) != 0 {
+		t.Errorf("a first copy of an old stream's message, framed after the new stream was read, is owed: %v, want nothing", owed)
+	}
+	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, owedSeries(recipientUnresponsive): 0})
+	rig.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: "stream-made-again", CreatedAt: presenceStart})
+	if kept() {
+		t.Error("the relay's start on the new stream kept the old stream's done sequences")
+	}
+	rig.relays.framesMu.Lock()
+	left := len(run.relay.identities)
+	rig.relays.framesMu.Unlock()
+	if left != 0 {
+		t.Errorf("the relay's start on the new stream kept %d messages of the old one, want none: they would take places the new stream's messages need at the record's limit", left)
+	}
+}
+
+// Messages a relay acknowledged with no completion on a stream since made again take no place at
+// the record's limit from the new stream's messages, whether the read of the new stream or the
+// relay's start on it comes first. Their open receipts stay open.
+func TestAReplacedStreamsHistoryTakesNoPlaceAtTheRecordsLimit(t *testing.T) {
+	t.Parallel()
+	const sessionID, remade = "ses_presence_history", "stream-made-again"
+	for _, row := range []struct {
+		name       string
+		startFirst bool
+	}{{"the read, then the start", false}, {"the start, then the read", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1})
+			rig.relays.acknowledgedKept = 2
+			acknowledge := func(streamID string, seqs ...uint64) {
+				rig.owe(sessionID, streamID, seqs...)
+				for _, seq := range seqs {
+					held := rig.relays.messageHeld(rig.runs[sessionID], streamID, seq)
+					rig.relays.framesMu.Lock()
+					rig.relays.receivedLocked(&relayToken{state: relayTokenPublished}, held.record, held.identity)
+					rig.relays.framesMu.Unlock()
+					rig.relays.acknowledged(held)
+				}
+			}
+			acknowledge(presenceStream, 101, 102)
+			start := func() {
+				rig.relays.relayStarted(rig.runs[sessionID], bus.SessionConsumerStart{StreamID: remade, CreatedAt: presenceStart})
+			}
+			if row.startFirst {
+				start()
+			}
+			rig.stream.set(bus.StreamPresence{StreamID: remade, FirstSeq: 1})
+			rig.cycle(t)
+			if !row.startFirst {
+				start()
+			}
+			acknowledge(remade, 3, 4)
+			held := rig.relays.messageHeld(rig.runs[sessionID], remade, 3)
+			if held.identity == nil {
+				t.Error("the relay forgot message 3 of the stream it is on, though it holds only 2 of them, the limit")
+			}
+			requireCounts(t, rig.met, outcomeCounts{historyEvictedMetric: 0, openReceiptsMetric: 4})
+		})
+	}
 }
 
 func TestAStreamReadThatARelayStartOvertakesRetiresNothingOfTheRelaysStream(t *testing.T) {

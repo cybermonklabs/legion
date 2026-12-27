@@ -208,6 +208,105 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 	}
 }
 
+// A copy framed after a read of another stream retired its message is one more copy of that
+// message, whether the message was finished or only received, and whether the relay had judged the
+// copy or had it waiting behind another in its pull: the receipt, the completion and the role
+// receipt count once each. The read takes the message out of the owed gauges and leaves its open
+// receipt open. The second run's start makes the consumer again, so each receipt after it is one of
+// a message handed over.
+func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, role string
+		behind     bool
+		finished   bool
+	}{
+		{name: "a finished role message, judged", role: "replaced-judged", finished: true},
+		{name: "a finished role message, behind another", role: "replaced-behind", behind: true, finished: true},
+		{name: "a finished plain message, behind another", behind: true, finished: true},
+		{name: "a received role message, judged", role: "replaced-received"},
+		{name: "a received role message, behind another", role: "replaced-received-behind", behind: true},
+		{name: "a received plain message, behind another", behind: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := &detachedRig{delivererRig: newDelivererRig(t)}
+			met := countOutcomes(rig.relayRig)
+			var second atomic.Bool
+			judging, judged := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(judged) })
+			t.Cleanup(release)
+			hold := sync.OnceFunc(func() { close(judging); <-judged })
+			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+				if second.Load() {
+					hold()
+				}
+				return nil
+			}})
+			var sends atomic.Int32
+			publish := rig.relays.cfg.publishDeadLetter
+			rig.relays.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+				sends.Add(1)
+				return publish(ctx, subject, item, msgID)
+			}
+			settled := func() {
+				testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
+					pending := rig.relays.lines.pending()
+					return pending, pending == 0
+				})
+			}
+			standIn := startSessionStandIn(t, rig.url, detachedHolder, nil)
+			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-1"))
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, detachedHolder)
+			var ahead contracts.Envelope
+			var others float64
+			if row.behind {
+				item, header, _ := owedFrame("replaced-ahead", receiptDaemon, detachedHolder, "legion-outbox:55", false)
+				storeOwed(t, rig.relayRig, detachedHolder, item, header)
+				ahead, others = item, 1
+				standIn.next(t, ahead)
+			}
+			receipts := int32(1)
+			if row.role != "" {
+				rig.storeRoleMessage(t, row.role)
+			} else {
+				rig.item, rig.seq = storeAs(t, rig.relayRig, detachedHolder, "replaced-")
+				receipts = 0
+			}
+			first := standIn.next(t, rig.item)
+			second.Store(true)
+			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-2"))
+			testwait.Receive(t, "the relay to judge a copy of its second run", judging)
+			answer, done, open, sent := bus.RelayReplyReceived, 0.0, 1.0, int32(0)
+			if row.finished {
+				answer, done, open, sent = bus.RelayReplyDone, 1, 0, receipts
+			}
+			standIn.reply(first, answer)
+			awaitCounts(t, met, outcomeCounts{handoverReceiptsMetric: 1, doneOutcome: done, openReceiptsMetric: open})
+			rig.relays.presenceSweep("stream-replacing", 1, rig.relays.presenceReadStarts())
+			settled()
+			requireCounts(t, met, outcomeCounts{owedSeries(recipientLive): 0, owedSeries(recipientUnresponsive): 0, awaitingReceiptMetric: 0, openReceiptsMetric: open})
+			if got := sends.Load(); got != sent {
+				t.Fatalf("the read of another stream sent %d role receipts, want %d", got, sent)
+			}
+			release()
+			if row.behind {
+				standIn.reply(standIn.next(t, ahead), bus.RelayReplyDone)
+			}
+			standIn.reply(standIn.next(t, rig.item), bus.RelayReplyDone)
+			relayPassedTo(t, rig.relayRig, standIn, detachedHolder)
+			settled()
+			requireCounts(t, met, outcomeCounts{sentOutcome: 3 + 2*others, redeliveredOutcome: 1 + others, handoverReceiptsMetric: 1 + others, receivedOutcome: 1, doneOutcome: 2 + others, openReceiptsMetric: 0})
+			if row.role != "" {
+				requireReceipt(t, rig.relayRig, rig.item, rig.receipt, detachedKey, detachedHolder, row.role)
+			}
+			if got := sends.Load(); got != receipts {
+				t.Errorf("the relay sent %d role receipts for the message, want %d", got, receipts)
+			}
+		})
+	}
+}
+
 func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint64) []string {
 	t.Helper()
 	var taken []string

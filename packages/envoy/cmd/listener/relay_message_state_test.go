@@ -282,6 +282,7 @@ type cellEvent struct {
 	name                                             string
 	apply                                            func(c *cellRig)
 	answersW, provesW, unseen, only, done, afterDone bool
+	retires                                          bool
 	rows                                             []cellRow
 }
 
@@ -570,8 +571,16 @@ var cellEvents = []cellEvent{
 		{"C·c C·o", cellWant{next: "G", claims: true}},
 		{"*", cellWant{}},
 	}},
-	{name: "E14c removal, another stream", apply: func(c *cellRig) {
-		c.m.presenceSweep("stream-other", 1, c.m.presenceReadStarts())
+	{name: "E14c removal, another stream, while the run pulls the message's", retires: true, apply: (*cellRig).retire, rows: []cellRow{
+		{"C·c C·o", cellWant{next: "G", claims: true}},
+		{"C·c/none C·c/flight C·c/sent F F·o", cellWant{next: "G"}},
+		{"*", cellWant{}},
+	}},
+	{name: "E14c removal, another stream, once the run pulls that one", apply: func(c *cellRig) {
+		c.m.framesMu.Lock()
+		c.record.stream = "stream-other"
+		c.m.framesMu.Unlock()
+		c.retire()
 	}, rows: []cellRow{
 		{"C·c C·o", cellWant{next: "G", claims: true}},
 		{"G/done G", cellWant{}},
@@ -596,6 +605,22 @@ var cellEvents = []cellEvent{
 		{"G/done G", cellWant{}},
 		{"*", cellWant{next: "G"}},
 	}},
+	{name: "E16 relay end, after a read of another stream and the relay's start there", apply: func(c *cellRig) {
+		c.retire()
+		c.m.relayStarted(c.r.run, bus.SessionConsumerStart{StreamID: "stream-other", CreatedAt: c.r.created})
+		c.end()
+	}, rows: []cellRow{
+		{"S·c+r S·o S·o/refused D·c D·o A·c A·o", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
+		{"C·c C·o", cellWant{next: "G", claims: true}},
+		{"G/done G", cellWant{}},
+		{"*", cellWant{next: "G"}},
+	}},
+	{name: "E16 relay end, after a read of another stream", apply: func(c *cellRig) { c.retire(); c.end() }, rows: []cellRow{
+		{"S·c+r S·o S·o/refused D·c D·o A·c A·o", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
+		{"C·c C·o", cellWant{next: "G", claims: true}},
+		{"G/done G", cellWant{}},
+		{"*", cellWant{next: "G"}},
+	}},
 }
 
 func (c *cellRig) refuse(acker bus.SessionAcker) {
@@ -613,6 +638,8 @@ func (c *cellRig) ackAbsentCopy(acker bus.SessionAcker) {
 }
 
 func (c *cellRig) staleSweep() { c.m.presenceSweep("stream-stale", 1, 0) }
+
+func (c *cellRig) retire() { c.m.presenceSweep("stream-other", 1, c.m.presenceReadStarts()) }
 
 func (c *cellRig) sweep() { c.m.presenceSweep(orderStream, orderSeq+1, c.m.presenceReadStarts()) }
 
@@ -747,7 +774,8 @@ func cellWrong(t *testing.T, event cellEvent, from string, s cellState, want cel
 	if readings.owed == "unseen" {
 		owed = event.unseen || !s.seen && !event.answersW && (s.phase != cellU || event.provesW)
 	}
-	if got := owedNow(identity, c.m.unseenLocked()); got != owed {
+	owed = owed && !event.retires
+	if got := owedNow(c.record, identity, c.m.unseenLocked()); got != owed {
 		wrong = append(wrong, fmt.Sprintf("owed %t, want %t", got, owed))
 	}
 	if got := floorDrops(identity); got != readings.drops {

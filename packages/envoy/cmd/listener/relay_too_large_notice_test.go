@@ -300,6 +300,7 @@ func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) 
 			name:   "a new stream",
 			copies: []orderCopy{{frame: 0, notice: true}},
 			leave: func(r *orderRelay) {
+				r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: "stream-replacing", CreatedAt: r.created})
 				r.relays.presenceSweep("stream-replacing", 1, r.relays.presenceReadStarts())
 			},
 		},
