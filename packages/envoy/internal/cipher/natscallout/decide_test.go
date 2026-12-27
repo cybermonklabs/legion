@@ -124,7 +124,11 @@ func serviceTokens(tokens map[string]platformToken) func(context.Context, string
 }
 
 func serviceRequest(raw string) Request {
-	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
+	return Request{
+		UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce",
+		User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7",
+		Name: bus.ListenerProtocolMarker(bus.ListenerProtocolFloor),
+	}
 }
 
 func stepDownRequest(raw string) Request {

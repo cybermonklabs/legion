@@ -109,7 +109,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	}, bus.WithLogger(logs.logger))
+	}, bus.WithListenerProtocol(bus.ListenerProtocolFloor), bus.WithLogger(logs.logger))
 	require.NoError(t, err)
 	defer nc.Close()
 	t.Cleanup(func() {

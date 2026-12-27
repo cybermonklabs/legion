@@ -639,8 +639,12 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	}
 	for _, row := range kinds {
 		user, raw := row.user, row.name
+		options := []nats.Option{nats.UserInfo(user, raw), nats.Timeout(10 * time.Second), nats.NoReconnect()}
+		if raw == "listener" || raw == "webhook-listener" || raw == "edge-listener" {
+			options = append(options, nats.Name(bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)))
+		}
 		admissions = append(admissions, admission{"service " + row.name, func(t *testing.T) (*nats.Conn, error) {
-			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
+			nc, err := nats.Connect(url, options...)
 			if err == nil {
 				t.Cleanup(nc.Close)
 			}

@@ -538,6 +538,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	errs := make(chan error, 4)
 	conn, err := testnats.AwaitConnectSeed(t, rig.hub, "",
 		nats.UserInfo(natscred.ServiceUser, rig.token(t, forwardRepairAccount)),
+		nats.Name(bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err }),
 	)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -174,7 +175,8 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		return issuer.Mint(t, signer, claims)
 	}
 	connectListener := func() (*nats.Conn, error) {
-		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
+		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)),
+			nats.Name(bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	}
 
 	t.Log("--- with no hold row, a listener entry is refused hold_unknown")

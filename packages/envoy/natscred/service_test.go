@@ -129,6 +129,44 @@ func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	require.Equal(t, 1, seen.count(first))
 }
 
+func TestServiceRenewalPreservesConnectionMarkers(t *testing.T) {
+	const (
+		build           = "legion@0123456789abcdef0123456789abcdef01234567"
+		listenerAccount = "system:serviceaccount:example-ns:renewing-listener"
+	)
+	for _, row := range []struct {
+		name, connection, probe, account, user string
+	}{
+		{"listener build", "envoy-listener pod-1 listener-protocol@1 " + build, "envoy-listener pod-1 listener-protocol@1 probe " + build, listenerAccount, "listener/renewing-listener"},
+		{"listener build privacy", "envoy-listener pod-1 listener-protocol@1 " + build + " privacy-required", "envoy-listener pod-1 listener-protocol@1 probe " + build + " privacy-required", listenerAccount, "listener/renewing-listener"},
+		{"listener unstamped", "envoy-listener pod-1 listener-protocol@1", "envoy-listener pod-1 listener-protocol@1 probe", listenerAccount, "listener/renewing-listener"},
+		{"listener unstamped privacy", "envoy-listener pod-1 listener-protocol@1 privacy-required", "envoy-listener pod-1 listener-protocol@1 probe privacy-required", listenerAccount, "listener/renewing-listener"},
+		{"unmarked service", "daemon", "daemon probe", daemonAccount, "daemon/" + daemonAccount},
+		{"unmarked service build", "daemon " + build, "daemon " + build + " probe", daemonAccount, "daemon/" + daemonAccount},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seen := &presented{}
+			rig := startRig(t, "listener/renewing-listener/*="+listenerAccount+" daemon/-/*="+daemonAccount, natscallout.Deps{ServiceToken: seen.serviceToken})
+			file := filepath.Join(t.TempDir(), "token")
+			fake := clocktest.New(time.Now())
+			option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
+			rig.renewedOnce(t, seen, keptService{
+				who:    row.name,
+				name:   row.connection,
+				probe:  row.probe,
+				inbox:  "_INBOX",
+				user:   row.user,
+				option: option,
+				keeper: keeper,
+				file:   file,
+				fake:   fake,
+				first:  platformToken(row.account, fake.Now().Add(30*time.Minute)),
+				later:  platformToken(row.account, fake.Now().Add(50*time.Minute)),
+			})
+		})
+	}
+}
+
 func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)

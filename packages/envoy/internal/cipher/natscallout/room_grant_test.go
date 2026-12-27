@@ -12,9 +12,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -42,9 +44,9 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	collectErrors := func(errs chan<- error) nats.ErrHandler {
 		return func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err }
 	}
-	connectService := func(t *testing.T, token string, errs chan<- error) *nats.Conn {
+	connectService := func(t *testing.T, token, name string, errs chan<- error) *nats.Conn {
 		t.Helper()
-		nc, err := connectWithServiceToken(t, url, token)
+		nc, err := connectNamedService(t, url, natscred.ServiceUser, token, name)
 		require.NoError(t, err)
 		nc.SetErrorHandler(collectErrors(errs))
 		return nc
@@ -75,8 +77,8 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	}
 
 	aErrs, bErrs := make(chan error, 16), make(chan error, 16)
-	a := connectService(t, "dispatch-token", aErrs)
-	b := connectService(t, "dispatch-token", bErrs)
+	a := connectService(t, "dispatch-token", "", aErrs)
+	b := connectService(t, "dispatch-token", "", bErrs)
 	if !t.Run("Dispatch", func(t *testing.T) {
 		rooms, err := a.SubscribeSync("dispatch.rooms.>")
 		require.NoError(t, err)
@@ -123,10 +125,10 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				return connectStatic(t, sharedSeed, errs)
 			}},
 			{"listener", func(t *testing.T, errs chan<- error) *nats.Conn {
-				return connectService(t, "listener-token", errs)
+				return connectService(t, "listener-token", bus.ListenerProtocolMarker(bus.ListenerProtocolFloor), errs)
 			}},
 			{"webhook listener", func(t *testing.T, errs chan<- error) *nats.Conn {
-				return connectService(t, "webhook-listener-token", errs)
+				return connectService(t, "webhook-listener-token", bus.ListenerProtocolMarker(bus.ListenerProtocolFloor), errs)
 			}},
 			{"host", func(t *testing.T, errs chan<- error) *nats.Conn {
 				return connectStatic(t, hostSeed, errs)

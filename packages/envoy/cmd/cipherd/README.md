@@ -69,6 +69,39 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+**The listener protocol floor**
+
+The NATS auth service refuses each `listener`, `webhook-listener` and `edge-listener` connection whose name holds no `listener-protocol@<n>` marker at or above `listener-protocol@1`.
+A name with no marker, a lower marker, a malformed marker or two markers is refused the same way.
+The hub logs the reason `listener protocol floor: connection must name listener-protocol@1 or newer`, and `broker_nats_callout_decisions_total` counts it under `reason="listener_protocol_floor"`.
+A marked listener is admitted whatever commit its name gives.
+A connection of any other kind needs no marker.
+One that names a marker below `listener-protocol@1` is refused with `non-listener protocol floor: connection names a marker below listener-protocol@1`, counted under `reason="non_listener_protocol_floor"`.
+Dispatch's floor probe is refused that way on purpose, so an alert on refused listeners must not count that reason.
+The floor applies on every hub the service answers for, with or without `privateProjects`.
+No environment variable, configuration field, flag or subcommand turns it off.
+The only way off is to run a broker build from before the floor.
+A listener that connects as a static NATS user does not pass the auth service, so the floor does not apply to it.
+
+Before you replace a hub's broker with a build that enforces this floor, record its latest complete scheduled census on the delivery's Dispatch issue.
+The record must contain:
+
+- its timestamp and the hub;
+- every `listener`, `webhook-listener` and `edge-listener` connection through the callout, with its marker;
+- every `envoy-broker-callout` connection, with its build;
+- the hub's named server list (`hub.servers`, as `packages/envoy/scripts/legacy-subjects-gate.sh` records it);
+- every server's answer and connection total, with each connection list read to its end.
+
+Deploy only after every listed server has answered, every listener-kind connection through the callout is marked, and at least one `envoy-broker-callout` connection is listed.
+Every `envoy-broker-callout` connection must name a build from before this floor.
+An unmarked listener connection, an absent or unreadable callout build, or any callout build at or above this floor holds the deploy.
+This callout-build condition does not apply to the listener connections.
+If a callout connection names no build, first move the hub's broker to a build that names its commit and is from before the floor.
+Then take the census again.
+After the deploy, record another complete census with every listener-kind callout connection marked.
+A census taken after the deploy cannot replace the census from before it.
+See also `packages/envoy/deploy/README.md`, "Before a hub's auth service takes the listener floor".
+
 **Introspection and strict readers**
 
 Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.

@@ -126,7 +126,7 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts := nats.GetDefaultOptions()
 	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
 	opts.InProcessServer = from.InProcessServer
-	opts.Name = strings.TrimSpace(from.Name + " probe")
+	opts.Name = probeName(from.Name)
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
@@ -140,6 +140,24 @@ func probe(nc *nats.Conn, user, token string) error {
 	}
 	conn.Close()
 	return nil
+}
+
+func probeName(name string) string {
+	for word := range strings.SplitSeq(name, " ") {
+		if !strings.HasPrefix(word, "listener-protocol@") {
+			continue
+		}
+		client, required := strings.CutSuffix(name, " privacy-required")
+		suffix := ""
+		if required {
+			suffix = " privacy-required"
+		}
+		if at := strings.LastIndexByte(client, ' '); at >= 0 && strings.HasPrefix(client[at+1:], "legion@") {
+			return client[:at] + " probe" + client[at:] + suffix
+		}
+		return client + " probe" + suffix
+	}
+	return strings.TrimSpace(name + " probe")
 }
 
 func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {

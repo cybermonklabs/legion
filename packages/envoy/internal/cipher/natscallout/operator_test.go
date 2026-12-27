@@ -201,6 +201,7 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 func (r *operatorAdmission) listen() error {
 	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
 	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
+		nats.Name(bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)),
 		nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()

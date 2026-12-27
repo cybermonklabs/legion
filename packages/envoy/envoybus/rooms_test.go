@@ -182,7 +182,7 @@ func (h roomHub) dispatch(t *testing.T, name string) *envoybus.Rooms {
 
 func (h roomHub) listener(t *testing.T) *envoybus.Rooms {
 	t.Helper()
-	r := dialRooms(t, "listener", h.URL(), h.listenerToken)
+	r := dialRooms(t, "listener "+bus.ListenerProtocolMarker(bus.ListenerProtocolFloor), h.URL(), h.listenerToken)
 	waitRoomConnection(t, r)
 	return r
 }
@@ -1507,7 +1507,7 @@ func tapPlaintext(t *testing.T, msg *nats.Msg) []byte {
 
 func (h roomHub) listenerConn(t *testing.T) *nats.Conn {
 	t.Helper()
-	nc, err := bus.Dial(t.Name()+"/listener-raw", []string{h.URL()}, roomEnvironment(h.listenerToken))
+	nc, err := bus.Dial(t.Name()+"/listener-raw", []string{h.URL()}, roomEnvironment(h.listenerToken), bus.WithListenerProtocol(bus.ListenerProtocolFloor))
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	return nc

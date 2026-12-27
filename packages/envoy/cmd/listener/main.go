@@ -787,7 +787,7 @@ var (
 )
 
 func listenerDialOptions() []bus.ConnectOption {
-	var options []bus.ConnectOption
+	options := []bus.ConnectOption{bus.WithListenerProtocol(bus.ListenerProtocolFloor)}
 	switch promptReconnectBuild {
 	case "":
 	case "1":

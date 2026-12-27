@@ -54,6 +54,8 @@ type Request struct {
 	Token, Sig         string
 	User, Password     string
 	Host               string
+	Name               string
+	ServerTags         []string
 }
 
 type Decision struct {
@@ -212,9 +214,11 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
 // deadline once more after that read, the last step of its decision that can wait
 // (answerDeadline): an answer that ran out while the row was read admits nobody, since the
-// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
-// not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// userLife in admit (callout.go), whatever decided it.
+// decision's 1.5 s budget is longer than an answer of one second holds. Listener, webhook-listener
+// and edge-listener connections must carry a readable listener-protocol marker at or above the
+// floor, and any other kind naming a readable marker below the floor is refused under its own
+// label. The grant it answers is not yet checked, nor its user's life bounded: every answer passes
+// the guard and the cap of userLife in admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -225,6 +229,9 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		decision, err := decideClickHouse(deps, req)
 		if err != nil {
 			return Decision{}, err
+		}
+		if refused := listenerProtocolRefusal("", req.Name); refused != nil {
+			return Decision{}, refused
 		}
 		return outsideTheHold(ctx, deps, decision)
 	}
@@ -343,6 +350,9 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if longest := now.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
+	if refused := listenerProtocolRefusal("", req.Name); refused != nil {
+		return Decision{}, refused
+	}
 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
 	if err != nil {
 		return Decision{}, err
@@ -410,6 +420,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			reason += " as user " + req.User
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
+	}
+	if refused := listenerProtocolRefusal(entry.Kind, req.Name); refused != nil {
+		return Decision{}, refused
 	}
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)

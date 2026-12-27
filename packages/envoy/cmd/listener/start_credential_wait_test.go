@@ -31,10 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	listenerTryInstance = "start-try"
-	listenerTryName     = "envoy-listener " + listenerTryInstance
-)
+const listenerTryInstance = "start-try"
+
+var listenerTryName = "envoy-listener " + listenerTryInstance + " " + bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
 

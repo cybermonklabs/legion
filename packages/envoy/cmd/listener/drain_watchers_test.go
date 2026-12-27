@@ -82,7 +82,8 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				thaw()
 				testwait.Until(t, "the listener's session-consumer and role lane connections to read as lost once the server stopped", func() (string, bool) {
 					output := listener.Output.String()
-					for _, client := range []string{"envoy-session-consumers", "envoy-role-lane"} {
+					marker := " " + bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)
+					for _, client := range []string{"envoy-session-consumers" + marker, "envoy-role-lane" + marker} {
 						if lost, _ := clientConnection(output, client); !lost {
 							return output, false
 						}
@@ -206,7 +207,7 @@ func busRecords(output string, msgs ...string) []map[string]string {
 }
 
 func mainConnection(output, instance string) (lostAtDrain, remade bool) {
-	return clientConnection(output, "envoy-listener "+instance)
+	return clientConnection(output, "envoy-listener "+instance+" "+bus.ListenerProtocolMarker(bus.ListenerProtocolFloor))
 }
 
 func clientConnection(output, name string) (lost, remade bool) {

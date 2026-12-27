@@ -300,6 +300,29 @@ For a stack whose hub admits listeners through Cipher's callout, the operator mu
 complete the callout-floor and census reads before that merge: verify the floor is in force and
 the hub's listener census passes, rather than waiting until after the stack takes release 1.
 
+### Before a hub's auth service takes the listener floor
+
+A broker build with the listener protocol floor refuses every unmarked listener on the hub, and no setting turns that off (`cmd/cipherd/README.md`, "The listener protocol floor").
+Before you deploy such a build on a hub:
+
+1. Take the latest scheduled census of that hub.
+   It must be complete: every server that the hub's server list names has answered, and each server's connection list was read to its end.
+2. Record the census on the delivery's Dispatch issue, where release 1's gate reads it:
+   - its time and the hub;
+   - each `listener`, `webhook-listener` and `edge-listener` connection through the callout, with its marker;
+   - the build that each `envoy-broker-callout` connection names;
+   - the hub's server list at that time (`hub.servers`, as `packages/envoy/scripts/legacy-subjects-gate.sh` records it);
+   - each server that answered, with its connection total.
+3. Deploy only if every listener connection through the auth service is marked, the census lists at least one `envoy-broker-callout` connection, and each of those names a build from before the floor.
+   This build condition applies to every callout connection, not just one, and does not apply to listener connections.
+   An absent or unreadable build, a callout build at or above the floor, an incomplete census or an unmarked listener holds the deploy.
+4. If a listener connection is unmarked, move that listener to a build that names the marker, then take the census again.
+5. If an `envoy-broker-callout` connection names no build, first move the hub's broker to a build that names its commit and is from before the floor, then take the census again.
+
+After the deploy, take another complete census.
+It must show every listener connection through the auth service marked.
+It does not replace the census from before the deploy.
+
 Run it continuously in its supervised host service, or use one pass for a
 smoke check:
 

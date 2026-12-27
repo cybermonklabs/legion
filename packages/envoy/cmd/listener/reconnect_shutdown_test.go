@@ -335,7 +335,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		return "incomplete NATS PUB request", ok
 	})
 	relay.drop()
-	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
+	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats reconnected name="envoy-role-lane `+bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)+`" `)
 	const leftToBind = "envoy nats resubscribe left to the bind in flight"
 	output := testwait.Until(t, "the restore to report the bind in flight", func() (string, bool) {
 		output := listener.Output.String()

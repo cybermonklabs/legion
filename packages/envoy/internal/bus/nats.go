@@ -30,11 +30,11 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
-// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
-// (WithReplicas, WithPublishAcknowledgementClock).
+// WithListenerProtocol, WithOneTry, WithSilentCutDetection, WithSilentCutPingInterval,
+// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock,
+// WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's name and environment are
+// its parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options
+// of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -106,6 +106,8 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	listenerProtocol            string
+	oneTry                      bool
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -124,6 +126,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if o.oneTry {
+		settings = append(settings, nats.NoReconnect())
 	}
 	if len(settings) == 1 {
 		return credential
@@ -147,14 +152,47 @@ var connectionBuild = buildversion.ConnectionBuild
 const PrivacyRequiredSuffix = " privacy-required"
 
 func connectionName(name string) string {
+	return formatConnectionName(name, "")
+}
+
+func (o connectOpts) connectionName(name string) string {
+	return formatConnectionName(name, o.listenerProtocol)
+}
+
+func formatConnectionName(name, marker string) string {
 	build := connectionBuild()
-	if build == "" {
+	if marker == "" && build == "" {
 		return name
 	}
-	if client, required := strings.CutSuffix(name, PrivacyRequiredSuffix); required {
-		return client + " " + build + PrivacyRequiredSuffix
+	client, required := strings.CutSuffix(name, PrivacyRequiredSuffix)
+	if marker != "" {
+		if client != "" {
+			client += " "
+		}
+		client += marker
 	}
-	return name + " " + build
+	if build != "" {
+		if client != "" {
+			client += " "
+		}
+		client += build
+	}
+	if required {
+		client += PrivacyRequiredSuffix
+	}
+	return client
+}
+
+func (o connectOpts) initialTries() (int, time.Duration) {
+	if o.oneTry {
+		return 1, 0
+	}
+	return connectTries, connectRetryWait
+}
+
+// WithOneTry dials NATS once with no retry loop and no automatic reconnect.
+func WithOneTry() DialOption {
+	return func(o *connectOpts) { o.oneTry = true }
 }
 
 func (o connectOpts) streamConfig() nats.StreamConfig {
@@ -477,15 +515,15 @@ type Client struct {
 // It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
 // of the one environment names and reads no credential variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
-// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// sent once it connects), WithListenerProtocol, WithOneTry, WithSilentCutDetection,
+// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, and,
+// for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
-	name = connectionName(name)
+	name = opts.connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
 	if err != nil {
 		return nil, err
@@ -505,8 +543,9 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	tries, wait := opts.initialTries()
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectTrying(context.Background(), tries, wait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -539,8 +578,9 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	tries, wait := opts.initialTries()
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
 		return client, err
 	}
 	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
@@ -552,7 +592,8 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 
 func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		tries, wait := opts.initialTries()
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, tries, wait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -599,7 +640,7 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
-		name:                        connectionName(opts.name),
+		name:                        opts.connectionName(opts.name),
 		connectionSettings:          settings,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,

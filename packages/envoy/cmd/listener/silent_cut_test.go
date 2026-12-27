@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -78,7 +79,7 @@ func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, li
 	output = func() string { return listener.Output.String()[logged:] }
 	thaw = server.Freeze(t)
 	t.Cleanup(thaw)
-	name := "envoy-listener " + instance
+	name := "envoy-listener " + instance + " " + bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)
 	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"
 	testwait.Until(t, fact, func() (string, bool) {
 		logged := output()
