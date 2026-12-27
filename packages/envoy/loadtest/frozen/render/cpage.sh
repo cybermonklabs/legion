@@ -48,21 +48,20 @@ pkg, spec = sys.argv[1], sys.argv[2]
 calls = []
 
 
-class Recorded:
-    def __init__(self, name):
-        self._name = name
+class Recorded(str):
+    """What a name that this file does not run stands for: text, so that it joins with text."""
 
     def __call__(self, *args, **kwargs):
         calls.append(kwargs)
-        return Recorded(self._name + "()")
+        return Recorded(f"{self}()")
 
     def __getattr__(self, name):
         if name.startswith("__"):
             raise AttributeError(name)
-        return Recorded(self._name + "." + name)
+        return Recorded(f"{self}.{name}")
 
     def __getitem__(self, key):
-        return Recorded(f"{self._name}[{key!r}]")
+        return Recorded(f"{self}[{key!r}]")
 
     def __add__(self, other):
         return self
@@ -71,9 +70,6 @@ class Recorded:
 
     def __iter__(self):
         return iter(())
-
-    def __str__(self):
-        return self._name
 
 
 def java_hash(s):

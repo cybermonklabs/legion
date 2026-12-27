@@ -36,7 +36,14 @@ out.with_suffix(".job.json").write_text(json.dumps({"metadata": {"generateName":
     repo = work / "repo"
     package = repo / "packages/dispatch"
     package.mkdir(parents=True)
-    (package / "BUILD.bazel").write_text('''browser_test(name = "e2e_full_shard_19", command = ["runner", "--", "e2e/backlink-count-first-drawing.e2e.ts"])
+    (package / "BUILD.bazel").write_text('''load("@bazel_skylib//lib:shell.bzl", "shell")
+
+genrule(
+    name = "quoted",
+    cmd = " ".join(["cp", shell.quote("a b"), "$@"]),
+)
+
+browser_test(name = "e2e_full_shard_19", command = ["runner", "--", "e2e/backlink-count-first-drawing.e2e.ts"])
 ''')
     environment = {**os.environ, "FROZEN_REMOTE_TEST_DIR": str(bundle), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
