@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type launchBackoffClock struct {
+	supervise.RealClock
+	atLeast time.Duration
+	once    sync.Once
+	begun   chan struct{}
+}
+
+func (c *launchBackoffClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d >= c.atLeast {
+		c.once.Do(func() { close(c.begun) })
+	}
+	return c.RealClock.Sleep(ctx, d)
+}
+
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -23,8 +38,9 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Clock = supervise.RealClock{}
 	sup.deps.Timeouts.LaunchBackoff = time.Minute
+	clock := &launchBackoffClock{atLeast: sup.deps.Timeouts.LaunchBackoff / 2, begun: make(chan struct{})}
+	sup.deps.Clock = clock
 	sup.deps.Limits.LaunchFailures = 3
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
@@ -56,7 +72,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	case <-time.After(30 * time.Second):
 		t.Fatal("the start row's first try never reached the runtime")
 	}
-	time.Sleep(2 * time.Second)
+	testwait.Receive(t, "the backoff between the start row's first try and its second", clock.begun)
 	m, ok := sup.Machine(token)
 	if !ok {
 		t.Fatal("no machine for the tester")
