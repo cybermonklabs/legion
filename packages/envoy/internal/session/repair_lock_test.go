@@ -25,7 +25,7 @@ import (
 // Rewatch has answered: a Rewatch that waits for the lock never answers, and the wait for its
 // answer fails naming it at the test binary's deadline.
 //
-// Each case runs twice. In the first the run is over before Rewatch is called: its context is
+// Each case runs three times. In the first the run is over before Rewatch is called: its context is
 // cancelled, so for a store whose watcher is open the move's answer is context.Canceled, which
 // nothing but that run's end gives (a store whose bucket never opened still answers nil). For the
 // open-watcher case, a wait for the lock bounded some other way, by a request's own timeout
@@ -33,7 +33,8 @@ import (
 // run ends while Rewatch waits for the lock: the row cancels the run once Rewatch has asked its
 // context for Done, which it does only when it finds the lock held and waits for it
 // (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
-// alone (Lock) never asks, and the row ends at the test binary's deadline by name.
+// alone (Lock) never asks, and the row ends at the test binary's deadline by name. In the third the
+// run is past a deadline before the call, so the open watcher's move names that end, not a cancel.
 // If this test fails because it is brittle, delete it.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
@@ -90,9 +91,11 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		for _, ending := range []struct {
 			name         string
 			whileWaiting bool
+			pastDeadline bool
 		}{
 			{name: "the run over before the call"},
 			{name: "the run ending while Rewatch waits for the lock", whileWaiting: true},
+			{name: "the run past its deadline before the call", pastDeadline: true},
 		} {
 			t.Run(tc.name+"/"+ending.name, func(t *testing.T) {
 				t.Parallel()
@@ -109,6 +112,14 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 
 				base, end := context.WithCancel(context.Background())
 				defer end()
+				tc := tc
+				if ending.pastDeadline {
+					base, end = context.WithDeadline(base, time.Unix(0, 0))
+					defer end()
+					if tc.returns != nil {
+						tc.returns = context.DeadlineExceeded
+					}
+				}
 				run := &askedContext{Context: base, asked: make(chan struct{})}
 				if !ending.whileWaiting {
 					end()
