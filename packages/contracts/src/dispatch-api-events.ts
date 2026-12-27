@@ -7,6 +7,10 @@ import type {
   AskFollowerEventPayload,
   AskRewriteEventPayload,
 } from "./dispatch-api-asks";
+import {
+  type DispatchCommentSend,
+  DispatchCommentSendSchema,
+} from "./dispatch-api-comment-delivery";
 import type {
   CommentAcceptedEventPayload,
   CommentDeliveryEventPayload,
@@ -610,7 +614,10 @@ export type DispatchEvent =
 
 export type EventType = DispatchEvent["type"];
 
-export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
+export type PublishedDispatchEvent = DispatchEvent & {
+  readonly quiet?: boolean;
+  readonly comment_sends?: readonly DispatchCommentSend[];
+};
 
 export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSchema", () =>
   z.object({
@@ -620,6 +627,7 @@ export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSche
     type: z.string(),
     actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
     payload: z.object({}).passthrough(),
+    comment_sends: z.array(DispatchCommentSendSchema).optional(),
   })
 );
 

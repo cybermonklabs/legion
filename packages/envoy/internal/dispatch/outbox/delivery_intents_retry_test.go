@@ -31,7 +31,7 @@ const mentionSupersededText = "not sent: a later attempt of this mention superse
 // next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
 // intent's creation and its first try are put a day back, which is how the database's clock moved
 // a day ahead reads them, so the intent was first tried within its day and keeps the day's bound
-// (model.DeliveryIntent.Bound). The expiry pass records the intent and its attempt failed with the
+// (model.DeliveryIntent.RetryDeadline). The expiry pass records the intent and its attempt failed with the
 // last error, without another send, and the key is released: the later message reaches s-day.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()

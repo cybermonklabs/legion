@@ -1,0 +1,5 @@
+kind: Added
+body: Added nullable comment-delivery state, sequence-specific records of expired kept copies and stored send lists for role copies. Catalog discovery reads committed schema changes without restarting a serving process and does not prepare form reads before their column exists.
+time: 2026-12-27T10:05:00Z
+custom:
+  Issue: INFRA-9372

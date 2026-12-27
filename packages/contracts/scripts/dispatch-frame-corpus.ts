@@ -243,6 +243,42 @@ export function dispatchFrameCorpus(): DispatchFrameCase[] {
       }
     }
   }
+  const marks = {
+    event_key: "dispatch-41",
+    retry: true,
+    retry_key: "dispatch-retry:v1:WyJkaXNwYXRjaC00MSJd",
+    retry_number: 7304,
+  };
+  const markedComment = clone(targetedComment);
+  Object.assign(at(markedComment, ["delivery"]), marks, {
+    event_id: "dispatch-comment:v1:WyJjLTEiXQ",
+  });
+  const copy = clone(outboxEvent);
+  at(copy, []).comment_sends = [{ ...commentDelivery, ...marks }];
+  for (const [name, base, holder] of [
+    ["marked comment", markedComment, ["delivery"]],
+    ["copy that names a send", copy, ["comment_sends", "0"]],
+  ] as const) {
+    cases.push({ name, payload: JSON.stringify(base) });
+    for (const member of Object.keys(at(base, holder))) {
+      for (const [label, replacement] of replacements) {
+        cases.push({
+          name: `${name}: ${member} ${label}`,
+          payload: changed(base, [...holder, member], replacement),
+        });
+      }
+    }
+    cases.push({
+      name: `${name}: retry_number 0`,
+      payload: changed(base, [...holder, "retry_number"], 0),
+    });
+  }
+  for (const [label, replacement] of replacements) {
+    cases.push({
+      name: `copy that names a send: comment_sends ${label}`,
+      payload: changed(copy, ["comment_sends"], replacement),
+    });
+  }
   for (const type of ["message.created", "comment.created", "message.delivery", "issue.updated"]) {
     for (const [name, base] of [
       ["targeted message", targetedMessage],

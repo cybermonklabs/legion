@@ -341,7 +341,15 @@ func commentDeliveriesShadow(cut string) string {
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
 		d.queues_unknown_session as queues_unknown_session,
-		d.post_attempt as post_attempt
+		d.post_attempt as post_attempt,
+		null::timestamptz as text_version,
+		null::boolean as text_version_set,
+		null::boolean as person_retry,
+		null::text as error_session_id,
+		null::boolean as shown_as_comment,
+		null::bigint as kept_sequence,
+		null::boolean as unknown_result,
+		null::bigint as retry_number
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

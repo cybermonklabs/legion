@@ -255,6 +255,17 @@ Ship the contraction no earlier than the following release, once no running buil
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
 
+- Optional comment-attempt facts in `comment_deliveries` stay nullable with no defaults or backfill.
+  SQL null means the writer recorded no fact, not false, zero or an inferred text version.
+  The nullable additions share one catalog-only `ALTER TABLE` with a declared one-second statement bound, so no row rewrite extends its lock.
+  Its 500 ms lock timeout is the shorter of the two, so a blocked attempt ends in the lock timeout that the runner retries, not in a statement timeout that it does not.
+  At a past cut, the attempt shadow answers these undated facts as typed nulls rather than present values.
+
+- Sequence-specific notices in `kept_delivery_copy_expiries` distinguish repeated keeps of the same envelope, role and post.
+  `kept_delivery_expiries` keeps its predecessor shape for writers and readers that know no copy sequence.
+  `outbox_role_comment_sends` stores one frozen list of sends per event and role, with no stored body.
+  These independent tables have no foreign keys to the older tables, so their creation locks no older relation.
+
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   Drop the old column in a later release; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 

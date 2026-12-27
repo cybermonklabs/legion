@@ -240,6 +240,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
+- The pure comment-delivery constructors in `internal/dispatch/model` receive the stored first-target event and text version from their caller, never from a clock or a lookup.
+  A separate finished event supplies the frame's payload, including a carried post with no stored creation event.
+  `internal/bus.CommentSendMsgID` interprets the generated delivery contract without importing Dispatch or reading its tables; callers decide whether the source may supply those members.
+
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
@@ -288,6 +292,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- The Compose auto-deployer runs migrations and release passes while the current image still serves, so a failed migrate run does not stop service.
+  The store's rolling-release compatibility rule applies to that deployment too, and a successful migrate run establishes the schema against which the current image can be restored if its replacement fails.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 

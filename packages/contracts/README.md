@@ -50,6 +50,7 @@ Change the source and regenerate; never edit these by hand.
   `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
   `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `internal/contracts/dispatch_frame_generated.go` holds the Dispatch frame schema, the comment delivery and copy-send types, and the versioned identity prefixes from `src/dispatch-api-comment-delivery.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

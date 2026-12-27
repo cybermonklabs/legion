@@ -634,3 +634,61 @@ func TestEnterPostAttemptWritePreservesLockTimeoutAndPgError(t *testing.T) {
 		})
 	}
 }
+
+func TestCommentAttemptAndLegacyAttemptTranslateStoredAliases(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := enterPostAttemptDatabase(t)
+	tx := enterPostAttemptBegin(t, ctx, database)
+	enterPostAttemptExec(t, ctx, tx, `
+		create table public.comment_deliveries (
+			comment_id uuid not null,
+			target text not null,
+			attempt integer not null,
+			post_attempt integer
+		)`)
+	enterPostAttemptExec(t, ctx, tx, `
+		insert into public.comment_deliveries (comment_id, target, attempt, post_attempt) values
+			($1, 'role:reviewer', 1, 1),
+			($1, 'session:b', 1, 2),
+			($1, 'role:reviewer', 2, 3),
+			($1, 'session:b', 2, null),
+			($2, 'role:reviewer', 1, 7)
+	`, enterPostAttemptTestA, enterPostAttemptTestB)
+	enterPostAttemptExec(t, ctx, tx, `set local search_path = ''`)
+
+	for _, row := range []struct {
+		post, target  string
+		local, legacy int
+	}{
+		{enterPostAttemptTestA, "role:reviewer", 1, 1},
+		{enterPostAttemptTestA, "session:b", 1, 2},
+		{enterPostAttemptTestA, "role:reviewer", 2, 3},
+		{enterPostAttemptTestB, "role:reviewer", 1, 7},
+	} {
+		target, local, err := store.CommentAttempt(ctx, tx, row.post, row.legacy)
+		if err != nil || target != row.target || local != row.local {
+			t.Fatalf("CommentAttempt(%s, %d) = %q, %d, %v; want %q, %d, nil",
+				row.post, row.legacy, target, local, err, row.target, row.local)
+		}
+		legacy, err := store.LegacyAttempt(ctx, tx, row.post, row.target, row.local)
+		if err != nil || legacy != row.legacy {
+			t.Fatalf("LegacyAttempt(%s, %q, %d) = %d, %v; want %d, nil",
+				row.post, row.target, row.local, legacy, err, row.legacy)
+		}
+	}
+
+	if _, _, err := store.CommentAttempt(ctx, tx, enterPostAttemptTestA, 7); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("CommentAttempt for another post's alias = %v, want pgx.ErrNoRows", err)
+	}
+	if _, err := store.LegacyAttempt(ctx, tx, enterPostAttemptTestA, "session:b", 2); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("LegacyAttempt for unassigned alias = %v, want pgx.ErrNoRows", err)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin error savepoint: %v", err)
+	}
+	defer savepoint.Rollback(ctx)
+	_, _, err = store.CommentAttempt(ctx, savepoint, "not-a-uuid", 1)
+	enterPostAttemptRequirePgError(t, err, "22P02")
+}

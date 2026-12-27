@@ -72,7 +72,7 @@ type DeliveryIntent struct {
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent (IntentBoundSQL), and the relay checks the clock again before
-	// sending (Bound).
+	// sending (RetryDeadline).
 	PastBound bool
 	// CommentAttempt is no column of delivery_intents: the outbox's intent pass reads the number
 	// within Target of the attempt row the intent settles, whatever its kind, and 0 where no row
@@ -85,42 +85,61 @@ func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge is the bound of an intent the relay first tried within it of the intent's
-// commit: still pending at its commit plus IntentMaxRetryAge, it settles failed with no further
-// send. It lies inside the stream's duplicate window (contracts.DeliveryDuplicateWindow), so a send
-// the relay makes before it gives up stores no second copy. Every other intent - one never tried,
-// or one first tried later, held while a process of a build before release 1 served - keeps the
-// duplicate window's bound (Bound), one bound for both builds.
-const IntentMaxRetryAge = 24 * time.Hour
-
-// Bound is the moment the relay gives intent up, and the length of the bound that applies, given
-// its first try (firstTry; nil for an intent never tried) and its attempt row's creation
-// (attemptCreated; zero where the caller has not read it): its commit plus IntentMaxRetryAge for
-// an intent first tried before that moment, and otherwise the earlier of its commit and its
-// attempt's creation plus contracts.DeliveryDuplicateWindow, inside which the listener still
-// drops a repeat of its key. IntentBoundSQL is the same rule on the database.
-func (intent DeliveryIntent) Bound(firstTry *time.Time, attemptCreated time.Time) (time.Time, time.Duration) {
-	if firstTry != nil && firstTry.Before(intent.CreatedAt.Add(IntentMaxRetryAge)) {
-		return intent.CreatedAt.Add(IntentMaxRetryAge), IntentMaxRetryAge
-	}
+// WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
+// its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
+// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
+func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	from := intent.CreatedAt
-	if !attemptCreated.IsZero() && attemptCreated.Before(from) {
-		from = attemptCreated
+	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
+		from = attemptCreatedAt
 	}
-	return from.Add(contracts.DeliveryDuplicateWindow), contracts.DeliveryDuplicateWindow
+	return from.Add(IntentSendWindow)
 }
 
-// IntentBoundSQL is Bound over the delivery_intents row named row, on the database's clock: the
-// moment its relay gives it up, its attempt's creation read from comment_deliveries, which holds
-// every attempt of every post kind (a message's and a broadcast copy's under its target, by the
-// mirror).
+// RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
+// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay first
+// tried inside that span, where that comes before its window bound, and its window bound
+// (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
+// now. Pending at its bound, an intent settles failed without another send, tried or not.
+// IntentBoundSQL is the same rule on the database.
+func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	window := intent.WindowBound(attemptCreatedAt)
+	firstTried := now
+	if intent.FirstTriedAt != nil {
+		firstTried = *intent.FirstTriedAt
+	}
+	day := intent.CreatedAt.Add(IntentMaxRetryAge)
+	if firstTried.Before(day) && day.Before(window) {
+		return day
+	}
+	return window
+}
+
+// IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
+// (RetryDeadline).
+const IntentMaxRetryAge = 24 * time.Hour
+
+// IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
+// the relay may send it at all (WindowBound): the stream's duplicate window, inside which the
+// listener drops a repeat of the key. An intent no relay tried within its first IntentMaxRetryAge
+// is sent until then, because this release leaves an intent of a build before release 1 to that
+// build while one of its processes is live, for up to 48 hours after its commit.
+const IntentSendWindow = contracts.DeliveryDuplicateWindow
+
+// IntentBoundSQL is RetryDeadline over the delivery_intents row named row, on the database's clock,
+// an intent never tried having its window bound alone. Its attempt's creation is read from
+// comment_deliveries, which holds every attempt of every post kind (a message's and a broadcast
+// copy's under its target, by the mirror).
 func IntentBoundSQL(row string) string {
-	day := strconv.FormatInt(int64(IntentMaxRetryAge/time.Second), 10)
-	return `(case when ` + row + `.first_tried_at is not null and ` + row + `.first_tried_at < ` + row + `.created_at + interval '` + day + ` seconds'
-		then ` + row + `.created_at + interval '` + day + ` seconds'
-		else least(` + row + `.created_at, (select bound_attempt.created_at from comment_deliveries bound_attempt
-		      where ` + IntentAttemptSQL(row, "bound_attempt") + `)) + interval '` +
-		strconv.FormatInt(int64(contracts.DeliveryDuplicateWindow/time.Second), 10) + ` seconds' end)`
+	day, window := intervalSQL(IntentMaxRetryAge), intervalSQL(IntentSendWindow)
+	return `least(` + row + `.created_at + ` + window + `,
+		(select bound_attempt.created_at from comment_deliveries bound_attempt
+		 where ` + IntentAttemptSQL(row, "bound_attempt") + `) + ` + window + `,
+		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end)`
+}
+
+func intervalSQL(length time.Duration) string {
+	return `interval '` + strconv.FormatInt(int64(length/time.Second), 10) + ` seconds'`
 }
 
 // IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the

@@ -1,19 +1,20 @@
 import { z } from "zod";
 import {
+  DispatchTargetedCommentDeliverySchema,
+  DispatchTargetedMessageDeliverySchema,
+  DispatchTargetedResourceIDSchema,
+} from "./dispatch-api-comment-delivery";
+import {
   CommentDeliverySchema,
   CommentEventPayloadSchema,
   CommentMentionSchema,
 } from "./dispatch-api-comments";
-import { DELIVERY_CAPABILITIES } from "./dispatch-api-constants";
 import { InboundActorSchema } from "./dispatch-api-core";
 import { DispatchEventSchema } from "./dispatch-api-events";
 import { MessageEventPayloadSchema } from "./dispatch-api-messages";
 import { lazySchema } from "./lazy-schema";
 
-export const DispatchTargetedResourceIDSchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedResourceIDSchema",
-  () => z.uuid()
-);
+export * from "./dispatch-api-comment-delivery";
 
 export const DispatchTargetedMessagePayloadSchema = /* @__PURE__ */ lazySchema(
   "DispatchTargetedMessagePayloadSchema",
@@ -46,24 +47,6 @@ export const DispatchTargetedCommentPayloadSchema = /* @__PURE__ */ lazySchema(
       deliveries: z.array(CommentDeliverySchema),
       created_at: z.string(),
       artifact_name: z.string(),
-    })
-);
-
-export const DispatchTargetedMessageDeliverySchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedMessageDeliverySchema",
-  () =>
-    z.object({
-      attempt: z.number().int().positive(),
-      mode: z.enum(DELIVERY_CAPABILITIES),
-    })
-);
-
-export const DispatchTargetedCommentDeliverySchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedCommentDeliverySchema",
-  () =>
-    DispatchTargetedMessageDeliverySchema.extend({
-      comment_id: DispatchTargetedResourceIDSchema,
-      target: z.string(),
     })
 );
 

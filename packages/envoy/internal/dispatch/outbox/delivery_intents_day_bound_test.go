@@ -14,7 +14,7 @@ import (
 
 // TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn: an intent the relay never tried keeps the
 // duplicate window's bound, 72 hours from the earlier of its commit and its attempt's creation
-// (model.DeliveryIntent.Bound, INFRA-187 v92), and an intent past it settles failed and holds
+// (model.DeliveryIntent.RetryDeadline, INFRA-187 v92), and an intent past it settles failed and holds
 // nothing back (dispatch://INFRA-7343, R2's Design; the architect's decision,
 // dispatch://INFRA-7343/comment/530b8023-68f1-43a3-9542-0c21ceb66558). An attempt-1 intent whose
 // event the outbox does not publish is its event's batch's to send, so the intent pass never

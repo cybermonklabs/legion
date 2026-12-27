@@ -176,7 +176,7 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 
 // intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound
 // (model.IntentBoundSQL) on the database's clock, whether or not the relay ever tried it: the
-// rule the relay's own check before a send and its retry rule read (model.DeliveryIntent.Bound),
+// rule the relay's own check before a send and its retry rule read (model.DeliveryIntent.RetryDeadline),
 // so the two cannot differ.
 func intentPastBoundOf(row string) string {
 	return `(` + model.IntentBoundSQL(row) + ` <= now())`

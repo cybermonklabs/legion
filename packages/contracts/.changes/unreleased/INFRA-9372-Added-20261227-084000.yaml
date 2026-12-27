@@ -1,0 +1,5 @@
+kind: Added
+body: Added `event_key`, `event_id`, `retry`, `retry_key` and `retry_number` to the targeted comment delivery schema, `comment_sends` to Dispatch copy events, and their generated Go types and prefix constants.
+time: 2026-12-27T08:40:00Z
+custom:
+  Issue: INFRA-9372
