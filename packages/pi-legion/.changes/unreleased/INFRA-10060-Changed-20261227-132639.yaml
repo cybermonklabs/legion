@@ -1,0 +1,5 @@
+kind: Changed
+body: The note a role reads when a git lock fails its jj says that the launcher of the issue's pod removes no lock while it joins the clone's packs, so a removal can take about 31 minutes rather than 16.
+time: 2026-12-27T13:26:39Z
+custom:
+    Issue: INFRA-10060

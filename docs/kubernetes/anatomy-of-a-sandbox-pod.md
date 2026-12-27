@@ -134,7 +134,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    A clock pass removes a lock only when no process of the container holds it open and it was last written more than 15 minutes ago.
    It reads the lock again two seconds later, and removes it only when that read finds the same file with no holder.
    It writes one line for each lock it removes and one for each it keeps, with the path, the size, when the file was last written, and for a kept lock the condition that kept it.
-   A role whose git or jj fails on a lock reads a note that says the same and tells the role to run the command again in about 16 minutes (`StaleGitLockNote`, `internal/workspace/jjgit.go`).
+   A role whose git or jj fails on a lock reads a note that says the same and tells the role to run the command again in about 16 minutes, or about 31 where the launcher is joining the clone's packs (item 4), since no lock is removed during a join (`StaleGitLockNote`, `internal/workspace/jjgit.go`).
    The note's last sentence tells the role to tell the issue's architect if the lock is still there.
 
 4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
@@ -145,7 +145,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
      The first pass packs when one or more refs under `refs/jj/` are loose.
      A clock pass packs when 64 or more are loose, or when one or more are loose and either the pack before did not end with exit 0 or the layout check refused a first pass before it could pack.
-     A lock file is not a loose ref, and a pass with nothing to pack starts no git.
+     A lock file is not a loose ref, and a pass with no loose ref to pack starts no git for the refs.
 
    - The command.
      It is `git --git-dir=<clone>/.git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sharedRepository=false -c core.packedRefsTimeout=1000 -c core.filesRefLockTimeout=100 pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
@@ -208,6 +208,23 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      git writes the new `packed-refs` to that file, and a git that a signal it runs no handler for (SIGKILL, or a crash) ends during that write leaves it there; after that, each later pack, each delete of a packed ref and each `git fetch --prune` that deletes one fails with `File exists`.
      The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
      The daemon's other removals of stale git locks remove it at any age, as they remove their `.lock` files, with no read of `/proc`: `workspace-init`'s (`workspace.RemoveStaleGitLocks`) and the repository cache's (`workspace.RemoveStaleCacheLocks`).
+
+   - The join of the packs.
+     Each fetch leaves a pack of its own, git looks an object up pack by pack, and the review preparation reads with no multi-pack index and no commit graph; in long-lived pods a reviewer's start ran into its 30-minute limit with 631 and 1,392 packs in the clone (dispatch://INFRA-10060).
+     A clock pass that finds 50 or more packs joins them, after the locks and the refs and under the sweep's own lock; the first pass and the pass at the first role start do not, since role starts wait for them.
+     A pack counts when it has its index and is not kept (`.keep`), cruft (`.mtimes`) or a repack's temporary one (`.tmp-*`).
+     The command is `git repack --geometric=2 -d -l` (`workspace.RepackCommand`), which rewrites only the small packs, until each pack holds at least twice the objects of the next smaller one, and drops no object, reachable or not.
+     In a partial clone, where a pack has a `.promisor` file or the clone's configuration names a promisor remote, it is `git repack -a -k -d -l`, which rewrites every pack and keeps the unreachable objects, since git 2.47's geometric repack refuses a promisor remote.
+     It is that command too while `objects/pack` holds a repack's temporary pack (`.tmp-*.pack`), and the launcher writes a line that says so: a geometric repack can leave objects to that pack alone, and a role's running `git gc` or `git repack` deletes it when it fails.
+     It runs as the pack of the refs does, in the same init, with `pack.threads=1`, the clone's pack window settings, `pack.deltaCacheSize=64m` and `core.bigFileThreshold=32m`, each given with `-c`, so the clone's configuration, which every role writes, overrides none of them.
+     Roles read and fetch during it: git writes the new pack before it removes the old ones, a git that misses an object scans the pack directory again, and a pack fetched after the repack listed them stays.
+     It runs under a bound of 15 minutes, for which the lock sweep waits, and after a join that did not end with exit 0 the next one waits an hour.
+     The launcher writes a line for each join, with the pack counts before and after and the time it took, and one for each that did not.
+
+   - Partial pack files.
+     git writes a pack through `tmp_*` files in `objects/pack`, which it never reads, and a killed git leaves them.
+     Every pass treats each as it treats a lock: the first pass removes one that no process holds at any age, and a clock pass after 15 minutes.
+     The sweep removes no `.tmp-<pid>-pack-*` file, which a running `git repack` writes and a killed one leaves: with its index git reads it as any other pack, and it can hold an object alone.
 
 5. The launcher, as the container's PID 1 alone, runs the pod's watchman, jj's file monitor for the issue's workspace, for the life of the container ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod), `internal/launcher/watchman.go`).
    It starts it right after the lock sweep's first pass, before any role, and no role's start waits for it.

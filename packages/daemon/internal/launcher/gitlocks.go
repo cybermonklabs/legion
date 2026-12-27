@@ -60,10 +60,12 @@ type gitLockSweep struct {
 
 	mu         sync.Mutex
 	ws         workspace.Workspace
-	learned    bool
+	learnOnce  sync.Once
 	refusal    string
 	packFailed bool
 	packSame   bool
+	// joinAfter holds off the next join of the packs after one failed.
+	joinAfter time.Time
 }
 
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
@@ -118,7 +120,6 @@ func newGitLockSweep(log func(format string, args ...any), start procgroup.Start
 	}
 	s.ws = ws
 	s.fromWorkDir = true
-	s.learned = true
 	s.log("launcher: the git lock sweep works the workspace %q, %s, and its clone %q", dir, from, ws.Clone)
 	return s
 }
@@ -152,20 +153,20 @@ func (s *gitLockSweep) learn(ctx context.Context, dir string) {
 	if s == nil || dir == "" || s.fromWorkDir {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.learned {
-		return
-	}
-	s.learned = true
-	ws, err := workspace.WorkspaceOf(dir)
-	if err != nil {
-		s.refuse(fmt.Sprintf("the workspace %s: %v", dir, err))
-		return
-	}
-	s.ws = ws
-	s.log("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", dir, ws.Clone)
-	s.sweep(ctx, firstRulePass)
+	// A Once and not mu alone: a later role start must not wait for a pass, which holds mu for as
+	// long as a join of the packs takes.
+	s.learnOnce.Do(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ws, err := workspace.WorkspaceOf(dir)
+		if err != nil {
+			s.refuse(fmt.Sprintf("the workspace %s: %v", dir, err))
+			return
+		}
+		s.ws = ws
+		s.log("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", dir, ws.Clone)
+		s.sweep(ctx, firstRulePass)
+	})
 }
 
 func (s *gitLockSweep) pass(ctx context.Context, first bool) bool {
@@ -197,16 +198,24 @@ func (s *gitLockSweep) sweep(ctx context.Context, kind gitPassKind) bool {
 		}
 		return false
 	}
-	reason, stopped := s.decide(bounded, first, s.guard, paths)
+	// A file a fetch or a repack writes a pack through is left as a lock is, and goes as one does.
+	packs, packsErr := workspace.ReadPackDir(s.ws)
+	reason, stopped := s.decide(bounded, first, s.guard, append(paths, packs.Temporaries...))
 	switch {
 	case reason != "":
 		s.refuse(reason)
+	case packsErr != nil:
+		s.refuse(fmt.Sprintf("the packs of the clone %s: %v", s.ws.Clone, packsErr))
 	case unswept != nil:
 		s.refuse(fmt.Sprintf("the clone of %s: %v; the pass swept only the clone's git directory", s.ws.Dir, unswept))
 	case !stopped:
 		s.refusal = ""
 	}
 	s.pack(ctx, bounded, kind)
+	// Only a clock pass: the others come before a role starts, which a join would hold back.
+	if kind == clockPass && ctx.Err() == nil {
+		s.join(ctx, packs)
+	}
 	return stopped
 }
 
@@ -379,9 +388,16 @@ func (s *gitLockSweep) kept(lock gitLock, now time.Time, why string) {
 }
 
 func (s *gitLockSweep) line(verb string, lock gitLock, now time.Time) string {
-	return fmt.Sprintf("launcher: %s the git lock %q, %d bytes, last written %s (%s ago)",
-		verb, lock.path, lock.info.Size(), lock.info.ModTime().UTC().Format(time.RFC3339),
+	return fmt.Sprintf("launcher: %s the %s %q, %d bytes, last written %s (%s ago)",
+		verb, leftNoun(lock.path), lock.path, lock.info.Size(), lock.info.ModTime().UTC().Format(time.RFC3339),
 		now.Sub(lock.info.ModTime()).Round(time.Second))
+}
+
+func leftNoun(path string) string {
+	if name := filepath.Base(path); workspace.PartialPack(name) && filepath.Ext(name) != ".lock" {
+		return "partial pack file"
+	}
+	return "git lock"
 }
 
 func (s *gitLockSweep) refuse(reason string) {

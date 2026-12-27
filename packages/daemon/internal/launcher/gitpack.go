@@ -29,6 +29,17 @@ const gitPackEndBound = 5 * time.Second
 
 const gitPackSaid = 4 << 10
 
+// gitJoinThreshold is git's own default gc.autoPackLimit, which the clone's gc.auto=0 turns off.
+// A geometric join leaves at most as many packs as the object count doubles, some 22 in a clone of
+// millions of objects, so the next one is tens of fetches away.
+const gitJoinThreshold = 50
+
+// gitJoinBound bounds a join, which holds the sweep's lock: a stale lock waits one guard more.
+const gitJoinBound = gitLockGuard
+
+// gitJoinRetry keeps a clone that cannot be joined from holding every pass of the lock sweep.
+const gitJoinRetry = time.Hour
+
 type gitPassKind int
 
 const (
@@ -81,11 +92,86 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		failed("did not start: %q", why)
 		return
 	}
-	err = workspace.KeepPackDirectories(s.ws)
-	var reviews string
-	if err == nil {
-		reviews, err = workspace.ReviewRootOf(s.ws.Dir)
+	if err := workspace.KeepPackDirectories(s.ws); err != nil {
+		failed("did not start: %q", err.Error())
+		return
 	}
+	packedBefore := lstatOrNil(filepath.Join(gitDir, "packed-refs"))
+	run := s.runGit(ctx, packCtx, bound, args, env, dir, failed)
+	if run.died != nil {
+		s.cleanUpAfter(ctx, kind, run.died.ended, run.died.unhandled, run.started, packedBefore)
+	}
+	if !run.ok {
+		return
+	}
+	s.packFailed = false
+	after := looseRefsUnder(jjRefs)
+	if after < before {
+		s.packSame = false
+		s.log("launcher: packed the refs under refs/jj of the clone %q: %d loose before, %d after, in %s", s.ws.Clone, before, after, run.took)
+		return
+	}
+	if !s.packSame {
+		s.packSame = true
+		s.log("launcher: the pack of the refs under refs/jj of the clone %q exited 0 and left the count as it was: %d loose before, %d after, in %s; git packs no broken ref and no file that is no ref, and this is said once until a pack ends otherwise",
+			s.ws.Clone, before, after, run.took)
+	}
+}
+
+// join repacks the clone's small packs into fewer. Git reads every pack's index in turn for an
+// object, and nothing else joins the packs each fetch leaves. Roles read and fetch meanwhile: a
+// git that misses an object in a removed pack scans the directory again, and a pack that arrives
+// after the repack listed them stays.
+func (s *gitLockSweep) join(ctx context.Context, packs workspace.PackDir) {
+	if packs.Packs < gitJoinThreshold || s.now().Before(s.joinAfter) {
+		return
+	}
+	failed := func(format string, args ...any) {
+		s.joinAfter = s.now().Add(gitJoinRetry)
+		s.log("launcher: the join of the packs of the clone %q "+format, append([]any{s.ws.Clone}, args...)...)
+	}
+	// Read again: the locks and the refs came since, and a role's repack can have started.
+	packs, err := workspace.ReadPackDir(s.ws)
+	if err != nil {
+		failed("did not start: %q", err.Error())
+		return
+	}
+	args, env, dir, err := workspace.RepackCommand(s.ws, packs)
+	if err != nil {
+		failed("did not start: %q", err.Error())
+		return
+	}
+	if packs.Repacking {
+		s.log("launcher: the join of the packs of the clone %q rewrites every pack, since a repack's temporary pack (.tmp-*.pack) is there", s.ws.Clone)
+	}
+	packCtx, cancel := s.bounded(ctx, gitJoinBound)
+	defer cancel()
+	run := s.runGit(ctx, packCtx, gitJoinBound, args, env, dir, failed)
+	if !run.ok {
+		return
+	}
+	after, err := workspace.ReadPackDir(s.ws)
+	if err != nil {
+		failed("ran, and the count after it could not be read: %q", err.Error())
+		return
+	}
+	s.log("launcher: joined the packs of the clone %q: %d before, %d after, in %s", s.ws.Clone, packs.Packs, after.Packs, run.took)
+}
+
+type gitRun struct {
+	ok      bool
+	started time.Time
+	took    time.Duration
+	// died is set where git ended in a way that can leave its files behind.
+	died *gitDeath
+}
+
+type gitDeath struct{ ended, unhandled bool }
+
+// runGit runs git in a pack init until packCtx ends, and says through failed how it ended when
+// that was not with exit 0.
+func (s *gitLockSweep) runGit(ctx, packCtx context.Context, bound time.Duration, args, env []string, dir string, failed func(string, ...any)) gitRun {
+	reviews, err := workspace.ReviewRootOf(s.ws.Dir)
 	var argv, extra []string
 	if err == nil {
 		argv, extra, err = s.launch(PackRefsConfig{
@@ -99,7 +185,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	}
 	if err != nil {
 		failed("did not start: %q", err.Error())
-		return
+		return gitRun{}
 	}
 	defer status.Close()
 	cmd := exec.CommandContext(packCtx, argv[0], argv[1:]...)
@@ -115,9 +201,9 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	if err := applyRoleNamespace(cmd.SysProcAttr, s.microVM); err != nil {
 		_ = write.Close()
 		failed("did not start: %q", err.Error())
-		return
+		return gitRun{}
 	}
-	started, packedBefore := s.now(), lstatOrNil(filepath.Join(gitDir, "packed-refs"))
+	run := gitRun{started: s.now()}
 	start := s.start
 	var user *os.File
 	var unheld error
@@ -148,7 +234,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	}
 	_ = write.Close()
 	reported, _ := io.ReadAll(status)
-	took := s.now().Sub(started).Round(time.Millisecond)
+	run.took = s.now().Sub(run.started).Round(time.Millisecond)
 	end := packEnd(cmd.ProcessState, reported)
 	if unswept != nil {
 		failed("left processes in its init's user namespace that the launcher could not end: %q", unswept.Error())
@@ -159,38 +245,28 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	case unheld != nil:
 		failed("was ended at its start: %q", unheld.Error())
 		if end != nil {
-			s.cleanUpAfter(ctx, kind, false, diedUnhandled(*end), started, packedBefore)
+			run.died = &gitDeath{unhandled: diedUnhandled(*end)}
 		}
 	case end == nil:
 		tail, _ := redact.Tail(strings.TrimSpace(said.String()), gitPackSaid)
 		failed("did not start: %q", tail)
 	case killed() && ctx.Err() != nil:
 		failed("was stopped at the container's end (SIGTERM, then SIGKILL after %s), which ended it with %q", procgroup.StopGrace, endWords(*end))
-		s.cleanUpAfter(ctx, kind, true, diedUnhandled(*end), started, packedBefore)
+		run.died = &gitDeath{ended: true, unhandled: diedUnhandled(*end)}
 	case killed():
 		failed("was stopped at its bound of %s (SIGTERM, then SIGKILL after %s), which ended it with %q", bound, procgroup.StopGrace, endWords(*end))
-		s.cleanUpAfter(ctx, kind, false, diedUnhandled(*end), started, packedBefore)
+		run.died = &gitDeath{unhandled: diedUnhandled(*end)}
 	case end.Signaled():
 		failed("was ended by a signal the launcher did not send: %q", endWords(*end))
-		s.cleanUpAfter(ctx, kind, false, diedUnhandled(*end), started, packedBefore)
+		run.died = &gitDeath{unhandled: diedUnhandled(*end)}
 	case end.ExitStatus() != 0:
 		tail, _ := redact.Tail(strings.TrimSpace(said.String()), gitPackSaid)
 		failed("exited %d: %q", end.ExitStatus(), tail)
 	case unswept != nil:
 	default:
-		s.packFailed = false
-		after := looseRefsUnder(jjRefs)
-		if after < before {
-			s.packSame = false
-			s.log("launcher: packed the refs under refs/jj of the clone %q: %d loose before, %d after, in %s", s.ws.Clone, before, after, took)
-			return
-		}
-		if !s.packSame {
-			s.packSame = true
-			s.log("launcher: the pack of the refs under refs/jj of the clone %q exited 0 and left the count as it was: %d loose before, %d after, in %s; git packs no broken ref and no file that is no ref, and this is said once until a pack ends otherwise",
-				s.ws.Clone, before, after, took)
-		}
+		run.ok = true
 	}
+	return run
 }
 
 func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended, unhandled bool, started time.Time, packedBefore fs.FileInfo) {

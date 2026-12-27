@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    An issue pod's launcher joins the small packs of the issue's clone: a clock pass that finds 50
+    or more runs a geometric repack (`git repack -a -k` in a partial clone, or while a repack's
+    temporary pack is there), on one thread and with bounded pack windows, which drops no object.
+    Each fetch left a pack of its own and nothing
+    joined them: a reviewer's start in a long-lived pod ran into its 30-minute limit with hundreds
+    to thousands of packs in the clone. Every pass also removes the `tmp_*` pack files a killed git
+    left, as it removes a stale lock. The note a role reads for a git lock says that no lock is
+    removed during a join, so a removal can take about 31 minutes.
+time: 2026-12-27T11:48:17Z
+custom:
+    Issue: INFRA-10060

@@ -20,6 +20,7 @@ go_library(
         "jjgit.go",
         "origin.go",
         "origin_tips.go",
+        "packdir.go",
         "provision.go",
         "review_ancestry.go",
         "review_diff.go",

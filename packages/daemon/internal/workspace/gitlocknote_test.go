@@ -187,6 +187,7 @@ func TestStaleGitLockNoteNamesHowLongTheSweepTakes(t *testing.T) {
 	for _, want := range []string{
 		"The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute.",
 		"Run the command again in about 16 minutes.",
+		"The launcher removes no lock while it joins the clone's packs, so it can take about 31 minutes.",
 	} {
 		if !strings.Contains(note, want) {
 			t.Errorf("the note is %q, want it to say %q", note, want)

@@ -90,6 +90,7 @@ go_test(
         "daemonend_stray_test.go",
         "daemonend_test.go",
         "drain_running_held_test.go",
+        "gitjoin_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",

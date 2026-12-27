@@ -59,7 +59,7 @@ export async function staleGitLockNote(output: string, now = Date.now()): Promis
         if (info !== undefined) {
           seen.add(candidate);
           notes.push(
-            `git lock ${candidate} was last written ${age(now - info.mtimeMs)} ago and blocks this command. The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute. Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository. Run the command again in about 16 minutes. If the lock is still there after that time, tell the issue's architect.`
+            `git lock ${candidate} was last written ${age(now - info.mtimeMs)} ago and blocks this command. The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute. Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository. Run the command again in about 16 minutes. The launcher removes no lock while it joins the clone's packs, so it can take about 31 minutes. If the lock is still there after that time, tell the issue's architect.`
           );
           break;
         }

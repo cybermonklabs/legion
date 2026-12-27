@@ -2225,6 +2225,8 @@ func TestStaleGitLockNoteCarriesTheLaunchersSweepNumbers(t *testing.T) {
 		fmt.Sprintf("more than %d minutes old", guard),
 		"it looks again every minute",
 		fmt.Sprintf("Run the command again in about %d minutes.", guard+int(gitLockInterval/time.Minute)),
+		// A join of the packs holds the sweep for its bound, and a lock it found young waits for its end.
+		fmt.Sprintf("so it can take about %d minutes.", guard+int((gitJoinBound+gitLockInterval)/time.Minute)),
 	} {
 		if !strings.Contains(note, want) {
 			t.Errorf("the note is %q, want %q in it", note, want)
