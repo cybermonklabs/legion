@@ -10,6 +10,7 @@ comparison is only as good as the weaker of them.
 """
 
 import json
+import posixpath
 import re
 import xml.etree.ElementTree as ElementTree
 
@@ -172,7 +173,7 @@ def _bun_results(root, path, directory):
             if line == "" and name == "(unnamed)" and result == "skip":
                 continue
             case_file = case.get("file", "")
-            joined = f"{directory}/{case_file}" if directory else case_file
+            joined = posixpath.normpath(posixpath.join(directory or "", case_file))
             parts = [joined, *parents, name]
             results.append((bun_case_id(parts), result))
         for child in suite.findall("testsuite"):

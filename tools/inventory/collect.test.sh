@@ -21,6 +21,7 @@ mkdir -p "$root/tools/inventory" "$root/bazel/casecap" "$stubs" "$STUB_BIN"
 cp "$script_dir/collect.sh" "$root/tools/inventory/collect.sh"
 cp "$script_dir/executables.sh" "$root/tools/inventory/executables.sh"
 cp "$source_root/bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+cp "$source_root/bazel/ratchet_moves.py" "$root/bazel/ratchet_moves.py"
 cp "$source_root/bazel/casecap/graph.py" "$root/bazel/casecap/graph.py"
 git -C "$root" init -q
 git -C "$root" -c user.email=inventory@example.invalid -c user.name=inventory \
@@ -61,6 +62,7 @@ print(json.dumps({"type": "RULE", "rule": {
   rule //bazel/casecap/census:census go_binary
   rule //tools/inventory/cases:cases go_binary
 } > "$root/rules.jsonl"
+echo stub-commit > "$root/rules.jsonl.commit"
 
 cat > "$stubs/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -359,6 +361,8 @@ check "complete: the sharded listing sets the shard as the wrapper does" \
 
 cli_log=$(cat "$STUB_CLI_LOG")
 check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
+check "complete: the saved rules keep the commit they are of" \
+  "$(is "$(cat "$out/rules.jsonl.commit" 2> /dev/null)" stub-commit)"
 check "complete: the plan reads the file Bazel runs for each target" \
   "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
 check "complete: the configured graph is asked with the flags of the run" \
@@ -459,14 +463,20 @@ check "filtered: a run with no such argument says nothing of the kind" \
 
 rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
 equals_status=0
+# An earlier gather left its rules here, of another commit, and these rules say none.
+mkdir -p "$work/out-equals"
+echo earlier-commit > "$work/out-equals/rules.jsonl.commit"
+cp "$root/rules.jsonl" "$work/unstamped.jsonl"
 STUB_FAULT=complete PATH=$stubs:$PATH \
-  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$root/rules.jsonl" \
+  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$work/unstamped.jsonl" \
   --test-arg=-test.v --run-id=fixture-run //demo:alpha_test //demo:beta_test \
   > "$work/equals.log" 2>&1 || equals_status=$?
 check "one-word flags: exit 0" "$(is "$equals_status" 0)"
 [ "$equals_status" = 0 ] || cat "$work/equals.log" >&2
 check "one-word flags: the inventory is written" \
   "$(test -f "$work/out-equals/inventory.json" && echo true || echo false)"
+check "rules of no commit: the commit of an earlier gather's rules is not theirs" \
+  "$(is "$(cat "$work/out-equals/rules.jsonl.commit" 2> /dev/null)" "")"
 check "one-word flags: --test-arg reaches the run" \
   "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
 check "one-word flags: the run identifier reaches the observations" \
