@@ -208,36 +208,40 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 }
 
 func PrivateRecordFilter(topic string) (string, bool) {
-	tokens := strings.Split(topic, ".")
-	for index, token := range tokens {
-		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
-			(strings.Contains(token, "*") && token != "*") ||
-			(strings.Contains(token, ">") && (token != ">" || index != len(tokens)-1)) {
+	rest, more := topic, true
+	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
+		if !more {
 			return "", false
 		}
-	}
-	for index, literal := range []string{"notifications", "dispatch", "record"} {
-		if index >= len(tokens) {
-			return "", false
-		}
-		if tokens[index] == ">" {
+		var token string
+		token, rest, more = strings.Cut(rest, ".")
+		if token == ">" && !more {
 			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
 		}
-		if tokens[index] != "*" && tokens[index] != literal {
+		if token != "*" && token != literal {
 			return "", false
 		}
 	}
-	if len(tokens) < 4 {
+	if !more {
 		return "", false
 	}
-	project := tokens[3]
+	project, _, _ := strings.Cut(rest, ".")
+	for remaining := rest; more; {
+		var token string
+		token, remaining, more = strings.Cut(remaining, ".")
+		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
+			(strings.Contains(token, "*") && token != "*") ||
+			(strings.Contains(token, ">") && (token != ">" || more)) {
+			return "", false
+		}
+	}
 	if project != "*" && project != ">" && !projectKey.MatchString(project) {
 		return "", false
 	}
 	if project == ">" {
 		project = "*"
 	}
-	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + strings.Join(tokens[3:], "."), true
+	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
 }
 
 func SubjectProject(subject string) (project, repo string, ok bool) {
