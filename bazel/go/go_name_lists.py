@@ -42,12 +42,13 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
-   under its tag), and the race build compiles no test of a `//go:build !race` file.
+   under its tag), and the race build compiles no test of a `//go:build !race` file. Two parts may
+   both name a test where each starts a server the other does not (other_servers), as one starts
+   PostgreSQL 17 and the other PostgreSQL 18. The skip has no such exception.
    What rule 5 does not check: a target with no -test.skip runs every test of its package, its
    parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env, services or
-   data.
+   target's attributes and every _test.go file of its directory, not its srcs, env or data.
 6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
@@ -870,8 +871,8 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
-    tag, build options and sources. opt_in distinguishes by-hand and legacy ci-excluded routes.
-    A tagged wrapper runs only the tests its tag adds."""
+    tag, build options, sources and servers. opt_in distinguishes by-hand and legacy
+    ci-excluded routes. A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
@@ -880,6 +881,7 @@ class GoTest(NamedTuple):
     build: tuple
     sources: tuple = ()
     opt_in: bool = False
+    services: frozenset = frozenset()
 
 
 def absolute(label: str, package: str) -> str:
@@ -1080,7 +1082,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
-        tests[label] = inner._replace(args=args, tag=tag,
+        servers = frozenset(absolute(item, package) for item in strings(attributes_of(service), "services"))
+        tests[label] = inner._replace(args=args, tag=tag, services=servers,
                                      opt_in="ci-excluded" in strings(attributes_of(rules[label]), "tags"))
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
@@ -1242,6 +1245,13 @@ def run_of(test: GoTest) -> tuple:
             flag_value(test.args, "-test.fuzz") or None)
 
 
+def other_servers(first: GoTest, second: GoTest) -> bool:
+    """Whether each of two targets starts a server the other does not, so a test both run is run
+    against each on purpose (rule 5). A target that only adds a server to the other's runs the test
+    again on the same one."""
+    return not (first.services <= second.services or second.services <= first.services)
+
+
 def model_go_tests() -> list:
     """The model manifest's Go test patterns and whether a CI property runs each one."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
@@ -1401,7 +1411,7 @@ def main() -> str | None:
                     problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
                                     "in the same build: take it in the skip, or out of the part's list")
         for first, second in itertools.combinations(parts, 2):
-            if run_of(rules[first]) == run_of(rules[second]):
+            if run_of(rules[first]) == run_of(rules[second]) and not other_servers(rules[first], rules[second]):
                 for name in sorted(runs[first] & runs[second]):
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build: take it out of one of the lists")
