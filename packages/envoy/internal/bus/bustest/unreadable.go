@@ -21,6 +21,8 @@ const (
 	// fails every end read of s.
 	LastRead     ReadKind = "last"
 	SequenceRead ReadKind = "sequence"
+	// StartRead is a read of the first message stored at or after a time, on any subject.
+	StartRead ReadKind = "start"
 )
 
 // StoredRead is one stored-message read a client sent through UnreadableReads, as the client sent
@@ -51,6 +53,7 @@ type UnreadableReads struct {
 type unreadableRead struct {
 	kind    ReadKind
 	subject string
+	seq     uint64
 }
 
 const (
@@ -73,7 +76,15 @@ func (u *UnreadableReads) URL() string { return u.relay.URL() }
 func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.faults[unreadableRead{kind, subject}] = reads
+	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
+}
+
+// FailSequence makes exact reads of seq alone answer "no message found"; a negative count lasts
+// until Heal.
+func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
 }
 
 func (u *UnreadableReads) Heal() {
@@ -113,9 +124,14 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Kind, read.Subject = SinceRead, request.NextFor
 	case request.NextFor != "":
 		read.Kind, read.Subject = NextRead, request.NextFor
+	case request.StartTime != nil:
+		read.Kind = StartRead
 	}
 	u.mu.Lock()
-	key := unreadableRead{read.Kind, read.Subject}
+	key := unreadableRead{kind: read.Kind, subject: read.Subject}
+	if left, ok := u.faults[key]; (!ok || left == 0) && read.Kind == SequenceRead {
+		key.seq = read.Seq
+	}
 	if left, ok := u.faults[key]; ok && left != 0 {
 		read.Unread = true
 		if left > 0 {
@@ -134,7 +150,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	switch read.Kind {
 	case LastRead:
 		request.LastFor = contracts.LegacyAgentSubject(unreadableSubject)
-	case SinceRead:
+	case SinceRead, StartRead:
 		request.StartTime = &afterEveryTime
 	default:
 		request.Seq = pastEverySequence
