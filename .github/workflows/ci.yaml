@@ -427,6 +427,7 @@ jobs:
           # Timeout evidence distinguishes this invocation from an older test-only stream.
           # The deadline inventory reads this direct invocation and its literal timeout.
           bazel test "${bazel_flags[@]}" "--target_pattern_file=$selected" --keep_going --nobuild_tests_only \
+            --discard_analysis_cache \
             --build_tag_filters=-manual --test_tag_filters=-manual --test_size_filters=small \
             --test_timeout=60,300,900,4200 \
             --build_event_json_file="$BEP_DIR/bep.json" \
