@@ -3,7 +3,9 @@
   "kind": "file_rename",
   "sources": ["packages/envoy/cmd/listener/role_frame.go"],
   "destinations": ["packages/envoy/internal/roleframe/frame.go"],
-  "reads": [],
+  "patches": ["diffs/extract.diff"],
+  "patches_base": "acff88a67401b8c15feccb116c36337db524341b",
+  "reads": ["packages/envoy/cmd/listener"],
   "writes": [
     "packages/envoy/cmd/listener",
     "packages/envoy/internal/roleframe",
@@ -11,7 +13,6 @@
     ".dispatch/architecture/envoy-listener.md",
     "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv",
     "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv",
-    "bazel/test-case-exceptions.tsv",
-    "packages/envoy/.changes/unreleased/INFRA-9913-Changed-20261227-104817.yaml"
+    "bazel/test-case-exceptions.tsv"
   ]
 }
