@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,17 +40,18 @@ type spellingGuardFixture struct {
 }
 
 type guardedRequest struct {
-	name       string
-	prepare    func(*testing.T, spellingGuardFixture) func()
-	noSpelling bool
-	broken     bool
-	several    bool
+	name         string
+	prepare      func(*testing.T, spellingGuardFixture) func()
+	noSpelling   bool
+	searchesOnce bool
+	broken       bool
+	several      bool
 }
 
 func newSpellingGuardFixture(t *testing.T, count int, broken bool) spellingGuardFixture {
 	t.Helper()
 	var failed *invalidLoadOnceStore
-	options := testServerOptions{settle: time.Hour}
+	options := testServerOptions{settle: pastTheRun, documentSocket: true}
 	if broken {
 		options.persistence = func(database *store.Store) docs.VersionedStore {
 			failed = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
@@ -144,7 +146,7 @@ func guardedRequests() map[string][]guardedRequest {
 				return func() { f.postSuggestion(t, guardedQuote, "Move it.") }
 			}},
 			{name: "comment without an anchor", noSpelling: true, prepare: request("POST", func(f spellingGuardFixture) string { return "/api/v1/issues/" + f.issue + "/comments" }, map[string]string{"body": "Why?"}, 201)},
-			{name: "reply projects and reopens the root mark", noSpelling: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
+			{name: "reply projects and reopens the root mark", noSpelling: true, searchesOnce: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
 				id := guardedComment(t, f)
 				guardedSend(t, f, "PUT", "/api/v2/comments/"+id+"/state", map[string]string{"state": "resolved"}, 200)
 				return func() {
@@ -195,28 +197,28 @@ func guardedRequests() map[string][]guardedRequest {
 				guardedSend(t, f, "PATCH", "/api/v1/asks/"+id, map[string]any{"question": "Which gate opens last?", "options": []map[string]string{{"label": "North", "description": "By the quay"}, {"label": "South", "description": "By the road"}}}, 200)
 			}
 		}}},
-		"reopenCommentAs": {{name: "reopen a comment", noSpelling: true, prepare: commentAction("open")}},
-		"editCommentAs": {{name: "edit a comment", noSpelling: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
+		"reopenCommentAs": {{name: "reopen a comment", noSpelling: true, searchesOnce: true, prepare: commentAction("open")}},
+		"editCommentAs": {{name: "edit a comment", noSpelling: true, searchesOnce: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
 			id := guardedComment(t, f)
 			return func() { guardedSend(t, f, "PATCH", "/api/v1/comments/"+id, map[string]string{"body": "Why so?"}, 200) }
 		}}},
 		"deleteCommentAs": {
-			{name: "delete a comment", noSpelling: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
+			{name: "delete a comment", noSpelling: true, searchesOnce: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
 				id := guardedComment(t, f)
 				return func() { guardedSend(t, f, "DELETE", "/api/v1/comments/"+id, nil, 200) }
 			}},
-			{name: "withdraw an accepted suggestion", noSpelling: true, prepare: suggestion("accepted", true)},
-			{name: "withdraw a rejected suggestion", noSpelling: true, prepare: suggestion("rejected", true)},
+			{name: "withdraw an accepted suggestion", noSpelling: true, searchesOnce: true, prepare: suggestion("accepted", true)},
+			{name: "withdraw a rejected suggestion", noSpelling: true, searchesOnce: true, prepare: suggestion("rejected", true)},
 			{name: "withdraw an open suggestion", prepare: func(t *testing.T, f spellingGuardFixture) func() {
 				id := f.postSuggestion(t, guardedQuote, "Move it.")
 				return func() { guardedSend(t, f, "DELETE", "/api/v1/comments/"+id, nil, 200) }
 			}},
 		},
 		"commentActionAs": {
-			{name: "resolve a comment", noSpelling: true, prepare: commentAction("resolved")},
+			{name: "resolve a comment", noSpelling: true, searchesOnce: true, prepare: commentAction("resolved")},
 			{name: "accept a suggestion", prepare: suggestion("accepted", false)},
-			{name: "reject a suggestion", noSpelling: true, prepare: suggestion("rejected", false)},
-			{name: "undo a command suggestion", noSpelling: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
+			{name: "reject a suggestion", noSpelling: true, searchesOnce: true, prepare: suggestion("rejected", false)},
+			{name: "undo a command suggestion", noSpelling: true, searchesOnce: true, prepare: func(t *testing.T, f spellingGuardFixture) func() {
 				plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
 				return func() {
 					requireCommandStatus(t, "undo the command suggestion", reverseCommand(f.alice, commandBarRuns+"/"+plan.Run), 200)
@@ -256,6 +258,10 @@ func guardedRequests() map[string][]guardedRequest {
 				}
 			}},
 		},
+		"writeHeadingKeep": {{name: "keep a decision under a heading", prepare: func(t *testing.T, f spellingGuardFixture) func() {
+			keep := guardedHeadingKeep(t, f)
+			return func() { requireCommandStatus(t, "keep the decision", keep(), 200) }
+		}}},
 		"writeRunRewrite":        {{name: "worker rewrites an ask block", prepare: guardedRewrite}},
 		"sweepClosedIssueAsksTx": {{name: "sweep a closed issue", several: true, prepare: guardedSweep}},
 		"repairIssueAsksOf": {
@@ -382,7 +388,11 @@ func guardedEventCounts(registry *metrics.Registry) map[string]int {
 func runGuardedRequests(t *testing.T, callers ...string) {
 	t.Helper()
 	for _, caller := range callers {
-		for _, row := range guardedRequests()[caller] {
+		rows := guardedRequests()[caller]
+		if len(rows) == 0 {
+			t.Errorf("%s has no guarded request to run", caller)
+		}
+		for _, row := range rows {
 			counts := []int{1}
 			if row.several {
 				counts = []int{1, 2, 4, 5}
@@ -420,10 +430,18 @@ func runGuardedRequests(t *testing.T, callers ...string) {
 					mu.Lock()
 					searches := spelled
 					mu.Unlock()
-					if row.noSpelling && (searches != 0 || events["retry"] != 0) {
-						t.Errorf("%s: %d spellings and %d retries, want none: the request changes only a margin record or removes a mark", row.name, searches, events["retry"])
+					runs := 0
+					for _, count := range recorder.calls {
+						runs += count
 					}
-					if !row.noSpelling && searches == 0 && recorder.tries == len(recorder.calls) {
+					wanted := runs
+					if row.searchesOnce {
+						wanted++
+					}
+					if row.noSpelling && (searches != 0 || events["retry"] != 0 || recorder.tries != wanted) {
+						t.Errorf("%s: %d spellings, %d retries and %d tries in %d runs, want no spelling, no retry and %d tries: the request changes only a margin record or removes a mark, and renders the document at most once, before its lock", row.name, searches, events["retry"], recorder.tries, runs, wanted)
+					}
+					if !row.noSpelling && searches == 0 && recorder.tries == runs {
 						t.Errorf("%s reached no search: want a spelling or an unwound try beside the titled paragraph", row.name)
 					}
 					t.Logf("%s, %d documents: retries %d, under-lock %d, spellings %d, tries %d", row.name, documents, events["retry"], events["under-lock"], searches, recorder.tries)
@@ -460,7 +478,7 @@ func TestIssueRequestsSpellBeforeTheirLock(t *testing.T) {
 
 //nolint:paralleltest // pmdoc.SearchViolations and docs.SpellingsForTest record process-wide searches.
 func TestDocumentJobsSpellBeforeTheirLock(t *testing.T) {
-	runGuardedRequests(t, "writeRunRewrite", "sweepClosedIssueAsksTx", "repairIssueAsksOf")
+	runGuardedRequests(t, "writeRunRewrite", "sweepClosedIssueAsksTx", "repairIssueAsksOf", "writeHeadingKeep")
 }
 
 func TestAnAskEditedBetweenSpellingTriesRefusesTheAnswer(t *testing.T) {
@@ -498,7 +516,7 @@ func TestAnAskEditedBetweenSpellingTriesRefusesTheAnswer(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+//nolint:paralleltest // pmdoc.SearchViolations and docs.SpellingsForTest record process-wide searches.
 func TestDocumentRecordWritesNeedNoSpellingTry(t *testing.T) {
 	for _, name := range []string{"plan review", "keep a decision"} {
 		t.Run(name, func(t *testing.T) {
@@ -541,16 +559,19 @@ func TestDocumentRecordWritesNeedNoSpellingTry(t *testing.T) {
 			f.server.deps.Docs = recorder
 			registry := metrics.New()
 			service.RegisterSpellingEvents(registry)
-			work := pmdoc.RenderWork()
+			var spelled atomic.Int64
+			restore := docs.SpellingsForTest(func(_, _ string, _ pmdoc.DocumentSpelling) { spelled.Add(1) })
+			testcleanup.Add(t, restore)
 			pmdoc.SearchViolations()
 			write()
+			restore()
 			f.server.deps.Docs = recorder.API
 			var after int
 			if err := f.db.Pool.QueryRow(t.Context(), `select max(number) from artifact_versions where artifact_id=$1`, document.ID).Scan(&after); err != nil {
 				t.Fatal(err)
 			}
-			if before != after || recorder.tries != 0 || pmdoc.RenderWork() != work {
-				t.Errorf("%s: version %d -> %d, tries %d, rendered bytes %d; want no document write, try or rendering", name, before, after, recorder.tries, pmdoc.RenderWork()-work)
+			if before != after || recorder.tries != 0 || spelled.Load() != 0 {
+				t.Errorf("%s: version %d -> %d, tries %d, spellings %d; want no document write, try or spelling", name, before, after, recorder.tries, spelled.Load())
 			}
 			if counts := guardedEventCounts(registry); counts["under-lock"] != 0 || counts["retry"] != 0 {
 				t.Errorf("%s: spelling events %v; want no retry or search under the lock", name, counts)
@@ -558,19 +579,23 @@ func TestDocumentRecordWritesNeedNoSpellingTry(t *testing.T) {
 			if violations := pmdoc.SearchViolations(); len(violations) != 0 {
 				t.Errorf("%s: searches under a lock or outside a place: %v", name, violations)
 			}
-			t.Logf("%s: writes no document tree, renders no bytes, enters no spelling tries", name)
+			t.Logf("%s: writes no document, spells no tree, enters no spelling tries", name)
 		})
 	}
 }
 
-func TestEverySpellingTryCallerHasAGuardedRequest(t *testing.T) {
-	t.Parallel()
+var spellingTryHelpers = map[string]bool{"spellingTries": true, "spellingTriesOf": true}
+
+func runsSpellingTries(selector *ast.SelectorExpr) bool {
+	return spellingTryHelpers[selector.Sel.Name] || selector.Sel.Name == "SpellingTries"
+}
+
+func eachMethodCall(t *testing.T, visit func(function *ast.FuncDecl, call *ast.CallExpr, selector *ast.SelectorExpr)) {
+	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := guardedRequests()
-	seen := map[string]bool{}
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -585,29 +610,152 @@ func TestEverySpellingTryCallerHasAGuardedRequest(t *testing.T) {
 				continue
 			}
 			ast.Inspect(function.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				selection, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || selection.Sel.Name != "spellingTries" && selection.Sel.Name != "spellingTriesOf" {
-					return true
-				}
-				seen[function.Name.Name] = true
-				if len(rows[function.Name.Name]) == 0 {
-					t.Errorf("%s calls %s but has no request beside a searched paragraph", function.Name.Name, selection.Sel.Name)
+				if call, ok := node.(*ast.CallExpr); ok {
+					if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
+						visit(function, call, selector)
+					}
 				}
 				return true
 			})
 		}
 	}
+}
+
+func testsNamingGuardedRequests(t *testing.T) map[string][]string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "spelling_tries_spellguard_test.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string][]string{}
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Body == nil || !strings.HasPrefix(function.Name.Name, "Test") {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if name, ok := call.Fun.(*ast.Ident); !ok || name.Name != "runGuardedRequests" {
+				return true
+			}
+			for _, argument := range call.Args[1:] {
+				caller, ok := argument.(*ast.BasicLit)
+				if !ok {
+					t.Errorf("%s must name each guarded caller in a string literal", function.Name.Name)
+					continue
+				}
+				name := strings.Trim(caller.Value, `"`)
+				named[name] = append(named[name], function.Name.Name)
+			}
+			return true
+		})
+	}
+	return named
+}
+
+func TestEverySpellingTryCallerHasAGuardedRequest(t *testing.T) {
+	t.Parallel()
+	rows, named := guardedRequests(), testsNamingGuardedRequests(t)
+	seen := map[string]bool{}
+	eachMethodCall(t, func(function *ast.FuncDecl, _ *ast.CallExpr, selector *ast.SelectorExpr) {
+		caller := function.Name.Name
+		if !runsSpellingTries(selector) || spellingTryHelpers[caller] {
+			return
+		}
+		seen[caller] = true
+		if len(rows[caller]) == 0 {
+			t.Errorf("%s calls %s but has no request beside a searched paragraph", caller, selector.Sel.Name)
+		}
+	})
 	for caller := range rows {
 		if !seen[caller] {
 			t.Errorf("guarded caller %s no longer calls spelling tries", caller)
+		}
+		if len(named[caller]) != 1 {
+			t.Errorf("tests %v run the guarded requests of %s; want exactly one", named[caller], caller)
 		}
 	}
 	if len(seen) == 0 {
 		t.Fatal("no spelling try callers found")
 	}
-	t.Logf("%d spelling try callers each have a guarded request", len(seen))
+	t.Logf("%d spelling try callers each have a guarded request that one test runs", len(seen))
+}
+
+func TestEveryDocumentLedgerIsJoinedInASpellingTry(t *testing.T) {
+	t.Parallel()
+	writesNoDocument := map[string]string{
+		"server.joinExistingOutage": "it adds a comment to the outage's issue",
+		"MergeBotTeller.Tell":       "it adds a comment to a pull request's issue",
+		"server.takeParentApproval": "it records reviews of versions that are stored already",
+		"server.recordPlanReview":   "it records a review of a version that is stored already",
+		"statusChangeRun.finish":    "it adds a comment to the issue that the change names",
+	}
+	inTry, inTryCalls := map[string]bool{}, map[*ast.CallExpr]bool{}
+	joiners, excused := map[string]bool{}, map[string]bool{}
+	type methodCall struct {
+		function string
+		call     *ast.CallExpr
+		method   string
+	}
+	var calls []methodCall
+	var joins []*ast.FuncDecl
+	eachMethodCall(t, func(function *ast.FuncDecl, call *ast.CallExpr, selector *ast.SelectorExpr) {
+		calls = append(calls, methodCall{function.Name.Name, call, selector.Sel.Name})
+		if on, ok := selector.X.(*ast.SelectorExpr); ok && selector.Sel.Name == "Join" && on.Sel.Name == "Docs" {
+			joins = append(joins, function)
+		}
+		if !runsSpellingTries(selector) || spellingTryHelpers[function.Name.Name] {
+			return
+		}
+		try, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
+		if !ok {
+			t.Errorf("%s hands its spelling tries a function that this check cannot read; want a function literal", function.Name.Name)
+			return
+		}
+		ast.Inspect(try, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
+					inTry[selector.Sel.Name] = true
+					inTryCalls[call] = true
+				}
+			}
+			return true
+		})
+	})
+	for _, function := range joins {
+		name := function.Name.Name
+		if function.Recv != nil {
+			receiver := function.Recv.List[0].Type
+			if pointer, ok := receiver.(*ast.StarExpr); ok {
+				receiver = pointer.X
+			}
+			if named, ok := receiver.(*ast.Ident); ok {
+				name = named.Name + "." + name
+			}
+		}
+		switch {
+		case inTry[function.Name.Name]:
+			joiners[function.Name.Name] = true
+		case writesNoDocument[name] != "":
+			excused[name] = true
+		default:
+			t.Errorf("%s joins a document ledger outside spelling tries, where a write of a document searches under its owner lock: run it in tries, or name here why it writes no document", name)
+		}
+	}
+	for _, called := range calls {
+		if joiners[called.method] && !inTryCalls[called.call] {
+			t.Errorf("%s calls %s outside spelling tries", called.function, called.method)
+		}
+	}
+	for name := range writesNoDocument {
+		if !excused[name] {
+			t.Errorf("%s no longer joins a document ledger outside spelling tries: take its exception out", name)
+		}
+	}
+	if len(joiners) == 0 {
+		t.Fatal("no document ledger is joined in a spelling try")
+	}
 }

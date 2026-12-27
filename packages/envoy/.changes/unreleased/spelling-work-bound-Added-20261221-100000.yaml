@@ -7,7 +7,8 @@ body: |-
   writes several documents counts none for its first stop at each further one), after which a
   request spells once under the lock and a settlement defers its version and loses no edit. A
   settlement versions the tree it read, so edits that land in the room while it spells go to the
-  next settlement rather than start it again.
+  next settlement rather than start it again. A request holds at most one place, so closing an issue
+  whose document someone types in meanwhile ends on a server that has one.
   A spelling stops at its work bound, 112 times its first choice's bytes plus 16 KiB, and stores each
   block it cut in its nearest spelling; one still running at the hold bound, 21.1 s, takes the hold
   path and is stored, or, where none of the hold path's renderings reads back, takes the release

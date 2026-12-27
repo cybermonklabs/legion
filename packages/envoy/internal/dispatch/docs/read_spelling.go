@@ -25,6 +25,7 @@ func (s *Service) readValidRendering(ctx context.Context, artifactID string, val
 	if written := ledgerFrom(ctx).writtenRendering(artifactID); written.tree != nil && len(written.losses) == 0 && written.tree.EqualWithBlockIDs(valid.Node()) {
 		return layoutRenderingWith(written.markdown, written.offsets, written.layout), !written.base, nil
 	}
+	s.places.mayTake(ctx, true)
 	if rendering, err = unsearchedValidRendering(valid); err != nil || rendering != nil {
 		return rendering, rendering != nil, err
 	}

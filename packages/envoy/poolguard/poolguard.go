@@ -32,6 +32,15 @@ func Tracked(ctx context.Context) bool {
 	return ok
 }
 
+// RequestOf returns the opaque identity of the request that ctx belongs to, nil where ctx is not
+// tracked. Two contexts with equal identities belong to one request, and it says nothing else.
+func RequestOf(ctx context.Context) any {
+	if state, ok := ctx.Value(holdingKey{}).(*holding); ok {
+		return state
+	}
+	return nil
+}
+
 func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(ctx, holdingKey{}, &holding{})
 }

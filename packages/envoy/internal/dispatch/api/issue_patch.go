@@ -172,13 +172,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var result issueWriteResult
 	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
 		var err error
-		result, err = s.writeIssueInTry(ctx, call)
+		result, err = s.writeIssueInTry(ctx, &call)
 		return err
 	})
+	if err == nil && result.closed && (call.step == nil || !call.step.sweepsLater) {
+		s.sweepClosedIssueAsks(call.outliving, call.key, result.withdrawn, call.writer.actor)
+	}
 	return result, err
 }
 
-func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+func (s *server) writeIssueInTry(ctx context.Context, call *issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
 	restoreRank := mutation != nil && mutation.rank != nil
@@ -305,7 +308,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
 	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	if closes {
-		if err := s.probeEqualMove(ctx, call); err != nil {
+		if err := s.probeEqualMove(ctx, *call); err != nil {
 			return issueWriteResult{}, err
 		}
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
@@ -315,7 +318,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 		if input.Labels != nil {
 			replacement = &labels
 		}
-		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
+		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, *call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
 		if call.closeRead == nil {
@@ -352,7 +355,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	rankPlan, err := planBoardMove(ctx, tx, call)
+	rankPlan, err := planBoardMove(ctx, tx, *call)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -511,13 +514,13 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
-		fields := fieldsOnClosedIssue(call, before, componentsProvided,
+		fields := fieldsOnClosedIssue(*call, before, componentsProvided,
 			priorityProvided || assigneeProvided || parentProvided || waitsProvided || changesBlockers || repoProvided || dueDateProvided)
 		if !fields.permits(reopening) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 		if reopening {
-			reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
+			reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, tx, *call, before, chain, fields)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1064,9 +1067,6 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	}
 	for _, moved := range above.keys() {
 		s.storeBodyDisplayTrees(ctx, moved, aboveComments[moved])
-	}
-	if closing && (step == nil || !step.sweepsLater) {
-		s.sweepClosedIssueAsks(call.outliving, key, withdrawn, actor)
 	}
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,

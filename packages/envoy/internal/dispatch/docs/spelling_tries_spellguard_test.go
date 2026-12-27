@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,17 +25,24 @@ func guardedDocumentJobs() map[string]func(*testing.T) (*Service, func()) {
 	return map[string]func(*testing.T) (*Service, func()){
 		"backfillAnchorBlock": func(t *testing.T) (*Service, func()) {
 			service, artifact := newTestService(t)
+			service.settle = time.Hour
 			seedServiceText(t, service, artifact, "Target passage.\n\n"+pmdoctest.RespelledTitledParagraph+"\n")
 			insertAnchoredAsk(t, service, artifact, "Target passage")
 			insertAnchoredComment(t, service, artifact, "Target passage")
 			return service, func() {
-				before := pmdoc.RenderWork()
+				var spelled atomic.Int64
+				restore := SpellingsForTest(func(document, _ string, _ pmdoc.DocumentSpelling) {
+					if document == artifact {
+						spelled.Add(1)
+					}
+				})
 				result, err := service.BackfillAnchorBlocks(context.Background())
+				restore()
 				if err != nil || result.Asks != 1 || result.Comments != 1 || result.Skipped != 0 {
 					t.Fatalf("anchor backfill: %+v, %v; want both rows pinned", result, err)
 				}
-				if work := pmdoc.RenderWork() - before; work != 0 {
-					t.Errorf("anchor backfill rendered %d bytes; want no rendering: it reads block positions and writes no document", work)
+				if trees := spelled.Load(); trees != 0 {
+					t.Errorf("anchor backfill spelled %d trees; want none: it reads block positions and writes no document", trees)
 				}
 			}
 		},
@@ -57,7 +66,11 @@ func guardedDocumentJobs() map[string]func(*testing.T) (*Service, func()) {
 
 func runGuardedDocumentJob(t *testing.T, caller string) {
 	t.Helper()
-	service, run := guardedDocumentJobs()[caller](t)
+	prepare := guardedDocumentJobs()[caller]
+	if prepare == nil {
+		t.Fatalf("%s has no guarded document job", caller)
+	}
+	service, run := prepare(t)
 	runDocumentSpellingGuard(t, service, caller, run)
 }
 
@@ -110,14 +123,15 @@ func guardedRestore(t *testing.T, count int) (*restoreIssue, func()) {
 	}
 }
 
-//nolint:paralleltest // pmdoc.SearchViolations empties the process-wide search record.
+//nolint:paralleltest // SpellingsForTest and pmdoc.SearchViolations record process-wide spellings.
 func TestAnchorBackfillSpellsBeforeItsLock(t *testing.T) {
 	runGuardedDocumentJob(t, "backfillAnchorBlock")
 }
 
 //nolint:paralleltest // pmdoc.SearchViolations empties the process-wide search record.
 func TestDecisionRestoreSpellsBeforeItsLock(t *testing.T) {
-	for _, count := range []int{1, 2, 4, 5} {
+	t.Run("1 documents", func(t *testing.T) { runGuardedDocumentJob(t, "restoreIssue") })
+	for _, count := range []int{2, 4, 5} {
 		t.Run(fmt.Sprintf("%d documents", count), func(t *testing.T) {
 			issue, run := guardedRestore(t, count)
 			runDocumentSpellingGuard(t, issue.service, fmt.Sprintf("restore of %d documents", count), run)
@@ -127,6 +141,58 @@ func TestDecisionRestoreSpellsBeforeItsLock(t *testing.T) {
 
 //nolint:paralleltest // pmdoc.SearchViolations empties the process-wide search record.
 func TestSettlementSpellsBeforeItsLock(t *testing.T) { runGuardedDocumentJob(t, "settleRoomWithin") }
+
+//nolint:paralleltest // the anchor backfill's row records process-wide spellings (SpellingsForTest).
+func TestNoDocumentJobWaitsForASpellingPlaceWhileItHoldsOne(t *testing.T) {
+	jobs := guardedDocumentJobs()
+	jobs["restoreIssue of 4 documents"] = func(t *testing.T) (*Service, func()) {
+		issue, run := guardedRestore(t, 4)
+		return issue.service, run
+	}
+	for name, prepare := range jobs {
+		t.Run(name, func(t *testing.T) {
+			service, run := prepare(t)
+			service.SetSpellPlacesForTest(1, time.Minute)
+			forgotten := service.ForgetSpellingsForTest(1)
+			forget := service.beforeSpellingTry
+			service.beforeSpellingTry = func(number int, run *spellRun) {
+				forget(number, run)
+				if number != 2 {
+					return
+				}
+				if _, err := service.store.Pool.Exec(context.Background(), `insert into doc_settlements_pending (artifact_id) select id from artifacts where kind = 'doc' on conflict do nothing`); err != nil {
+					t.Errorf("owe the documents a settlement between two tries: %v", err)
+				}
+			}
+			stop, waited := make(chan struct{}), make(chan int, 1)
+			go func() {
+				granted := 0
+				tick := time.NewTicker(time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-stop:
+						waited <- granted
+						return
+					case <-tick.C:
+						granted += service.GrantSpellPlaceWaitsForTest()
+					}
+				}
+			}()
+			func() {
+				defer close(stop)
+				run()
+			}()
+			if granted := <-waited; granted != 0 {
+				t.Errorf("the job waited %d times for a spelling place while it held the only one, which never ends on a server with one; want no wait", granted)
+			}
+			if held, _ := service.SpellPlacesHeldForTest(); held != 0 {
+				t.Errorf("the job left %d spelling places held", held)
+			}
+			t.Logf("%d tries forgot their spellings", forgotten())
+		})
+	}
+}
 
 //nolint:paralleltest // pmdoc.SearchViolations empties the process-wide search record.
 func TestRestoredPointersReuseTheFreshBlockIDBeforeTheLock(t *testing.T) {
@@ -207,8 +273,8 @@ func TestASearchWithoutPrelockNamesItsDocumentUnderTheLock(t *testing.T) {
 	service, artifact, logs := roundTripService(t)
 	seedRoom(t, service, artifact, craftedDocument, nil)
 	service.beforeSpellingTry = func(_ int, run *spellRun) {
+		stopThreeTimes(t, run)
 		run.mu.Lock()
-		run.tries = maxSpellingTries
 		run.document, run.path = "a-previous-document", pathEdit
 		run.mu.Unlock()
 	}
@@ -232,8 +298,8 @@ func TestASearchWithoutPrelockNamesItsDocumentUnderTheLock(t *testing.T) {
 		t.Fatalf("mark: run %v, write %v", err, tryErr)
 	}
 	line := linesHolding(logs.String(), underLockMessage)
-	if lossField(line, "artifact") != artifact || lossField(line, "issue") == "" || lossField(line, "issue") == "\"\"" || lossField(line, "path") != "\"\"" {
-		t.Fatalf("the search line %q must name its artifact and issue, with no path inherited from an earlier write", line)
+	if lossField(line, "artifact") != artifact || lossField(line, "issue") == "" || lossField(line, "issue") == "\"\"" || lossField(line, "path") != pathMark {
+		t.Fatalf("the search line %q must name its artifact, its issue and the path of a mark, not those of an earlier write", line)
 	}
 }
 
@@ -275,9 +341,39 @@ func TestEveryDocumentSpellingTryCallerHasAGuard(t *testing.T) {
 			})
 		}
 	}
+	named := map[string][]string{}
+	file, err := parser.ParseFile(token.NewFileSet(), "spelling_tries_spellguard_test.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Body == nil || !strings.HasPrefix(function.Name.Name, "Test") {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if name, ok := call.Fun.(*ast.Ident); !ok || name.Name != "runGuardedDocumentJob" {
+				return true
+			}
+			job, ok := call.Args[1].(*ast.BasicLit)
+			if !ok {
+				t.Errorf("%s must name its guarded job in a string literal", function.Name.Name)
+				return true
+			}
+			named[strings.Trim(job.Value, `"`)] = append(named[strings.Trim(job.Value, `"`)], function.Name.Name)
+			return true
+		})
+	}
 	for caller := range rows {
 		if !seen[caller] {
 			t.Errorf("guarded job %s no longer runs spelling tries", caller)
+		}
+		if len(named[caller]) != 1 {
+			t.Errorf("tests %v run the guarded job %s; want exactly one", named[caller], caller)
 		}
 	}
 	if len(seen) == 0 {

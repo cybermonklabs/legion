@@ -809,17 +809,18 @@ func countDocumentSpelling(markdown string) {
 
 var spellingRecord atomic.Pointer[func(artifactID, path string, spelling pmdoc.DocumentSpelling)]
 
-// SpellingsForTest records, through record, each spelling a write's run keeps (spellRun.keep), with
-// its document and path: its work and work bound, whether the bound stopped it and whether it took
-// the hold path, which a build Job's row prints for each write. restore puts the record back.
+// SpellingsForTest records, through record, each spelling a write makes, in its run (spellRun.keep)
+// or with none (spellAlone), with its document and path: its work and work bound, whether the bound
+// stopped it and whether it took the hold path, which a build Job's row prints for each write.
+// restore puts the record back.
 func SpellingsForTest(record func(artifactID, path string, spelling pmdoc.DocumentSpelling)) (restore func()) {
 	previous := spellingRecord.Swap(&record)
 	return func() { spellingRecord.Store(previous) }
 }
 
-func noteRunSpelling(spelled runSpelling) {
+func noteSpelling(artifactID, path string, spelling pmdoc.DocumentSpelling) {
 	if record := spellingRecord.Load(); record != nil {
-		(*record)(spelled.artifactID, spelled.path, spelled.spelling)
+		(*record)(artifactID, path, spelling)
 	}
 }
 
@@ -851,6 +852,26 @@ func (s *Service) SetSpellPlacesForTest(capacity int, hold time.Duration) {
 	s.places = newSpellPlaces(capacity, hold, time.Now)
 }
 
+// CheckSpellPlacesForTest makes every service opened from now on check, wherever work may need a
+// place, whether or not its document needs a search, that its request holds no place already and
+// holds no connection of the shared pool, so no owner lock either; SpellPlaceFaultsForTest answers
+// what broke that. It takes work whose context was given a new identity on purpose for another
+// request's (poolguard.RequestOf). It sees no work on a context that carries no identity and no
+// spelling run, such as a write that a test joins by itself.
+func CheckSpellPlacesForTest() { placeChecks.Store(newPlaceCheck()) }
+
+// SpellPlaceFaultsForTest answers each place where work that broke the rule
+// CheckSpellPlacesForTest checks may need a spelling place, with its stack.
+func SpellPlaceFaultsForTest() []string {
+	check := placeChecks.Load()
+	if check == nil {
+		return nil
+	}
+	check.mu.Lock()
+	defer check.mu.Unlock()
+	return slices.Clone(check.faults)
+}
+
 // SpellPlacesHeldForTest is how many of the service's places spellings hold now, and how many it
 // has, so a test whose requests must run while writes spell waits for those writes to hold their
 // places.
@@ -865,6 +886,22 @@ func (s *Service) SpellPlacesWaitingForTest() int {
 	s.places.mu.Lock()
 	defer s.places.mu.Unlock()
 	return len(s.places.reads) + len(s.places.writes)
+}
+
+// GrantSpellPlaceWaitsForTest gives each take that waits for a spelling place one past the capacity
+// and answers how many it gave, so a test of work that waits for a place it can never get counts
+// the wait and ends.
+func (s *Service) GrantSpellPlaceWaitsForTest() int {
+	s.places.mu.Lock()
+	defer s.places.mu.Unlock()
+	waiting := slices.Concat(s.places.reads, s.places.writes)
+	s.places.reads, s.places.writes = nil, nil
+	s.places.held += len(waiting)
+	for _, w := range waiting {
+		w.granted = true
+		close(w.ready)
+	}
+	return len(waiting)
 }
 
 // ForgetSpellingsForTest makes the first tries tries of each request find their trees unspelled

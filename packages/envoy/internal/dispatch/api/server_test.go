@@ -96,6 +96,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	docs.CheckSpellPlacesForTest()
 	filled, from, err := eagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
@@ -105,6 +106,10 @@ func TestMain(m *testing.M) {
 	removeCountedWalkBuild()
 	if violations := pmdoc.SearchViolations(); len(violations) > 0 {
 		fmt.Fprintf(os.Stderr, "searches for spellings ran outside a place or under a lock:\n%s\n", strings.Join(violations, "\n\n"))
+		code = 1
+	}
+	if faults := docs.SpellPlaceFaultsForTest(); len(faults) > 0 {
+		fmt.Fprintf(os.Stderr, "%d asks for a spelling place broke its rule (docs.CheckSpellPlacesForTest):\n%s\n", len(faults), strings.Join(faults, "\n"))
 		code = 1
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {

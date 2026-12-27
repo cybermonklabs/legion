@@ -49,16 +49,20 @@ The three share one module, which pins their dependency versions, and one image;
   Under the lock the write only reuses a spelling of the same tree and seeds; where the tree changed, its transaction rolls back and the write spells and tries again, at most three times, after which a request spells once under the lock and a settlement defers its version.
   So a try's effects before its commit are the transaction's own, which the rollback undoes, and what must outlive a try, such as the spelling it reuses, is kept by the write's run outside the transaction.
   Whatever a write puts into the document's tree, its ids, times and random parts among it, is made once for the request and kept across its tries: a try that made its own would hold another tree each time, and none would find the spelling of the one before.
-  A request that writes several documents counts a try only at a document it has already reached, so its first stop at each further document costs it none.
+  An answer therefore keeps the time of its request's first try, which can be earlier than what others committed before it: in an ask block that time stands in the tree, so a new one in each try would cost a search each time.
+  Each stop of a request counts a try, except its first stop at each document after the first.
+  A request stops once for each further document, so its work grows with the square of their number: that shows only from about twenty documents that each hold an open ask and a paragraph to search, and collecting what every document needs in one try would be more code for a rare case.
   Command-plan previews are prepared outside run transactions and reused only while their resolved document's identity, version and content token still match.
   An approved command takes its serialization lock inside the canonical write transaction, before owner locks, so a spelling-place wait holds neither that lock nor a pooled connection.
-  The effect and its exact-key landing commit together after lease, approval and visibility revalidation, and from then on the landing is the call's answer, whatever is read later.
-  Where the route reports no success and the landing cannot be read, the call fails and does not say whether the write landed.
+  The effect and its exact-key landing commit together after lease, approval and visibility revalidation, and from then on the landing is the call's answer, whatever is read later, unless the route reports no success and the landing cannot be read: then the call fails and does not say whether the write landed.
   What an unlocked read finds decides no answer alone: a pass under the run's lock reads the lease, the plan and the person's access again before a call answers without a landing, and before a proposal or a review is kept or refused.
   After a document conflict, the call previews a changed document again and the row waits for a new review.
   A settlement versions the tree it read: edits that land in the room while it spells are the next settlement's, and only another write's commit, a repair due in a room that changed or an update past the decode cap start it again.
   A search for spellings runs only within a place, a bounded share of the container's CPU, and stops at a work bound and at a hold bound; past the hold bound the write stores the hold path's rendering, or where none of its renderings reads back, takes the outcome of the renderer before this one, its bytes or its refusal, so a write is refused for its spelling only where that renderer refuses it.
-  Under the `spellguard` build tag, a test fails where a path that it runs searches outside a place.
+  A request holds at most one place and never waits for another while it holds it, and nothing waits for a place while it holds an owner lock or a database connection, a read as little as a write: work beside a write that can search, such as the settlement before a close and the sweep after it, runs while its request holds none.
+  The tests of `api`, `docs` and `cmd/dispatch` check both wherever work may need a place, and fail their package when one breaks them; `CheckSpellPlacesForTest` says what that check cannot see.
+  CI also counts the searches that run under an owner lock, and its guards want none with nobody else writing.
+  Under the `spellguard` build tag, which no CI job sets, a test also fails where a path that it runs searches outside a place.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

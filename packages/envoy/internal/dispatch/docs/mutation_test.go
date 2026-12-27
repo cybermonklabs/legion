@@ -24,6 +24,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
+	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
+}
+
 func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

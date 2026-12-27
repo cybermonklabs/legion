@@ -85,6 +85,7 @@ const (
 	pathSeed             = "seed"
 	pathReplace          = "replace"
 	pathEdit             = "edit"
+	pathMark             = "mark"
 	pathSuggestion       = "suggestion"
 	pathAskBlock         = "ask-block"
 	pathDecisionsStep    = "decisions-step"

@@ -263,19 +263,16 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 func (s *server) writeDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
+	// kept for one release: heading-keep
+	if !onNode {
+		return s.writeHeadingKeep(ctx, actor, document, decision)
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	var keep model.DecisionKeep
-	var event model.Event
-	if onNode {
-		keep, event, err = s.keepDecisionNode(ctx, tx, actor, document, decision)
-	} else {
-		// kept for one release: heading-keep
-		keep, event, err = s.keepDecisionHeading(ctx, tx, actor, document, decision)
-	}
+	keep, event, err := s.keepDecisionNode(ctx, tx, actor, document, decision)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
@@ -287,7 +284,38 @@ func (s *server) writeDecisionKeep(
 }
 
 // kept for one release: heading-keep
-func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *server) writeHeadingKeep(ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, error) {
+	var keep model.DecisionKeep
+	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		var err error
+		keep, err = s.writeHeadingKeepInTry(ctx, actor, document, decision)
+		return err
+	})
+	return keep, err
+}
+
+// kept for one release: heading-keep
+func (s *server) writeHeadingKeepInTry(ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.DecisionKeep{}, err
+	}
+	defer tx.Rollback(ctx)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	keep, event, err := s.keepDecisionHeading(ctx, documentCtx, tx, actor, document, decision)
+	if err != nil {
+		return model.DecisionKeep{}, err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return model.DecisionKeep{}, err
+	}
+	s.publish(ctx, event)
+	return keep, nil
+}
+
+// kept for one release: heading-keep
+func (s *server) keepDecisionHeading(ctx, documentCtx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := issueOwner(*document.IssueKey)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
@@ -296,7 +324,7 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
-	heading, found, err := s.deps.Docs.DecisionHeading(ctx, tx, document.ID, decision.BlockID)
+	heading, found, err := s.deps.Docs.DecisionHeading(documentCtx, tx, document.ID, decision.BlockID)
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}

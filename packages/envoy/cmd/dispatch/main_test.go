@@ -1763,6 +1763,7 @@ func TestMain(m *testing.M) {
 	}
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
+		docs.CheckSpellPlacesForTest()
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
@@ -1771,6 +1772,10 @@ func TestMain(m *testing.M) {
 			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
+		if faults := docs.SpellPlaceFaultsForTest(); len(faults) > 0 {
+			fmt.Fprintf(os.Stderr, "%d asks for a spelling place broke its rule (docs.CheckSpellPlacesForTest):\n%s\n", len(faults), strings.Join(faults, "\n"))
+			code = 1
+		}
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)

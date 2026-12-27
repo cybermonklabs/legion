@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const craftedDocument = "see [x](https://u.test \"a&#10;b\")\n\nFirst.\n"
@@ -232,6 +233,16 @@ func TestARequestWhoseTreeChangesThreeTimesSpellsOnceUnderItsLock(t *testing.T) 
 	}
 }
 
+func stopThreeTimes(t *testing.T, run *spellRun) {
+	t.Helper()
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.tries = maxSpellingTries
+	if err := run.takePlace(context.WithValue(context.Background(), spellRunKey{}, run)); err != nil {
+		t.Errorf("take the place that each stop of a run takes: %v", err)
+	}
+}
+
 func TestAMoveThatSearchesUnderItsLockIsCountedAndLoggedOnce(t *testing.T) {
 	t.Parallel()
 	beside := parsed(t, "- one\n- two\n- three\n\nLast.\n")
@@ -258,10 +269,7 @@ func TestAMoveThatSearchesUnderItsLockIsCountedAndLoggedOnce(t *testing.T) {
 			var took time.Duration
 			err := service.SpellingTries(context.Background(), func(ctx context.Context) {
 				service.SpellEditBeforeLock(ctx, artifactID, test.ops, &model.EditPrecondition{Document: "another document's token"})
-				run := spellRunFrom(ctx)
-				run.mu.Lock()
-				run.tries = maxSpellingTries
-				run.mu.Unlock()
+				stopThreeTimes(t, spellRunFrom(ctx))
 			}, func(ctx context.Context) {
 				tryErr = editInTry(ctx, service, artifactID, test.ops)
 				run := spellRunFrom(ctx)
@@ -473,6 +481,100 @@ func TestSpellPlacesRunNoMoreSpellingsThanTheirCapacity(t *testing.T) {
 	wait.Wait()
 	if most.Load() > 2 {
 		t.Fatalf("%d spellings ran at once, want at most the 2 places", most.Load())
+	}
+}
+
+const (
+	secondPlaceFault    = "a request that holds a spelling place began work that may need another"
+	connectedPlaceFault = "work that may need a spelling place holds a database connection"
+)
+
+func TestTheCheckOfSpellPlacesNamesEachAskThatBreaksTheirRule(t *testing.T) {
+	t.Parallel()
+	request := func() context.Context { return poolguard.WithTransactionTracking(context.Background()) }
+	same := func(ctx context.Context) context.Context { return ctx }
+	joinedIn := func(ctx context.Context, ledger *Ledger) func(context.Context) context.Context {
+		return func(context.Context) context.Context { return withLedger(ctx, ledger) }
+	}
+	job := func() context.Context { return withSpellRun(context.Background(), &spellRun{}) }
+	for _, row := range []struct {
+		name    string
+		holds   context.Context
+		release bool
+		asks    func(context.Context) context.Context
+		want    string
+	}{
+		{name: "work of the request that outlives its client", holds: request(), asks: context.WithoutCancel, want: secondPlaceFault},
+		{name: "a job's spelling run on an untracked context", holds: job(), asks: same, want: secondPlaceFault},
+		{name: "a job's transaction tracked on its own", holds: job(), asks: poolguard.WithTransactionTracking, want: secondPlaceFault},
+		{name: "a request that gave its place back", holds: request(), release: true, asks: same},
+		{name: "another request", holds: request(), asks: func(context.Context) context.Context { return request() }},
+		{name: "a request with a connection of the pool", asks: func(context.Context) context.Context {
+			ctx, _ := poolguard.HoldsConnection(context.Background())
+			return ctx
+		}, want: connectedPlaceFault},
+		{name: "a job's joined transaction on an untracked context", asks: joinedIn(job(), &Ledger{tx: struct{ pgx.Tx }{}}), want: connectedPlaceFault},
+		{name: "a job's joined transaction that ended", asks: joinedIn(job(), &Ledger{tx: struct{ pgx.Tx }{}, sealed: true})},
+		{name: "a transaction a test joins with no run", asks: joinedIn(context.Background(), &Ledger{tx: struct{ pgx.Tx }{}})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			places := newSpellPlaces(2, time.Hour, time.Now)
+			places.check = newPlaceCheck()
+			ctx := context.Background()
+			if row.holds != nil {
+				ctx = row.holds
+				held, err := places.take(ctx, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.release {
+					held.release()
+				}
+				defer held.release()
+			}
+			place, err := places.take(row.asks(ctx), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			place.release()
+			faults := places.check.faults
+			if row.want == "" && len(faults) != 0 {
+				t.Fatalf("the check names %v, want nothing", faults)
+			}
+			if row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], row.want) || !strings.Contains(faults[0], "TestTheCheckOfSpellPlacesNamesEachAskThatBreaksTheirRule")) {
+				t.Fatalf("the check names %v, want one %q with the stack that asked", faults, row.want)
+			}
+		})
+	}
+}
+
+func TestWorkThatMayNeedASpellPlaceIsCheckedWhereItsDocumentNeedsNone(t *testing.T) {
+	t.Parallel()
+	service, artifactID, _ := roundTripService(t)
+	seedRoom(t, service, artifactID, "Plain.\n", nil)
+	plain := parsed(t, "Plain.\n")
+	for name, work := range map[string]func(ctx context.Context) error{
+		"a document's text":   func(ctx context.Context) error { _, err := service.Text(ctx, artifactID); return err },
+		"a read's rendering":  func(ctx context.Context) error { _, err := service.readMarkdown(ctx, artifactID, plain); return err },
+		"a write's rendering": func(ctx context.Context) error { _, err := service.searchesOf(ctx).renderTree(plain); return err },
+		"a write's spelling": func(ctx context.Context) error {
+			_, err := service.spellInRun(ctx, artifactID, pathEdit, pmdoc.Form{}, plain)
+			return err
+		},
+	} {
+		service.places = newSpellPlaces(1, time.Hour, time.Now)
+		service.places.check = newPlaceCheck()
+		ctx := poolguard.WithTransactionTracking(context.Background())
+		held, err := service.places.take(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = work(ctx)
+		held.release()
+		if faults := service.places.check.faults; err != nil || len(faults) == 0 || !strings.HasPrefix(faults[0], secondPlaceFault) {
+			t.Errorf("%s in a request that holds the only place: error %v, and the check names %v, want the second place it may need", name, err, faults)
+		}
 	}
 }
 

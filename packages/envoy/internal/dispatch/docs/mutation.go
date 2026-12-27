@@ -202,10 +202,6 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	return nil
 }
 
-func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
-	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
-}
-
 type liveWriteOptions struct {
 	rendered   *renderedTree
 	capRebuild capRebuildKind
@@ -1467,6 +1463,9 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 }
 
 func (s *Service) readDocumentMode(ctx context.Context, artifactID string, mode documentReadMode) (*documentRead, *pmdoc.Node, error) {
+	if mode != readTreeOnly {
+		s.places.mayTake(ctx, true)
+	}
 	read, tree, held, err := s.heldDocument(ctx, artifactID, mode)
 	if err != nil || held {
 		return read, tree, err

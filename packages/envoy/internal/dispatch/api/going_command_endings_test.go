@@ -656,7 +656,9 @@ func (e commandEnding) run(t *testing.T, cell commandCell) {
 	}
 	resume()
 	got := testwait.Receive(t, "the call to answer", done)
-	r.pauses.failing.Store(nil)
+	if armed := r.pauses.failing.Swap(nil); armed != nil && cell.moment == "" {
+		t.Errorf("the call ended before the read of %q that this row tells to fail", *armed)
+	}
 	cell.want.require(t, r, got)
 }
 

@@ -21,6 +21,7 @@ func (w writeSearches) search(fn func(memo *pmdoc.Spellings, form pmdoc.Form) er
 	if run := spellRunFrom(w.ctx); run != nil {
 		return run.search(w.ctx, fn)
 	}
+	w.service.places.mayTake(w.ctx, false)
 	memo := &pmdoc.Spellings{}
 	if need, err := searchNeeded(memo, fn); need == nil {
 		return err

@@ -119,14 +119,13 @@ func spellRunFrom(ctx context.Context) *spellRun {
 // to its commit or rollback, under the owner lock, where each spelling only reuses one made
 // before (spellInRun) and each search only one its memo keeps (writeSearches). A try that finds a
 // tree unspelled or a search missing under its lock unwinds before it commits (errSpellBeforeLock,
-// Ledger.Commit refuses it too), and both are made before the next try; a request that writes
-// several documents counts a try only at a document it has already reached, so the first stop at
-// each further document is free and counts no retry. After maxSpellingTries counted spellings the
-// next try spells and searches under its lock, once, so no write is refused for its tree changing
-// under it. Its error is a wait for a place or a spelling that ctx ended; a spelling's own
-// refusal is the next try's to answer, and the release before's outcome that the hold path took,
-// which the last try answered, is logged once when that try ends where no commit logged it: that
-// release's refusal, or its bytes the write was refused after (logAnswered).
+// Ledger.Commit refuses it too), and both are made before the next try. Each stop counts a try,
+// except the first stop at each document after the first (stopsFree). After maxSpellingTries
+// counted stops the next try spells and searches under its lock, once, so no write is refused for
+// its tree changing under it. Its error is a wait for a place or a spelling that ctx ended; a
+// spelling's own refusal is the next try's to answer, and the release before's outcome that the
+// hold path took, which the last try answered, is logged once when that try ends where no commit
+// logged it: that release's refusal, or its bytes the write was refused after (logAnswered).
 func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error {
 	run := &spellRun{service: s}
 	defer run.end()
@@ -159,7 +158,11 @@ func (s *Service) spellInRunAs(ctx context.Context, artifactID, path string, for
 	form = heldForm(path, form)
 	var spelling pmdoc.DocumentSpelling
 	var err error
-	switch run := spellRunFrom(ctx); {
+	run := spellRunFrom(ctx)
+	if run == nil {
+		s.places.mayTake(ctx, false)
+	}
+	switch {
 	case tree == nil || !pmdoc.HoldsCandidate(tree):
 		spelling, err = form.Spell(tree)
 	case run != nil:
@@ -181,6 +184,7 @@ func (s *Service) spellAlone(ctx context.Context, artifactID, path string, form 
 	defer place.release()
 	spelling, err := s.spellWithin(place, path, form, tree)
 	if err == nil {
+		noteSpelling(artifactID, path, spelling)
 		s.logBounds(issueOf(ctx, artifactID), artifactID, path, spelling)
 	} else {
 		s.logHeldRefusal(issueOf(ctx, artifactID), artifactID, path, err)
@@ -399,7 +403,7 @@ func (r *spellRun) foreseesAsWritten(artifactID string, vector crdt.StateVector)
 }
 
 func (r *spellRun) keep(spelled runSpelling) int {
-	noteRunSpelling(spelled)
+	noteSpelling(spelled.artifactID, spelled.path, spelled.spelling)
 	r.spelled = append(r.spelled, spelled)
 	return len(r.spelled) - 1
 }
@@ -466,7 +470,7 @@ func (r *spellRun) spellMissed(ctx context.Context) error {
 	} else if len(needs) > 0 {
 		r.document, r.path = needDoc, needPath
 	}
-	if r.tries > 0 && (r.settlement || r.document == "" || len(r.documents) == 0 || r.documents[r.document]) {
+	if r.tries > 0 && !r.stopsFree() {
 		r.service.countSpellingEvent(spellingEventRetry)
 		r.service.log().Info("dispatch: a write let go of its lock to spell again",
 			"artifact", r.document, "path", alertPath(r.path), "try", r.tries+1)
@@ -510,19 +514,20 @@ func (r *spellRun) spellBefore(ctx context.Context, wanted wantedSpelling) (pmdo
 	return spelling, index, err
 }
 
+func (r *spellRun) stopsFree() bool {
+	return !r.settlement && r.document != "" && len(r.documents) > 0 && !r.documents[r.document]
+}
+
 func (r *spellRun) counted() {
+	if !r.stopsFree() {
+		r.tries++
+	}
 	if !r.settlement && r.document != "" {
 		if r.documents == nil {
 			r.documents = make(map[string]bool)
 		}
-		if !r.documents[r.document] {
-			r.documents[r.document] = true
-			if len(r.documents) > 1 {
-				return
-			}
-		}
+		r.documents[r.document] = true
 	}
-	r.tries++
 }
 
 func (r *spellRun) startTry() {
