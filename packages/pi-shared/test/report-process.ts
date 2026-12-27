@@ -14,8 +14,8 @@ export async function runReportingProcess(options: {
     [
       process.execPath,
       "--preload",
-      join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts"),
-      join(import.meta.dir, options.script),
+      join(import.meta.dir, "host-stub.ts"),
+      options.script,
       ...options.args,
     ],
     {
