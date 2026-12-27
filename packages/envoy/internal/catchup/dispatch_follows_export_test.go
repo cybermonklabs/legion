@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func AnswerFollowsListingForTest(s *Service, answer func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error)) func() {
@@ -28,6 +30,14 @@ func AdvanceFollowsClockForTest(s *Service, d time.Duration) {
 	defer s.follows.mu.Unlock()
 	at := s.follows.now().Add(d)
 	s.follows.now = func() time.Time { return at }
+}
+
+// FollowsTopicInFlightForTest reports whether s holds a followers read of request's topic in flight.
+func FollowsTopicInFlightForTest(s *Service, request listenerwire.CatchupDispatchFollowsRequest) bool {
+	topic, _ := contracts.TopicOfForms(request.Forms)
+	s.follows.mu.Lock()
+	defer s.follows.mu.Unlock()
+	return s.follows.active[topic]
 }
 
 // FollowsInFlightForTest is how many topics hold a followers read in flight on s.

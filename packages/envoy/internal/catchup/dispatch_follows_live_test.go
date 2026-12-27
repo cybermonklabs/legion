@@ -41,7 +41,24 @@ func followsRequest(forms ...string) listenerwire.CatchupDispatchFollowsRequest 
 	return listenerwire.CatchupDispatchFollowsRequest{RequestID: newRequestID(), Forms: forms}
 }
 
+// followers is followersOnce once no replica of the rig holds a followers read of request's topic in
+// flight, which a replica releases only after it published the answer.
 func followers(t *testing.T, d *dispatchCase, request listenerwire.CatchupDispatchFollowsRequest) listenerwire.CatchupDispatchFollowsAnswer {
+	t.Helper()
+	testwait.Until(t, "the topic's earlier followers read to release its admission", func() (string, bool) {
+		d.r.replicas.mu.Lock()
+		defer d.r.replicas.mu.Unlock()
+		for _, p := range d.r.replicas.all {
+			if catchup.FollowsTopicInFlightForTest(p.service, request) {
+				return p.name, false
+			}
+		}
+		return "", true
+	})
+	return followersOnce(t, d, request)
+}
+
+func followersOnce(t *testing.T, d *dispatchCase, request listenerwire.CatchupDispatchFollowsRequest) listenerwire.CatchupDispatchFollowsAnswer {
 	t.Helper()
 	answer := asked[listenerwire.CatchupDispatchFollowsAnswer]{}
 	ch := requestAsync[listenerwire.CatchupDispatchFollowsAnswer](t, d.dispatch, followsEndpoint(t), encode(t, request))
@@ -648,7 +665,7 @@ func TestTheFollowsLimiterAdmitsFortyAndRefusesTheFortyFirst(t *testing.T) {
 	request := followsRequest(forms...)
 	first := requestAsync[listenerwire.CatchupDispatchFollowsAnswer](t, d.dispatch, followsEndpoint(t), encode(t, request))
 	testwait.Receive(t, "first followers listing", held.Held())
-	followsUnavailable(t, followers(t, d, request))
+	followsUnavailable(t, followersOnce(t, d, request))
 	if !strings.Contains(metricText(d.a.service), `envoy_catchup_follows_refusals_total{reason="in_flight"} 1`) {
 		t.Fatal("second in-flight topic was not counted")
 	}

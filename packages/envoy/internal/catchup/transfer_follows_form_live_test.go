@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -202,9 +204,32 @@ func requestAsyncAnswer[A listenerwire.CatchupWireType](t *testing.T, c *context
 	return answer
 }
 
-// textsOf sends c's texts request of digests and answers its answer, which must decode against that
-// request (listenerwire.DecodeCatchupTextsAnswer).
+// awaitTextsIdle waits until no replica of the rig holds a texts request of c: a replica releases a
+// request only after it published the answer, so the next one can arrive while it still holds it.
+func (c *contextClient) awaitTextsIdle() {
+	c.t.Helper()
+	testwait.Until(c.t, "the context's earlier texts request to release its admission", func() (string, bool) {
+		c.r.replicas.mu.Lock()
+		defer c.r.replicas.mu.Unlock()
+		for _, p := range c.r.replicas.all {
+			if catchup.TextsInFlightForTest(p.service, c.sid, c.ctx) {
+				return p.name, false
+			}
+		}
+		return "", true
+	})
+}
+
+// textsOf is textsOnce once no earlier texts request of c is in flight (awaitTextsIdle).
 func textsOf(t *testing.T, c *contextClient, digests ...string) listenerwire.CatchupTextsAnswer {
+	t.Helper()
+	c.awaitTextsIdle()
+	return textsOnce(t, c, digests...)
+}
+
+// textsOnce sends c's texts request of digests and answers its answer, which must decode against that
+// request (listenerwire.DecodeCatchupTextsAnswer).
+func textsOnce(t *testing.T, c *contextClient, digests ...string) listenerwire.CatchupTextsAnswer {
 	t.Helper()
 	request := listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: digests}
 	return textsAnswer(t, c, request, encode(t, request))
@@ -219,6 +244,7 @@ func textsBody(t *testing.T, c *contextClient, digests []string) listenerwire.Ca
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.awaitTextsIdle()
 	return textsAnswer(t, c, request, body)
 }
 
@@ -258,6 +284,7 @@ func TestTextsReadReturnsOnlyTheContextsCoveredTextsInRequestOrder(t *testing.T)
 	c.unfollowed(betaTopic)
 	admitted(t, "the replacement registration of beta", c.registerWith(c.registerRequest(betaTopic)))
 	admitted(t, "the replacement registration of gamma", c.registerWith(c.registerRequest(gammaTopic)))
+	landedHead(t, r, c)
 	recent := textsOf(t, c, topicDigests(t, []string{betaTopic})...)
 	if recent.Result == nil || !slices.Equal(recent.Result.Texts, []string{betaTopic}) {
 		t.Errorf("the recently touched registration's text answered %+v, want beta", recent)

@@ -423,6 +423,7 @@ func TestMaxAndWaitBoundsAreEnforced(t *testing.T) {
 		}
 		refusedWith(t, bound.name, answer, listenerwire.CatchupRefusalBadRequest)
 	}
+	c.awaitStoredReadIdle()
 	_, encoded, err := c.storedReadBody(testnats.Context(t), must(listenerwire.EncodeCatchup(readAfter(betaTopic, rc.identity, 0, 1))))
 	if err != nil {
 		t.Fatal(err)

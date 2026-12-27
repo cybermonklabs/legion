@@ -121,7 +121,7 @@ func TestTextsServesOneRequestOfAContextAtATime(t *testing.T) {
 	case <-testnats.Context(t).Done():
 		t.Fatal("the first texts request never read its text")
 	}
-	second := textsOf(t, c, digests...)
+	second := textsOnce(t, c, digests...)
 	if second.Refusal == nil || second.Refusal.Code != listenerwire.CatchupRefusalUnavailable || second.Refusal.Reason != "" ||
 		second.Refusal.RetryAfterMs == nil || *second.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 		t.Errorf("the texts request sent while the first was served answered %+v, want unavailable with the %d ms retry and no reason", second, listenerwire.CatchupUnavailableRetryAfterMs)
@@ -165,7 +165,7 @@ func TestTextsHoldsItsContextUntilItsAnswerIsPublished(t *testing.T) {
 	request := listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: digests}
 	first := collectionAsync(c, listenerwire.CatchupVerbTexts, encode(t, request))
 	testwait.Receive(t, "the first texts answer, built and not yet published", reached)
-	if second := textsOf(t, c, digests...); second.Refusal == nil || second.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+	if second := textsOnce(t, c, digests...); second.Refusal == nil || second.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
 		t.Errorf("the texts request sent while the first answer waited to be published answered %+v, want unavailable", second)
 	}
 	release()
