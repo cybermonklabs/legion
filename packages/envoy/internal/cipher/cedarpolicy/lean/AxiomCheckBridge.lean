@@ -15,7 +15,7 @@ import CipherProof.Proof.Small
 import CipherProof.Proof.Scoped
 import CipherProof.Proof.Init
 import CipherProof.Proof.Keys
-import CipherProof.Proof.CredentialStep
+import CipherProof.Proof.CredentialLoop
 import CipherProof.Proof.TimeDate
 import CipherProof.Controls.SliceRange
 

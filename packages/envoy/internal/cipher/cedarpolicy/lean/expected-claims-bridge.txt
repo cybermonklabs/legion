@@ -56,8 +56,8 @@ Perennial.CipherBridge.wp_uid
 Perennial.CipherBridge.wp_Policy_Effect
 Perennial.CipherBridge.wp_scopedEntity
 
-# One pass of the loop over the credentials, for a row whose name is not empty and is new. The loop
-# and the rows that make compile return an error are not proved.
+# The loop over the credentials, for rows whose names are not empty and are distinct. The rows that
+# make compile return an error are not proved.
 Perennial.CipherBridge.wp_slice_for_range
 CipherProof.Controls.count_three
 CipherProof.Controls.return_first
@@ -66,6 +66,11 @@ Perennial.CipherBridge.credKey_ne_profKey
 Perennial.CipherBridge.profKey_inj
 Perennial.CipherBridge.wp_credential_body_notApp_freshName
 Perennial.CipherBridge.wp_credential_body_app_freshName
+Perennial.CipherBridge.credNames_step
+Perennial.CipherBridge.credView_fresh
+Perennial.CipherBridge.credViews_step_app
+Perennial.CipherBridge.credViews_step_notApp
+Perennial.CipherBridge.wp_credential_loop_distinctNonEmptyNames
 
 # Package initialisation. The second is given fmt's initialiser, and the third is given types'.
 # Neither of those is proved.

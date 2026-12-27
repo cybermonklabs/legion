@@ -186,7 +186,7 @@ phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawha
 # bodies that the proofs are about stand in the translated compile.
 phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset CipherProof.Controls.Instances \
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
-  CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.CredentialStep \
+  CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.CredentialLoop \
   CipherProof.Proof.TimeDate CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
