@@ -35,6 +35,12 @@ func provisionLastSeqStream(t *testing.T, rig *lastseqfault.Rig) {
 	bustest.ProvisionStream(t, rig.Cluster.URLs(), testnatsstream.Settings{Replicas: 3})
 }
 
+func publishGivesUp(start, _ time.Time) time.Time { return start.Add(bus.PublishBound) }
+
+func recordWindowGivesUp(start, _ time.Time) time.Time {
+	return start.Add(sendRequestBound(takeoverRecordWindow))
+}
+
 // lastSeqListener is a listener's delivery configuration (newListenerDeliveryHarnessOn) on a
 // connection of its own to url, named name, with its stores' buckets on the rig's cluster.
 func lastSeqListener(t *testing.T, url, name string) listenerDeliveryHarness {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type NatsConnection, StringCodec } from "nats";
@@ -7,6 +7,16 @@ export type Json = Record<string, unknown>;
 
 export function note(line: string): void {
   console.log(`   ${line}`);
+}
+
+/**
+ * Records that this run reported the case NAME, in the file `LEGION_E2E_CASE_RECEIPTS` names.
+ * A run outside a build Job, where that name is unset, records nothing.
+ */
+export function reportCase(name: string): void {
+  const receipts = process.env.LEGION_E2E_CASE_RECEIPTS;
+  if (receipts === undefined || receipts === "") return;
+  appendFileSync(receipts, `${name}\n`);
 }
 
 export async function dispatchCall(
