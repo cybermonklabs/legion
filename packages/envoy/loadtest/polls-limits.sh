@@ -4,9 +4,9 @@
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #     [--page-scenario <scenario.json> [--scenario-check-version <version>]]
 #
-# Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
-# it refuses a checkout whose HEAD is another commit. It holds LOADTEST_ROOT for its whole run
-# (common.sh), as run-series.sh does, and writes everything under <out>:
+# loadgen, stack.sh and routes-polls.txt are this checkout's, whatever commit <head> names. It holds
+# LOADTEST_ROOT for its whole run (common.sh), as run-series.sh does, and writes everything under
+# <out>:
 #
 #   1. The seed, made once by the base's server: stack.sh setup with LOADTEST_DISPATCH_COMMIT=<base>,
 #      start, and seed --force --polls. With LOADTEST_REUSE_SEED=1, and always for --step control,
@@ -127,9 +127,6 @@ case $reuse_seed in 0 | 1) ;; *) die "LOADTEST_REUSE_SEED takes 0 or 1, not '$re
 commit_of() { git -C "$SRC" rev-parse --verify --quiet "$1^{commit}" || die "'$1' names no commit in $SRC"; }
 base=$(commit_of "$base_rev")
 head=$(commit_of "$head_rev")
-checkout=$(git -C "$SRC" rev-parse HEAD)
-[ "$checkout" = "$head" ] ||
-  die "run polls-limits.sh from a checkout of the head $head, so that loadgen, stack.sh and routes-polls.txt are the head's; $SRC is at $checkout"
 if [ -n "$control_src" ]; then
   [ -d "$control_src/packages/envoy/cmd/dispatch" ] || die "--control-src $control_src holds no packages/envoy/cmd/dispatch"
   control_src=$(cd -- "$control_src" && pwd -P)

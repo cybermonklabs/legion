@@ -21,7 +21,8 @@ rig() {
 #!/usr/bin/env bash
 case "${*: -1}" in
   'base^{commit}') echo base-commit ;;
-  'head^{commit}' | HEAD) echo head-commit ;;
+  'head^{commit}') echo head-commit ;;
+  HEAD) echo harness-commit ;;
   *) exit 2 ;;
 esac
 BASH
