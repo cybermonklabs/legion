@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -35,4 +36,9 @@ func (p *Pool) BeginTx(ctx context.Context, options pgxpool.TxOptions) error {
 
 func (p *Pool) begin(ctx context.Context, options pgxpool.TxOptions) error {
 	return p.pool.BeginTx(ctx, options)
+}
+
+// SendBatchInOneTrip sends batch in one exchange, on a bare connection at the present.
+func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) error {
+	return p.pool.SendBatch(ctx, batch)
 }

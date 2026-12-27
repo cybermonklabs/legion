@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -558,7 +559,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if documentPlays(artifact, model.ArtifactRolePlan) {
+	if documentPlays(artifact, documentwire.ArtifactRolePlan) {
 		writeError(w, r, apicode.PlanApprovedByReview, fmt.Sprintf(
 			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
 			versionPrefix(requestAPIVersion(r))))
@@ -1003,7 +1004,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !documentPlays(artifact, model.ArtifactRolePlan) {
+	if !documentPlays(artifact, documentwire.ArtifactRolePlan) {
 		writeError(w, r, apicode.NotPlanDocument,
 			"only an issue's plan document (plan.md) is approved by a plan review")
 		return
