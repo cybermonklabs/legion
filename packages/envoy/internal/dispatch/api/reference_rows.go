@@ -161,9 +161,8 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (context.Context, refs.ReferencedByQuery, model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
 	if credential := actor.Credential; credential != nil && credential.Session != "" {

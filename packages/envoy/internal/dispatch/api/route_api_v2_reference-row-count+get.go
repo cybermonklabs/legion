@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-row-count", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
