@@ -1055,7 +1055,7 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
 	}
-	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 {
+	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 && !wait.held(r.clock()) {
 		delete(r.headWaits, head.key())
 	}
 	return left, true

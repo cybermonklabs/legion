@@ -540,7 +540,7 @@ func linkDeliveries(ctx context.Context, client *Client, _ string) ([]string, er
 	var ids []string
 	link := ""
 	for {
-		page, err := client.DeliveryPage(ctx, link)
+		page, err := client.DeliveryPage(ctx, "", link)
 		if err != nil {
 			return ids, err
 		}
