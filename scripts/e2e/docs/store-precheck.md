@@ -116,7 +116,7 @@ Every run of the command that the contract calls valid must exit 0, 2 or 3 with 
 the status must be the one the case states for that store (`clean` with exit 0, `refused` with exit 2, `unknown` with exit 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
 The rig never derives the status from the checks the command printed: each case states it from what it built.
 A run that could not read the store has every check unknown, no finding, no version and nothing reported.
-Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
+Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `not_applied` when not applied, `captured` when applied and the standing `upgrade_cutover` row's capture map says `captured` for it, and `unavailable_history` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
 Each receipt quotes, under `reported`, the `reported` entries of every step that printed a result.
 
 ## The cold upgrade check
@@ -134,6 +134,21 @@ After each such run of the command:
 - `reported` must be in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow
 
 - with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map)
+
+## A candidate that converts the store
+
+With `--candidate-tree`, the run decides, for each store before the candidate's command or boot reads it, whether the candidate converts it, as the candidate's own boot decides: every version the store's `schema_version` records is a migration of the candidate tree, a version of the candidate's `LossyVersions` (`packages/daemon/internal/store/migrations/embed.go`) is not recorded, and no `upgrade_cutover` row that is not `reversed` reads `converted` or `native`.
+A candidate that declares no `LossyVersions` converts no store, and with `--candidate-bin-dir` the run has no tree to read and judges every store as one the candidate does not convert.
+Each receipt notes the answer.
+Where the candidate converts the store:
+
+- the six refusing classes refuse nothing: no finding names one, and `reported` holds each of them twice, its in-workflow and its out-of-workflow rows, as it holds every other class; `obsolete_holds`, `legacy_agent_waits` and the writer census refuse as they do on any store
+
+- a fixture whose only refusal is a refusing class must make the command exit 0, and the candidate's boot must serve and record more versions, leave one `converted` cutover row, a standing `claim_holds` row for at least each in-workflow claim of `claim.suspended.operator` and `claim.suspended.controller`, a standing `person_holds` row for at least each in-workflow row of `hold.person`, and every claim a standing claim hold names in state `queued`
+
+- in `boot-late-writer`, the writer census under the conversion's locks refuses before any schema change: the refusal line's `migration` is 0, and the store records exactly its old versions
+
+- in `unknown-before-refusal`, `suspension_preservation` is `clean` with the stopped claims reported, and with `OTHER`'s rows left the command exits 3 with `writer_unknown` and no finding
 
 ## The cases
 

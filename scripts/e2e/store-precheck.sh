@@ -310,6 +310,31 @@ store_level() {
   sql "$1" "select case when exists (select 1 from schema_version where version > $old_newest) then 'upgrade-recorded'
     when exists (select 1 from schema_version where version = $old_newest) then 'old' else 'older' end"
 }
+candidate_embedded() {
+  find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
+    cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)'
+}
+candidate_lossy() {
+  local file=$cand_root/packages/daemon/internal/store/migrations/embed.go
+  [ -f "$file" ] || { echo '[]'; return; }
+  awk '/^var LossyVersions = \[\]int\{/ { on = 1; next } on && /^\}/ { exit } on' "$file" |
+    tr -cs '0-9' '\n' | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)'
+}
+candidate_converts() {
+  local db=$1 recorded standing=''
+  if [ -z "$candidate_tree" ]; then
+    echo false
+    return
+  fi
+  recorded=$(sql "$db" "$q_versions")
+  if [ "$(sql "$db" "select to_regclass('upgrade_cutover') is not null")" = t ]; then
+    standing=$(sql "$db" "select coalesce((select state from upgrade_cutover where state <> 'reversed'), '')")
+  fi
+  jq -n --argjson recorded "$recorded" --argjson embedded "$(candidate_embedded)" --argjson lossy "$(candidate_lossy)" \
+    --arg standing "$standing" \
+    '($recorded - $embedded | length) == 0 and any($lossy[]; . as $v | $recorded | index($v) == null)
+     and $standing != "converted" and $standing != "native"'
+}
 cold_class_values() {
   cat <<'SQL'
   (10, 'claim.suspended.operator', '259:33 301:52', true),
@@ -697,25 +722,27 @@ expect_failure() {
 }
 cold_shown="the cold upgrade check's class predicates (cold_classes_sql in scripts/e2e/store-precheck.sh)"
 expect_cold() {
-  local step=$1 database=$2 level cold
+  local step=$1 database=$2 level cold converts
   level=$(store_level "$database")
   if [ "$level" != old ]; then
     case_note "$step: the store is not one of the old commit with no upgrade version recorded ($level), so the cold check's classes were not read"
     return 0
   fi
+  converts=$(candidate_converts "$database")
+  case_note "$step: the candidate converts this store: $converts; where it does, no cold-check class refuses and every class is reported in and out of the workflow"
   cold=$(readback "$step: the cold upgrade check's classes" "$database" "$(cold_classes_sql)" "$cold_shown")
-  expect_step "$step" "the findings of cold-check classes are exactly its refusing classes with in-workflow rows, with those rows and issues" '
+  expect_step "$step" "the findings of cold-check classes are exactly its refusing classes with in-workflow rows, with those rows and issues, and none where the candidate converts the store" '
     ($cold | map(.class)) as $names
     | ([.result.findings[] | select(.condition as $c | $names | index($c) != null) | {condition, rows, issues: (.issues | sort)}] | sort_by(.condition))
-      == ([$cold[] | select(.stops and .in_workflow > 0) | {condition: .class, rows: .in_workflow, issues: (.issues_in | sort)}] | sort_by(.condition))' \
-    --argjson cold "$cold"
-  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, all at 0 rows too, with those rows and issues, and nothing else" '
+      == ([$cold[] | select(.stops and ($converts | not) and .in_workflow > 0) | {condition: .class, rows: .in_workflow, issues: (.issues_in | sort)}] | sort_by(.condition))' \
+    --argjson cold "$cold" --argjson converts "$converts"
+  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, or twice where the candidate converts the store, all at 0 rows too, with those rows and issues, and nothing else" '
     ([.result.reported[] | {condition, out_of_workflow, rows, issues: (.issues | sort)}] | sort_by(.condition, .out_of_workflow))
-      == ([$cold[] | if .stops then {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | sort)}
+      == ([$cold[] | if .stops and ($converts | not) then {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | sort)}
            else ({condition: .class, out_of_workflow: false, rows: .in_workflow, issues: (.issues_in | sort)},
                  {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | sort)}) end]
           | sort_by(.condition, .out_of_workflow))' \
-    --argjson cold "$cold"
+    --argjson cold "$cold" --argjson converts "$converts"
   expect_step "$step" "reported is in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow" '
     ($cold | map(.class)) as $names
     | [.result.reported[] | [.migration, (.condition as $c | $names | index($c)), (if .out_of_workflow then 1 else 0 end)]] as $keys
@@ -728,7 +755,7 @@ expect_cold() {
   fi
 }
 expect_versions() {
-  local step=$1 database=$2 listed applied version
+  local step=$1 database=$2 listed applied version captured='{}'
   listed=$(jq -c '[.result.suspension_versions[]?.migration]' "$case_dir/steps/$step/step.json")
   applied=$(readback "$step: the listed versions schema_version records" "$database" \
     "select coalesce(json_agg(version order by version), '[]') from schema_version where version in (select jsonb_array_elements_text('$listed'::jsonb)::bigint)")
@@ -741,8 +768,13 @@ expect_versions() {
   fi
   expect_step "$step" "each listed version's applied flag is what the store's schema_version holds" \
     'all(.result.suspension_versions[]; .applied == (.migration as $m | $applied | index($m) != null))' --argjson applied "$applied"
-  expect_step "$step" "each listed version's history follows its applied flag" \
-    'all(.result.suspension_versions[]; .history == (if .applied then "unavailable_history" else "not_applied" end))'
+  if [ "$(sql "$database" "select to_regclass('upgrade_cutover') is not null")" = t ]; then
+    captured=$(readback "$step: the capture map of the standing cutover row" "$database" \
+      "select coalesce((select capture from upgrade_cutover where state <> 'reversed'), '{}'::jsonb)")
+  fi
+  expect_step "$step" "each listed version's history follows its applied flag, and is captured where the standing cutover row's capture map says so" \
+    'all(.result.suspension_versions[]; .history == (if .applied then (if $captured[.migration | tostring] == "captured" then "captured" else "unavailable_history" end) else "not_applied" end))' \
+    --argjson captured "$captured"
   if [ -n "$candidate_tree" ]; then
     for version in $(jq -r '.[]' <<<"$listed"); do
       check "$step: version $version is a migration of the candidate tree" \
@@ -1026,8 +1058,8 @@ applied_store() {
   expect_read "$step" clean "$db"
   expect_step "$step" "suspension_preservation is already_applied" \
     '.result.status == "clean" and (.result.checks[] | select(.name == "suspension_preservation") | .status) == "already_applied"'
-  expect_step "$step" "every listed version is applied with unavailable_history" \
-    '(.result.suspension_versions | length) >= 1 and all(.result.suspension_versions[]; .applied and .history == "unavailable_history")'
+  expect_step "$step" "every listed version is applied, with unavailable_history or, where a conversion captured it, captured" \
+    '(.result.suspension_versions | length) >= 1 and all(.result.suspension_versions[]; .applied and (.history == "unavailable_history" or .history == "captured"))'
 }
 case_already_applied() {
   local db rdb
@@ -1194,7 +1226,7 @@ migration_lock_awaited() {
   return 1
 }
 case_boot_late_writer() {
-  local cdb db candidate before after line
+  local cdb db candidate before after line converts
   candidate=$(find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
     cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
   new_database cdb control
@@ -1219,6 +1251,8 @@ case_boot_late_writer() {
   precheck post-stop "$db" PROOF
   expect_read post-stop clean "$db"
   before=$(readback "the versions the store records before the candidate's boot" "$db" "$q_versions")
+  converts=$(candidate_converts "$db")
+  case_note "the candidate converts this store: $converts; where it does, the census under the conversion's locks refuses before any schema change"
   migration_lock_take "$db"
   boot_launch cand PROOF "$db"
   check "cand: the candidate's boot passed its precheck and waits for the migration lock the rig holds" migration_lock_awaited cand "$db"
@@ -1229,13 +1263,19 @@ case_boot_late_writer() {
   line=$(jq -Rnc '[inputs | fromjson? | select(type == "object" and ((.level // "") | ascii_upcase) == "ERROR"
     and .status == "refused" and (.migration | type) == "number")] | last // null' "$case_dir/logs/cand.log")
   case_note "cand: the boot's refusal line: $line"
-  check "cand: the refusal came from a version's own transaction: migration names a candidate version the store did not record, not 0" \
-    jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
-    '$line != null and $line.migration > 0 and ($candidate | index($line.migration)) != null
-     and ($before | index($line.migration)) == null and ($after | index($line.migration)) == null'
-  check "cand: the boot recorded exactly the candidate versions below the one the line names that the store lacked" \
-    jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
-    '$line != null and $after == ($before + [$candidate[] | select(. < $line.migration)] | unique)'
+  if [ "$converts" = true ]; then
+    check "cand: the conversion refused before any schema change: migration 0, and the store records exactly its old versions" \
+      jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" \
+      '$line != null and $line.migration == 0 and $after == $before'
+  else
+    check "cand: the refusal came from a version's own transaction: migration names a candidate version the store did not record, not 0" \
+      jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
+      '$line != null and $line.migration > 0 and ($candidate | index($line.migration)) != null
+       and ($before | index($line.migration)) == null and ($after | index($line.migration)) == null'
+    check "cand: the boot recorded exactly the candidate versions below the one the line names that the store lacked" \
+      jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
+      '$line != null and $after == ($before + [$candidate[] | select(. < $line.migration)] | unique)'
+  fi
   check "cand: the line's applied is the number of versions the boot recorded" \
     jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" \
     '$line != null and $line.applied == (($after | length) - ($before | length))'
@@ -1250,6 +1290,25 @@ case_boot_late_writer() {
 }
 
 fixture_refusing='[]' fixture_legacy=null fixture_legacy_version='' fixture_obsolete='' fixture_reported=0
+fixture_kept='[]' fixture_obsolete_issues='[]'
+expect_conversion_kept() {
+  local db=$1 kept
+  check "the candidate converted the store: one converted cutover row stands" \
+    test "$(sql "$db" "select count(*) from upgrade_cutover where state = 'converted'")" = 1
+  kept=$(readback "the conversion's standing holds, and the claims they hold that are not queued" "$db" \
+    "select json_build_object('claim_holds', (select count(*) from claim_holds where consumed_at is null),
+      'person_holds', (select count(*) from person_holds where consumed_at is null),
+      'held_not_queued', (select count(*) from claims c join claim_holds h on h.token = c.token and h.consumed_at is null
+        where c.state <> 'queued'))")
+  check "the conversion keeps each operator or controller stop of an issue in the workflow as a standing claim hold" \
+    jq -ne --argjson kept "$kept" --argjson want "$fixture_kept" \
+    '$kept.claim_holds >= ([$want[] | select(.class == "claim.suspended.operator" or .class == "claim.suspended.controller") | .rows] | add // 0)'
+  check "the conversion keeps each person hold of an issue in the workflow as a standing person hold" \
+    jq -ne --argjson kept "$kept" --argjson want "$fixture_kept" \
+    '$kept.person_holds >= ([$want[] | select(.class == "hold.person") | .rows] | add // 0)'
+  check "each claim a standing hold names stays queued: the served candidate started none of them" \
+    jq -ne --argjson kept "$kept" '$kept.held_not_queued == 0'
+}
 oracle_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" "$@"; }
 legacy_wait_oracle() {
   local db=$1 file=$2 dir version scratch name v status err issue task generation found='[]' applied=0 i
@@ -1296,6 +1355,7 @@ SQL
 fixture_expectation() {
   local db=$1 level cold text obsolete migrations legacy_file obsolete_version
   fixture_refusing='[]' fixture_legacy=null fixture_legacy_version='' fixture_obsolete='' fixture_reported=0
+  fixture_kept='[]' fixture_obsolete_issues='[]'
   migrations=$cand_root/packages/daemon/internal/store/migrations
   level=$(store_level "$db")
   text=$(<"$cand_root/packages/daemon/internal/store/obsolete_holds_precheck.sql")
@@ -1305,8 +1365,10 @@ fixture_expectation() {
     obsolete=$(readback "the issues of the nonzero rows of obsolete_holds_precheck.sql" "$db" \
       "select coalesce(json_agg(distinct i order by i), '[]') from ($text) q cross join unnest(q.issues) i where q.rows > 0" \
       "the candidate's packages/daemon/internal/store/obsolete_holds_precheck.sql: the issues of its nonzero rows")
+    fixture_obsolete_issues=$obsolete
     fixture_refusing=$(jq -nc --argjson cold "$cold" --argjson obsolete "$obsolete" \
       '[$cold[] | select(.stops and .in_workflow > 0) | .issues_in[]] + $obsolete | unique')
+    fixture_kept=$(jq -nc --argjson cold "$cold" '[$cold[] | select(.stops and .in_workflow > 0) | {class, rows: .in_workflow}]')
     fixture_reported=$(jq -n --argjson cold "$cold" '[$cold[] | select(if .stops then .out_of_workflow > 0 else .rows > 0 end)] | length')
   fi
   obsolete_version=$(find "$migrations" -maxdepth 1 -name '*_obsolete_holds.up.sql' -printf '%f\n' | cut -d_ -f1)
@@ -1361,16 +1423,21 @@ restore_dump() {
   printf -v "$var" '%s' "$restored"
 }
 case_fixture() {
-  local dump=$1 db project old_versions missing expected state_before state_after
+  local dump=$1 db project old_versions missing expected state_before state_after converts
   restore_dump "$dump" db
   readback "schema_version of the restored store" "$db" "$q_schema_state" >/dev/null
   readback "the boots of the restored store" "$db" "$q_boots" >/dev/null
   project=$(readback "the projects of the restored store's boots" "$db" "select coalesce(string_agg(distinct project, ','), '') from daemon_boot")
   [[ $project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "the restored store's boots name '$project', not one project"
   fixture_expectation "$db"
+  converts=$(candidate_converts "$db")
+  if [ "$converts" = true ]; then
+    fixture_refusing=$fixture_obsolete_issues
+    case_note "the candidate converts this store, so the stops of $fixture_kept are kept by the conversion and reported, not refused"
+  fi
   if [ "$fixture_refusing" != '[]' ] || jq -e '. != null and .rows > 0' <<<"$fixture_legacy" >/dev/null; then
     expected=refused
-  elif [ "$fixture_reported" -gt 0 ]; then
+  elif [ "$fixture_reported" -gt 0 ] || { [ "$converts" = true ] && [ "$fixture_kept" != '[]' ]; }; then
     expected=clean
   else
     fail "the readbacks found no row of a condition the command refuses or reports in the restored store"
@@ -1399,6 +1466,9 @@ case_fixture() {
     state_after=$(readback "schema_version after the candidate's boot" "$db" "$q_schema_state")
     check "the candidate's boot passed the backstop and migrated: schema_version grew" \
       jq -ne --argjson a "$state_before" --argjson b "$state_after" '$b.versions > $a.versions and $b.newest > $a.newest'
+    if [ "$converts" = true ]; then
+      expect_conversion_kept "$db"
+    fi
     daemon_stop cand 0
   fi
 }
@@ -1448,7 +1518,7 @@ case_server_error_control() {
   check "the same session would pass if the store were older than the old commit, so only the store's age decides" server_error_ok post-stop true
 }
 case_unknown_before_refusal() {
-  local dump=$fixtures/suspended-claims.dump db project old_versions
+  local dump=$fixtures/suspended-claims.dump db project old_versions converts
   [ -n "$fixtures" ] && [ -f "$dump" ] || fail "the case restores suspended-claims.dump, which --fixtures does not hold"
   restore_dump "$dump" db
   project=$(readback "the projects of the restored store's boots" "$db" "select coalesce(string_agg(distinct project, ','), '') from daemon_boot")
@@ -1456,20 +1526,35 @@ case_unknown_before_refusal() {
   old_versions=$(find "$old_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | cut -d_ -f1 | sort -u | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
   [ "$(sql "$db" "select count(*) from jsonb_array_elements_text('$old_versions'::jsonb) v where v::bigint not in (select version from schema_version)")" = 0 ] ||
     fail "the restored store lacks a migration of the old commit, so an old daemon of OTHER would migrate it first"
-  precheck refusal-alone "$db" "$project"
-  expect_read refusal-alone refused "$db"
-  expect_step refusal-alone "writer_census clean, suspension_preservation refused with a finding" \
-    '.result.checks[0].status == "clean" and .result.checks[3].status == "refused" and ([.result.findings[] | select(.migration != 0)] | length) > 0'
+  converts=$(candidate_converts "$db")
+  if [ "$converts" = true ]; then
+    case_note "the candidate converts this store, so suspension_preservation refuses nothing here: the case shows the unknown census beside a check the conversion keeps clean"
+    precheck refusal-alone "$db" "$project"
+    expect_read refusal-alone clean "$db"
+    expect_step refusal-alone "writer_census clean, suspension_preservation clean with the stopped claims reported" \
+      '.result.checks[0].status == "clean" and .result.checks[3].status == "clean" and .result.findings == []
+       and any(.result.reported[]; .out_of_workflow == false and .rows > 0)'
+  else
+    precheck refusal-alone "$db" "$project"
+    expect_read refusal-alone refused "$db"
+    expect_step refusal-alone "writer_census clean, suspension_preservation refused with a finding" \
+      '.result.checks[0].status == "clean" and .result.checks[3].status == "refused" and ([.result.findings[] | select(.migration != 0)] | length) > 0'
+  fi
   daemon_start old_b old OTHER "$db"
   daemon_stop old_b 0
   readback "the boots after OTHER's old daemon stopped" "$db" "$q_boots" >/dev/null
   precheck unknown-first "$db" "$project"
   expect_read unknown-first unknown "$db"
-  expect_step unknown-first "an unknown before a refusal: writer_census unknown with writer_unknown and suspension_preservation still refused print unknown and exit 3" \
-    '.result.checks[0].status == "unknown" and .result.error == "writer_unknown" and .result.checks[3].status == "refused" and .result.status == "unknown" and .exit == 3'
-  check "unknown-first lists the refusal's findings as refusal-alone printed them" \
-    jq -ne --slurpfile a "$case_dir/steps/refusal-alone/step.json" --slurpfile b "$case_dir/steps/unknown-first/step.json" \
-    '($a[0].result.findings | length) > 0 and $a[0].result.findings == $b[0].result.findings'
+  if [ "$converts" = true ]; then
+    expect_step unknown-first "writer_census unknown with writer_unknown beside a clean suspension_preservation prints unknown and exits 3, with no finding" \
+      '.result.checks[0].status == "unknown" and .result.error == "writer_unknown" and .result.checks[3].status == "clean" and .result.status == "unknown" and .exit == 3 and .result.findings == []'
+  else
+    expect_step unknown-first "an unknown before a refusal: writer_census unknown with writer_unknown and suspension_preservation still refused print unknown and exit 3" \
+      '.result.checks[0].status == "unknown" and .result.error == "writer_unknown" and .result.checks[3].status == "refused" and .result.status == "unknown" and .exit == 3'
+    check "unknown-first lists the refusal's findings as refusal-alone printed them" \
+      jq -ne --slurpfile a "$case_dir/steps/refusal-alone/step.json" --slurpfile b "$case_dir/steps/unknown-first/step.json" \
+      '($a[0].result.findings | length) > 0 and $a[0].result.findings == $b[0].result.findings'
+  fi
 }
 
 case_leak_scan() {
