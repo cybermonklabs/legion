@@ -281,6 +281,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parent != nil {
 		parentKey = *parent
 	}
+	if err := refuseMissingPatchIssues(ctx, s.deps.Store.Pool, key, parentKey); err != nil {
+		return issueWriteResult{}, err
+	}
 	targets := waits
 	if input.NeedsAdd != nil {
 		targets = needsAddWaits(blockerAdds)
