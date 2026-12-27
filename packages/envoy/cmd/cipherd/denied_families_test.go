@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -57,23 +58,25 @@ func TestDeniedFamiliesRecord(t *testing.T) {
 				}
 			}
 			synctest.Test(t, func(t *testing.T) {
-				var log bytes.Buffer
+				var log logtest.Buffer
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()
 				go recordDeniedFamilies(ctx, clock.Real(), slog.New(logging.NewCloudHandler(&log)))
+				read := 0
 				for minute := range 3 {
 					synctest.Wait()
-					if records := recordsWith(log.String(), "auth service denied families", nil); len(records) != minute+1 {
+					written := log.String()
+					if records := recordsWith(written, "auth service denied families", nil); len(records) != minute+1 {
 						t.Fatalf("%d records at minute %d, want one at the start and one each minute", len(records), minute)
 					}
-					if got := natsgrant.ParseDeniedFamilies(log.Bytes()); !slices.Equal(got, c.want) {
+					older := strings.Repeat(`{"message":"auth service denied families","denied_families":["old"]}`+"\n", minute)
+					if got := natsgrant.ParseDeniedFamilies([]byte(older + written[read:])); !slices.Equal(got, c.want) {
 						t.Fatalf("the record at minute %d names %q, want %q", minute, got, c.want)
 					}
-					log.Reset()
-					log.WriteString(strings.Repeat(`{"message":"auth service denied families","denied_families":["old"]}`+"\n", minute+1))
+					read = len(written)
 					testwait.Idle(t, time.Minute-time.Nanosecond, "the recorder's own timer writes the next record a nanosecond after this span")
-					if early := len(recordsWith(log.String(), "auth service denied families", nil)) - minute - 1; early != 0 {
-						t.Fatalf("%d records between minute %d and the next, want none", early, minute)
+					if early := log.String()[read:]; early != "" {
+						t.Fatalf("the recorder wrote %q between minute %d and the next, want nothing", early, minute)
 					}
 					testwait.Idle(t, time.Nanosecond, "the recorder's own timer writes the next record at the end of this span")
 				}

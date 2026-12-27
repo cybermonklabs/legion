@@ -549,7 +549,8 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 		{"an edge listener's machine id that the list omits", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a proof-frontier project", "proof-frontier/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"an edge listener's project", "edge-listener/example-machine/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
-		{"an entry read with the auth service off", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
+		{"a listener's entry with no hub", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
+		{"an edge listeners' list with the auth service off", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", true},
 		{"two entries", "listener/" + firstHalf + "\n" + secondHalf + "/*", "BROKER_NATS_SERVICES: ", false},
 	} {
 		t.Run("a seed in "+row.name, func(t *testing.T) {
