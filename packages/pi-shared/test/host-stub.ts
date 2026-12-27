@@ -11,8 +11,7 @@
  * once as the extension loads, and the clipboard `/whoami` copies to. The plugins' suites replace
  * them with `test/host-registry.ts` and a clipboard, and pi-envoy's `omp-client.ts` runs the real
  * extension against the same stand-ins. A Bun runtime plugin is how a process that is not
- * `bun test` does that, so this module is loaded with `bun --preload` ahead of the entry, before
- * the extension's own import of the registry is resolved.
+ * `bun test` does that, so this module is loaded with `bun --preload` ahead of the entry.
  */
 import { plugin } from "bun";
 import { hostAgentRegistryMock } from "./host-registry";
