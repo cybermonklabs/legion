@@ -517,9 +517,9 @@ const (
 // consumer when it looked, or the read failed - and the start is the record's own. A record
 // naming no start leaves the start to the consumer call, which then creates the consumer at the
 // first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
-// passes is a caller's start to that call, so a create lowers it to the floor the session's
-// resume record holds plus one when that is lower and that resume record names the stream's
-// identity, and clamps a start past the sequence after the stream's last to the stream's first
+// passes is a caller's start to that call, so a create lowers it to the lowest floor that counts
+// among the session's resume records plus one when that is lower and the last of them names the
+// stream's identity, and clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
@@ -664,16 +664,16 @@ func versionPart(version string, i int) (int, bool) {
 // none, unless its client reads its relay subject unasked (readsUnaskedRelay), and one that this
 // listener can give none. The consumer is created at the sequence after its
 // resume point's seq when that point carries a seq, 0 included (which gives sequence 1), and names
-// the stream's current identity. The consumer call lowers that start to the floor the session's
-// resume record holds plus one when that is lower and the record names the same identity, and
-// clamps a start past the sequence after the stream's last to the stream's first sequence: a
+// the stream's current identity. The consumer call lowers that start to the lowest floor that counts
+// among the session's resume records plus one when that is lower and the last of them names the same
+// identity, and clamps a start past the sequence after the stream's last to the stream's first sequence: a
 // resume point above what the session's last delete recorded creates the consumer at that record,
 // which hands the session everything stored since, and one past the stream's end, with no record
 // to lower it, creates it at the stream's first sequence, which hands it every message the stream
 // holds on its filters (bus.SessionConsumers.Ensure). The answer's consumer_start and the session
 // entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
-// naming another identity, starts at the resume record's floor plus one when the record matches
+// naming another identity, starts at that lowest floor plus one when the last record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
@@ -865,12 +865,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
 	if refusal != nil {
-		if kept.start > 0 {
-			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
+		if kept.start.Seq > 0 {
+			m.keepStart(body.SessionID, keptCreate{start: create.Kept, cause: refusal.Error})
 		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
-	if kept.start > 0 {
+	if kept.start.Seq > 0 {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 	}
 	return outcome, nil, unlock
@@ -931,7 +931,7 @@ type consumerCreate struct {
 // registration creates the consumer at that start (bus.SessionConsumers.Prepare's kept), so the
 // session is never started later than it was told, and its answer warns of the failure.
 type keptCreate struct {
-	start uint64
+	start bus.KeptStart
 	cause string
 }
 
@@ -939,7 +939,7 @@ type keptCreate struct {
 // consumer failed after its last registration was answered, and why.
 func (k keptCreate) warning(sessionID string) string {
 	return fmt.Sprintf("the create of the consumer of %s failed after its last registration was answered (%s); this registration creates it again from stream sequence %d, the start that registration was answered",
-		sessionID, k.cause, k.start)
+		sessionID, k.cause, k.start.Seq)
 }
 
 func (m *sessionDelivery) inFlight(sessionID string) *consumerCreate {
@@ -1073,7 +1073,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			if m.kept == nil {
 				m.kept = make(map[string]keptCreate)
 			}
-			m.kept[sessionID] = keptCreate{start: creating.start.StartSeq, cause: err.Error()}
+			m.kept[sessionID] = keptCreate{start: create.Kept, cause: err.Error()}
 		}
 	}
 	close(creating.done)
