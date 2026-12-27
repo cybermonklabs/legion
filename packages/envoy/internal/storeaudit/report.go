@@ -216,7 +216,7 @@ type ObservationPlan struct {
 	// Window is how long the start runs on from its barrier.
 	Window time.Duration `json:"window_ns"`
 	// Serving is how long a start that serves runs on from its serving point, where it names its
-	// missing store again each log period.
+	// missing store again each log period, or where the run's starts share a floor.
 	Serving time.Duration `json:"serving_ns,omitempty"`
 	// Retries is whether the start runs on until its driven event was retried twice.
 	Retries bool `json:"retries,omitempty"`

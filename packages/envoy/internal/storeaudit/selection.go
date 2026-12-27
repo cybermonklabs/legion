@@ -93,8 +93,8 @@ func ProcessOf(list storesites.List, name string) (storesites.Process, error) {
 	return list.Processes[i], nil
 }
 
-// OwnHubFloor is the combined serving and planned observation duration required by the registered
-// readiness probe for an own-hub run. Other run selections have no probe floor.
+// OwnHubFloor is how long the starts of an own-hub run serve together at least: as long as the
+// registered readiness probe takes to fail. Other run selections have no probe floor.
 func OwnHubFloor(p storesites.Process, run RunSelection) (time.Duration, error) {
 	if run.Scenario != ScenarioOwn {
 		return 0, nil

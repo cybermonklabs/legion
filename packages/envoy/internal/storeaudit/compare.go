@@ -249,16 +249,12 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 	if err != nil {
 		return err
 	}
-	var planned, served time.Duration
+	var planned time.Duration
 	for _, start := range report.Starts {
-		planned += start.Observation.Plan.Window
-		served += start.Observation.Served
+		planned += start.Observation.Plan.Serving
 	}
 	if planned < floor {
-		return fmt.Errorf("own-hub observation plans total %s, less than the register's readiness floor of %s", planned, floor)
-	}
-	if served < floor {
-		return fmt.Errorf("own-hub starts served for %s together, less than the register's readiness floor of %s", served, floor)
+		return fmt.Errorf("own-hub starts plan to serve for %s together, less than the register's readiness floor of %s", planned, floor)
 	}
 	return nil
 }

@@ -85,12 +85,21 @@ func (r run) window(list storesites.List) time.Duration {
 	return audit.ObservationWindow(list, r.process.Name, r.settings)
 }
 
-func (r run) planned(list storesites.List, i int) time.Duration {
-	window := r.window(list)
-	if i < audit.RunStarts-1 {
-		return window
+// planned is how long start i is observed. Starts that must serve share the run's floor from their
+// serving points, and the first takes the larger part: the events it drives there come before its
+// window. Other starts have no such point, so the last one's window makes up the floor.
+func (r run) planned(list storesites.List, i int) audit.ObservationPlan {
+	plan, last := r.required.Plan(false), i == audit.RunStarts-1
+	plan.Window = r.window(list)
+	switch first := r.floor * 3 / 5; {
+	case r.required.Serves && last:
+		plan.Serving = max(plan.Serving, r.floor-first)
+	case r.required.Serves:
+		plan.Serving = max(plan.Serving, first)
+	case last:
+		plan.Window = max(plan.Window, r.floor-time.Duration(i)*plan.Window)
 	}
-	return max(window, r.floor-time.Duration(i)*window)
+	return plan
 }
 
 const (
@@ -267,8 +276,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			}
 			res.Events, res.remade, res.Sessions, report.Gates = drove.events, drove.remade, drove.sessions, drove.gates
 		}
-		plan, reached := r.required.Plan(false), s.began
-		plan.Window = r.planned(list, i)
+		plan, reached := r.planned(list, i), s.began
 		if !served.IsZero() {
 			reached = time.Now()
 		}
@@ -277,6 +285,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		observed := audit.Observation{Barrier: audit.ObservationBarrier(!served.IsZero(), !completed.IsZero(), false), Plan: plan}
 		end := reached.Add(observed.Plan.Window)
+		if shared := from.Add(plan.Serving); r.floor > 0 && !served.IsZero() && shared.After(end) {
+			end = shared
+		}
 		if floored := from.Add(r.floor - lasted); i == audit.RunStarts-1 && r.floor > 0 && floored.After(end) {
 			end = floored
 		}

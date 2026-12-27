@@ -1469,10 +1469,9 @@ func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity,
 	start.Began, start.Ended = "2026-12-26T10:00:00Z", "2026-12-26T10:00:15Z"
 	report.Starts = []audit.StartReport{start, start}
 	if run.Scenario == audit.ScenarioOwn {
-		report.Starts[1].Observation.Plan.Window = 24 * time.Second
-		report.Starts[1].Observation.Lasted = 24 * time.Second
-		report.Starts[1].Observation.Served = 25 * time.Second
-		report.Starts[1].Ended = "2026-12-26T10:00:35Z"
+		report.Starts[0].Observation.Plan.Serving, report.Starts[0].Observation.Served = 18*time.Second, 19*time.Second
+		report.Starts[0].Ended = "2026-12-26T10:00:20Z"
+		report.Starts[1].Observation.Plan.Serving, report.Starts[1].Observation.Served = 12*time.Second, 13*time.Second
 	}
 	if start.ServedAfter != "" {
 		report.Events = slices.Clone(storedEvents[run.Process])
@@ -1775,19 +1774,28 @@ func boundStoredReports(t *testing.T) {
 			both(r, own, func(report *audit.Report) {
 				report.Floor = "1ns"
 				for i := range report.Starts {
-					report.Starts[i].Observation.Plan.Window = 6 * time.Second
-					report.Starts[i].Observation.Lasted = 6 * time.Second
-					report.Starts[i].Observation.Served = 7 * time.Second
+					report.Starts[i].Observation.Plan.Serving = 6 * time.Second
 				}
 			})
-		}, "own-hub observation plans total 12s, less than the register's readiness floor of 30s"},
+		}, "own-hub starts plan to serve for 12s together, less than the register's readiness floor of 30s"},
+		{"own-hub windows that reach the floor with no time planned from the serving points", list, func(r stored) {
+			both(r, own, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan = audit.ObservationPlan{Window: 15 * time.Second}
+					report.Starts[i].Observation.Lasted = 15 * time.Second
+				}
+			})
+		}, "own-hub starts plan to serve for 0s together, less than the register's readiness floor of 30s"},
+		{"own-hub starts that share the floor otherwise in one build", list, func(r stored) {
+			starts := r.report(own, storeaudit).Starts
+			starts[0].Observation.Plan.Serving, starts[1].Observation.Plan.Serving = 17*time.Second, 13*time.Second
+		}, "start 1 was observed otherwise"},
 		{"own-hub serving shorter than the registered probe floor", list, func(r stored) {
 			both(r, own, func(report *audit.Report) {
 				report.Floor = "1ns"
-				report.Starts[0].Observation.Served = 4 * time.Second
-				report.Starts[1].Observation.Served = 25 * time.Second
+				report.Starts[1].Observation.Served = 11 * time.Second
 			})
-		}, "own-hub starts served for 29s together, less than the register's readiness floor of 30s"},
+		}, "start 2: the start ran on 11s after its serving point, less than 12s"},
 		{"own-hub floor follows the registered probe", longerProbe, func(stored) {}, "less than the register's readiness floor of 33s"},
 		{"own-hub floor follows the registered failure threshold", higherThreshold, func(stored) {}, "less than the register's readiness floor of 40s"},
 		{"own-hub floor does not read the free-form note", list, func(r stored) {
@@ -1795,8 +1803,8 @@ func boundStoredReports(t *testing.T) {
 		}, ""},
 		{"own-hub observation and serving meet the registered floor exactly", list, func(r stored) {
 			both(r, own, func(report *audit.Report) {
-				report.Starts[0].Observation.Served = 6 * time.Second
-				report.Starts[1].Observation.Served = 24 * time.Second
+				report.Starts[0].Observation.Served = 18 * time.Second
+				report.Starts[1].Observation.Served = 12 * time.Second
 			})
 		}, ""},
 		{"event completion inside both observation windows", list, func(r stored) {
