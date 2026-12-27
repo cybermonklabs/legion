@@ -1310,15 +1310,40 @@ create function public.agentsession_revoke_launch_tickets(p_sid uuid, p_request 
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     revoked integer;
+    kind text;
+    body jsonb;
+    pending bigint[];
+    reapers jsonb;
+    inc uuid;
+    cgroup bigint;
 begin
-    -- The caller names the stop it writes, and the log checks that the row is there: execute by
-    -- role alone must not turn an outstanding fork right into no-fork evidence.
-    if not exists (select 1 from public.events e where e.session_id = p_sid and e.seq = p_request
-        and e.kind in ('stop_requested', 'cgroup_retired')) then
+    select s.stop_pending, s.reapers into pending, reapers
+    from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    select e.kind, e.body into kind, body from public.events e
+    where e.session_id = p_sid and e.seq = p_request;
+    -- A row that once stood here is not authority: the request must be the session's own, still
+    -- pending, and a retirement must still hold the instance whose rights it revokes.
+    if kind = 'stop_requested' then
+        if not p_request = any(pending) then
+            raise sqlstate 'P1020' using message = 'the stop at that sequence is not pending';
+        end if;
+        update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
+        where session_id = p_sid and state = 'reserved';
+    elsif kind = 'cgroup_retired' then
+        inc := (body ->> 'incarnation')::uuid;
+        cgroup := (body ->> 'cgroup_id')::bigint;
+        if not coalesce(reapers -> ((body ->> 'executor_id') || '/' || (body ->> 'incarnation'))
+            -> 'retired_cgroup_ids' ? cgroup::text, false) then
+            raise sqlstate 'P1020' using message = 'that instance is not retired';
+        end if;
+        update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
+        where session_id = p_sid and state = 'reserved' and incarnation = inc and cgroup_id = cgroup;
+    else
         raise sqlstate 'P1020' using message = 'no stop of this session at that sequence revokes a launch right';
     end if;
-    update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
-    where session_id = p_sid and state = 'reserved';
     get diagnostics revoked = row_count;
     return revoked;
 end
@@ -1349,8 +1374,12 @@ begin
                 and coalesce((entry ->> 'fenced')::boolean, false) = false
                 and not exists (select 1 from public.events e
                     where e.session_id = p_sid and e.seq > t.seq
-                        and e.kind in ('processes_ended', 'processes_lost', 'cgroup_retired', 'calls_fenced')
-                        and e.body ->> 'incarnation' = p_incarnation::text)) > 0
+                        and e.body ->> 'incarnation' = p_incarnation::text
+                        and (e.kind = 'calls_fenced'
+                            or (e.kind in ('processes_ended', 'processes_lost')
+                                and (e.body ->> 'generation')::bigint = t.generation)
+                            or (e.kind = 'cgroup_retired'
+                                and (e.body ->> 'cgroup_id')::bigint = t.cgroup_id)))) > 0
             or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
     into covered, owed
     from public.launch_tickets t
