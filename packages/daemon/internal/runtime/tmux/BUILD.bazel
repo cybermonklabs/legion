@@ -122,7 +122,10 @@ go_test(
     },  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = ["omp", "tmux"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
