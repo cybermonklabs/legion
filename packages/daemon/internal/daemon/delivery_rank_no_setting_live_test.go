@@ -698,7 +698,9 @@ func (b *rankBoardRig) stageAllButDeliveryRank(migrate string) (staged, pending 
 		fmt.Fprintln(&list, version)
 	}
 	versions := rankWriteFile(t, "non-rank-versions", list.String())
-	run := exec.CommandContext(testwait.Context(t, testwait.Span(2*time.Minute)), migrate, "--database-url", b.server.database, "--versions-file", versions)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 2*time.Minute, 5*time.Second))
+	defer cancel()
+	run := exec.CommandContext(ctx, migrate, "--database-url", b.server.database, "--versions-file", versions)
 	run.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	run.Stdout, run.Stderr = &stdout, &stderr
