@@ -54,15 +54,15 @@ def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO
     memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
     lock := ← Std.Mutex.new () }
 
-/-- The slot under which the index holds view `v` of a project record for `free`. -/
-def slot (v : View) : String := s!"{v.tag}:false"
+/-- The slot under which the index holds view `v` of a project record for `free`. Lake's own slots (`itemsKey`) end in
+the way a module is imported, so Lake never takes one of these for its own. -/
+def slot (v : View) : String := s!"{v.tag}:project"
 
 /-- The contributors to `key` (`Question.itemKey`) in the project's records, each view of a record once. -/
 def Records.project (r : Records) (key : Question) : BaseIO (Array Contributor) := do
   let some cs := (← r.memo.index.get).find? key | return #[]
   let held ← r.held.get
-  return cs.filter fun c => c.view.endsWith ":false" && !c.view.startsWith "inits" &&
-    (held[c.module]?).any (·.hex == c.contrib)
+  return cs.filter fun c => c.view.endsWith ":project" && (held[c.module]?).any (·.hex == c.contrib)
 
 def isKernel (c : Contributor) : Bool := c.kinds &&& 1 != 0
 
@@ -89,9 +89,27 @@ def Records.lookAtNames (r : Records) (c : Contrib) : BaseIO Unit := do
       let two ← r.declaredTwice row.name
       r.twice.modify fun s => if two then s.insert row.name else s.erase row.name
 
+/-- Lake's answerer for `c`. For `closureLoads` Lake looks at every name in `memo.duplicated`. While it runs, it puts a
+name there also when it indexed one module twice, which is so for each module that is imported in two ways. Only names
+that two modules declare can matter, and only those are in the index that Lake keeps for the toolchain (`declarersOf`).
+So the others are taken out again. -/
+def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : String → Option String) :
+    BaseIO Answerer := do
+  let a ← Answerer.ofClosure c githash r.memo exact?
+  -- Lake adds to both under this lock
+  r.memo.indexLock.atomically (m := BaseIO) do
+    let index ← r.memo.index.get
+    let two (n : Name) : Bool :=
+      let cs := (index.find? (declarerQuestion n).itemKey).getD #[]
+      cs[0]?.any fun first => cs.any (·.module != first.module)
+    let names ← r.memo.duplicated.get
+    let others := names.fold (init := #[]) fun others n => if two n then others else others.push n
+    unless others.isEmpty do r.memo.duplicated.modify fun names => others.foldl (·.erase ·) names
+  return a
+
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
 def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
-  discard <| Answerer.ofClosure c "" r.memo fun _ => none
+  discard <| r.answerer c "" fun _ => none
   for cm in c.modules do
     if cm.origin == .toolchain then r.toolchain.modify (·.insert cm.loaded.sha256.hex)
   for (_, h) in ← r.held.get do r.lookAtNames h.loaded.contrib
@@ -107,10 +125,10 @@ def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : Base
     let cm : ClosureModule := {
       name := m, importAll := false, isExported := false, isMeta := false, irPhases := .all, hasData := true
       hasIR := false, arts := .ofArrays #[], origin := .workspace, loaded }
-    -- Lake skips a view that is in the index already, so its names are counted here for `closureLoads`
+    -- the names are not counted as declared once more: for `closureLoads` Lake looks at each name that it counted twice
     for (v, _) in loaded.contrib.moduleDigest do
       (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexItems) r.memo cm hex (slot v)
-        (fun _ => loaded.contrib.items v false) true (some v)
+        (fun _ => loaded.contrib.items v false) false (some v)
     r.held.modify (·.insert m {loaded, hex})
     r.starts.modify fun s => if loaded.contrib.inits.isEmpty then s.erase m else s.insert m
   for h in [old?.map (·.loaded), loaded?] do
@@ -168,12 +186,14 @@ def standpoint (c : Closure) (outside? : Option Digest) : Digest :=
       e.digest (Lean.ModuleUsage.Answer.closureEntry cm.entry) |>.bool cm.loaded.contrib.isModule
         |>.bool (cm.origin == .toolchain)).finish
 
-/-- Lake's answer for the module of `a`. A question whose name has two kinds of declarer has none
-(`Answerer.ambiguousDeclarer?`), and neither has one whose item holds a reference. -/
+/-- Lake's answer for the module of `a`, and what people read of it: the module that gives it, where one does. Lake's
+own text also says what kind of declaration that is, for which it reads all declarations of that module. A question
+whose name has two kinds of declarer has no answer (`Answerer.ambiguousDeclarer?`), and neither has one whose item holds
+a reference. -/
 def answerFor (a : Answerer) (q : Question) : BaseIO (Option Digest × String) := do
   let ans ← a.answer q
   if let some why := ans.ambiguous? then return (none, why)
   if ans.digest == unvouchedDigest then return (none, "an item under it holds a reference")
-  return (some ans.digest, ans.text)
+  return (some ans.digest, ans.provider?.elim ans.text toString)
 
 end LeanPlug

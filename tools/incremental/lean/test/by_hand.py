@@ -125,12 +125,14 @@ def main():
     listed = own("modules", "")
     used = project / "Garden/SeedsUsed.lean"
     text = used.read_text()
-    before = lean.one(own("sees", "Garden.SeedsUsed")), lean.one(listed, "Garden.SeedsUsed")
+    questions = own("sees", "Garden.SeedsUsed"), own("graph", "Garden.SeedsUsed")
+    before = lean.one(questions[0]), lean.one(listed, "Garden.SeedsUsed"), lean.one(questions[1])
     used.write_text(text.replace("import Garden.Seeds\nimport Garden.Shed\n", "import Garden.Shed\nimport Garden.Seeds\n"))
-    after = lean.one(own("sees", "Garden.SeedsUsed")), lean.one(listed, "Garden.SeedsUsed")
+    after = lean.one(questions[0]), lean.one(listed, "Garden.SeedsUsed"), lean.one(questions[1])
     used.write_text(text)
     check("two imports that change places change the list", None not in before + after and before[1] != after[1])
     check("so what the module sees must show their order", before[0] != after[0])
+    check("and so must the graph, on which that rests", before[2] != after[2])
 
     # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
     nearer = own("resolve", "Garden.Shed.rake @privateConst")
@@ -146,17 +148,19 @@ def main():
 
     # Test 1: an empty module before the others
     check("the compile asked for the list of its imports", json.dumps(listed) in asked["Garden.Count"])
-    before = lean.one(listed), lean.one(own("sees", "Garden.Count")), lean.one(listed, "Garden.Count")
+    questions = listed, own("sees", "Garden.Count"), own("graph", "Garden.Count")
+    before = *map(lean.one, questions), lean.one(listed, "Garden.Count")
     (project / "Garden/Empty.lean").write_text("/-! Nothing. -/\n")
     basic = project / "Garden/Basic.lean"
     basic.write_text("import Garden.Empty\n" + basic.read_text())
     lean.answer({"units": None})
     for unit in ("Garden.Empty", "Garden.Basic", "Garden.Tools"):
         lean.run(unit)
-    after = lean.one(listed), lean.one(own("sees", "Garden.Count")), lean.one(listed, "Garden.Count")
-    check("a new, empty import changes the list", before[2] != after[2])
+    after = *map(lean.one, questions), lean.one(listed, "Garden.Count")
+    check("a new, empty import changes the list", before[3] != after[3])
     check("the answer for all does not show it, since it holds no list of any module", before[0] == after[0])
     check("so what the module sees must show it (test 1)", before[1] != after[1])
+    check("and so must the graph, four modules above the new one", before[2] != after[2])
 
     lean.process.stdin.close()
     lean.process.wait()

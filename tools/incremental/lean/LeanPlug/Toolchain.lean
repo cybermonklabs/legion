@@ -24,9 +24,11 @@ structure Tool where
   records : IO.Ref (Std.HashSet String)
   /-- The entries of the toolchain modules that some set of imports reaches. -/
   reached : IO.Ref (Std.HashMap (Array Name) (NameMap ImportArtifacts))
+  /-- Why the toolchain's modules may not be read, by Lake's own check, if so. -/
+  refusal : IO.Ref (Option Reason)
 
 def Tool.new (memo : Memo) (root : FilePath) (exact? : String → Option String) : BaseIO Tool :=
-  return {memo, root, exact?, indexed := ← IO.mkRef {}, records := ← IO.mkRef {}, reached := ← IO.mkRef {}}
+  return {memo, root, exact?, indexed := ← IO.mkRef {}, records := ← IO.mkRef {}, reached := ← IO.mkRef {}, refusal := ← IO.mkRef none}
 
 def Tool.libDir (t : Tool) : FilePath := t.root / "lib" / "lean"
 
@@ -60,14 +62,16 @@ def Tool.arts (t : Tool) (roots : Array Name) : IO (NameMap ImportArtifacts) := 
   return out
 
 /-- Puts the toolchain modules that `roots` reach into the index of `r`, so that it knows which names of the project the
-toolchain declares too. -/
-def Tool.addTo (t : Tool) (r : Records) (roots : Array Name) : IO Unit := do
+toolchain declares too, and checks each of them with `check` (`Lake.Usage.checkClosure`). -/
+def Tool.addTo (t : Tool) (r : Records) (roots : Array Name) (check : Closure → IO (Option Reason)) : IO Unit := do
   let new := roots.filter fun n => !n.isAnonymous
   if ← new.allM fun n => return (← t.indexed.get).contains n then return
   let arts ← t.arts new
   let setup : ModuleSetup := {name := `toolchain, importArts := arts, importArtsComplete := true}
   let c ← Closure.ofSetup setup (fun m => t.record arts m) (new.map ({module := ·})) false
   r.addToolchain c
+  let why? ← check c
+  t.refusal.modify (· <|> why?)
   t.indexed.modify fun s => c.modules.foldl (init := s) (·.insert ·.name)
 
 /-- The entries of the project modules that the imports `imports` of the module `self` reach, each with the parts that
@@ -99,10 +103,10 @@ structure Header where
 def Tool.importArts (t : Tool) (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import)
     (headers : Name → Option Header) : IO (NameMap ImportArtifacts) := do
   let own := ownArts self level imports (fun n => (headers n).map (·.imports)) fun n => (headers n).map (·.files)
-  let outside (is : Array Import) : Array Name :=
-    is.filterMap fun i => if (headers i.module).isSome then none else some i.module
-  let roots := own.foldl (init := outside imports) fun acc n _ => acc ++ (headers n).elim #[] (outside ·.imports)
-  let mut arts ← t.arts roots
+  let outside (roots : Std.HashSet Name) (is : Array Import) : Std.HashSet Name :=
+    is.foldl (init := roots) fun roots i => if (headers i.module).isSome then roots else roots.insert i.module
+  let roots := own.foldl (init := outside {} imports) fun roots n _ => (headers n).elim roots (outside roots ·.imports)
+  let mut arts ← t.arts roots.toArray
   for (n, a) in own do
     arts := arts.insert n {a with contrib? := (headers n).map (·.contrib), origin? := some .workspace}
   return arts

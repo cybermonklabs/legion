@@ -67,9 +67,9 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
 /-- Compiles `m`, whose imports are settled. -/
 def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let start ← IO.monoMsNow
-  let s ← p.source m
+  let s ← p.current m
   let mod := s.module
-  let (spec, closure) ← match ← p.closure s with
+  let ⟨spec, answerer⟩ ← match ← p.seen s with
     | .ok r => pure r
     | .error r => return {failed? := some r.render}
   let stage := mod.pkg.buildDir / "leanplug" / m.toString
@@ -105,7 +105,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   unless trace.searchFree do missing := missing.push "it could load an import through the search path"
   let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
   -- Lake's own check: the answers that the compile saw are the ones that the records of its imports give
-  let check ← SelfCheck.compare trace (← p.answerer spec closure)
+  let check ← SelfCheck.compare trace answerer
   for (q, saw, now) in check.misses do
     missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
   let mut outputs := #[]

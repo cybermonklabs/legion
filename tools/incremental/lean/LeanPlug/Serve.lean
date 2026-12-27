@@ -4,10 +4,12 @@ import LeanPlug.Compile
 # The plug-in's side of the engine's messages
 
 `tools/incremental/engine/src/message.rs` defines the messages. This plug-in's own questions are Lake's kinds
-(`LeanPlug.keyText`), which all depend on the module that asks, and two that do not:
+(`LeanPlug.keyText`), which all depend on the module that asks, and three that do not:
 
 - `compile M`: the inputs of `M`'s compile besides its imports' contents, as Lake's compile identity.
-- `sees M`: what `M` sees of the project and the toolchain (`LeanPlug.standpoint`), which is its standpoint.
+- `sees M`: what `M` sees of the project and the toolchain (`LeanPlug.standpoint`), which is its standpoint. To find it
+  takes time for each module below `M`, so it rests on:
+- `graph M`: the same as found from the imports of `M` alone (`LeanPlug.Below.graph`).
 
 The answer for all to a question of Lake's kinds is `LeanPlug.Records.free`.
 -/
@@ -30,9 +32,18 @@ structure Counts where
   requests : Nat := 0
   forAll : Nat := 0
   forOne : Nat := 0
-  /-- Time in answers, in nanoseconds. -/
-  answering : Nat := 0
   asks : Nat := 0
+  /-- Nanoseconds in reading requests, in finding the units, in what is known of a module before it compiles, in making
+  closures, in the answers for all, in those for one module, and in writing answers. -/
+  reading : Nat := 0
+  units : Nat := 0
+  before : Nat := 0
+  seeing : Nat := 0
+  answeringAll : Nat := 0
+  answeringOne : Nat := 0
+  writing : Nat := 0
+  /-- `answeringOne` by kind, with the number of answers. -/
+  byKind : Std.HashMap String (Nat × Nat) := {}
 
 /-- Where the units, their answers and their results come from: a project (`Project.backend`), or records of builds
 that were captured (`programs/captured.lean`). -/
@@ -40,14 +51,14 @@ structure Backend where
   records : Records
   /-- The githash of the Lean that compiles, which a compile can ask for. -/
   githash : String
-  /-- Finds what changed since the last request. -/
-  look : IO Unit := pure ()
-  /-- The units, each with those that it imports. -/
+  /-- Reads the project again, and gives the units, each with those that it imports. -/
   units : IO (Array (Name × Array Name))
   /-- What is known to matter before a module compiles. -/
   asks : Name → IO (Array Json)
   /-- The inputs of a module's compile besides its imports' contents, if they are known. -/
   identity : Name → IO (Option String)
+  /-- `Below.graph` of what a module imports, or why it may not be kept. -/
+  graph : Name → IO (Except String Digest)
   /-- What answers for a module, or why it may not be kept. -/
   seen : Name → IO (Except String Answerer)
   run : Name → IO Compiled
@@ -71,13 +82,28 @@ def Server.say (s : Server) (j : Json) : IO Unit := do
   let line := j.compress ++ "\n"
   s.lock.atomically (m := IO) do s.out.putStr line; s.out.flush
 
+/-- Runs `act`, and adds its time to the counts. -/
+def Server.timed (s : Server) (add : Counts → Nat → Counts) (act : IO α) : IO α := do
+  let start ← IO.monoNanosNow
+  let a ← act
+  let took := (← IO.monoNanosNow) - start
+  s.counts.modify (add · took)
+  return a
+
+def Server.seen (s : Server) (m : Name) : IO (Except String Answerer) :=
+  s.timed (fun n t => {n with seeing := n.seeing + t}) (s.backend.seen m)
+
 def Server.units (s : Server) : IO Json := do
-  let units ← s.backend.units
+  let units ← s.timed (fun n t => {n with units := n.units + t}) s.backend.units
   return .arr <| units.map fun (m, needs) =>
     Json.mkObj [("unit", .str m.toString), ("asker", .str m.toString), ("standpoint", own "sees" m.toString),
       ("needs", toJson (needs.toList.eraseDups.map (·.toString)))]
 
-def Server.answer (s : Server) (asker? : Option Name) (q : Json) : IO Json := do
+/-- What is known of a module before it compiles. -/
+def Server.known (s : Server) (act : IO α) : IO α := s.timed (fun n t => {n with before := n.before + t}) act
+
+/-- The answer to `q` of the module `asker?`, for whom `seen` answers. -/
+def Server.answer (s : Server) (asker? : Option Name) (seen : IO (Except String Answerer)) (q : Json) : IO Json := do
   let (kind, of) ← match q with
     | .obj o => match o.toList with
       | [(k, v)] => pure (k, v)
@@ -87,24 +113,32 @@ def Server.answer (s : Server) (asker? : Option Name) (q : Json) : IO Json := do
   | "units", .null => return Json.mkObj [("value", ← s.units)]
   | "units", _ => return Json.mkObj [("value", .arr #[])]
   | "asks", .str m =>
-    return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.backend.asks m.toName)),
+    return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.known (s.backend.asks m.toName))),
       ("complete", .str "what Lean asks of a module's imports is known only once it has compiled")])]
   | "may_keep", .str m =>
-    match ← s.backend.seen m.toName with
+    match ← s.known (s.backend.graph m.toName) with
     | .ok _ => return .str "yes"
     | .error _ => return .null
-  | "own", .arr #[.str "compile", .str m] => return ((← s.backend.identity m.toName).map Json.str).getD .null
+  | "own", .arr #[.str "compile", .str m] => return ((← s.known (s.backend.identity m.toName)).map Json.str).getD .null
   | "own", .arr #[.str "sees", .str m] =>
-    match ← s.backend.seen m.toName with
-    | .ok a => return .str (s.view a.closure a.outside?).hex
+    match ← s.seen m.toName with
+    | .ok a =>
+      return Json.mkObj [("answer", .str (s.view a.closure a.outside?).hex), ("rests_on", .arr #[own "graph" m]),
+        ("complete", .bool true)]
+    | .error _ => return .null
+  | "own", .arr #[.str "graph", .str m] =>
+    match ← s.known (s.backend.graph m.toName) with
+    | .ok d => return .str d.hex
     | .error _ => return .null
   | "own", .arr #[.str kind, .str key] =>
     let some q := ofText? kind key | return .null
-    let some asker := asker?
-      | return Json.mkObj [("by_asker", .bool true),
-          ("answer", digestJson (← s.forAll q))]
-    let .ok a ← s.backend.seen asker | return .null
-    let (d?, text) ← answerFor a q
+    if asker?.isNone then
+        let d ← s.timed (fun n t => {n with answeringAll := n.answeringAll + t}) (s.forAll q)
+        return Json.mkObj [("by_asker", .bool true), ("answer", digestJson d)]
+    let .ok a ← seen | return .null
+    let (d?, text) ← s.timed (fun n t =>
+      let (k, ns) := n.byKind.getD kind (0, 0)
+      {n with answeringOne := n.answeringOne + t, byKind := n.byKind.insert kind (k + 1, ns + t)}) (answerFor a q)
     return Json.mkObj [("answer", d?.elim .null digestJson), ("text", .str text)]
   | _, _ => return .null
 
@@ -169,34 +203,21 @@ def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
     s.ran m (← try s.backend.run m catch e => pure {failed? := some (toString e)})
   s.say <| Json.mkObj [("done", toJson id)]
 
-/-- A project's backend. The closure of each module that asked is kept, for one source and one state of the records. -/
-def Project.backend (p : Project) : IO Backend := do
-  let kept ← IO.mkRef ({} : Std.HashMap Name (Nat × Lake.Sha256 × Except Reason (CompileSpec × Answerer)))
-  let closure (m : Name) : IO (Except Reason (CompileSpec × Answerer)) := do
-    let src ← p.source m
-    let state ← p.records.state.get
-    if let some (at', sha, c) := (← kept.get)[m]? then
-      if at' == state && sha == src.sha256 then return c
-    let c ← match ← p.closure src with
-      | .ok (spec, c) => pure (.ok (spec, ← p.answerer spec c))
-      | .error r => pure (.error r)
-    kept.modify (·.insert m (state, src.sha256, c))
-    return c
-  return {
-    records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile
-    look := do
-      let sources ← p.readSources
-      for (m, _) in ← p.records.held.get do
-        unless sources.contains m do p.records.put m none
-      for (m, _) in sources do p.readRecord m
-    units := do
-      let sources ← p.sources.get
-      let names := (sources.toArray.map (·.1)).qsort Name.quickLt
-      return names.map fun m => (m, ((sources[m]?).elim #[] (·.imports)).map (·.module) |>.filter sources.contains)
-    asks := fun m => do
-      return #[Json.mkObj [("file", .str (p.name (← p.source m).module.leanFile))], own "compile" m.toString]
-    identity := fun m => return match ← closure m with | .ok (spec, _) => some (compileIdentity spec).hex | .error _ => none
-    seen := fun m => return match ← closure m with | .ok (_, a) => .ok a | .error r => .error r.render }
+def Project.backend (p : Project) : Backend := {
+  records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile
+  units := do
+    let sources ← p.readSources
+    for (m, _) in ← p.records.held.get do
+      unless sources.contains m do p.records.put m none
+    p.graph.forget
+    for (m, _) in sources do p.readRecord m
+    let names := (sources.toArray.map (·.1)).qsort Name.quickLt
+    return names.map fun m => (m, ((sources[m]?).elim #[] (·.imports)).map (·.module) |>.filter sources.contains)
+  asks := fun m => do
+    return #[Json.mkObj [("file", .str (p.name (← p.current m).module.leanFile))], own "compile" m.toString]
+  identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
+  graph := fun m => return (← p.mayKeep (← p.current m)).map (·.graph) |>.mapError (·.render)
+  seen := fun m => return (← p.seen (← p.current m)).map (·.answerer) |>.mapError (·.render) }
 
 /-- Answers requests until the input ends. -/
 def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint)
@@ -205,33 +226,39 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"1, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
+    ("version", .str s!"2, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
   let mut running : Array (Task (Except IO.Error Unit)) := #[]
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
     try
-      let request ← ofExcept "a request" (Json.parse line)
+      let request ← s.timed (fun n t => {n with reading := n.reading + t}) (ofExcept "a request" (Json.parse line))
       if let .ok (.arr names) := request.getObjVal? "names" then
         s.asked.modify (· ++ names)
       else if let .ok a := request.getObjVal? "answer" then
-        let start ← IO.monoNanosNow
-        s.backend.look
         let asker? := (a.getObjValAs? String "asker").toOption.map (·.toName)
         let numbered ← s.asked.get
         let questions ← ofExcept "a request" (a.getObjValAs? (Array Json) "questions")
+        -- the closure of who asks, made once and only if a question needs it
+        let made ← IO.mkRef none
+        let seen : IO (Except String Answerer) := do
+          if let some a ← made.get then return a
+          let a ← match asker? with
+            | some m => s.seen m
+            | none => pure (.error "nobody asks")
+          made.set (some a)
+          return a
         let answers ← questions.mapM fun q => do
           let q ← match q with
             | .num n => match numbered[n.mantissa.toNat]? with
               | some q => pure q
               | none => throw <| IO.userError s!"the engine gave no question the number {n}"
             | q => pure q
-          s.answer asker? q
-        s.say <| Json.mkObj [("answers", .arr answers)]
-        let took := (← IO.monoNanosNow) - start
+          s.answer asker? seen q
+        s.timed (fun n t => {n with writing := n.writing + t}) (s.say <| Json.mkObj [("answers", .arr answers)])
         s.counts.modify fun n => {n with
-          requests := n.requests + 1, answering := n.answering + took
+          requests := n.requests + 1
           forAll := n.forAll + if asker?.isNone then questions.size else 0
           forOne := n.forOne + if asker?.isSome then questions.size else 0}
       else
@@ -239,7 +266,6 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
         let id ← ofExcept "a request" (r.getObjValAs? Nat "id")
         let units ← ofExcept "a request" (r.getObjValAs? (Array Json) "units")
         let units ← units.mapM fun u => ofExcept "a request" (u.getObjValAs? String "unit")
-        s.backend.look
         running := running.push (← IO.asTask (prio := .dedicated) (s.run id (units.map (·.toName))))
     catch e => s.say <| Json.mkObj [("failed", .str (toString e))]
   for t in running do IO.ofExcept (← IO.wait t)
@@ -247,7 +273,10 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     let n ← s.counts.get
     let known ← s.numbers.atomically (m := BaseIO) get
     let line := Json.mkObj [("requests", toJson n.requests), ("for_all", toJson n.forAll), ("for_one", toJson n.forOne),
-      ("answering_ms", toJson (n.answering / 1000000)),
+      ("reading_ms", toJson (n.reading / 1000000)), ("units_ms", toJson (n.units / 1000000)),
+      ("before_ms", toJson (n.before / 1000000)), ("seeing_ms", toJson (n.seeing / 1000000)), ("answering_all_ms", toJson (n.answeringAll / 1000000)),
+      ("answering_one_ms", toJson (n.answeringOne / 1000000)), ("writing_ms", toJson (n.writing / 1000000)),
+      ("one_by_kind", Json.mkObj <| n.byKind.toList.map fun (k, c, ns) => (k, .arr #[toJson c, toJson (ns / 1000000)])),
       ("asks_of_runs", toJson n.asks), ("questions", toJson known.names.size), ("facts", toJson known.facts.size)]
     let h ← IO.FS.Handle.mk file .append
     h.putStrLn line.compress

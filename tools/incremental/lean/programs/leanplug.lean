@@ -4,4 +4,4 @@ import LeanPlug
 toolchain's index, which takes seconds to make. -/
 def main (args : List String) : IO UInt32 := do
   let [cache] := args | IO.eprintln "usage: leanplug CACHE"; return 2
-  LeanPlug.serve (← (← LeanPlug.Project.load cache).backend)
+  LeanPlug.serve (← LeanPlug.Project.load cache).backend

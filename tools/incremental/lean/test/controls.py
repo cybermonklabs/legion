@@ -17,6 +17,7 @@ FAULTS = {
     "order": "so what the module sees must show their order",
     "empty": "so what the module sees must show it (test 1)",
     "deaf": "so an answer for all from before the import was compiled must not be used after it (test 11)",
+    "still": "and so must the graph, on which that rests",
     "shared": "an answer for one module is not given to another (test 5)",
 }
 

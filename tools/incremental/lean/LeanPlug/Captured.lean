@@ -36,6 +36,7 @@ structure World where
   tool : Tool
   records : Records
   headers : Std.HashMap Name Header
+  graph : Graph
 
 def World.load (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Captured) : IO World := do
   let records ← Records.new tool.memo tool.records
@@ -55,9 +56,19 @@ def World.load (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Capt
     loaded := loaded.push (m, c)
   let outside := headers.fold (init := ({} : Std.HashSet Name)) fun s _ h =>
     h.imports.foldl (init := s) fun s i => if headers.contains i.module then s else s.insert i.module
-  tool.addTo records outside.toArray
+  tool.addTo records outside.toArray fun _ => return none
   for (m, c) in loaded do records.put m c
-  return {tool, records, headers}
+  return {tool, records, headers, graph := ← Graph.new}
+
+/-- What is below `m`. The capture has no toolchain and no `.olean` to check a record against, so nothing is refused. -/
+def World.below (w : World) (m : Name) : IO Below := do
+  let held ← w.records.held.get
+  let nodes : Nodes := {
+    inProject := fun m => return w.headers.contains m
+    node? := fun m => return (held[m]?).map fun h =>
+      {isModule := h.loaded.contrib.isModule, imports := h.loaded.contrib.imports, content := h.hex} }
+  let some h := held[m]? | throw <| IO.userError s!"no record of {m}"
+  w.graph.imported nodes (({} : Enc).str "leanplug" |>.str "graph" |>.bool h.loaded.contrib.isModule) h.loaded.contrib.imports
 
 def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
   let some h := w.headers[m]? | throw <| IO.userError s!"no module {m}"
@@ -70,7 +81,7 @@ def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
     | some held => return held.loaded
     | none => w.tool.record arts n
   let c ← Closure.ofSetup setup source h.imports isModule
-  Answerer.ofClosure c githash w.tool.memo w.tool.exact?
+  w.records.answerer c githash w.tool.exact?
 
 /-- The toolchain at `root` with its index from `cache`, its githash, and what keeps the index for the next run. -/
 def openTool (root cache : FilePath) : IO (Tool × String × IO Unit) := do

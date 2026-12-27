@@ -4,7 +4,7 @@ import LeanPlug.Captured
 # Captured builds as a plug-in
 
 `captured TOOLCHAIN CACHE CONTRIBS TRACES MANIFEST UNITS`: the plug-in for one captured commit. Its units are the modules
-that the file `UNITS` names, one a line. It answers from the commit's contribution records, and to run a module is to
+that the file `UNITS` names, one a line, as far as `TRACES` has the trace of their compile. It answers from the commit's contribution records, and to run a module is to
 give the trace that the capture has of its compile. So two runs of the engine on two neighbouring commits, with one
 store, decide a real change as the engine decides it, with no compile.
 -/
@@ -19,12 +19,12 @@ def main (args : List String) : IO UInt32 := do
   let w ← World.load tool contribs tree
   finish
   let named := (← IO.FS.readFile units).splitOn "\n" |>.filter (!·.isEmpty) |>.map (·.toName)
-  let units := named.toArray.filter tree.contains
+  let file (m : Name) : FilePath := FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace"
+  let units ← named.toArray.filterM fun m => do return tree.contains m && (← (file m).pathExists)
   let known : Std.HashSet Name := units.foldl (·.insert ·) {}
-  let answerers ← IO.mkRef ({} : Std.HashMap Name Answerer)
-  let trace (m : Name) : IO ByteArray := IO.FS.readBinFile (FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace")
+  let recent : Recent Answerer ← IO.mkRef #[]
   let identity (m : Name) : IO String := do
-    match ← decodeFileHead (FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace") Trace.decodeHead? with
+    match ← decodeFileHead (file m) Trace.decodeHead? with
     | .ok h => return hexOfBytes h.identity
     | .error e => throw <| IO.userError s!"the trace of {m}: {e}"
   serve {
@@ -32,13 +32,11 @@ def main (args : List String) : IO UInt32 := do
     units := return units.map fun m => (m, ((w.headers[m]?).elim #[] (·.imports)).map (·.module) |>.filter known.contains)
     asks := fun m => return #[own "compile" m.toString]
     identity := fun m => some <$> identity m
-    seen := fun m => do
-      if let some a := (← answerers.get)[m]? then return .ok a
-      let a ← w.answerer m githash
-      answerers.modify (·.insert m a)
-      return .ok a
+    graph := fun m => return .ok (← w.below m).graph
+    seen := fun m => return .ok (← recent.get m (← w.below m).deep (w.answerer m githash))
     run := fun m => do
-      let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← trace m))
+      let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))
       return {
         questions := t.questions, texts := #[("olean", (tree.getD m {}).olean)]
-        missing := t.flags.map fun (f, why) => s!"{f.label}: {why}" } }
+        -- as `Project.compile` does, for a module that is not strict, which the capture does not say
+        missing := ((private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t).map fun (f, why) => s!"{f.label}: {why}" } }

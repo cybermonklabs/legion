@@ -72,10 +72,11 @@ structure Outcome where
   /-- Questions that changed, by `Answerer`, with the first of them. -/
   changed : Std.HashMap String Nat := {}
   first? : Option String := none
-  /-- What it took to find what the module sees, before and after; to decide by the rule; and to answer all again. -/
+  /-- What it took to find what the module sees now, to find the answers for all that nobody had found yet, and to
+  answer each question for the module. -/
   seeNs : Nat := 0
-  ns : Nat := 0
-  allNs : Nat := 0
+  forAllNs : Nat := 0
+  answerNs : Nat := 0
 
 def nanos : BaseIO Nat := IO.monoNanosNow
 
@@ -100,67 +101,79 @@ def main (args : List String) : IO UInt32 := do
     let sha := (trees.1.getD m {}).trace
     wanted := wanted.insert sha ((wanted.getD sha #[]).push m)
   IO.eprintln s!"{names.length} modules were decided, {modules.length} of them have a record from before"
-  -- whether a question's asker-free answer changed, found once
+  -- whether a question's asker-free answer changed, found once. Both tables are only read or changed under their locks:
+  -- a reference that is held outside makes the next change copy the whole table
   let moved ← Std.Mutex.new ({} : Std.HashMap Question Bool)
   let said ← Std.Mutex.new ({} : Std.HashMap Question (Option Digest × Bool × Nat))
   -- what the answer for all costs, by kind: how many were found, and in how many nanoseconds
   let cost ← Std.Mutex.new ({} : Std.HashMap String (Nat × Nat))
-  let freeMoved (q : Question) : IO Bool := do
-    if let some b := (← moved.atomically (m := BaseIO) get)[q]? then return b
-    let start ← nanos
-    let b ← if ps.free.contains q.kind.label then pure false
-      else pure ((← old.records.free githash q) != (← new.records.free githash q))
-    let took := (← nanos) - start
-    cost.atomically (m := BaseIO) <| modify fun c =>
-      let (n, ns) := c.getD q.kind.label (0, 0)
-      c.insert q.kind.label (n + 1, ns + took)
-    moved.atomically (m := BaseIO) (modify (·.insert q b))
-    return b
+  let freeMoved (qs : Array Question) : IO (Array Bool) := do
+    let known ← moved.atomically (m := BaseIO) do
+      let table ← get
+      return qs.map (table[·]?)
+    let mut out := Array.emptyWithCapacity qs.size
+    let mut new' := #[]
+    let mut costs : Std.HashMap String (Nat × Nat) := {}
+    for q in qs, b? in known do
+      if let some b := b? then
+        out := out.push b
+        continue
+      let start ← nanos
+      let b ← if ps.free.contains q.kind.label then pure false
+        else pure ((← old.records.free githash q) != (← new.records.free githash q))
+      let (n, ns) := costs.getD q.kind.label (0, 0)
+      costs := costs.insert q.kind.label (n + 1, ns + ((← nanos) - start))
+      out := out.push b
+      new' := new'.push (q, b)
+    let (found, mine) := (new', costs)
+    moved.atomically (m := BaseIO) <| modify fun table => found.foldl (fun table (q, b) => table.insert q b) table
+    cost.atomically (m := BaseIO) <| modify fun c => mine.fold (init := c) fun c kind (n, ns) =>
+      let (n', ns') := c.getD kind (0, 0)
+      c.insert kind (n + n', ns + ns')
+    return out
   let decide (m : Name) (t : Trace) : IO Outcome := do
-    let mut o : Outcome := {module := m, asked := t.questions.size}
     let began ← nanos
-    let was ← old.answerer m t.githash
     let now ← new.answerer m t.githash
-    let start ← nanos
-    o := {o with seeNs := start - began}
+    let seen ← nanos
+    let mut answers := Array.emptyWithCapacity t.questions.size
+    for (q, _) in t.questions do answers := answers.push (← answerFor now q).1
+    let answered ← nanos
+    -- the standpoint from before is the one that the record would hold
+    let was ← old.answerer m t.githash
     let same := ps.standpoint was == ps.standpoint now
-    o := {o with sameSees := same}
+    let start ← nanos
+    let others ← freeMoved (t.questions.map (·.1))
+    let forAll := (← nanos) - start
     let mut again := 0
-    let mut todo := #[]
-    for (q, d) in t.questions do
-      if !same || (← freeMoved q) then
-        again := again + 1
-        todo := todo.push (q, d)
     let mut hold := true
-    for (q, d) in todo do
-      let (now?, _) ← answerFor now q
-      unless now? == some d do hold := false
-    let decided ← nanos
-    o := {o with again, ns := decided - start}
-    -- the same with every question asked again
     let mut wrong := #[]
     let mut changed : Std.HashMap String Nat := {}
     let mut first? := none
-    let mut answers := Array.emptyWithCapacity t.questions.size
-    for (q, d) in t.questions do
-      let (now?, text) ← answerFor now q
-      answers := answers.push (q, now?)
-      unless now? == some d do
-        changed := changed.insert q.kind.label (changed.getD q.kind.label 0 + 1)
-        if first?.isNone then first? := some s!"{q.render}: now {text}"
-        if same && !(← freeMoved q) then
-          -- an answer that the trace itself had otherwise than its own imports' records gave is no fault of the rule
-          let (was?, _) ← answerFor was q
-          if was? == some d then wrong := wrong.push q.render
+    for (q, d) in t.questions, now? in answers, other in others do
+      let ask := !same || other
+      if ask then again := again + 1
+      if now? == some d then continue
+      changed := changed.insert q.kind.label (changed.getD q.kind.label 0 + 1)
+      if first?.isNone then first? := some s!"{q.render}: now {(← now.answer q).text}"
+      if ask then hold := false
+      else
+        -- an answer that the trace itself had otherwise than its own imports' records gave is no fault of the rule
+        let (was?, _) ← answerFor was q
+        if was? == some d then wrong := wrong.push q.render
     if hold != changed.isEmpty && wrong.isEmpty then
       wrong := wrong.push "the two ways to decide differ, and no question says why"
-    let allNs := (← nanos) - decided
     -- whether the answers differ between modules
-    said.atomically (m := BaseIO) <| modify fun said => answers.foldl (init := said) fun said (q, a) =>
-      match said[q]? with
-      | none => said.insert q (a, false, 1)
-      | some (b, differs, n) => said.insert q (b, differs || a != b, n + 1)
-    return {o with wrong, changed, first?, allNs}
+    let (questions, given) := (t.questions, answers)
+    said.atomically (m := BaseIO) <| modify fun said => Id.run do
+      let mut said := said
+      for (q, _) in questions, a in given do
+        said := said.alter q fun
+          | none => some (a, false, 1)
+          | some (b, differs, n) => some (b, differs || a != b, n + 1)
+      return said
+    return {
+      module := m, asked := t.questions.size, again, sameSees := same, wrong, changed, first?
+      seeNs := seen - began, answerNs := answered - seen, forAllNs := forAll }
   let stdin ← IO.getStdin
   let results ← Std.Mutex.new (#[] : Array Outcome)
   let input ← Std.Mutex.new (false : Bool)
@@ -185,7 +198,8 @@ def main (args : List String) : IO UInt32 := do
   for o in results.qsort (Name.quickLt ·.module ·.module) do
     let kinds := ",".intercalate <| (o.changed.toArray.qsort (·.1 < ·.1)).toList.map fun (k, n) => s!"{k}={n}"
     IO.println <| "\t".intercalate [o.module.toString, if o.changed.isEmpty then "keep" else "compile", toString o.asked,
-      toString o.again, toString o.sameSees, toString o.wrong.size, toString (o.seeNs / 1000), toString (o.ns / 1000), toString (o.allNs / 1000), kinds,
+      toString o.again, toString o.sameSees, toString o.wrong.size, toString (o.seeNs / 1000),
+      toString (o.forAllNs / 1000), toString (o.answerNs / 1000), kinds,
       (o.first?.getD "").replace "\t" " ", " | ".intercalate (o.wrong.toList.take 3)]
   let distinct := (← moved.atomically (m := BaseIO) get).size
   let said ← said.atomically (m := BaseIO) get
@@ -199,4 +213,7 @@ def main (args : List String) : IO UInt32 := do
   let cost ← cost.atomically (m := BaseIO) get
   for (kind, n, ns) in cost.toArray.qsort (·.2.2 > ·.2.2) do
     IO.eprintln s!"  answer for all, {kind}: {n} questions, {ns / 1000000} ms, {ns / (max n 1) / 1000} µs each"
+  let (see, forAll, answer) := results.foldl (init := (0, 0, 0)) fun (s, f, a) o =>
+    (s + o.seeNs, f + o.forAllNs, a + o.answerNs)
+  IO.eprintln s!"time in all threads: {see / 1000000} ms for what the modules see, {forAll / 1000000} ms for the answers for all, {answer / 1000000} ms for the answers of each module"
   return if results.size == modules.length && lost == 0 then 0 else 1
