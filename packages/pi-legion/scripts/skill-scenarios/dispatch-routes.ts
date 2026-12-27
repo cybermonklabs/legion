@@ -107,8 +107,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/asks/{id}/decline", "none", ["note"]],
   ["POST", "/api/v1/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["POST", "/api/v1/asks/{id}/resolve", "none", ["reason"]],
-  ["POST", "/api/v1/delivery/session-groups", "none", ["name"]],
-  ["PATCH", "/api/v1/delivery/session-groups/{id}", "none", ["name"]],
   [
     "POST",
     "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
@@ -134,8 +132,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
-  ["POST", "/api/v2/session-groups", "none", ["name"]],
-  ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],
 ];
 
 export const DOCUMENT_ROUTES = [
