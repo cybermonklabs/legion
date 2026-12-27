@@ -78,6 +78,7 @@ def dispatch_build_inner(name, of, gotags, data):
         data = merge_data(data, [":all_files"]),
         x_defs = dict(build.get("x_defs", {})),
         gc_goopts = build.get("gc_goopts", []),
+        test_package = build.get("test_package"),
         gotags = gotags,
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner"],

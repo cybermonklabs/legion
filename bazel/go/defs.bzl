@@ -98,7 +98,7 @@ load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
-load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_twin")
+load("//bazel/go:vet.bzl", "test_package", "vet_module", "vet_tag_files", "vet_targets")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
@@ -390,7 +390,9 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         fail("%s: shard_check_tags requires shards" % name)
     all_files()
     kwargs = _cgo_cdeps(name, kwargs)
-    vet_twin(name, kwargs)
+    if control_sources:
+        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
+    kwargs["test_package"] = test_package(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     data = _with_package_test_files(data) if package_test_files else data
     if fixture_binary:
@@ -400,8 +402,6 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
-    if control_sources:
-        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
         name = name,
         data = data,
@@ -537,6 +537,13 @@ def _of(name, of):
         return base, inner
     return base, base
 
+def _test_package_of(build, attrs):
+    """The test_package of a binary with attrs that compiles build's sources: build's, unless a
+    compile option differs."""
+    if list(attrs.get("gc_goopts") or []) != list(build.get("gc_goopts") or []):
+        return None
+    return build.get("test_package")
+
 def _service_of(public):
     if public["kind"] == "service_test":
         return public
@@ -611,6 +618,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
+        test_package = _test_package_of(build, kwargs),
         args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
@@ -752,7 +760,10 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     _inherit(attrs, public, build, cacheable)
     if of_services and "importpath" not in attrs and build.get("importpath"):
         attrs["importpath"] = build["importpath"]
-    for attr in ["srcs", "deps", "embed", "embedsrcs"]:
+    sources = ["srcs", "deps", "embed", "embedsrcs"]
+    if not any([attr in attrs for attr in sources]):
+        attrs["test_package"] = _test_package_of(build, attrs)
+    for attr in sources:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
     if "data" in attrs:
@@ -800,6 +811,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
+        test_package = build.get("test_package"),
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],

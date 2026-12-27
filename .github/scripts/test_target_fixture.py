@@ -214,9 +214,7 @@ class TestTargetFixture(unittest.TestCase):
 
     def save_provider(self, native, importpath):
         (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
-            "label": native, "archives": [{
-                "label": native, "name": native.split(":")[1], "importpath": importpath,
-            }],
+            "label": native, "importpaths": [importpath],
         }) + "\n")
 
     def request_fixture(self, mode, labels=(LABEL,), coordinates=((1, 1, 1),)):

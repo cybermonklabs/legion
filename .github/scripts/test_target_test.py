@@ -232,20 +232,20 @@ class TestTargetProof(TestTargetFixture):
         _, report, _ = self.go_fixture()
         provider = self.output / "go-producers-cquery.jsonl"
         valid = json.loads(provider.read_text())
-        for name in ("missing", "ambiguous", "wrong-label", "wrong-name", "empty-importpath"):
+        for name in ("missing", "ambiguous", "wrong-label", "no-importpath", "empty-importpath"):
             with self.subTest(name=name):
                 row = json.loads(json.dumps(valid))
                 if name == "missing":
                     provider.unlink(missing_ok=True)
                 else:
                     if name == "ambiguous":
-                        row["archives"].append(dict(row["archives"][0]))
+                        row["importpaths"].append(row["importpaths"][0])
                     elif name == "wrong-label":
-                        row["archives"][0]["label"] = "//other:native"
-                    elif name == "wrong-name":
-                        row["archives"][0]["name"] = "native_test"
+                        row["label"] = "//other:native"
+                    elif name == "no-importpath":
+                        row["importpaths"] = []
                     else:
-                        row["archives"][0]["importpath"] = ""
+                        row["importpaths"] = [""]
                     provider.write_text(json.dumps(row) + "\n")
                 result = self.collect(succeeds=False)
                 self.assertIn("Go producer", result.stderr)
