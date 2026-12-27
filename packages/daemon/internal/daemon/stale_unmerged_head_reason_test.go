@@ -334,16 +334,16 @@ func seedMergedHead(t *testing.T, ctx context.Context, pool *store.Pool, records
 	}
 }
 
-// seedMergedPull adds a second merged head of the issue, which the read takes from its pull request
-// rows rather than from the one merge snapshot.
-func seedMergedPull(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, number int, head string, at time.Time) {
+// seedMergedPull adds a second merged head of the issue, into base, which the read takes from its
+// pull request rows rather than from the one merge snapshot.
+func seedMergedPull(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, number int, base, head string, at time.Time) {
 	t.Helper()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: number}}); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number,
-			Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: head, MergeSHA: head,
+			Branch: claim.IssueBranch(issue.Key), Base: base, HeadSHA: head, MergeSHA: head,
 			State: record.PullRequestMerged, MergedAt: at, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("seed the merged pull %d of %s: %v", number, issue.Key, err)
@@ -469,7 +469,7 @@ func TestTheReadComparesEachLiveHeadAgainstEachMergedHeadOnce(t *testing.T) {
 		seedLiveReason(t, ctx, pool, records, issue, fmt.Sprintf("t%d", i), head, since)
 	}
 	seedMergedHead(t, ctx, pool, records, issue, 12, mergedA, now)
-	seedMergedPull(t, ctx, pool, records, issue, 13, mergedB, now)
+	seedMergedPull(t, ctx, pool, records, issue, 13, "main", mergedB, now)
 	handler := &outboxFactHandler{}
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
 		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
@@ -776,19 +776,24 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 	}})
 	parent := claim.IssueBranch("LEGION-300")
 	for _, tc := range []struct {
-		name   string
-		base   string
-		at     string
-		pullAt string
-		reason bool
-		named  bool
+		name     string
+		base     string
+		at       string
+		pullBase string
+		pullAt   string
+		reason   bool
+		named    bool
 	}{
 		{name: "merged into its parent's branch at the head, the head is no unmerged head", base: parent, at: passed},
 		{name: "merged into its parent's branch at a commit that holds it, the head is no unmerged head", base: parent, at: holding},
 		{name: "merged into its parent's branch at the head, a reason it had ends", base: parent, at: passed, reason: true},
 		{name: "merged into its parent's branch at a commit that holds it, a reason it had ends", base: parent, at: holding, reason: true},
 		{name: "merged into main at a commit that does not hold it and into its parent's branch at one that does, a reason it had ends",
-			base: "main", at: missing, pullAt: holding, reason: true},
+			base: "main", at: missing, pullBase: parent, pullAt: holding, reason: true},
+		// The mirror of the case above: the merge that holds the head is read first, so a read that
+		// let the last merge decide would name the head.
+		{name: "merged into its parent's branch at a commit that holds it and into main at one that does not, a reason it had ends",
+			base: parent, at: holding, pullBase: "main", pullAt: missing, reason: true},
 		{name: "control: merged into its parent's branch at a commit that does not hold it, a reason it had stands", base: parent, at: missing, reason: true, named: true},
 		{name: "control: merged into main at the head, the head is no unmerged head", base: "main", at: passed},
 		{name: "control: merged into main at the head, a reason it had ends", base: "main", at: passed, reason: true},
@@ -816,17 +821,7 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 				t.Fatalf("store the passed head and the merge of %s: %v", issue.Key, err)
 			}
 			if tc.pullAt != "" {
-				// A second merged pull request of the issue, into its parent's branch.
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: 13}}); err != nil {
-						return err
-					}
-					return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 13,
-						Branch: claim.IssueBranch(issue.Key), Base: parent, HeadSHA: tc.pullAt, MergeSHA: tc.pullAt,
-						State: record.PullRequestMerged, MergedAt: now, Failing: []string{}})
-				}); err != nil {
-					t.Fatalf("store the second merge of %s: %v", issue.Key, err)
-				}
+				seedMergedPull(t, ctx, pool, records, issue, 13, tc.pullBase, tc.pullAt, now)
 			}
 			if tc.reason {
 				seedLiveReason(t, ctx, pool, records, issue, task, passed, since)
