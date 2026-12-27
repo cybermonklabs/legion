@@ -26,6 +26,8 @@ SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
 MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
+# A source that may write `Bun.main` names it, or escapes the name.
+MAIN_SYNTAX = re.compile(r"\bmain\b|\\u")
 BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
 REGISTRATION = re.compile(
@@ -468,33 +470,62 @@ def mocked_modules(tree, mockers):
 
 
 def command_mock_inputs(trees, commands):
+    """For each (rev, target): the sources the command loads that may change how modules load; the
+    sources it runs itself, its test files and preloads; and, when one of the former is neither and
+    names `main`, each source it loads that names `main`, which may write `Bun.main`."""
     roots = {}
     for target, directory, words, old_dir, old_words, _, _, members, old_preloads, new_preloads in commands:
         for rev, cwd, args, preloads in (("base", old_dir, old_words, old_preloads),
                                          ("head", directory, words, new_preloads)):
             selects = source_selector(cwd, args)
             roots[rev, target] = set(preloads) | {path for path in members & trees[rev].paths if selects(path)}
-    result = {}
+    result, writers = {}, {}
     for rev, tree in trees.items():
         runs = {target: paths for (at, target), paths in roots.items() if at == rev}
         reachable = tree.closure(set().union(*runs.values()))
-        mockers = {path for path, text in tree.texts({p for p in reachable if SOURCE.search(p)}).items()
+        texts = tree.texts({p for p in reachable if SOURCE.search(p)})
+        mockers = {path for path, text in texts.items()
                    if MOCK_SYNTAX.search(text) or ("bun:test" in text and BINDING_PATTERN.search(text))}
-        result.update({(rev, target): tree.closure(paths) & mockers for target, paths in runs.items()})
-    return result
+        named = {path for path, text in texts.items() if MAIN_SYNTAX.search(text)}
+        for target, paths in runs.items():
+            loaded = tree.closure(paths)
+            result[rev, target] = loaded & mockers
+            writers[rev, target] = loaded & named if (loaded & mockers & named) - paths else set()
+    return result, roots, writers
 
 
-def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
+def command_mocks(trees, commands, mock_inputs, entries, writers, parsed, ids, changed, problems, compiler):
+    """What the mocks and loaders that each command loads replace. Bun sets `import.meta.main` only
+    in a file the command runs, so a source it only imports is read without what runs under that
+    source's `if (import.meta.main)`, unless a source it loads writes `Bun.main` or passes Bun on."""
+    needed = defaultdict(set)
+    for (rev, _), paths in writers.items():
+        needed[rev].update(paths - ids[rev].keys())
+    unscanned = parse_sources({
+        f"{rev}#main#{path}": [path, text]
+        for rev, paths in needed.items() for path, text in trees[rev].texts(paths).items()
+    }, compiler)
+
+    def scans(rev, target):
+        run = entries[rev, target]
+        full = {path: parsed[ids[rev][path]] if path in ids[rev] else unscanned[f"{rev}#main#{path}"]
+                for path in mock_inputs[rev, target] | writers[rev, target]}
+        imported = {path: scan if path in run else scan["onImport"] for path, scan in full.items()}
+        opened = any(imported[path]["writesBunMain"] or imported[path]["transformsModules"]
+                     for path in writers[rev, target])
+        return full if opened else imported
+
     replaced, virtual, changes = defaultdict(set), defaultdict(set), defaultdict(dict)
     for target, *_, members, old_preloads, new_preloads in commands:
         old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
+        loaded = {rev: scans(rev, target) for rev in ("base", "head")}
         for path in sorted(new):
-            if parsed[ids["head"][path]]["transformsModules"]:
+            if loaded["head"][path]["transformsModules"]:
                 problems.append(f"{target}: Bun module loader in {path} is UNKNOWN")
         touched = ((old | new) & changed) | (old ^ new)
         for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
-            by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
-            by_virtual = {path: parsed[ids[rev][path]]["virtualModules"] for path in files}
+            by_mock = {path: mocked_modules(trees[rev], {path: loaded[rev][path]}) for path in files}
+            by_virtual = {path: loaded[rev][path]["virtualModules"] for path in files}
             modules = set().union(*by_mock.values())
             names = set().union(*by_virtual.values())
             if modules or names:
@@ -1204,12 +1235,13 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                     selected_before = source_selector(before_dir, before_words)
                     if any(selects(path) or selected_before(path) for path in changed_sources):
                         affected_commands.append(command)
-        mock_inputs = command_mock_inputs(trees, affected_commands)
+        mock_inputs, mock_entries, main_writers = command_mock_inputs(trees, affected_commands)
         mock_sources = set().union(*mock_inputs.values())
         if scope is not None:
             for target, *_, members, _, _ in affected_commands:
                 before, after = mock_inputs["base", target], mock_inputs["head", target]
-                if (before ^ after) or changed & (before | after):
+                writers = main_writers["base", target] | main_writers["head", target]
+                if (before ^ after) or changed & (before | after | writers):
                     scope.update(members & candidates)
         additional = (preload_sources | mock_sources | (scope or set())) - relevant
         head.update(head_tree.texts(additional & head_files))
@@ -1239,7 +1271,8 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             for path in members:
                 preloads["base"][path].update(old_preloads)
                 preloads["head"][path].update(new_preloads)
-        mocked, virtual, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
+        mocked, virtual, mock_changes = command_mocks(
+            trees, affected_commands, mock_inputs, mock_entries, main_writers, parsed, ids, changed, problems, compiler)
         for rev, tree in trees.items():
             for path, key in ids[rev].items():
                 mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))

@@ -13,6 +13,14 @@ const loaderApi = (api) => /^bun\.(?:plugin|unknown)(?:\.|$)/.test(api ?? "");
 const retry = new Set(["retry", "repeat", "repeats"]);
 const globalObjects = new Set(["globalThis", "global", "self"]);
 const computedBun = "computed-bun";
+// Bun 1.4.4 sets `import.meta.main` only in the file it runs: the test file under `bun test`, not
+// a module the test imports or a preload. Only this exact test counts as a guard.
+const importMetaMain = (node) =>
+  ts.isPropertyAccessExpression(node) &&
+  !node.questionDotToken &&
+  node.name.text === "main" &&
+  ts.isMetaProperty(node.expression) &&
+  node.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
 function memberAlias(value, member) {
   if (value === "*") return member === "default" ? "*" : (member ?? "unknown");
   return `${value === computedBun ? "bun" : value}.${member ?? "unknown"}`;
@@ -56,9 +64,29 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const mocks = [];
   const virtualModules = [];
   let transformsModules = false;
+  // The same, without what runs only under `if (import.meta.main)`: what this file does when a test
+  // imports it rather than runs it. A write of Bun.main can make the guard of another file true.
+  const onImport = { transformsModules: false, mocks: [], virtualModules: [], writesBunMain: false };
+  let writesBunMain = false;
+  // False when the file writes its import.meta, or hands it on, so that its own guard can be true.
+  let metaHeld = true;
   const sites = [];
   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  function underMain(node) {
+    if (!metaHeld) return false;
+    for (let child = node, up = node.parent; up; child = up, up = up.parent)
+      if (ts.isIfStatement(up) && up.thenStatement === child && importMetaMain(up.expression)) return true;
+    return false;
+  }
+  const transformAt = (node) => {
+    transformsModules = true;
+    if (!underMain(node)) onImport.transformsModules = true;
+  };
+  const mockAt = (node, specifier) => {
+    mocks.push(specifier);
+    if (!underMain(node)) onImport.mocks.push(specifier);
+  };
   const simple = (node) =>
     node && (ts.isIdentifier(node) || ts.isStringLiteral(node)) ? node.text : null;
   const literalText = (node) =>
@@ -204,6 +232,11 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression))
       index(invoked, symbol(node.expression), node);
     if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) written.add(symbol(node));
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+      const use = node.parent;
+      if (!ts.isPropertyAccessExpression(use) || use.expression !== node || ts.isAssignmentTarget(outerUse(use)))
+        metaHeld = false;
+    }
     if (ts.isIdentifier(node)) index(references, symbol(node), node);
     ts.forEachChild(node, collect);
   }
@@ -225,7 +258,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return;
     if (root === "bun" && value !== "bun" && !loaderApi(value)) return;
     if (!ts.isObjectBindingPattern(name)) {
-      transformsModules ||= root === "bun" || root === computedBun;
+      if (root === "bun" || root === computedBun) transformAt(name);
       unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
       return;
     }
@@ -238,7 +271,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         bindPattern(item.name, value, unread, bind);
       } else if (item.dotDotDotToken || member === null || item.initializer) {
         unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
-        transformsModules ||= root === "bun" || root === computedBun;
+        if (root === "bun" || root === computedBun) transformAt(item);
       } else {
         bindPattern(item.name, memberAlias(value, member), unread, bind);
       }
@@ -591,11 +624,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     const api = callee(node.expression);
     if (loaderApi(api)) {
       const modules = api === "bun.plugin" ? objectPluginModules(node) : undefined;
-      if (modules) virtualModules.push(...modules);
-      else transformsModules = true;
+      if (!modules) transformAt(node);
+      else {
+        virtualModules.push(...modules);
+        if (!underMain(node)) onImport.virtualModules.push(...modules);
+      }
     }
-    if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
-    else if (unknownMock(api) || api === "unknown") mocks.push(null);
+    if (mockApis.has(api)) mockAt(node, literalText(node.arguments[0]));
+    else if (unknownMock(api) || api === "unknown") mockAt(node, null);
     if (api === "unknown")
       problems.push(`${file}:${lineOf(node)}: computed Bun registration or mock is UNKNOWN`);
     const [root, modifier] = api?.split(".") ?? [];
@@ -826,12 +862,16 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     virtualModules.length = 0;
     sites.length = 0;
     transformsModules = false;
+    onImport.transformsModules = false;
+    onImport.mocks.length = 0;
+    onImport.virtualModules.length = 0;
     occurrence.clear();
     computedNames = false;
     const unread = bindAliases();
     if (unread.size) {
       computedNames = true;
       mocks.push(null);
+      if ([...unread.keys()].some((node) => !underMain(node))) onImport.mocks.push(null);
       for (const [node, problem] of unread) problems.push(`${file}:${lineOf(node)}: ${problem}`);
     }
     inspect(source);
@@ -922,8 +962,17 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const api = callee(node);
       const outer = outerUse(node);
       const called = ts.isCallExpression(outer.parent) && outer.parent.expression === outer;
-      if (loaderApi(api) && !called) transformsModules = true;
-      if ((mockApis.has(api) || unknownMock(api)) && !called) mocks.push(null);
+      if (loaderApi(api) && !called) transformAt(node);
+      if ((mockApis.has(api) || unknownMock(api)) && !called) mockAt(node, null);
+    }
+    if (
+      propertyAccess(node) &&
+      memberName(node) === "main" &&
+      callee(node) === "bun.main" &&
+      ts.isAssignmentTarget(outerUse(node))
+    ) {
+      writesBunMain = true;
+      if (!underMain(node)) onImport.writesBunMain = true;
     }
     const reference =
       ts.isIdentifier(node) &&
@@ -955,13 +1004,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
           !ts.isTypeOfExpression(use) &&
           !safeBunReceiver(use, outer))
       )
-        transformsModules = true;
+        transformAt(node);
       if (
         (mockApis.has(binding) || mockRoots.has(binding)) &&
         !called &&
         !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use)))
       )
-        mocks.push(null);
+        mockAt(node, null);
     }
     if (binding) {
       let chain = node;
@@ -1073,6 +1122,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     mocks,
     virtualModules,
     transformsModules,
+    writesBunMain,
+    onImport,
     wrappers: wrappersOut,
     importedCallees,
     unmodeledImports: [...unmodeledImports],

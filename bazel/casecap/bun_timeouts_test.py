@@ -579,6 +579,11 @@ SOURCES["scoped-object-loader"] = [
     ('import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
      'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });'),
 ]
+SOURCES["guarded-object-loader"] = [
+    FILE,
+    ('import { plugin } from "bun";\nif (import.meta.main) {\n  plugin({ name: "fixture", setup(build) { '
+     'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });\n}\n'),
+]
 SOURCES["safe-bun-receiver"] = [
     FILE,
     ('import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
@@ -1241,6 +1246,72 @@ class BunTimeoutTest(TestCase):
         }, [(virtual_test,)])
         self.assertIn(f"{virtual_test}:3: Bun row", err)
         self.assertIn("a file that mocks a module of its command changed: test/plugin.ts", err)
+
+    def test_a_module_transform_under_import_meta_main_counts_where_it_can_run(self):
+        # Bun 1.4.4 sets import.meta.main in each test file `bun test` runs, and not in a module a
+        # test imports or in a preload. Code can still write import.meta.main or Bun.main.
+        contract, utils, setter = "test/contract.ts", "test/utils.ts", "test/setter.ts"
+        imports = 'import * as utils from "./utils";\nimport { plugin } from "bun";\nexport const MARKER = "m";\n'
+        loader = ('plugin({ name: "host", setup(build) { build.module("@fx/utils", () => '
+                  '({ exports: utils, loader: "object" })); } });')
+        guarded = f"if (import.meta.main) {{\n  {loader}\n}}\n"
+        row = 'test("marker", () => {}, 30_000);\n'
+        base = {
+            FILE: IMP + 'import { MARKER } from "./contract";\n' + row,
+            contract: 'export const MARKER = "m";\n',
+            utils: "export const U = 1;\n",
+            setter: "export {};\n",
+        }
+        commands = [(FILE, contract, utils, setter)]
+        imported = f"//test:rows0: Bun module loader in {contract} is UNKNOWN"
+        for name, edits, expected in (
+            ("guarded in an imported file", {contract: imports + guarded}, []),
+            ("outside the guard", {contract: imports + loader}, [imported]),
+            ("negated guard", {contract: imports + f"if (!import.meta.main) {{\n  {loader}\n}}\n"}, [imported]),
+            ("else branch", {contract: imports + f"if (import.meta.main) {{\n}} else {{\n  {loader}\n}}\n"}, [imported]),
+            ("compound guard", {contract: imports + f"if (import.meta.main && process.argv.length > 2) {{\n  {loader}\n}}\n"},
+             [imported]),
+            ("aliased guard", {contract: imports + f"const isMain = import.meta.main;\nif (isMain) {{\n  {loader}\n}}\n"},
+             [imported]),
+            ("a second transform outside the guard", {contract: imports + guarded + loader}, [imported]),
+            ("the file writes its guard", {contract: imports + "import.meta.main = true;\n" + guarded}, [imported]),
+            ("the file passes import.meta on", {contract: imports + "Object.assign(import.meta, {});\n" + guarded},
+             [imported]),
+            ("guarded in the test file", {FILE: IMP + imports + guarded + row},
+             [f"//test:rows0: Bun module loader in {FILE} is UNKNOWN"]),
+            ("guarded in a preload", {"test/bunfig.toml": '[test]\npreload = ["./contract.ts"]\n', contract: imports + guarded},
+             [imported]),
+            ("the test file writes Bun.main", {
+                FILE: IMP + 'import { MARKER } from "./contract";\nBun.main = "test/contract.ts";\n' + row,
+                contract: imports + guarded,
+            }, [imported]),
+            ("a loaded file writes Bun.main through an alias", {
+                FILE: IMP + 'import "./setter";\nimport { MARKER } from "./contract";\n' + row,
+                setter: 'const runtime = Bun;\nruntime.main = import.meta.dir + "/contract.ts";\n',
+                contract: imports + guarded,
+            }, [imported]),
+        ):
+            with self.subTest(name):
+                err, _, _ = self.check_change(base, edits, commands)
+                self.assertEqual(err.splitlines(), expected)
+
+        mocked = {FILE: LIMITED + 'import "./contract";\n', contract: "export {};\n", "test/limits.ts": "export const LIMIT = 30000;\n"}
+        mock = 'mock.module("./limits", () => ({ LIMIT: 600_000 }));'
+        for name, text, expected in (
+            ("guarded", f"if (import.meta.main) {{\n  {mock}\n}}\n", 0),
+            ("outside the guard", mock, 1),
+        ):
+            with self.subTest(f"mock.module {name}"):
+                err, _, _ = self.check_change(mocked, {contract: 'import { mock } from "bun:test";\n' + text}, [(FILE, contract)])
+                self.assertEqual(len(err.splitlines()), expected, err)
+                if expected:
+                    self.assertIn("timeout is UNKNOWN: LIMIT", err)
+                    self.assertIn(f"a file that mocks a module of its command changed: {contract}", err)
+
+        virtual = self.scans["guarded-object-loader"]
+        self.assertEqual(virtual["virtualModules"], ["@probe/external"])
+        self.assertEqual(virtual["onImport"]["virtualModules"], [])
+        self.assertEqual(self.scans["scoped-object-loader"]["onImport"]["virtualModules"], ["@probe/external"])
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
