@@ -699,6 +699,8 @@ go_test(
         "gap_notice_test.go",
         "github_body_test.go",
         "github_status_route_test.go",
+        "health_monitor_relay_recovery_test.go",
+        "health_monitor_terminal_recovery_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_incomplete_read_test.go",
