@@ -2,7 +2,8 @@ load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
+load("//bazel/go:module_seed.bzl", "go_module_seed")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -260,52 +261,56 @@ harness_test(
 )
 
 # keep
-go_source_tree(
-    name = "forced_order_intake_tree",
+go_module_seed(
+    name = "forced_order_seed",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
-)
-
-# keep
-go_source_tree(
-    name = "forced_order_linked_tree",
-    testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
-)
-
-# keep
-go_source_tree(
-    name = "forced_order_v2_10_29_tree",
-    testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+    cgo = True,
+    flags = [
+        "-tags",
+        "odatrace",
+        "-trimpath",
+        "-race",
+    ],
+    module = "packages/envoy",
+    deps = [
+        "//packages/daemon/internal/intake:intake_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test",
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+    ],
 )
 
 # keep
 forced_order_binaries(
     name = "forced_order_intake_binaries",
     testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
     module = "packages/daemon",
     packages = _FORCED_ORDER_INTAKE,
-    tree = ":forced_order_intake_tree",
+    seed = ":forced_order_seed",
 )
 
 # keep
 forced_order_binaries(
     name = "forced_order_linked_binaries",
     testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
     module = "packages/envoy",
     packages = _FORCED_ORDER_LINKED,
-    tree = ":forced_order_linked_tree",
+    seed = ":forced_order_seed",
 )
 
 # keep
 forced_order_binaries(
     name = "forced_order_v2_10_29_binaries",
     testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
     module = "packages/envoy",
     packages = _FORCED_ORDER_V2_10_29,
     server = "2.10.29",
-    tree = ":forced_order_v2_10_29_tree",
+    seed = ":forced_order_seed",
 )
 
 # keep
@@ -419,6 +424,21 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+go_module_seed(
+    name = "lastseqfault_seed",
+    testonly = True,
+    flags = [
+        "-tags",
+        "odatrace",
+        "-trimpath",
+    ],
+    module = "packages/envoy",
+    deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/lastseqfault:lastseqfault_test",
+    ],
+)
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
@@ -430,6 +450,7 @@ hooked_test_binaries(
     ],
     module = "packages/envoy",
     packages = ["./internal/lastseqfault/"],
+    seed = ":lastseqfault_seed",
 )
 
 hooked_test_binaries(
@@ -443,6 +464,7 @@ hooked_test_binaries(
     ],
     module = "packages/envoy",
     packages = ["./cmd/listener/"],
+    seed = ":lastseqfault_seed",
 )
 
 _LASTSEQFAULT_AFTER_LANDING = [

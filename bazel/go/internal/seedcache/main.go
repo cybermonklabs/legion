@@ -5,6 +5,11 @@
 // go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. The seed is
 // an argument, not a variable, because some tests run go with the LEGION_ variables removed.
 //
+// "seedcache exec <seed> <command> [argument]..." runs a build action's command with that
+// GOCACHEPROG set, says on standard error how many cache entries its go commands took from the seed
+// and how many the seed did not hold, and fails a command that took none: the seed was then built
+// with other flags, another toolchain or other module versions, and the action compiled everything.
+//
 // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
 // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
 // go build -o only when the file's path starts with GOCACHE as written (moveOrCopyFile in
@@ -22,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -271,15 +277,21 @@ func writeAtomic(path string, data []byte) error {
 type server struct {
 	own, seed store
 	now       func() time.Time
+	uses      *uses
 }
+
+type uses struct{ seeded, missed int }
 
 func (s server) get(req request) response {
 	res := response{ID: req.ID}
 	e, ok := s.own.get(req.ActionID)
 	if !ok {
-		e, ok = s.seed.get(req.ActionID)
+		if e, ok = s.seed.get(req.ActionID); ok {
+			s.uses.seeded++
+		}
 	}
 	if !ok {
+		s.uses.missed++
 		res.Miss = true
 		return res
 	}
@@ -368,12 +380,88 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("seedcache: linking the seed into GOCACHE: %w", err)
 	}
-	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now}
-	return s.serve(os.Stdin, os.Stdout)
+	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now, uses: &uses{}}
+	if err := s.serve(os.Stdin, os.Stdout); err != nil {
+		return err
+	}
+	return s.uses.record(os.Getenv(usesEnv))
+}
+
+const usesEnv = "SEEDCACHE_USES"
+
+func (u uses) record(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	return writeAtomic(filepath.Join(dir, strconv.Itoa(os.Getpid())), fmt.Appendf(nil, "%d %d\n", u.seeded, u.missed))
+}
+
+func readUses(dir string) (total uses, err error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return uses{}, err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			return uses{}, err
+		}
+		var one uses
+		if _, err := fmt.Sscanf(string(data), "%d %d\n", &one.seeded, &one.missed); err != nil {
+			return uses{}, fmt.Errorf("%s: %w", file.Name(), err)
+		}
+		total.seeded += one.seeded
+		total.missed += one.missed
+	}
+	return total, nil
+}
+
+func execute(args []string) (err error) {
+	if len(args) < 2 {
+		return errors.New("usage: seedcache exec <seed> <command> [argument]...")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	seed, err := filepath.Abs(args[0])
+	if err != nil {
+		return err
+	}
+	if strings.Contains(self+seed, "'") {
+		return fmt.Errorf("seedcache: GOCACHEPROG cannot name %s and %s: a path holds a quote", self, seed)
+	}
+	dir, err := os.MkdirTemp("", "seedcache-uses-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	cmd := exec.Command(args[1], args[2:]...)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GOCACHEPROG='%s' '%s'", self, seed), usesEnv+"="+dir)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("seedcache: %s: %w", args[1], err)
+	}
+	total, err := readUses(dir)
+	if err != nil {
+		return fmt.Errorf("seedcache: reading how the seed was used: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "seedcache: %d cache entries came from the seed %s, and it did not hold %d\n", total.seeded, args[0], total.missed)
+	if total.seeded == 0 {
+		return fmt.Errorf("seedcache: the seed %s held no entry this build asked for: it was built with other flags, another toolchain or other modules", args[0])
+	}
+	return nil
+}
+
+func command(args []string) error {
+	if len(args) > 0 && args[0] == "exec" {
+		return execute(args[1:])
+	}
+	return run(args)
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := command(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
