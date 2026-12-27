@@ -72,6 +72,7 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
+// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
 func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",

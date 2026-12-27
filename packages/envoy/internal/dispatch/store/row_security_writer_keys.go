@@ -5,13 +5,8 @@ import (
 	"slices"
 )
 
-// viewerAbsent holds for the server's own write, and for a write by a build that sets no viewer.
 const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
 
-// recipientDecisionColumns follow recipient_project on a table with a Recipient. A null recipient_decided leaves the
-// recipient to be read from its address. Otherwise recipient_project and recipient_person are all that it gives, and
-// recipient_decided is RecipientSeen, RecipientUnseen or RecipientAbsent. An empty recipient_project does not tell them
-// apart: a session that the writer saw can have no project to give.
 var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
 
 func recordsRecipientDecision(table RowSecurityTable, column string) bool {
@@ -19,9 +14,6 @@ func recordsRecipientDecision(table RowSecurityTable, column string) bool {
 		slices.ContainsFunc(recipientDecisionColumns, func(held RowSecurityColumn) bool { return held.Name == column }))
 }
 
-// recipientDecisionSQL decides what the recipient gives a row when the row is written or its address changes, by what
-// that writer sees, and keeps the decision through every other write. A row that holds none was written before
-// decisions were stored, so what the next writer sees must not decide for it.
 func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 	addressed, err := columnsRead(t.Recipient, "t")
 	if err != nil {
@@ -44,10 +36,9 @@ func writerKeysSQL(classes RowSecurityList) (string, error) {
 		RecipientSeen, RecipientUnseen, RecipientAbsent), nil
 }
 
-// UnseenSessionOrigin begins the writer_origin of a row that its writer addressed to the conversation of a session that
-// the writer may not see. The row stays the writer's own, and the readers of that session do not get it as part of the
-// conversation. Where the writer's credential gave the row its project, "-credential" follows. Without it, the
-// credential named no project, or one that Dispatch did not hold (writer_project).
+// UnseenSessionOrigin is the writer_origin of a row that its writer addressed to the conversation of a session that the
+// writer may not see, on a credential that gave the row no project. The row stays the writer's own, and the readers of
+// that session do not get it as part of the conversation.
 const UnseenSessionOrigin = "unseen-session"
 
 const writerKeysText = `-- Content writers retain the writing credential's project and person without treating a session name as a person.
@@ -89,7 +80,7 @@ declare
     writer_session text;
     conversation text;
     from_conversation boolean := false;
-    mark text := substring(stored_origin from '^(?:%[3]s|%[4]s)');
+    mark text := case when stored_origin in ('%[3]s', '%[4]s') then stored_origin end;
     recipient_person text;
     writer_person text;
     missing_project boolean := false;
@@ -101,9 +92,9 @@ begin
     writer_project_known := recorded or coalesce(jsonb_typeof(actor) = 'object', false);
     writer_origin := case when recorded then 'credential' when writer_project_known then 'legacy-actor' else 'unknown' end;
     if writer_project is not null then
-        if stored_origin in ('missing-project', 'conversation') or stored_origin = mark then
+        if stored_origin in ('missing-project', 'conversation') or mark is not null then
             missing_project := true;
-        elsif stored_origin in ('credential', 'legacy-actor') or mark is not null then
+        elsif stored_origin in ('credential', 'legacy-actor') then
             project_key := writer_project;
         else
             select p.key into project_key from public.projects p where p.key = writer_project;
@@ -115,7 +106,7 @@ begin
         where held.id = writer_session and held.placed_by_broker;
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
-    if conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
+    if (writer_project is null or missing_project) and conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
         select case when not coalesce(%[2]s, false) then '%[3]s' end into mark from public.agent_sessions held where held.id = conversation;
         if not found and conversation is distinct from writer_session then mark := '%[4]s'; end if;
     end if;
@@ -140,7 +131,7 @@ begin
         parties := array(select 'person:' || person from unnest(parties) person);
     end if;
     if mark is not null then
-        writer_origin := mark || case when writer_project is null or missing_project then '' else '-credential' end;
+        writer_origin := mark;
     elsif from_conversation then
         writer_origin := 'conversation';
     elsif missing_project then

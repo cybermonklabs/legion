@@ -454,6 +454,64 @@ func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T)
 	}
 }
 
+// TestARefusalIsJudgedForTheReaderItIsGiven: the reader of a refusal is not always the caller whose transaction judges
+// it, as where a question stores the text or the server carries a version. The text names no document that its reader
+// does not see.
+func TestARefusalIsJudgedForTheReaderItIsGiven(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	added := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/artifacts",
+		map[string]any{"name": "limited.md", "content": "# Limited\n\nA passage.\n"}, sightRestricted)
+	requireTaken(t, "add a document to SEEN's issue as its limited member", added, http.StatusCreated)
+	written := decodeBody[artifactUploadResponse](t, added).Artifact.ID
+	awaitSettled(t, f.rig.database, written)
+	finding := func(document string) specFormFinding {
+		return specFormFinding{Document: "notes.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
+			Node: "gale", Kind: specform.KindDefinition, Where: "notes.md version 1", Detail: "this text breaks the form",
+		}}
+	}
+	refusal := &specFormRefusal{act: specform.ActRestore, findings: []specFormFinding{finding(f.seen.document), finding(f.hidden.document)}}
+	requireNames := func(reader string, held *specFormRefusal, err error, want ...string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("hold the refusal to %s: %v", reader, err)
+		}
+		var named []string
+		for _, finding := range held.findings {
+			named = append(named, finding.ArtifactID)
+		}
+		if !slices.Equal(named, want) {
+			t.Errorf("held to %s, the refusal names the documents %q, want %q", reader, named, want)
+		}
+	}
+
+	ctx := f.rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(sightControl)))
+	callers, err := snapshotRequestStore(t, f.rig.database).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer callers.Rollback(context.WithoutCancel(ctx))
+	held, err := refusal.heldTo(ctx, callers)
+	requireNames("the caller, who sees both projects", held, err, f.seen.document, f.hidden.document)
+	held, err = refusal.heldToAskReaders(ctx, callers, f.seen.ask)
+	requireNames("the readers of SEEN's question", held, err, f.seen.document)
+
+	servers, err := f.rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer servers.Rollback(context.WithoutCancel(t.Context()))
+	forAuthors, err := deferredCarryViewer(t.Context(), servers, model.AskApprovalDocument{ArtifactID: written, Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewer, carried := viewerFrom(forAuthors); !carried || viewer.Person != sightRestricted {
+		t.Fatalf("the carried version is judged for %+v, want its one limited author %s", viewer, sightRestricted)
+	}
+	held, err = refusal.heldTo(forAuthors, servers)
+	requireNames("the version's limited author", held, err, f.seen.document)
+}
+
 func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"

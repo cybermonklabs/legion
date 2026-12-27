@@ -1348,7 +1348,6 @@ func runTwoConnsOnOneRow(
 				return written
 			}
 
-			// Postgres names the row that a statement waits on only in the error that ends the wait.
 			savepoint, err := second.Begin(ctx)
 			if err != nil {
 				t.Fatalf("open the savepoint of the write to cancel: %v", err)

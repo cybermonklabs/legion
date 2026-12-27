@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// countLabelAnswer answers the page statement and the count it holds. The page's total adds each of its hits that the
-// count left out, so it can hide a label that is wrong.
 func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool,
 	read searchBM25Read, unlabel bool) (answer statementAnswer, counted int64) {
 	t.Helper()

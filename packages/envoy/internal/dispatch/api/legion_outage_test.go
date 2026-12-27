@@ -216,6 +216,10 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
+// A private project's daemon opens the project's outage although the token's person is not on the
+// project's list: the token names the project, so the project check takes the write by its list
+// (R-35), and the join writes in the project that the token lists (admittedIssueWriteProject), not
+// in those that the person's own viewer sees.
 func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	t.Parallel()
 	for _, memberKind := range []string{"full", "restricted"} {

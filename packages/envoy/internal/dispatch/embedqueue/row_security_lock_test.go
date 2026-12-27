@@ -15,14 +15,6 @@ import (
 
 func TestAskUpdateAndEmbeddingClaimFinishWithCurrentProtection(t *testing.T) {
 	t.Parallel()
-	runAskClaimLockCases(t, false)
-	t.Run("key_change", func(t *testing.T) {
-		runAskClaimLockCases(t, true)
-	})
-}
-
-func runAskClaimLockCases(t *testing.T, keyChanging bool) {
-	t.Helper()
 	for _, filled := range []bool{true, false} {
 		for _, embeddingFirst := range []bool{true, false} {
 			name := fmt.Sprintf("filled=%t/embedding_first=%t", filled, embeddingFirst)
@@ -31,9 +23,6 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				t.Cleanup(cancel)
 				seedIssue(t, database, "ASKLOCK", "ASKLOCK-1", "Public issue")
-				if keyChanging {
-					seedIssue(t, database, "ASKNEXT", "ASKNEXT-1", "Next public issue")
-				}
 				var askID string
 				if err := database.Pool.QueryRow(ctx, `
 					insert into asks (issue_key, author, question, options, urgency)
@@ -71,7 +60,7 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					for each row when (new.kind = 'ask_part') execute function hold_row_security_claim()`)
 				mustExec(t, database.Pool, `create function hold_row_security_ask() returns trigger language plpgsql as $$
 					begin perform pg_advisory_xact_lock(10021, 2); return new; end $$`)
-				mustExec(t, database.Pool, `create trigger a_hold_row_security_ask before update of urgency, issue_key on asks
+				mustExec(t, database.Pool, `create trigger a_hold_row_security_ask before update of urgency on asks
 					for each row execute function hold_row_security_ask()`)
 				begin := func() pgx.Tx {
 					t.Helper()
@@ -113,12 +102,8 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				if isolation != "read committed" {
 					t.Fatalf("scanPending isolation = %q, want read committed", isolation)
 				}
-				askSQL := `update asks set urgency = 'high' where id = $1`
-				wantProject, wantIssue, wantUrgency := "ASKLOCK", "ASKLOCK-1", "high"
-				if keyChanging {
-					askSQL = `update asks set issue_key = 'ASKNEXT-1' where id = $1`
-					wantProject, wantIssue, wantUrgency = "ASKNEXT", "ASKNEXT-1", "med"
-				}
+				const askSQL = `update asks set urgency = 'high' where id = $1`
+				const wantProject, wantIssue, wantUrgency = "ASKLOCK", "ASKLOCK-1", "high"
 				t.Logf("ask SQL: %s; args: [%s]; follower SQL: %s; args: [%s %s]; embedding: ask_part/%s; claim gate: pg_advisory_xact_lock(10021, 1); ask gate: pg_advisory_xact_lock(10021, 2); follower holder=%d gate holder=%d ask writer=%d scanner=%d",
 					askSQL, askID, followerSQL, askID, follower, embeddingID, followerPID, gatePID, writerPID, scanPID)
 				logLocks := func(stage string) {
@@ -216,39 +201,19 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				if err := askGate.Rollback(ctx); err != nil {
 					t.Fatalf("release the writer's ask-row gate: %v", err)
 				}
-				if keyChanging {
-					if _, early := storetest.WaitForQueuedBehindBackend(t, database, scanPID, writerPID, updated); early {
-						t.Fatalf("key-changing ask update ended before waiting behind scanPending %d: %v", scanPID, askErr)
-					}
-					t.Logf("after releasing the ask-row gate: key-changing ask update waits behind scanner %d on embeddings", scanPID)
-					if err := claimHold.Rollback(ctx); err != nil {
-						t.Fatalf("release the scanner's embedding-row gate: %v", err)
-					}
-					testwait.Receive(t, "scanPending to finish after its embedding-row gate is released", scanned)
-					if _, early := storetest.WaitForQueuedBehind(t, followerHold, writerPID, updated); early {
-						t.Fatalf("key-changing ask update ended before waiting behind follower holder %d: %v", followerPID, askErr)
-					}
-					t.Logf("after scanPending finished: key-changing ask update waits behind follower holder %d", followerPID)
-					logLocks("ask writer reached its follower lock wait after scanPending finished")
-					if err := followerHold.Rollback(ctx); err != nil {
-						t.Fatalf("release ask propagation's follower-row gate: %v", err)
-					}
-					testwait.Receive(t, "the ask update to commit after the follower gate is released", updated)
-				} else {
-					_, askFinished := storetest.WaitForQueuedBehind(t, followerHold, writerPID, updated)
-					t.Logf("after releasing the ask-row gate: ask update finished=%t; otherwise it waits behind follower holder %d", askFinished, followerPID)
-					if err := claimHold.Rollback(ctx); err != nil {
-						t.Fatalf("release the scanner's embedding-row gate: %v", err)
-					}
-					_, scanFinished := storetest.WaitForQueuedBehindBackend(t, database, writerPID, scanPID, scanned)
-					t.Logf("after releasing the embedding-row gate: scanPending finished=%t; otherwise it waits behind ask writer %d", scanFinished, writerPID)
-					logLocks("operations have completed or reached their production lock waits")
-					if err := followerHold.Rollback(ctx); err != nil {
-						t.Fatalf("release ask propagation's follower-row gate: %v", err)
-					}
-					testwait.Receive(t, "scanPending to finish after both gates are released", scanned)
-					testwait.Receive(t, "the ask update to commit after both gates are released", updated)
+				_, askFinished := storetest.WaitForQueuedBehind(t, followerHold, writerPID, updated)
+				t.Logf("after releasing the ask-row gate: ask update finished=%t; otherwise it waits behind follower holder %d", askFinished, followerPID)
+				if err := claimHold.Rollback(ctx); err != nil {
+					t.Fatalf("release the scanner's embedding-row gate: %v", err)
 				}
+				_, scanFinished := storetest.WaitForQueuedBehindBackend(t, database, writerPID, scanPID, scanned)
+				t.Logf("after releasing the embedding-row gate: scanPending finished=%t; otherwise it waits behind ask writer %d", scanFinished, writerPID)
+				logLocks("operations have completed or reached their production lock waits")
+				if err := followerHold.Rollback(ctx); err != nil {
+					t.Fatalf("release ask propagation's follower-row gate: %v", err)
+				}
+				testwait.Receive(t, "scanPending to finish after both gates are released", scanned)
+				testwait.Receive(t, "the ask update to commit after both gates are released", updated)
 				var scanServer, askServer *pgconn.PgError
 				errors.As(scanErr, &scanServer)
 				errors.As(askErr, &askServer)

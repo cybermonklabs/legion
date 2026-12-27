@@ -48,8 +48,6 @@ func (s *server) readAdmittedShortCardStream(ctx context.Context, request goingR
 		var err error
 		frames, state, err = readGoingStreamIn(ctx, tx, request.ID, after, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
-			// The stream was already admitted; a mid-stream source revoke can hide going_requests under RLS.
-			// Read only the ending sequence as owner so the caller receives a synthetic withdrawal and no payload.
 			var terminal int
 			if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsGoingReplayEvidence, func(owner store.Queryer) error {
 				return owner.QueryRow(ctx, `select coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
@@ -64,7 +62,7 @@ func (s *server) readAdmittedShortCardStream(ctx context.Context, request goingR
 		if err != nil {
 			return err
 		}
-		if !state.Withdrawn && len(frames) != 0 {
+		if !state.Withdrawn && len(frames) != 0 && !viewerSeesEveryRow(*reader.Viewer) {
 			readable, err := refs.ShortCardSourcesReadable(ctx, tx, reader, request.ID)
 			if err != nil {
 				return err

@@ -143,8 +143,6 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 	return s.askRecordsAtTheCut(ctx, asks, at, trees)
 }
 
-// askRecordsAtTheCut leaves out what the records at the cut do not give, and decides nothing about
-// the people a limited member may know (leaveOutUnknownWaits).
 func (s *server) askRecordsAtTheCut(ctx context.Context, asks []model.Ask, at func(index int) string, trees bool) (map[string]bool, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(asks) == 0 {

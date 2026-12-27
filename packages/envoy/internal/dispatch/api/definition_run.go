@@ -48,6 +48,8 @@ func definitionDocumentLive(id string) string {
 		where tombstone.deleted_at is not null)`
 }
 
+// The issue and document reads use these same owner clauses. The saved project
+// also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
@@ -153,6 +155,8 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 }
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
+	// The committed definition names the reader, not an HTTP credential.
+	// Check the reader's current access before sending the record again.
 	person := model.Actor{Kind: "user", ID: run.person}
 	viewer, err := access.RecordedViewer(ctx, s.deps.System.Pool, person)
 	if err != nil {

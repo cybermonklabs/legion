@@ -410,9 +410,6 @@ func (a *AgentListener) storeContext(ctx context.Context) context.Context {
 	return goingrun.WithRecordLogger(store.WithSystemWork(ctx), a.s.log(), a.s.deps.BuildCommit)
 }
 
-// workerWrite runs one write of a worker under the check of the run's grant (goingrun.WithWorkerAdmission). The check
-// holds the run's row, so it cannot wait for the sign-in's issuer: a sign-in that has to be confirmed again is
-// confirmed once the refused transaction has ended, and the write then runs again.
 func (a *AgentListener) workerWrite(ctx context.Context, run, token string, write func(context.Context) error) error {
 	request := agentwire.CallRequest{Run: run, LeaseToken: token}
 	admitted := goingrun.WithWorkerAdmission(ctx, func(ctx context.Context, tx pgx.Tx) error {

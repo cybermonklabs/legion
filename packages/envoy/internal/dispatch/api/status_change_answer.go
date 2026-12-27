@@ -87,6 +87,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	s.writeProjectedStatusChange(w, r, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
+// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {

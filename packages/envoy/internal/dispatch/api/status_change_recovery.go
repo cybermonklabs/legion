@@ -23,6 +23,7 @@ const (
 	pointIssue     = "issue"
 )
 
+// above, so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
 type statusChangeRecovery struct {
 	Changed   []statusChangeEntry `json:"changed"`
 	Events    []int64             `json:"events"`

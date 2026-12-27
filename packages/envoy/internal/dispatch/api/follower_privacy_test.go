@@ -32,8 +32,6 @@ const (
 
 type followerReader struct{ login, kind, project string }
 
-// followerReaders are the readers who may not see privateTestProject. The last one may see another
-// private project, so a rule that asks only whether a reader sees some private project fails.
 var followerReaders = []followerReader{
 	{login: "bob@example.com", kind: "full"},
 	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
@@ -50,8 +48,6 @@ func (rig *privateProjectRig) seedReader(t *testing.T, reader followerReader) {
 	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
 }
 
-// liveFollowerListener lists liveFollower, which has no stored row. GET /agents shows such an agent to a full member and
-// not to a limited one.
 func liveFollowerListener(t *testing.T) string {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+liveFollower+`"}]`)
@@ -77,8 +73,6 @@ func (rig *privateProjectRig) changeFollowers(t *testing.T, login, method, base 
 	}
 }
 
-// followUnknown leaves a follower without a stored row that no list of live agents holds, as one from before Dispatch
-// refused such ids has, or an agent of a hidden project whose use was not recorded.
 func (rig *privateProjectRig) followUnknown(t *testing.T, login, base string) {
 	t.Helper()
 	seedStoredSessions(t, rig.database, unknownFollower)
@@ -135,7 +129,6 @@ func (rig *privateProjectRig) followerEvents(t *testing.T, issue, login, subject
 	return lines
 }
 
-// followOf is the follow that an answer states, without the recipients of the event that its own write appended.
 func followOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	if response.Code == http.StatusNoContent {
@@ -146,6 +139,9 @@ func followOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any 
 	return follow
 }
 
+// TestAQuestionsHiddenFollowersLeaveEveryAnswer: each answer, event and live event of a question names only the followers
+// that its reader may see. An id without a stored session is stored for a moment to be added, and a full member may see
+// it then, so an open event write keeps every event from the live feed until the last such row is gone.
 func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 	t.Parallel()
 	for _, reader := range followerReaders {
@@ -160,7 +156,6 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 					asUser(reader.login)).servedBy(rig.database).read()
 			}
 			after := eventHead(t, rig.database)
-			// GET /ws/live refuses a limited member.
 			opensSocket := reader.kind == "full"
 			var live *socketClient
 			if opensSocket {
@@ -248,6 +243,7 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 			if shown := strings.Contains(agents.Body.String(), liveFollower); shown != (listed == liveFollower) {
 				t.Fatalf("the reader's own list shows the live agent without a row: %t, so the followers prove nothing: %s", shown, agents.Body)
 			}
+			release := holdEventWrite(t, rig.database)
 			for _, ask := range questions {
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, hiddenFollower, shownFollower)
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
@@ -264,6 +260,7 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, liveFollower)
 			}
+			release()
 			want := []string{
 				"ask.follower_added -", "ask.follower_added " + shownFollower, "ask.follower_added -", "ask.follower_added " + listed,
 				"reply " + strings.Join(visible, ","),
@@ -585,8 +582,7 @@ func TestAnIDWithNoRowIsTakenUntilTheSessionFillEnds(t *testing.T) {
 				t.Parallel()
 				rig := newSeenSessionsRig(t, nil)
 				reopenSessionFill(t, rig.database)
-				seedExec(t, rig.database, "an event of the ended session", `insert into events (seq, type, actor, payload, notify, created_at)
-					values (0, 'user_state.updated', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false, '2020-01-01')`, ended)
+				seedEndedSession(t, rig.database, ended)
 				issue := rig.issue(t, brokerTestProject, "Followers from before the fill", nil)
 				ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 				root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -736,6 +732,61 @@ func TestAKeyedFollowerWriteRefusesAHiddenAndAnUnknownSessionAlike(t *testing.T)
 	}
 }
 
+// TestAKeyedFollowRepeatFollowsWhatItsCallerSeesNow: the kept answer of a follow names the followed session. So once that
+// session is hidden from the writer, the repeat answers as a new follow of it does, and writes nothing.
+func TestAKeyedFollowRepeatFollowsWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	for _, writer := range followerReaders {
+		t.Run(writer.login, func(t *testing.T) {
+			t.Parallel()
+			rig := newFollowerRig(t, writer)
+			issue := rig.issue(t, brokerTestProject, "Follows repeated under their keys", nil)
+			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
+			root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
+			follow := func(session, key string) *httptest.ResponseRecorder {
+				return keyedRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+session, nil, writer.login, key+session)
+			}
+			requireKept := func(when, session string, first map[string]any) {
+				t.Helper()
+				repeat := follow(session, "first-")
+				requireTaken(t, when+", repeat the follow of "+session, repeat, http.StatusOK)
+				if got := followOf(t, repeat); !replayed(repeat) || !reflect.DeepEqual(got, first) {
+					t.Errorf("%s, the repeat answers %v, replayed=%t, want the kept %v", when, got, replayed(repeat), first)
+				}
+			}
+			seedMember(t, rig.database, rig.deps, writer.login, writer.kind, privateTestProject)
+			first := map[string]map[string]any{}
+			for _, session := range []string{hiddenFollower, shownFollower} {
+				response := follow(session, "first-")
+				requireTaken(t, "follow "+session+" while it is visible", response, http.StatusOK)
+				first[session] = followOf(t, response)
+				requireKept("while it is visible", session, first[session])
+			}
+
+			accessWrite(t, rig.database, "take the writer off the private project", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject,
+					access.PrincipalPerson, writer.login, model.Actor{Kind: "user", ID: brokerTestPerson})
+				return err
+			})
+			before := followerStoredState(t, rig, issue, ask, root)
+			anew := follow(hiddenFollower, "anew-")
+			if anew.Code != http.StatusBadRequest || responseCode(t, anew) != "FOLLOWER_INPUT" {
+				t.Fatalf("a new follow of the hidden session: %d %s, want 400 FOLLOWER_INPUT", anew.Code, anew.Body)
+			}
+			if differences := answerDifferences(follow(hiddenFollower, "first-"), anew, strings.NewReplacer("anew-", "first-")); len(differences) > 0 {
+				t.Errorf("the repeat for the hidden session differs from a new follow: %s", strings.Join(differences, "; "))
+			}
+			requireKept("while the other one is hidden", shownFollower, first[shownFollower])
+			if after := followerStoredState(t, rig, issue, ask, root); after != before {
+				t.Error("a repeat changed follower rows, events, sessions, nodes or tuples")
+			}
+
+			seedMember(t, rig.database, rig.deps, writer.login, writer.kind, privateTestProject)
+			requireKept("once it is visible again", hiddenFollower, first[hiddenFollower])
+		})
+	}
+}
+
 func TestAFollowerAddWaitsForASilentListener(t *testing.T) {
 	t.Parallel()
 	var silent atomic.Bool
@@ -785,6 +836,24 @@ func TestAFollowerAddWaitsForASilentListener(t *testing.T) {
 	}
 	for _, session := range []string{seenHiddenLive, seenNever} {
 		requireTaken(t, "add "+session+" again under its key", add(session), http.StatusBadRequest)
+	}
+
+	inside := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+seenLiveOnly, nil, brokerTestPerson, "silent-inside")
+	}
+	requireTaken(t, "add the live session as one who sees every project", inside(), http.StatusOK)
+	silent.Store(true)
+	expireStoredRoster(t, rig.served)
+	if repeat := add(seenLiveOnly); repeat.Code != http.StatusServiceUnavailable || responseCode(t, repeat) != "ENVOY_UNAVAILABLE" {
+		t.Errorf("the outsider's repeat while the listener is silent again: %d %s, want 503 ENVOY_UNAVAILABLE", repeat.Code, repeat.Body)
+	}
+	if repeat := inside(); repeat.Code != http.StatusOK || !replayed(repeat) {
+		t.Errorf("the repeat of one who sees every project: %d %s, replayed=%t, want the kept 200", repeat.Code, repeat.Body, replayed(repeat))
+	}
+	silent.Store(false)
+	expireStoredRoster(t, rig.served)
+	if repeat := add(seenLiveOnly); repeat.Code != http.StatusOK || !replayed(repeat) {
+		t.Errorf("the outsider's repeat once the listener answers: %d %s, replayed=%t, want the kept 200", repeat.Code, repeat.Body, replayed(repeat))
 	}
 }
 
@@ -1008,10 +1077,9 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 	}
 }
 
-// TestANewAgentFollowsItself holds that an agent which only the request's body names, and which has
-// no stored row, is taken for each kind of member and without the listener. Its first use makes its
-// row. A limited member's token that lists one project places the agent there. One that lists more
-// places it nowhere, and then the agent stays the member's own only where its history is complete.
+// TestANewAgentFollowsItself: an agent that only the request's body names, and that has no stored row, is taken for each
+// kind of member and without the listener. A limited member's token that lists one project places the agent there, and one
+// that lists more places it nowhere, so it stays the member's own only where its history is complete.
 func TestANewAgentFollowsItself(t *testing.T) {
 	t.Parallel()
 	full, limited := followerReaders[0], followerReaders[1]

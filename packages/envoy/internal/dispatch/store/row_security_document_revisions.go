@@ -12,8 +12,6 @@ var retainedDocumentRevisionTables = []string{
 	"question_owner_revisions",
 }
 
-// documentRevisionMaintenanceFunctions bump the revision of an owner whose ask, comment or message changed. A fresh
-// database no longer has the last one.
 var documentRevisionMaintenanceFunctions = []string{"asks_question_revisions", "comments_question_revisions", "messages_question_revisions"}
 
 func documentRevisionRemovalSource() string {
@@ -51,7 +49,7 @@ func documentRevisionSourceComplete(name string) string {
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 
-const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
+var retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
 
 create table public.question_document_removals (
   artifact_id uuid primary key,
@@ -89,6 +87,12 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
+-- A document that was removed before this table existed has left its event alone.
+insert into public.question_document_removals (artifact_id)
+  select distinct removed.id
+    from (select ` + uuidOf("payload -> 'artifact' ->> 'id'") + ` as id from public.events where type = 'artifact.removed') removed
+   where removed.id is not null
+  on conflict (artifact_id) do nothing;
 
 `
 

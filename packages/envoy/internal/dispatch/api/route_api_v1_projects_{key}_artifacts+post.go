@@ -2,8 +2,9 @@ package api
 
 import (
 	"fmt"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{

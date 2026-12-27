@@ -225,12 +225,8 @@ type stampSourceCache struct {
 	err      error
 }
 
-// namedValue is a join of one column to a value that the child's row alone gives.
 var namedValue = regexp.MustCompile(`^\(p\.\w+(?:::\w+)? = (t\.\w+(?:::\w+)?|\(?t\.\w+(?: -> '\w+')* ->> '\w+'\)?|(?:coalesce|nullif)\([^()]*\))\)$`)
 
-// namesSource adds to when that the row names a source at all, since a value that is null matches none. Without it,
-// PostgreSQL plans the read of a null value again for each row: a plan that knows the null costs less than the plan that
-// it would keep.
 func namesSource(when, join string) string {
 	for _, term := range conjuncts(join) {
 		if named := namedValue.FindStringSubmatch(term); named != nil {

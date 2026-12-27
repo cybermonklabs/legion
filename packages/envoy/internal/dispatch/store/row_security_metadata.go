@@ -37,10 +37,6 @@ type RowSecurityMetadata struct {
 	CopyColumns  []string
 }
 
-// Withholding a person's own mark event only for a hidden session would disclose that the
-// session exists. Its payload holds only their login and the session id they supplied. A policy
-// knows no scopes: each reader of the event log withholds these marks from a credential without
-// the person scope (api: ownMarksInSight, readableAgentMarks).
 func ownAgentMarkReadPolicy(name string) (RowSecurityPolicy, bool) {
 	if name != "events" {
 		return RowSecurityPolicy{}, false
@@ -160,9 +156,6 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 }
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
-	// A record keeps the project that its session had when the record was written, so for a session placed later this
-	// policy alone is wider than the search-records route, which asks for the session as it is now. Every other
-	// request statement on search_records names one record by its id and gives none of its words.
 	readPolicy := searchRecordPredicate("", RowSecurityViewer{
 		Projects: "(select public.dispatch_viewer_projects())",
 		Open:     "(select public.dispatch_viewer_open())",

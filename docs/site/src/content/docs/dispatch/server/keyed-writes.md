@@ -93,6 +93,11 @@ Each item below names a status and code, then its meaning.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
+
+  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+
+- The first answer, held to what the caller can read now
+
   Before replaying a saved issue create, Dispatch checks that the caller can still read the issue it made, or every issue a `409 POSSIBLE_DUPLICATE` lists, and otherwise answers `404 NOT_FOUND`.
   Once any project is private or is being made private, a saved refusal is replayed unchanged only where every issue key in it is an issue the caller can read now.
   Otherwise the repeat keeps the status, the headers and the `code`, and says in `error` that the saved refusal cannot be shown.
@@ -109,6 +114,8 @@ Each item below names a status and code, then its meaning.
   Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
+  Before replaying a successful follow of an ask, Dispatch checks that the caller could still add that session, and otherwise answers as a new follow does: `400 FOLLOWER_INPUT`, or `503` while the Envoy listener does not answer for a session that only its list could show.
+  A caller who sees every project gets the stored answer without that check.
   The replay checks leave the key and the original write unchanged.
   A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
 
@@ -118,8 +125,6 @@ Each item below names a status and code, then its meaning.
   in any other answer it leaves out or replaces what the caller cannot see, and then sends no `Location`, `Link` or `ETag`;
   and a stored refusal that quotes a hidden row keeps its status, headers and `code`, with an `error` that says the saved refusal cannot be shown.
   So such a `404` or `403` does not say that the first request wrote nothing.
-
-  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`
 

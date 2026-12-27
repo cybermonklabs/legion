@@ -882,6 +882,14 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	summaries := make([]*model.HandoffSummary, len(handoffs))
+	for index := range handoffs {
+		summaries[index] = &handoffs[index].HandoffSummary
+	}
+	if err := s.hideHandoffSessions(r.Context(), summaries...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if withBody && wantsDisplayTrees(r) {
 		shapeBuilt(true, func(reader *displayTreeReader) {
 			for index := range handoffs {

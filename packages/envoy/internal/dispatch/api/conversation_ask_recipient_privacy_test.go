@@ -24,8 +24,6 @@ func TestAnAskCanOnlyBeAddressedToAPersonWhoReadsItsProject(t *testing.T) {
 	doc := createProjectDocument(t, rig.handler, privateTestProject, "recipient-notes.md", "# Recipient notes\n")
 	seedMember(t, rig.database, rig.deps, outsider, "full", "")
 	seedMember(t, rig.database, rig.deps, limited, "restricted", privateTestProject)
-	// Place outsider in the project's visible comment history while the project is public so
-	// projectNamedPeople recognizes them for the limited member even after losing project access.
 	requireTaken(t, "seed a visible comment by the later outsider",
 		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "Earlier comment before the project became private."}, outsider),

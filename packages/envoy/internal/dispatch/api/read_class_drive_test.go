@@ -600,7 +600,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // deployment's shared token, joins known workers and observes two more seconds for an unknown
 // background writer. It must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
-// a session no request has tied, which also records the session in agent_sessions), an insert into text_trees (the first read of a version no other
+// a session no request has tied), an insert into text_trees (the first read of a version no other
 // test or world has shown), one upsert of route_roster on the server's own context (a read of a
 // stale roster), and the term statistics refresh a related read starts on the server's own
 // context, so a tracer that sees nothing, or sees the request's own context alone, fails before

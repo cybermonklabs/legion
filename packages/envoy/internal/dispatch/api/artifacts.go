@@ -2670,7 +2670,7 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 		if err != nil {
 			return model.Artifact{}, err
 		}
-		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL(shown), target.Session, name))
+		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+agentArtifactByNameOrSlugFrom(shown), target.Session, name))
 		if err == nil {
 			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 		}
@@ -3002,9 +3002,6 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	return tx, locked, target, open, true
 }
 
-// nextArtifactSlug takes the next free slug of the owner's files. The numbers count files that the caller may not see. So
-// where something can be hidden, a file sent to a conversation that the caller does not see, hidden or unknown, takes a
-// part of its own id in their place, and id is that new id.
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (free, id string, err error) {
 	base := model.ArtifactSlug(name)
 	if target.Session != "" && viewerHidesRows(ctx) {

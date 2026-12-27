@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -837,8 +836,6 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
-	// A reader can see an answer and not the message it answers, so a thread starts at the first
-	// message that they see.
 	var rootID string
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
 		select id::text from thread top where not exists (select from thread above where above.id = top.in_reply_to)
@@ -857,7 +854,6 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		// The listener is asked about a hidden session too, as about one that nobody has: its silence answers both.
 		named, err := s.sessionToRead(r.Context(), session)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1121,37 +1117,23 @@ var agentConversationPage = agentConversationRootsCTE + `
 	order by moved desc, id desc
 	limit $7 offset $8`
 
-func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-	if !ok {
-		return nil, errNoRequestViewer
-	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, caller.actor), q)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
-}
-
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	read, err := s.sessionToRead(ctx, session)
-	if err != nil {
-		return nil, 0, err
-	}
-	var seen *bool
-	if viewerHidesRows(ctx) {
-		seen = new(read == session)
-	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := conversationVisibility(ctx, tx); err != nil {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
 		return nil, 0, err
+	}
+	read, err := sessionReadBy(ctx, tx, viewer, session)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seen *bool
+	if !viewerSeesEveryRow(viewer) {
+		seen = new(read == session)
 	}
 	statement := agentConversationWindow
 	args := append(unreadDirectRepliesArgs(actor.ID, &session), seen, read)

@@ -44,6 +44,9 @@ func requireConversationVersions(t *testing.T, rig *privateProjectRig, artifactI
 	}
 }
 
+// TestEachVersionOfAConversationFileIsItsWritersOwn: two people who each wrote a version of a file read their own and not
+// the other's, by the file's id and by the address in the conversation. The second writer cannot read the first version,
+// so no read may need it to find the file.
 func TestEachVersionOfAConversationFileIsItsWritersOwn(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
@@ -109,6 +112,11 @@ func TestEachVersionOfAConversationFileIsItsWritersOwn(t *testing.T) {
 	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].Number != 2 {
 		t.Errorf("Bob's version page = %+v, want only his version 2 and total 1", page)
 	}
+	files := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/agents/"+agentSession+"/artifacts", nil, "bob")
+	requireTaken(t, "Bob lists the conversation's files", files, http.StatusOK)
+	if !strings.Contains(files.Body.String(), first.Artifact.ID) {
+		t.Errorf("the conversation leaves out the file whose current version is Bob's: %s", files.Body)
+	}
 	requireConversationVersions(t, rig, first.Artifact.ID, "alice", []int{1})
 	requireConversationVersions(t, rig, first.Artifact.ID, "bob", []int{2})
 	for _, person := range []string{"alice", "bob"} {
@@ -124,7 +132,6 @@ func TestEachVersionOfAConversationFileIsItsWritersOwn(t *testing.T) {
 func TestALimitedMemberCannotTakeAColleaguesTextByWritingToTheFile(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	// A limited member uploads only to a session that its complete history gives them alone.
 	storetest.CompleteSessionHistory(t, rig.database)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	first := uploadConversationFile(t, rig, "alice", "notes.txt", "Alice's private original.")
@@ -177,7 +184,6 @@ func TestALimitedMemberCannotTakeAColleaguesTextByWritingToTheFile(t *testing.T)
 func TestAnUploadUnderAHiddenFilesNameMakesTheCallersOwnFile(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	// A limited member uploads only to a session that its complete history gives them alone.
 	storetest.CompleteSessionHistory(t, rig.database)
 	first := uploadConversationFile(t, rig, "alice", "notes.txt", "Alice's hidden file.")
 	firstV2 := uploadConversationFile(t, rig, "alice", "report.txt", "Alice's hidden v2-name file.")
@@ -300,7 +306,6 @@ func TestConversationUploadKeepsOwnLimitedAndFullMemberAdmission(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
 	rig := newPrivateProjectRig(t, testServerOptions{files: memory})
-	// The limited member's session is theirs alone only where its history is complete.
 	storetest.CompleteSessionHistory(t, rig.database)
 	const own, hidden, missing = "own-conversation-upload", "hidden-conversation-upload", "missing-conversation-upload"
 	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")

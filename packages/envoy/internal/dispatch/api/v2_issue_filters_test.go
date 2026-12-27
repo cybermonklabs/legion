@@ -2938,6 +2938,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
 		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
 		     as u(key, project, number, status, parent, route, priority)
+		where u.key = any($8::text[])
 	`, keys, projects, numbers, statuses, parents, routes, priorities); err != nil {
 		t.Fatalf("write the fixture's issues: %v", err)
 	}
@@ -2983,7 +2984,9 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		}
 	}
 	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
-	exec(insert, arguments...)
+	for batch := range slices.Chunk(keys, 500) {
+		exec(insert, append(slices.Clone(arguments), batch)...)
+	}
 	exec(`set constraints all immediate`)
 	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
 	for batch := range slices.Chunk(keys, 500) {

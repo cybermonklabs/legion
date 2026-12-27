@@ -464,6 +464,7 @@ go_test(
         "room_behind_head_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
+        "room_document_keys_test.go",
         "room_door_test.go",
         "room_handover_test.go",
         "room_load_bench_test.go",

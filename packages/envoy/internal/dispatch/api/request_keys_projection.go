@@ -26,8 +26,6 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
 		return body, false, nil
 	}
-	// The projection below drops an object whose project the reader does not see, so a hidden actor
-	// is replaced first and its item keeps an author.
 	redacted, hidden, err := redactHiddenActors(ctx, body)
 	if err != nil {
 		return nil, false, fmt.Errorf("project a kept answer: %w", err)

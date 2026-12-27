@@ -309,6 +309,7 @@ Get the column on that list before the release reaches production, since a deplo
 
 Schema producers grant `dispatch_reader` only their named safe columns, and only when that deployment-owned role exists.
 They neither create the role nor grant table-wide or default privileges; a later column stays unreadable until its producer grants it.
+A login that dumps the database with `pg_dump --enable-row-security` needs the role `dispatch_dump_reader`, which no migration makes: with `dispatch_row_limited` or `dispatch_reader` alone, its dump leaves out rows of `going_request_posts`, `going_request_sources` and `going_events` without an error.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
@@ -380,6 +381,13 @@ A migration that makes such a table writes the policy and the revoke together.
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
+**A trigger function that touches a table with row security runs as its owner.**
+The rows that a trigger derives follow from the row being saved, and not from what its writer can see.
+With the caller's rights a derived row lacks what the writer cannot see, and each statement of the function asks again what the writer sees.
+So the function is `security definer`, writes only rows that follow from the saved row, and names no other row in an error, because its error reaches the writer.
+A function that keeps the caller's rights stands in `callersTriggers` (`storetest/trigger_owners_test.go`) with the reason.
+`create or replace function` takes away `security definer` and the pinned `search_path`, so a migration that replaces such a function states both again.
 
 **A request finds `events` by what they hold through an owner-run function.**
 The operators that read inside an event's `payload`, `actor` or `published_destinations` are not leakproof, so the policy keeps a request's own condition on them out of the indexes of `events`.

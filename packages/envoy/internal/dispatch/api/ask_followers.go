@@ -333,10 +333,6 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 	return true
 }
 
-// admitFollower judges the followed session before it resolves the writer where something is hidden from the caller:
-// resolving the writer records a use of the session that the body names, and that session can be the hidden one. A
-// caller who sees every row gets a refusal of the writer first, then of parent, then of the session. A nil parent is
-// one that the caller of admitFollower has already found.
 func (s *server) admitFollower(
 	w http.ResponseWriter, r *http.Request, caller followerCaller, sessionID string, follow bool, missing string, parent func() bool,
 ) (model.Actor, bool) {
@@ -384,14 +380,11 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	case viewer.Session != "" && viewer.Session == sessionID:
 		return true, nil
 	case !itself && !caller.human && !caller.person:
-		// askFollowerActor refuses this caller every session but its own, so nothing here depends on the id.
 		return true, nil
 	case !follow && viewerSeesEveryRow(viewer):
 		return true, nil
 	case !follow:
-		// While the listener is silent, a list leaves out each id that only the live list could show. The removal answers
-		// as the list does, so it takes that id as one that does not follow.
-		seen, _, err := s.seenSessionsOrSilence(ctx, []string{sessionID})
+		seen, err := s.sessionsInList(ctx, []string{sessionID}, viewer)
 		return seen[sessionID], err
 	case !itself:
 		seen, err := s.seenSessions(ctx, []string{sessionID})
@@ -402,8 +395,15 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	if err != nil || seen[sessionID] {
 		return seen[sessionID], err
 	}
-	stored, err := s.sessionIsStored(ctx, sessionID)
+	stored, err := sessionIsStored(ctx, s.deps.Store.Pool, sessionID)
 	return err == nil && !stored, err
+}
+
+func followerCallerOf(actor model.Actor, human bool) followerCaller {
+	if human || credentialProvesSession(actor) {
+		actor = actor.Recorded()
+	}
+	return followerCaller{actor: actor, human: human}
 }
 
 func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
@@ -412,7 +412,7 @@ func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (fol
 		s.writeAuthenticationError(w, r, err)
 		return followerCaller{}, false
 	}
-	caller := followerCaller{actor: actor.Recorded(), human: human}
+	caller := followerCallerOf(actor, human)
 	if human {
 		return caller, true
 	}

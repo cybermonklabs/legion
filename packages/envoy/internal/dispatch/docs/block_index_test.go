@@ -1514,7 +1514,8 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 
 const retireVector = "array_fill(0.1::real, array[1536])::vector"
 
-// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it. The rows of another kind make the table large:
+// in a few pages a bitmap of one kind reads every page, whichever index makes it.
 func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1528,8 +1529,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 		ownerPrefix  string
 		retires      bool
 	}
-	// In a table of few pages a bitmap of one kind reads every page whichever index makes it, so the plan of the walk
-	// says nothing there.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'issue', 'OTHER-' || n, 'the whole text', md5('other' || n::text) from generate_series(1, 2000) n

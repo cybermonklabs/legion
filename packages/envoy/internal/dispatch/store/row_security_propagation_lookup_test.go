@@ -82,9 +82,8 @@ func plantTuples(t *testing.T, database *Store) {
 
 type propagationLookup struct {
 	source, child, alias, row, sql string
-	// upper is the table whose rows the statement takes before any update, through the rows of child that name them.
-	upper          string
-	insert, update bool
+	upper                          string
+	insert, update                 bool
 }
 
 var (
@@ -214,14 +213,16 @@ func (p propagationPlanner) passesNothing(t *testing.T, lookup propagationLookup
 	return !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation != "" })
 }
 
-func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp) []string {
+func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp, broad ...string) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
-			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool { return column[1] != "kind" })
+			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool {
+				return column[1] != "kind" && !slices.Contains(broad, column[1])
+			})
 	}
 	var bitmap func(at int) bool
 	bitmap = func(at int) bool {
@@ -263,6 +264,8 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	return problems
 }
 
+// TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
+// on the kind alone costs the planner no more than the index on the owner or the role.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	for _, registry := range []struct {
@@ -277,7 +280,6 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
-			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner or the role.
 			if registry.name == "graph" {
 				changeRow(t, database, graphLookupIndexes)
 				plantTuples(t, database)

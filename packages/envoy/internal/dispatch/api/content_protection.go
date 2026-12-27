@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -13,6 +12,7 @@ type contentProtectionKey struct{}
 type contentProtection struct {
 	mu     sync.Mutex
 	copied goingCopyProtection
+	listed map[string]*goingCopyProtection
 }
 
 func withContentProtection(ctx context.Context) (context.Context, *contentProtection) {
@@ -29,7 +29,29 @@ func CollectContentProtection(ctx context.Context, source displaymodel.SearchPro
 	}
 	collected.mu.Lock()
 	defer collected.mu.Unlock()
-	collected.copied.add(source)
+	if collected.listed == nil || source.ID == "" {
+		collected.copied.add(source)
+		return
+	}
+	held := collected.listed[source.ID]
+	if held == nil {
+		held = &goingCopyProtection{}
+		collected.listed[source.ID] = held
+	}
+	held.add(source)
+}
+
+func showSession(ctx context.Context, session string) {
+	collected, ok := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	if !ok {
+		return
+	}
+	collected.mu.Lock()
+	defer collected.mu.Unlock()
+	if held := collected.listed[session]; held != nil {
+		collected.copied.join(held)
+		delete(collected.listed, session)
+	}
 }
 
 func collectContentProtection(ctx context.Context, source displaymodel.SearchProtection) {
@@ -54,23 +76,27 @@ func (c *contentProtection) take() goingCopyProtection {
 	return c.copied
 }
 
-// fill gives the sources collected so far their keys. It leaves out, and answers, each session that has no row even
-// then: nothing says who may read its title, and no later try would find more.
-func (c *contentProtection) fill(ctx context.Context, s *server) ([]string, error) {
-	copied := c.take()
-	if err := s.fillGoingSources(ctx, &copied); err != nil {
+func (c *contentProtection) fillListed(ctx context.Context, s *server) ([]string, error) {
+	c.mu.Lock()
+	var owed []displaymodel.SearchProtection
+	for _, held := range c.listed {
+		owed = append(owed, held.unfilled...)
+		held.unfilled = nil
+	}
+	c.mu.Unlock()
+	filled, err := s.deps.Store.FillSources(ctx, owed)
+	if err != nil {
 		return nil, err
 	}
-	var unknown []string
-	copied.unfilled = slices.DeleteFunc(copied.unfilled, func(source displaymodel.SearchProtection) bool {
-		if source.Table != "agent_sessions" {
-			return false
-		}
-		unknown = append(unknown, source.ID)
-		return true
-	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.copied = copied
+	var unknown []string
+	for _, source := range filled {
+		if source.Unfilled && source.Table == "agent_sessions" {
+			unknown = append(unknown, source.ID)
+			continue
+		}
+		c.listed[source.ID].add(source)
+	}
 	return unknown, nil
 }

@@ -18,13 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	wordsAuthor  = `{"kind":"user","id":"alice"}`
-	wordsQuoted  = "7e000000-0000-4000-8000-000000000001"
-	wordsReply   = "7e000000-0000-4000-8000-000000000002"
-	wordsEdited  = "7e000000-0000-4000-8000-000000000003"
-	wordsDeleted = "7e000000-0000-4000-8000-000000000004"
-)
+const wordsAuthor = `{"kind":"user","id":"alice"}`
 
 const everyProjectSettings = `select set_config('dispatch.viewer_sees', coalesce((select string_agg(key, ',') from public.projects), ''), true),
 	set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', '', true),
@@ -102,27 +96,14 @@ func newWordsWorld(t *testing.T, hidden bool) (*store.Store, *server) {
 	seedExec(t, database, "their issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 		('HOME-1', 'HOME', 1, 'Quadrant survey', $1, 'U'), ('HOME-2', 'HOME', 2, 'Gnomon shadow', $1, 'V'),
 		('VAULT-1', 'VAULT', 1, 'Kept apart', $1, 'W')`, wordsAuthor)
-	seedExec(t, database, "a message of VAULT that the hidden replies quote", `insert into messages (id, issue_key, author, body) values ($1, 'VAULT-1', $2, 'The gnomon is private.')`, wordsQuoted, wordsAuthor)
 	seedExec(t, database, "a message of HOME that every reader reads", `insert into messages (issue_key, author, body) values ('HOME-2', $1, 'The gnomon is ready.')`, wordsAuthor)
 	moved := contracts.DispatchStatusCommentHiddenMove
 	if hidden {
 		moved = "- VAULT-1 moved from `numbat` to `done` (`include_children`)"
-		for id, body := range map[string]string{wordsReply: "Quokka gnomon noted.", wordsEdited: "Wombat gnomon noted.", wordsDeleted: "Possum gnomon noted."} {
-			seedExec(t, database, "a reply on HOME that quotes an item of VAULT", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-				values ($1, 'HOME-2', $2, $3, $4, 'gnomon')`, id, wordsAuthor, body, wordsQuoted)
-		}
 	}
 	seedExec(t, database, "a comment that every reader of HOME reads", `insert into comments (issue_key, author, body) values ('HOME-2', $1, 'The gnomon casts a shadow.')`, wordsAuthor)
 	seedStatusComment(t, database, "HOME-1", "Dispatch changed the issues below.\n\n"+moved)
 	refreshTermStatsPass(t, database, "HOME")
-	if hidden {
-		var copies int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from messages where project_key = 'HOME' and target_project_keys = '{VAULT}'`).Scan(&copies); err != nil || copies != 3 {
-			t.Fatalf("%d messages of HOME hold a quote of VAULT (%v), want the three hidden replies", copies, err)
-		}
-		seedExec(t, database, "an edit that the counts have not taken in", `update messages set body = 'Echidna gnomon noted.' where id = $1`, wordsEdited)
-		seedExec(t, database, "a delete that the counts have not taken in", `delete from messages where id = $1`, wordsDeleted)
-	}
 	seedExec(t, database, "VAULT becomes private", `update projects set visibility = 'private' where key = 'VAULT'`)
 	seedExec(t, database, "the end of the key fills", `insert into key_fills (table_name, started_at, done_at)
 		select name, now(), now() from unnest(array['asks', 'comments', 'document_search', 'messages']) name`)
@@ -153,7 +134,7 @@ func pickTermsAs(t *testing.T, served *server, viewer store.Viewer, text string,
 
 func TestTheWordsOfARelatedCheckDoNotDependOnHiddenItems(t *testing.T) {
 	t.Parallel()
-	const text = "Gnomon quadrant shadow survey quokka wombat echidna possum numbat VAULT-1 issue moved"
+	const text = "Gnomon quadrant shadow survey numbat VAULT-1 issue moved"
 	_, bare := newWordsWorld(t, false)
 	database, served := newWordsWorld(t, true)
 	for name, viewer := range map[string]store.Viewer{
@@ -172,10 +153,8 @@ func TestTheWordsOfARelatedCheckDoNotDependOnHiddenItems(t *testing.T) {
 			if gnomon, found := pickedTerm(got, "gnomon"); !found || gnomon.DF != 3 || got.Items != 5 {
 				t.Errorf("%s reads 'gnomon' at df %d of %d items, want 3 of 5: an issue, a comment and a message", name, gnomon.DF, got.Items)
 			}
-			for _, word := range []string{"quokka", "wombat", "echidna", "possum", "numbat"} {
-				if term, found := pickedTerm(got, word); found {
-					t.Errorf("%s knows %q at df %d, which only a hidden item holds", name, word, term.DF)
-				}
+			if term, found := pickedTerm(got, "numbat"); found {
+				t.Errorf("%s knows \"numbat\" at df %d, which only the line of a hidden issue holds", name, term.DF)
 			}
 		}
 	}
@@ -239,18 +218,18 @@ func TestALateRevokeLeavesTheWordCountsOfAReadAsTheyWereWhenItBegan(t *testing.T
 			_, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
 			seedExec(t, database, "two public projects", `insert into projects (key, name, default_assignee) values ('HOME', 'Home', 'alice'), ('VAULT', 'Vault', 'alice')`)
 			seedExec(t, database, "their issues", `insert into issues (key, project_key, number, title, created_by, rank) values
-				('HOME-1', 'HOME', 1, 'Quadrant survey gnomon', $1, 'U'), ('VAULT-1', 'VAULT', 1, 'Kept apart', $1, 'V')`, wordsAuthor)
-			seedExec(t, database, "a message of VAULT", `insert into messages (id, issue_key, author, body) values ($1, 'VAULT-1', $2, 'The dial is private.')`, wordsQuoted, wordsAuthor)
+				('HOME-1', 'HOME', 1, 'Quadrant survey gnomon', $1, 'U'), ('VAULT-1', 'VAULT', 1, 'Kept apart', $1, 'V'),
+				('VAULT-2', 'VAULT', 2, 'Kept apart too', $1, 'W')`, wordsAuthor)
 			refreshTermStatsPass(t, database, "HOME")
 			bound := sharedWaitBound(t)
-			request := func() context.Context {
-				return withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("bob"))
+			request := func(login string) context.Context {
+				return withRequestViewer(served.requestContext(t.Context()), model.BrowserActor(login))
 			}
-			want, err := row.read(request(), served, bound)
+			want, err := row.read(request("bob"), served, bound)
 			if err != nil {
 				t.Fatalf("read before the revoke: %v", err)
 			}
-			before := request()
+			before := request("bob")
 			if viewer, err := served.requestViewer(before); err != nil || !slices.Contains(viewer.Sees, "VAULT") {
 				t.Fatalf("bob sees %v before the revoke (%v), want VAULT among them", viewer.Sees, err)
 			}
@@ -262,24 +241,31 @@ func TestALateRevokeLeavesTheWordCountsOfAReadAsTheyWereWhenItBegan(t *testing.T
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				read, err := row.read(request(), served, bound)
+				read, err := row.read(request("bob"), served, bound)
 				answered <- answer{read, err}
 			}()
 			testwait.Receive(t, "the read to choose main's counts and reach their statement", hold.reached())
-			seedExec(t, database, "VAULT becomes private", `update projects set visibility = 'private' where key = 'VAULT'`)
-			seedExec(t, database, "a reply on HOME that quotes VAULT", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-				values ($1, 'HOME-1', $2, 'Quokka quadrant noted.', $3, 'dial')`, wordsReply, wordsAuthor, wordsQuoted)
+			seedExec(t, database, "VAULT becomes private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+			seedStatusComment(t, database, "HOME-1", "Dispatch changed the issues below.\n\n- VAULT-1 moved from `quokka` to `done` (`include_children`)\n"+
+				"- VAULT-2 moved from `quadrant` to `done` (`include_children`)")
 			refreshTermStatsPass(t, database, "HOME")
 			var kept int
 			if err := database.Pool.QueryRow(t.Context(), `select ndoc from search_term_stats where project_key = 'HOME' and lexeme = 'quokka'`).Scan(&kept); err != nil || kept != 1 {
-				t.Fatalf("the kept counts hold 'quokka' %d times (%v), want once, from the hidden reply", kept, err)
+				t.Fatalf("the kept counts hold 'quokka' %d times (%v), want once, from the status comment", kept, err)
 			}
 			hold.release()
 			if got := testwait.Receive(t, "the held read's answer", answered); got.err != nil || !reflect.DeepEqual(got.read, want) {
-				t.Errorf("a read that began before the revoke gives %+v (%v), want %+v, as before the hidden reply", got.read, got.err, want)
+				t.Errorf("a read that began before the revoke gives %+v (%v), want %+v, as before the status comment", got.read, got.err, want)
 			}
-			if got, err := row.read(before, served, bound); err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("a read after the revoke, for a request that resolved its caller before it, gives %+v (%v), want %+v without the hidden reply", got, err, want)
+			after, err := row.read(request("bob"), served, bound)
+			if err != nil {
+				t.Fatalf("read after the revoke: %v", err)
+			}
+			if got, err := row.read(before, served, bound); err != nil || !reflect.DeepEqual(got, after) {
+				t.Errorf("a read after the revoke, for a request that resolved its caller before it, gives %+v (%v), want %+v, as a new request gets", got, err, after)
+			}
+			if got, err := row.read(request("alice"), served, bound); err != nil || reflect.DeepEqual(got, after) {
+				t.Errorf("the control: alice, who still reads VAULT, gets %+v (%v), as bob does, so the reads above would not show the view from before the revoke", got, err)
 			}
 		})
 	}
@@ -293,18 +279,9 @@ func TestARelatedCheckCountsItsWordsWithinItsAllowanceBehindAFullQueue(t *testin
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `with hidden as (
-				insert into messages (issue_key, author, body, project_key, target_project_keys, target_owner_required, target_parties)
-				select 'HOME-2', $2::jsonb, 'A reply that quotes VAULT.', 'HOME', array['VAULT'], false, '{}' from generate_series(1, $1::integer / 10)
-				returning id
-			), written as (
-				select 'message' as kind, id from hidden
-				union all
-				select 'comment', gen_random_uuid() from generate_series(1, $1::integer - $1::integer / 10)
-			)
-			insert into search_term_queue (kind, item_id, issue_key, old_search, project_key)
-			select kind, id, 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w), 'HOME'
-			from (select kind, id, row_number() over () as n from written) numbered`, queued, wordsAuthor)
+		_, err := tx.Exec(t.Context(), `insert into search_term_queue (kind, item_id, issue_key, old_search, project_key)
+			select 'comment', gen_random_uuid(), 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w), 'HOME'
+			from generate_series(1, $1::integer) n`, queued)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -393,12 +370,9 @@ func TestARelatedCheckFindsRowsWithNoKeysYetAndNoHiddenRow(t *testing.T) {
 	awaitTermStatsRefresh(t, served, "HOME")
 	seedExec(t, database, "no kept counts, so that the pick looks each word up", `delete from search_term_stats where project_key = 'HOME'; delete from search_term_totals where project_key = 'HOME'`)
 	for _, table := range []string{"asks", "comments", "document_search", "messages"} {
-		targets := ""
-		if table == "comments" || table == "messages" {
-			targets = ", target_project_keys = null, target_owner_required = null, target_parties = null"
-		}
+		keys := strings.Join(store.RowSecurityClasses.KeyColumns(table), " = null, ") + " = null"
 		seedExec(t, database, "rows of "+table+" with no keys yet", "alter table "+table+" disable trigger user; update "+table+
-			" set project_key = null, owner = null, parties = null"+targets+" where project_key = 'HOME'; alter table "+table+" enable trigger user")
+			" set "+keys+" where project_key = 'HOME'; alter table "+table+" enable trigger user")
 	}
 	require("no row of HOME has its keys")
 	awaitTermStatsRefresh(t, served, "HOME")

@@ -77,6 +77,7 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 		add(version+"/issues/{key}/collaborators", version+"/issues/"+visible.issue+"/collaborators")
 		add(version+"/issues/{key}/map", version+"/issues/"+visible.issue+"/map")
 		add(version+"/agents/{session_id}/messages", version+"/agents/snapshot-visible-session/messages")
+		add(version+"/issues", version+"/issues")
 	}
 	add("/api/v1/inbox", "/api/v1/inbox")
 	add("/api/v2/me/inbox", "/api/v2/me/inbox")
@@ -296,7 +297,9 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 				if !strings.Contains(state.SQL, "repeatable read") && !strings.Contains(state.SQL, "serializable") {
 					return
 				}
-				boundaries.Add(1)
+				if !strings.Contains(state.SQL, "set transaction snapshot") {
+					boundaries.Add(1)
+				}
 				if state.Queryer == nil {
 					t.Error("mounted snapshot observer has no same-transaction Queryer")
 					return

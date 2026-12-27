@@ -239,9 +239,6 @@ func (r *Reader) resolveItem(key prefixKey) (string, error) {
 	return "", nil
 }
 
-// readsAnothersText reports whether the request indexes again what somebody else wrote. A short id means what its own
-// writer may see, and the request's policies would hide some of that and could change which item it names. The
-// request's own text stays under those policies: resolved past them, a short id would show that a hidden item exists.
 func (r *Reader) readsAnothersText() (bool, error) {
 	person, carried, err := store.ViewerPerson(r.ctx)
 	if err != nil || !carried {

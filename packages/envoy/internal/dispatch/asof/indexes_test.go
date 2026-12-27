@@ -425,8 +425,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// eventKeyFunctions names the function that searches each index of events for a request, which
-// store.TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan holds to that index.
 var eventKeyFunctions = map[string]string{
 	"events_ask_state":          "dispatch_ask_state_event_keys",
 	"events_ask_follower":       "dispatch_ask_follower_event_keys",
@@ -613,8 +611,6 @@ func indexedTypes(t *testing.T, index string) []string {
 	return types
 }
 
-// openIndexedReads opens a clone of the one template that seedIndexedReads fills, since the tests that read it need the
-// same rows.
 func openIndexedReads(t *testing.T) world {
 	t.Helper()
 	return world{t: t, database: storetest.OpenFilled(t, storetest.Filled{
@@ -649,9 +645,6 @@ func seedIndexedReads(t *testing.T, w world) {
 		select md5('notes-' || n)::uuid, 'IDX-' || n, 'IDX', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 400) n`)
-	// The comments of an issue differ in id and time alone, and the triggers cost each some milliseconds. So they fire
-	// for one comment of each issue, and the others are copies of that one, written with the triggers off. The two
-	// triggers of the comment list's marks fire in every session, so they are named.
 	w.exec(`
 		insert into comments (id, issue_key, author, body, created_at)
 		select md5('comment-' || n || '-3')::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Looks right',

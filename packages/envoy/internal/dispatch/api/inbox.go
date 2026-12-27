@@ -120,8 +120,6 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-// inboxRead is one snapshot's answer: the asks, the viewer they were read for, and of a read at a
-// cut the waiting people that viewer may know.
 type inboxRead struct {
 	asks   []inboxAskRead
 	viewer model.Viewer
@@ -218,7 +216,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		if known, err = readKnownPastWaits(ctx, tx, viewer, waits); err != nil {
 			return inboxRead{}, err
 		}
-		// An ask listed with its person left out would confirm the person the filter names.
 		if assigneeMode == "login" && assigneeLogin != viewer.Person {
 			asks = slices.DeleteFunc(asks, func(ask inboxAsk) bool { return !known.has(ask.ID) })
 		}

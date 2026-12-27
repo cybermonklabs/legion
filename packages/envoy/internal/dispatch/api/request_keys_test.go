@@ -2124,7 +2124,6 @@ func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
 			if len(stored[storedRefusalItems]) != 1 {
 				t.Errorf("the refusal's items are not stored: %v", stored)
 			}
-			// A build that knows no items takes every value under this prefix off, so it sends none.
 			takeSuccessorValues(stored)
 			for name := range stored {
 				if strings.HasPrefix(name, storedSuccessorValue) {

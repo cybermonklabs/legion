@@ -82,7 +82,8 @@ func excerpt(sql string) string {
 //
 // It first stores what rows, SQL run as the tables' owner, gives, and then its own rows, until each protected table
 // holds at least 100. A table that its primary key and a check hold to one row gets that row, and no read of it is a
-// loss. A test of a function that runs as its owner gives rows that the arguments find. Before it judges,
+// loss. A test of a function that runs as its owner gives rows that the arguments find. One project is private there:
+// while none is, each function that asks for the viewer's projects reads every project. Before it judges,
 // the check proves its controls on the same database, and fails t where one gives another answer. Only an empty answer
 // means no fault. LostIndexes logs each statement that Postgres has no plan for and each control that is not applicable,
 // and fails t where there is no other statement to judge. Where TEST_INDEX_EVIDENCE_DIR names a directory, it writes what
@@ -124,6 +125,7 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 
 type indexReport struct {
 	server        string
+	unjudged      string
 	faults        []IndexFault
 	deferred      []deferredFunction
 	unseen        []string
@@ -194,26 +196,17 @@ var indexExceptions = []indexException{
 	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_term_queue", function: "dispatch_search_term_counts",
-		reason:    "judges each queued write by the queue's policy, for which no index serves, and only while a project is private or a member is limited",
-		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod with a build beside it, 1,000 rows took 17 ms and 20,000 rows 240 ms, and the related check has 5 s"},
+		reason:    "finds the queued writes of the hidden status comments, for which no index serves, and only while a project is private or a member is limited",
+		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod 20,000 rows took 6 ms, and the related check has 5 s"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
-	{
-		table: "backlink_pending", function: "dispatch_kept_ask_counts_v1",
-		reason:    "it reads the whole list of pending changes on purpose, to see whether one of them reaches the ask",
-		sizeBound: "limit 1001 in the function",
-	},
-	{
-		table: "projects", function: "dispatch_kept_ask_counts_v1",
-		reason:    "it asks whether the reader sees every project, so it compares each one",
-		sizeBound: "one row for each project",
-	},
 }
 
 func checkExceptions(exceptions []indexException) error {
@@ -233,26 +226,6 @@ func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept [
 	for _, fault := range faults {
 		if !slices.ContainsFunc(exceptions, func(exception indexException) bool {
 			return exception.table == fault.Table && exception.function == fault.Function && !fault.Closed && (fault.Function != "" || fault.Refused == nil)
-		}) {
-			kept = append(kept, fault)
-		}
-	}
-	return kept, nil
-}
-
-type closedUse struct{ table, sender, reason string }
-
-var closedOnPurpose []closedUse
-
-func withoutClosedOnPurpose(faults []IndexFault, uses []closedUse) (kept []IndexFault, err error) {
-	for _, use := range uses {
-		if use.table == "" || use.sender == "" || use.reason == "" {
-			return nil, fmt.Errorf("the use of the closed table %q by %q must name both and its reason", use.table, use.sender)
-		}
-	}
-	for _, fault := range faults {
-		if !fault.Closed || !slices.ContainsFunc(uses, func(use closedUse) bool {
-			return use.table == fault.Table && strings.HasPrefix(fault.Place, use.sender+" (")
 		}) {
 			kept = append(kept, fault)
 		}
@@ -287,12 +260,13 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	if err == nil {
 		faults, err = withoutExceptions(report.faults, indexExceptions)
 	}
-	if err == nil {
-		faults, err = withoutClosedOnPurpose(faults, closedOnPurpose)
-	}
 	if err != nil {
 		fmt.Fprintf(w, "storetest: FAIL: the request index check could not judge the %d statements sent as %s: %v\n", len(statements), store.RequestRole, err)
 		return false
+	}
+	if report.unjudged != "" {
+		fmt.Fprintf(w, "storetest: request index check: SKIPPED: %d statements sent as %s, none judged: %s\n", len(statements), store.RequestRole, report.unjudged)
+		return unwritten == nil
 	}
 	fmt.Fprintf(w, "storetest: request index check: %d statements sent as %s, %d of them skipped, %d faults and %d excepted, %d proved by the function catalogue, %d sent by tests alone, in %s on PostgreSQL %s\n",
 		len(statements), store.RequestRole, report.skips(), len(faults), len(report.faults)-len(faults), len(report.deferred), testsOnly, time.Since(began).Round(time.Millisecond), report.server)
@@ -317,6 +291,9 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	return len(faults) == 0 && unwritten == nil
 }
 
+// firstStatisticsServer is the first server_version_num with pg_restore_relation_stats, which largeTables calls.
+const firstStatisticsServer = 180000
+
 func judgeProcessStatements(statements []requestStatement, bound time.Time) (indexReport, error) {
 	raw, _, err := serverFromEnv()
 	if err != nil {
@@ -328,6 +305,21 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
+	connection, err := acquireAdminUntil(bound, true, nil)
+	if err != nil {
+		return indexReport{}, err
+	}
+	var server string
+	var number int
+	err = connection.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int`).Scan(&server, &number)
+	connection.Release()
+	if err != nil {
+		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	}
+	if number < firstStatisticsServer {
+		unjudged := "PostgreSQL " + server + " cannot restore table statistics, and the check plans with those of large tables"
+		return indexReport{server: server, unjudged: unjudged, evidence: &indexEvidence{Error: unjudged}}, nil
+	}
 	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs)
 }
 
