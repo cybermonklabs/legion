@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 var loopHook = record.HookPrompt{Hook: "review-loop", Role: claim.RoleImplementer,
@@ -323,18 +325,45 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	runner, _, pool, publisher, topic := unheldHookRunner(t)
-	recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	runner, sup, pool, publisher, topic := unheldHookRunner(t)
+	clock := &heldClock{at: time.Now().UTC()}
+	sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Minute)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	queued := machine.Claim()
+	rt := sup.deps.Runtime.(*fake.Runtime)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: queued.Token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("start the queued implementer: %v", err)
+	}
+	launch := machine.View()
+	if launch.State != supervise.StateLaunching || launch.Locator != nil ||
+		launch.WakeWaiting == nil || launch.WakeWaiting.Kind != supervise.WakeLaunch {
+		t.Fatalf("the implementer is %s recording %+v with wake %+v, want it launching with no process while pacing holds its start",
+			launch.State, launch.Locator, launch.WakeWaiting)
+	}
+	pacingAt := launch.WakeWaiting.At
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
+		t.Fatalf("the first attempt published %d times, want none while pacing holds the implementer's start", attempts)
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+		t.Fatalf("after the first attempt: hook-prompt rows left = %d, want the row still waiting", left)
 	}
 	for step := 1; step <= 2; step++ {
-		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
+		if step == 1 {
+			clock.advance(pacingAt.Sub(clock.Now()))
+			if fired := clock.fireAt(pacingAt); fired != 1 {
+				t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", fired)
+			}
+			if launch := machine.View(); launch.State != supervise.StateLaunching || launch.Locator == nil || launch.WakeWaiting != nil {
+				t.Fatalf("after its pacing turn the implementer is %s recording %+v with wake %+v, want it launching on its resumed process without a paced wake",
+					launch.State, launch.Locator, launch.WakeWaiting)
+			}
+		}
+		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the role has a holder")
 		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
 			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
 		}
@@ -343,7 +372,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 		}
 	}
 	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
+	drainAt(t, runner, 3*time.Minute, "the attempt after the role has a holder")
 
 	attempts, delivered := publisher.snapshot()
 	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
@@ -355,8 +384,11 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if posted := issueMessages(t, pool); len(posted) != 0 {
 		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
 	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)
+	resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn")
+	if len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.Claim != queued.Token ||
+		resumes[0].Spec.ResumeSessionFile != queued.SessionFile || resumes[0].Spec.ResumeSessionID != queued.Session {
+		t.Fatalf("runtime calls include resumes %+v and spawns %+v, want only one resume of %s's session %q from %s",
+			resumes, spawns, queued.Token, queued.Session, queued.SessionFile)
 	}
 }
 
@@ -510,13 +542,4 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 			})
 		}
 	}
-}
-
-func podResumes(t *testing.T, pool *store.Pool, issue string) int {
-	t.Helper()
-	var resumes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, issue).Scan(&resumes); err != nil {
-		t.Fatalf("read the resumes of %s: %v", issue, err)
-	}
-	return resumes
 }
