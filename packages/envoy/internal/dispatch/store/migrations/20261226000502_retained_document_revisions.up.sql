@@ -243,7 +243,7 @@ begin
   if bump_issue_key is not null then
     perform 1 from public.issues source where source.key = $1 for key share;
     if not found then
-      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+      return;
     end if;
     -- bump:issue-probe
     perform 1 from question_owner_revisions r where r.issue_key = $1 and r.xid = pg_current_xact_id();
@@ -306,10 +306,7 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform 1 from public.issues source where source.key = old.issue_key for key share;
-      if found then
-        perform question_owner_bump(old.issue_key, null);
-      end if;
+      perform question_owner_bump(old.issue_key, null);
     end if;
     return null;
   end if;

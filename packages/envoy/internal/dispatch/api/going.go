@@ -357,20 +357,20 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-var goingStandingSources = `
-	select coalesce(array_agg(source.kind), '{}'), coalesce(array_agg(source.item_id), '{}')
-	from unnest($1::text[], $2::text[]) as source(kind, item_id)
-	where source.kind <> 'document'
-	   or exists (select from public.artifacts a where a.id = ` + store.CanonicalUUID("source.item_id") + `)`
+const goingDocumentGone = `select exists (select from unnest($1::uuid[]) as source(id)
+	where not exists (select from public.artifacts a where a.id = source.id))`
 
 func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	if len(hits) == 0 {
 		return nil
 	}
 	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
-	var comments, messages []string
+	var documents, comments, messages []string
 	for _, hit := range hits {
 		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
+		if hit.Kind == "document" {
+			documents = append(documents, hit.ID)
+		}
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
@@ -395,15 +395,15 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	store.QueueLockWait(batch, "", `
 		select 1 from going_requests where id = $1::uuid for no key update
 	`, requestID)
-	if slices.Contains(kinds, "document") {
-		if err := store.QueueReadAsOwner(ctx, tx, batch, store.OwnerFindsGoingSources, func(b *pgx.Batch) {
-			b.Queue(goingStandingSources, kinds, ids).QueryRow(func(row pgx.Row) error { return row.Scan(&kinds, &ids) })
-		}); err != nil {
-			return err
-		}
+	gone := false
+	if len(documents) > 0 {
+		batch.Queue(goingDocumentGone, documents).QueryRow(func(row pgx.Row) error { return row.Scan(&gone) })
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
+	}
+	if gone {
+		return going.Stop{Code: contracts.GoingErrorAnswerWithdrawn}
 	}
 	_, err = tx.Exec(ctx, `
 		with sources as (

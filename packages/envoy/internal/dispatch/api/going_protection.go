@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,6 +50,16 @@ func (p *goingCopyProtection) addParties(parties []string) {
 		return
 	}
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
+}
+
+func (p *goingCopyProtection) addProject(project string) bool {
+	p.projects = append(p.projects, project)
+	return true
+}
+
+func (p *goingCopyProtection) addAgents(answer []byte) error {
+	_, _, err := contracts.RedactDispatchActors(answer, "", p.addProject)
+	return err
 }
 
 type goingUnfilledSources struct {

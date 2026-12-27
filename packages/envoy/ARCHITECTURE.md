@@ -135,10 +135,13 @@ The three share one module, which pins their dependency versions, and one image;
 - A run of the command bar copies words only from a source whose keys are stored.
   `store.FillSources` first gives an unfilled source its keys, after the rows it takes them from, each in a transaction of its own before the copy's.
   A source that still has none ends the try with an error that can be tried again; a session that has no row even then is named by its id alone.
+  A run also keeps the project of each agent that it names, by which Dispatch's answers hide that agent. An agent that the person may not see is not named to the model, and its project is not kept.
 
 - A replay shows a short answer only while its caller may read every source that the answer was given.
   `ShortCardSourcesReadable` decides it for the stream and for the run's node: it lists the stored sources as the tables' owner, so that row security cannot drop a hidden one from the decision, and judges each as the caller, in one snapshot.
   A short answer whose `going_requests` row is gone is read only by a reader from whom nothing is hidden, because the sources went with that row.
+  The stream asks this for every reader, also while every project is public, so removing a document withdraws the answer.
+  A document that is gone before the run stores its sources ends the run with that withdrawal, before a model is called.
   A reversal finds a later write that its caller may not see, without showing who made it or what it says.
 
 - Search applies stored project, party and copied-target protection before limiting indexed keyword or vector candidates.
