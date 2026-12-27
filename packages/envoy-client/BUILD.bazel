@@ -313,6 +313,8 @@ _NATIVE_RETENTION = "^the native session's role retention cases [(]"
 
 _NATIVE_SWAPPED_MARKER = "^the named library cases under swapped contracts codecs frames[.]json#mailbox_predecessors: [(]3[)] of native-term-marker[.]test[.]ts fails"
 
+_NATIVE_SWAPPED_CLAIM = "^the named library cases under swapped contracts codecs role-claim[.]json#answers: "
+
 _NATIVE_FULL_STORE = "^the end of a native session while catch-up's context store is full "
 
 # Each part: its name, its kind of rows, its files, and the pattern that picks its rows of them,
@@ -416,7 +418,16 @@ _NATIVE_PARTS = [
         "service_library_codecs",
         "service",
         ["native-library-codecs"],
-        "^(?!%s)" % _NATIVE_SWAPPED_MARKER[1:],
+        "^(?!%s|%s)" % (
+            _NATIVE_SWAPPED_MARKER[1:],
+            _NATIVE_SWAPPED_CLAIM[1:],
+        ),
+    ),
+    (
+        "service_library_codecs_claim",
+        "service",
+        ["native-library-codecs"],
+        _NATIVE_SWAPPED_CLAIM,
     ),
     (
         "service_report_parts",
@@ -466,7 +477,7 @@ _NATIVE_PARTS = [
         "service_retention_backlog",
         "service",
         ["native-roles-retention"],
-        "%s10, " % _NATIVE_RETENTION,
+        "%s(10|14), " % _NATIVE_RETENTION,
     ),
     (
         "service_retention_access",
@@ -478,7 +489,7 @@ _NATIVE_PARTS = [
         "service_retention",
         "service",
         ["native-roles-retention"],
-        "^(?!%s(9(, position above the tail)?[)]|10, |access ))" % _NATIVE_RETENTION[1:],
+        "^(?!%s(9(, position above the tail)?[)]|(10|14), |access ))" % _NATIVE_RETENTION[1:],
     ),
     (
         "service_access_change",

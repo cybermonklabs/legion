@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { agentSubject, roleSubject } from "@legion/contracts";
+import {
+  agentSubject,
+  type RoleClaimAnswer,
+  type RoleClaimGrant,
+  roleSubject,
+} from "@legion/contracts";
 import {
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
+  encodeRoleCatchupAnswer,
   type FrameGap,
   gapDigest,
   gapRangeDigest,
@@ -22,6 +28,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { type ConnectionOptions, errors, type Msg, type NatsConnection } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
+import roleClaimVectors from "../../../contracts/fixtures/role-claim.json";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
   type NativeSessionUser,
@@ -79,7 +86,8 @@ import type {
   RoleGapKind,
 } from "../native/host";
 import { randomId128 } from "../native/ids";
-import type { RoleDropReason, RoleEpochPair } from "../native/roles";
+import type { NativePresenceMetadata } from "../native/presence";
+import type { ClaimedRole, RoleDropReason, RoleEpochPair } from "../native/roles";
 import { changeNativeScope } from "../native/scope";
 import { type NativeSession, startNativeSession } from "../native/session";
 
@@ -237,6 +245,38 @@ const FIRST_LEASE: RoleEpochPair = { holder_generation: 1n, holder_epoch: 0n };
 /** The `Retry-After` the stand-in answers a retried receipt with. */
 const RETRY_MS = 2_000;
 
+/** A claim answer of the contracts' shared vectors, and what its readers read: nothing where they
+ *  refuse the body. */
+interface ClaimVector {
+  readonly name: string;
+  readonly json: string;
+  readonly decoded?: RoleClaimAnswer;
+}
+const CLAIM_ANSWERS = roleClaimVectors.answers as readonly ClaimVector[];
+/** The shared vectors' grants, each with what it grants. */
+const GRANTS = CLAIM_ANSWERS.flatMap(({ name, json, decoded }) =>
+  decoded?.outcome === "granted" ? [{ name, json, grant: decoded }] : []
+);
+/** The answers of the shared vectors that readers read and that grant nothing. */
+const NO_GRANTS = CLAIM_ANSWERS.filter(
+  ({ decoded }) => decoded !== undefined && decoded.outcome !== "granted"
+);
+/** The session that holds every grant of the shared vectors. */
+const FOURTEEN = sessionUser("ses_infra_holder");
+/** The shared vectors' grant at PAIR, of PROJECT's mailbox alone to a holder with no client
+ *  instance. */
+const ONE_PROJECT = "a grant of a lease that names one project";
+function oneProjectGrant(): { readonly json: string; readonly grant: RoleClaimGrant } {
+  const found = GRANTS.find(({ name }) => name === ONE_PROJECT);
+  if (found === undefined) throw new Error(`the shared vectors hold no answer ${ONE_PROJECT}`);
+  return found;
+}
+/** The presence of a session at client instance `instance`, "" for one that names none. */
+function presenceAt(instance: string): NativePresenceMetadata {
+  const { clientInstanceId: _, ...unnamed } = PRESENCE;
+  return instance === "" ? unnamed : { ...unnamed, clientInstanceId: instance };
+}
+
 /** One item a host was handed and its answer: a copy by its digest, a gap by its record key and
  *  the kind it was reported under. */
 interface Handed {
@@ -350,6 +390,7 @@ function receiptLog(standIn: RoleStandIn) {
         THIRTEEN_NEW,
         THIRTEEN_FAILED_OLD,
         THIRTEEN_FAILED_NEW,
+        FOURTEEN,
         ...ACCESSES.flatMap(({ o, n, m }) => [o, n, m]),
         ...Object.values(LANE),
         ...Object.values(UNAVAILABLE),
@@ -454,6 +495,23 @@ function receiptLog(standIn: RoleStandIn) {
       return { ...stored, digest };
     }
 
+    /** The claim that `session` holds `standIn`'s mailbox, and those of `others`, projects of the
+     *  same role. */
+    function claimOf(
+      session: string,
+      standIn: RoleStandIn,
+      ...others: readonly RoleStandIn[]
+    ): ClaimedRole {
+      const [claim, ...rest] = [standIn, ...others].map((each) =>
+        grantedRoleClaim(each, session, PRESENCE.clientInstanceId ?? "")
+      );
+      const projects = Object.assign({}, ...rest.map((each) => each.projects));
+      return {
+        role: standIn.role,
+        claimAnswer: JSON.stringify({ ...claim, projects: { ...claim.projects, ...projects } }),
+      };
+    }
+
     /** Starts a holder on the declared role wire, optionally through a reconnecting proxy, with
      *  the harness's live buffer and role page unless `bounds` gives others, the role-read
      *  stand-in reading `standIn` and `more`, running `beforeAnswer` before each answer, holding
@@ -466,7 +524,12 @@ function receiptLog(standIn: RoleStandIn) {
       standIn: RoleStandIn,
       options: {
         readonly reconnects?: boolean;
+        /** Whether the start options hold `standIn`'s role, by its grant to the session. */
         readonly initialRole?: boolean;
+        /** The start options' roles, in place of `initialRole`'s. */
+        readonly startRoles?: readonly ClaimedRole[];
+        /** PRESENCE unless given. */
+        readonly presence?: NativePresenceMetadata;
         readonly bounds?: {
           readonly liveBuffer: LiveBufferBound;
           readonly rolePage: RolePageBound;
@@ -521,18 +584,12 @@ function receiptLog(standIn: RoleStandIn) {
           periods: options.periods ?? periods,
           ...(servers === undefined ? {} : { servers }),
           ...(options.connect === undefined ? {} : { connect: options.connect }),
+          ...(options.presence === undefined ? {} : { presence: options.presence }),
+          roles:
+            options.startRoles ??
+            (options.initialRole === true ? [claimOf(user.sid, standIn)] : []),
         }),
         ...options.bounds,
-        ...(options.initialRole === true
-          ? {
-              roles: [
-                {
-                  role: standIn.role,
-                  claim: grantedRoleClaim(standIn, user.sid, PRESENCE.clientInstanceId ?? ""),
-                },
-              ],
-            }
-          : {}),
       });
       sessions.push(session);
       await until("the context's first read", () => service.requestsOf("catchup", user).length > 0);
@@ -2413,6 +2470,158 @@ function receiptLog(standIn: RoleStandIn) {
       ]);
     });
 
+    for (const instance of new Set(GRANTS.map(({ grant }) => grant.holder.client_instance_id))) {
+      test(`(14, granted ${instance === "" ? "to a holder with no client instance" : "to a client instance"}) each grant of the shared vectors holds its role: each project it names is read from its handled position under its pair, and one that names none holds its pair`, async () => {
+        const identity = await cluster.mailboxStreamId();
+        const standIn = await standInFor(FOURTEEN, "case-fourteen-granted");
+        const run = await begin(FOURTEEN, standIn, {
+          presence: presenceAt(instance),
+          rawAnswer: (_, asked) =>
+            encodeRoleCatchupAnswer(
+              {
+                request: asked.request,
+                mailbox_stream_id: identity,
+                last_seq: asked.position,
+                frames: 0,
+                gaps: [],
+              },
+              asked
+            ),
+        });
+        const grants = GRANTS.filter(({ grant }) => grant.holder.client_instance_id === instance);
+        for (const [index, { name, json, grant }] of grants.entries()) {
+          const role = `case-fourteen-granted-${index}`;
+          const pair = {
+            holder_generation: BigInt(grant.holder_generation),
+            holder_epoch: BigInt(grant.holder_epoch),
+          };
+          const projects = Object.entries(grant.projects);
+          const older = run.session.counters().roles.older_claim;
+          run.session.holdRole(role, json);
+          await until(
+            `the reads of ${name}`,
+            () =>
+              run.reads.requests.filter(({ request }) => request.role === role).length ===
+              projects.length
+          );
+          expect(
+            run.reads.requests
+              .filter(({ request }) => request.role === role)
+              .map(({ request }) => [request.project, request.position])
+              .sort()
+          ).toEqual(
+            projects.map(([project, held]) => [project, BigInt(held.handled_position)]).sort()
+          );
+          for (const [project] of projects) {
+            expect(run.session.roleReceiptQueue(project, role)?.pair).toEqual(pair);
+          }
+          if (projects.length > 0) continue;
+          run.session.holdRole(
+            role,
+            JSON.stringify({ ...grant, holder_generation: 0, holder_epoch: 1 })
+          );
+          expect(run.session.counters().roles.older_claim).toBe(older + 1);
+        }
+      });
+    }
+
+    test("(14, held) no answer of the shared vectors but a grant changes a held role: while one of its copies is with the host and another's receipt is owed, each leaves the mailbox, its pair and its receipts as they are, reads nothing and sends no receipt, and both receipts then commit", async () => {
+      const { json, grant } = oneProjectGrant();
+      const position = BigInt(grant.projects[PROJECT]?.handled_position ?? 0);
+      const standIn = await standInFor(FOURTEEN, "case-fourteen-held");
+      for (let last = 0n; last < position; ) {
+        last = BigInt((await storeCopy(cluster, harness, FILLER, { label: "filler" })).seq);
+      }
+      standIn.setPosition(position);
+      const owed = await roleCopy(standIn, "its receipt owed");
+      const held = await roleCopy(standIn, "with the host");
+      const call = Promise.withResolvers<void>();
+      const run = await begin(FOURTEEN, standIn, {
+        presence: presenceAt(""),
+        more: [await standInFor(FOURTEEN, "case-fourteen-next")],
+        beforeHandle: async ({ publicationDigest: digest }) => {
+          if (digest === held.digest) await call.promise;
+        },
+      });
+      const { session } = run;
+      standIn.retryNext(RETRY_MS);
+      session.holdRole(standIn.role, json);
+      await until("the first receipt's retry", () => session.counters().receipts.retried === 1);
+      await until("the second copy with the host", () => run.started.includes(held.digest));
+      await taken(session, "the session took the hold's read's answer");
+      const queue = session.roleReceiptQueue(PROJECT, standIn.role);
+      expect(queue).toMatchObject({ pair: PAIR, pending: owed.sequence, ended: false });
+      const asked = run.reads.requests.length;
+      for (const { name, json: body, decoded } of CLAIM_ANSWERS) {
+        if (decoded?.outcome === "granted") continue;
+        if (decoded === undefined) {
+          expect(() => session.holdRole(standIn.role, body), name).toThrow();
+        } else {
+          session.holdRole(standIn.role, body);
+        }
+        expect([name, session.roleReceiptQueue(PROJECT, standIn.role)]).toEqual([name, queue]);
+      }
+      expect(session.counters().roles.not_granted).toBe(NO_GRANTS.length);
+      // A role granted now is read next, so no answer before it asked for a read.
+      session.holdRole("case-fourteen-next", json);
+      await until("the next role's read", () => run.reads.requests.length > asked);
+      expect(run.reads.requests.slice(asked).map(({ request }) => request.role)).toEqual([
+        "case-fourteen-next",
+      ]);
+      expect(standIn.receipts).toHaveLength(1);
+      call.resolve();
+      await until("the second receipt queued", () => queued(session, standIn, held.sequence));
+      run.clock.advance(RETRY_MS);
+      await until("both receipts completed", () => session.counters().receipts.completed === 2);
+      expect(receiptLog(standIn).map(({ seq, outcome }) => [seq, outcome])).toEqual([
+        [owed.sequence, "retry"],
+        [owed.sequence, "success"],
+        [held.sequence, "success"],
+      ]);
+      expect(run.log.map(({ key, answer }) => [key, answer])).toEqual([
+        [owed.digest, "applied"],
+        [held.digest, "applied"],
+      ]);
+    });
+
+    test("(14, start) a start whose roles include every answer of the shared vectors that grants nothing starts, holds the granted role and nothing of the others", async () => {
+      const { json, grant } = oneProjectGrant();
+      const position = BigInt(grant.projects[PROJECT]?.handled_position ?? 0);
+      const standIn = await standInFor(FOURTEEN, "case-fourteen-start");
+      for (let last = 0n; last < position; ) {
+        last = BigInt((await storeCopy(cluster, harness, FILLER, { label: "filler" })).seq);
+      }
+      standIn.setPosition(position);
+      const copy = await roleCopy(standIn, "the granted role's");
+      const others = NO_GRANTS.map(({ json: claimAnswer }, index) => ({
+        role: `case-fourteen-start-${index}`,
+        claimAnswer,
+      }));
+      const [first, ...rest] = others;
+      const run = await begin(FOURTEEN, standIn, {
+        presence: presenceAt(""),
+        startRoles: [
+          first as ClaimedRole,
+          { role: standIn.role, claimAnswer: new TextEncoder().encode(json) },
+          ...rest,
+        ],
+      });
+      await until(
+        "the granted role's receipt",
+        () => run.session.counters().receipts.completed === 1
+      );
+      expect(run.log).toEqual([{ item: "copy", key: copy.digest, answer: "applied" }]);
+      await until("the owed read's end", () => run.reads.pages.at(-1)?.frames.length === 0);
+      await taken(run.session, "the session took the owed read's last answer");
+      expect(new Set(run.reads.requests.map(({ request }) => request.role))).toEqual(
+        new Set([standIn.role])
+      );
+      for (const { role } of others) {
+        expect(run.session.roleReceiptQueue(PROJECT, role)).toBeUndefined();
+      }
+      expect(run.session.counters().roles.not_granted).toBe(others.length);
+    });
+
     test("(13) a change of scope while the old context holds the role mailbox with copy 30 with its host and receipt 20 owed: the new context takes the claim of its start options at once and reads its own mailbox and the claim's other project, but sends no read and writes no receipt of the held mailbox, its clock past any retry, until receipts 20 and 30 are durable from the old context; it then reads that mailbox from the claim's handled position 10, and the old context retires only once it has handed the mailbox over", async () => {
       const standIn = await standInFor(THIRTEEN_OLD, "case-thirteen");
       // The other project's lease names the new context, whose claim alone names it.
@@ -2464,7 +2673,10 @@ function receiptLog(standIn: RoleStandIn) {
           roles: [
             {
               role: standIn.role,
-              claim: { ...claim, projects: { ...claim.projects, ...added.projects } },
+              claimAnswer: JSON.stringify({
+                ...claim,
+                projects: { ...claim.projects, ...added.projects },
+              }),
             },
           ],
         })
@@ -2558,10 +2770,8 @@ function receiptLog(standIn: RoleStandIn) {
           roles: [
             {
               role: standIn.role,
-              claim: grantedRoleClaim(
-                standIn,
-                THIRTEEN_FAILED_OLD.sid,
-                PRESENCE.clientInstanceId ?? ""
+              claimAnswer: JSON.stringify(
+                grantedRoleClaim(standIn, THIRTEEN_FAILED_OLD.sid, PRESENCE.clientInstanceId ?? "")
               ),
             },
           ],
@@ -2609,19 +2819,6 @@ function receiptLog(standIn: RoleStandIn) {
 
     type Run = Awaited<ReturnType<typeof begin>>;
 
-    /** The claim that `session` holds `standIn`'s mailbox, and those of `others`, projects of the
-     *  same role. */
-    function claimOf(session: string, standIn: RoleStandIn, ...others: readonly RoleStandIn[]) {
-      const [claim, ...rest] = [standIn, ...others].map((each) =>
-        grantedRoleClaim(each, session, PRESENCE.clientInstanceId ?? "")
-      );
-      const projects = Object.assign({}, ...rest.map((each) => each.projects));
-      return {
-        role: standIn.role,
-        claim: { ...claim, projects: { ...claim.projects, ...projects } },
-      };
-    }
-
     /** The requests that waited for their answers when the row's last change began. */
     let owed = 0;
 
@@ -2632,7 +2829,7 @@ function receiptLog(standIn: RoleStandIn) {
       to: NativeSessionUser,
       options: {
         readonly token?: TokenAnswer;
-        readonly roles?: ReturnType<typeof claimOf>[];
+        readonly roles?: readonly ClaimedRole[];
         readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
       } = {}
     ) {
@@ -2733,8 +2930,8 @@ function receiptLog(standIn: RoleStandIn) {
         const { standIn, run, c10 } = await holding(o, `case-access-two-${answer}`, {
           more: [other],
         });
-        const { role, claim } = claimOf(o.sid, standIn, other);
-        run.session.holdRole(role, JSON.stringify(claim));
+        const { role, claimAnswer } = claimOf(o.sid, standIn, other);
+        run.session.holdRole(role, claimAnswer);
         await until("the second mailbox's read", () =>
           run.reads.pages.some(({ request }) => request.project === OTHER_PROJECT)
         );

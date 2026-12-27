@@ -450,6 +450,7 @@ const ROLE = "reviewer";
         auditor,
         JSON.stringify({
           protocol: 1,
+          outcome: "granted",
           holder: { session: SERVICE.sid, client_instance_id: PRESENCE.clientInstanceId ?? "" },
           holder_generation: 1,
           holder_epoch: 1,

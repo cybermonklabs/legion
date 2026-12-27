@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { RoleClaimAnswer } from "@legion/contracts";
+import type { RoleClaimGrant } from "@legion/contracts";
 import {
   decodeRoleCatchupAnswer,
   encodeRoleCatchupAnswer,
@@ -43,16 +43,17 @@ import { cryptoRandomBytes } from "../native/ids";
 import { ContextInbox, type InboxOutcome } from "../native/inbox";
 import { RoleReceipts } from "../native/receipts";
 import { readRoleCatchup } from "../native/role-catchup";
-import { decodeHeldRole, type RoleDecision, RoleMailboxes } from "../native/roles";
+import { type RoleDecision, RoleMailboxes } from "../native/roles";
 
 // The role adapter driven through the frame-acceptance machine as the session wires them, with
 // frames the contracts' builders made and canonical granted claims: committed progress, traversal
 // and the expiry floor kept apart, gap evidence and retention descriptors, the declared ordered
 // role read's chain on the live subject, a replaced stream and claims at other pairs.
 
-function claim(position = 10, floor = 0, epoch = 1): RoleClaimAnswer {
+function claim(position = 10, floor = 0, epoch = 1): RoleClaimGrant {
   return {
     protocol: 1,
+    outcome: "granted",
     holder: { session: SID, client_instance_id: "instance" },
     holder_generation: 1,
     holder_epoch: epoch,
@@ -179,7 +180,7 @@ describe("the canonical held role", () => {
     expect(said(receive(roleFrame(roleCopyHeaders(10n), 11n)))).toEqual(["deliver 11"]);
   });
 
-  test("a claim of another holder session or process, a refused body and bytes that are no UTF-8 are refused", () => {
+  test("a claim of another holder session or process, a body the contracts refuse and bytes that are no UTF-8 are refused", () => {
     const { roles } = holding();
     for (const holder of [
       { session: "another-session", client_instance_id: "instance" },
@@ -187,13 +188,20 @@ describe("the canonical held role", () => {
     ]) {
       expect(() => roles.hold({ role: ROLE, claim: { ...claim(), holder } })).toThrow(TypeError);
     }
-    expect(() => decodeHeldRole(ROLE, JSON.stringify({ error: "refused" }))).toThrow();
-    expect(() => decodeHeldRole(ROLE, JSON.stringify({ ...claim(), extra: true }))).toThrow();
-    expect(() => decodeHeldRole(ROLE, new Uint8Array([0xff]))).toThrow(TypeError);
-    expect(decodeHeldRole(ROLE, new TextEncoder().encode(JSON.stringify(claim())))).toEqual({
-      role: ROLE,
-      claim: claim(),
-    });
+    for (const claimAnswer of [
+      JSON.stringify({ error: "refused" }),
+      JSON.stringify({ ...claim(), extra: true }),
+      new Uint8Array([0xff]),
+    ]) {
+      expect(() => roles.granted({ role: ROLE, claimAnswer })).toThrow();
+    }
+    expect(
+      roles.granted({
+        role: ROLE,
+        claimAnswer: new TextEncoder().encode(JSON.stringify(claim())),
+      })
+    ).toEqual({ role: ROLE, claim: claim() });
+    expect(roles.counters().not_granted).toBe(0);
   });
 
   test("a claim at the same pair changes which projects are held and raises positions and floors only, and only a newly named project's mailbox owes a read", () => {
@@ -266,8 +274,7 @@ describe("the canonical held role", () => {
       expect(() => holding(10, { bound: TWO_FRAMES.bound, page: refused })).toThrow(RangeError);
     }
     const { roles } = holding();
-    expect(() => roles.hold({ role: ROLE, claim: claim(-1) })).toThrow();
-    expect(() => decodeHeldRole(ROLE, JSON.stringify(claim(0, 0, 0)))).toThrow();
+    expect(() => roles.hold({ role: ROLE, claim: claim(-1) })).toThrow(RangeError);
   });
 });
 

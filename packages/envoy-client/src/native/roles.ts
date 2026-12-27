@@ -1,4 +1,4 @@
-import { NO_PROJECT, type RoleClaimAnswer, RoleClaimAnswerSchema } from "@legion/contracts";
+import { decodeRoleClaimAnswer, NO_PROJECT, type RoleClaimGrant } from "@legion/contracts";
 import {
   type FrameGap,
   gapDigest,
@@ -21,7 +21,6 @@ import {
 } from "./frame-acceptance";
 import { type NativeGapReport, type RoleGapKind, roleFrameGapReport } from "./host";
 import { checkSequence } from "./sequence";
-import { wireText } from "./wire-text";
 
 /**
  * The role adapter of one context: the role mailboxes its granted claims name, each decided in
@@ -29,7 +28,7 @@ import { wireText } from "./wire-text";
  * each role frame that passed frame acceptance, each answer of an ordered role read it asked for and
  * each successful receipt, and acts on the decisions it returns, in their order.
  *
- * A claim answer (`RoleClaimAnswerSchema`) names the holder, the epoch pair and, for each project
+ * A granted claim (`RoleClaimGrantSchema`) names the holder, the epoch pair and, for each project
  * of the claimant's scope, the handled position and the expiry floor; each project is one role
  * mailbox. The adapter keeps three positions for each mailbox:
  * - committed: the role service's handled position, from the claim, raised only by a later claim at
@@ -87,11 +86,17 @@ import { wireText } from "./wire-text";
  * the receiver's durable record answers for each copy it handled already.
  */
 
-/** A held role: the role its claim request named, since the answer names none, and the granted
- *  claim's answer. */
+/** A role the host claimed: the role its claim request named, since the answer names none, and the
+ *  body of the answer as it came, whichever answer the role service gave. */
+export interface ClaimedRole {
+  readonly role: string;
+  readonly claimAnswer: string | Uint8Array;
+}
+
+/** A held role: the role its claim request named and what the claim granted. */
 export interface HeldRole {
   readonly role: string;
-  readonly claim: RoleClaimAnswer;
+  readonly claim: RoleClaimGrant;
 }
 
 /** A role lease's epoch pair, as the contracts' lease read and role receipt request name it. */
@@ -107,13 +112,6 @@ export interface RoleHold {
 /** Whether two epoch pairs are one. */
 export function samePair(a: RoleEpochPair, b: RoleEpochPair): boolean {
   return a.holder_generation === b.holder_generation && a.holder_epoch === b.holder_epoch;
-}
-
-/** The held role a granted claim's answer gives: strict UTF-8 JSON that `RoleClaimAnswerSchema`
- *  takes. It throws for any other body. */
-export function decodeHeldRole(role: string, claimAnswer: string | Uint8Array): HeldRole {
-  const text = typeof claimAnswer === "string" ? claimAnswer : wireText(claimAnswer);
-  return { role, claim: RoleClaimAnswerSchema.parse(JSON.parse(text)) };
 }
 
 /** A role gap's report for the host. */
@@ -140,6 +138,9 @@ export const ROLE_DROP_REASONS = [
   "other_pair",
   // A claim answer at an older pair than the role's held one.
   "older_claim",
+  // A claim answer that grants nothing: a refusal, one of an outcome the contracts do not know
+  // among them, or `unavailable`.
+  "not_granted",
   // A catch-up frame of no ordered role read under way.
   "stale_read",
   // The catch-up frame whose predecessor broke its ordered role read's chain.
@@ -298,13 +299,21 @@ export class RoleMailboxes {
     return out;
   }
 
+  /** What `claimed`'s answer grants, or undefined, counted, for one that grants nothing. It throws
+   *  for a body the contracts' `decodeRoleClaimAnswer` refuses. */
+  granted({ role, claimAnswer }: ClaimedRole): HeldRole | undefined {
+    const claim = decodeRoleClaimAnswer(claimAnswer);
+    if (claim.outcome === "granted") return { role, claim };
+    this.drop("not_granted");
+    return undefined;
+  }
+
   /**
    * The context holds `held.role` as its claim granted it. It throws for a claim whose holder is not
    * this session at its client instance, and for a role or project that names no role mailbox.
    */
   hold(held: HeldRole): RoleDecision[] {
-    const { role } = held;
-    const claim = RoleClaimAnswerSchema.parse(held.claim);
+    const { role, claim } = held;
     const { holder } = claim;
     if (holder.session !== this.session || holder.client_instance_id !== this.clientInstanceId) {
       throw new TypeError(

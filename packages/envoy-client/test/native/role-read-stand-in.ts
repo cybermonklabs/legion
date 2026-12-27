@@ -1,4 +1,4 @@
-import { NATS_MAX_CONTROL_LINE_BYTES, type RoleClaimAnswer } from "@legion/contracts";
+import { NATS_MAX_CONTROL_LINE_BYTES, type RoleClaimGrant } from "@legion/contracts";
 import {
   buildServiceFrame,
   decodeFrame,
@@ -326,7 +326,7 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
 
 /**
  * The answer of a claim the role service granted to session `sid` at client instance
- * `clientInstanceId`, as `RoleClaimAnswerSchema` reads it: at `pair`, with the role stand-in's
+ * `clientInstanceId`, as `RoleClaimGrantSchema` reads it: at `pair`, with the role stand-in's
  * project at its committed position as the handled position and `expiryFloor` as the floor.
  */
 export function grantedRoleClaim(
@@ -335,9 +335,10 @@ export function grantedRoleClaim(
   clientInstanceId: string,
   pair: RoleEpochPair = { holder_generation: 1n, holder_epoch: 1n },
   expiryFloor = 0n
-): RoleClaimAnswer {
+): RoleClaimGrant {
   return {
     protocol: 1,
+    outcome: "granted",
     holder: { session: sid, client_instance_id: clientInstanceId },
     holder_generation: Number(pair.holder_generation),
     holder_epoch: Number(pair.holder_epoch),

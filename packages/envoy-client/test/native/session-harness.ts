@@ -37,7 +37,7 @@ import type { NativeHost } from "../../src/native/host";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import type { PositionEvent } from "../../src/native/positions";
 import type { NativePresenceMetadata } from "../../src/native/presence";
-import type { HeldRole } from "../../src/native/roles";
+import type { ClaimedRole } from "../../src/native/roles";
 import {
   type AgentStreamControl,
   type NativeSession,
@@ -495,7 +495,7 @@ export interface SessionStart {
   readonly dialPlan?: NatsDialPlan;
   /** The token answer the session presents: TOKEN unless given. */
   readonly token?: TokenAnswer;
-  readonly roles?: readonly HeldRole[];
+  readonly roles?: readonly ClaimedRole[];
   /** The session's random source: the platform's cryptographic one unless given. */
   readonly random?: RandomBytes;
 }

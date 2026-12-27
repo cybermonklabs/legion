@@ -47,6 +47,10 @@ import { readRoleCatchup } from "../native/role-catchup";
 import { spawnWatched } from "../process-group";
 
 const NATIVE_VECTORS = path.join(import.meta.dir, "../../../contracts/fixtures/envoy-native");
+const ROLE_CLAIM_VECTORS = path.join(
+  import.meta.dir,
+  "../../../contracts/fixtures/role-claim.json"
+);
 const CATCHUP_VECTORS = path.join(import.meta.dir, "../../../envoy/listenerwire/testdata/catchup");
 const LIBRARY = path.join(import.meta.dir, "../native");
 
@@ -129,6 +133,13 @@ function sharedForms(): Form[] {
       const read = fields.filter(([key]) => key !== "name" && !wire.includes(key));
       if (wire.length > 0 && read.length > 0) forms.push({ name: `${file}#${section}`, rows });
     }
+  }
+  const claims = JSON.parse(readFileSync(ROLE_CLAIM_VECTORS, "utf8")) as Record<string, Row[]>;
+  for (const [section, rows] of Object.entries(claims)) {
+    forms.push({
+      name: `role-claim.json#${section}`,
+      rows: rows.filter((row) => row.refused !== true),
+    });
   }
   return forms;
 }
@@ -237,6 +248,8 @@ const CODECS: Readonly<Record<string, readonly Codec[]>> = {
   "role-chain.json#requests": ["encodeRoleChainRequest", "decodeRoleChainRequest"],
   "role-chain.json#answers": ["encodeRoleChainAnswer", "decodeRoleChainAnswer"],
   "role-chain.json#decode_only": ["decodeRoleChainAnswer"],
+  "role-claim.json#requests": ["decodeRoleClaimRequest"],
+  "role-claim.json#answers": ["decodeRoleClaimAnswer"],
   "role-lease-read.json#requests": ["encodeRoleLeaseReadRequest", "decodeRoleLeaseReadRequest"],
   "role-lease-read.json#reads": ["encodeRoleLeaseRead", "decodeRoleLeaseRead"],
   "role-receipt-request.json#requests": ["encodeRoleReceiptRequest", "decodeRoleReceiptRequest"],
@@ -1272,8 +1285,6 @@ const OWN_SITES: readonly string[] = [
   "context-change.ts <module> new TextEncoder",
   // JetStream's acknowledgement of a publish, which no contract declares.
   "kv-record.ts readPubAck JSON.parse",
-  // A role claim's answer, which the contracts' RoleClaimAnswerSchema reads from the JSON.
-  "roles.ts decodeHeldRole JSON.parse",
   // Names quoted in an error's text.
   "roles.ts RoleMailboxes.hold JSON.stringify",
   "roles.ts RoleMailboxes.hold JSON.stringify",
@@ -1296,7 +1307,9 @@ const SWAPPED_EXPORTS = new Set(
 
 interface NamedCase {
   readonly file: string;
+  /** What the names of the case's rows hold, and how many rows that is. */
   readonly row: string;
+  readonly rows: number;
   readonly label: string;
   /** Below the parent's 45 s guard so a wait-deadline failure finishes inside the parent row. */
   readonly timeoutMs: number;
@@ -1307,6 +1320,7 @@ const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
   CatchupContextCreation: {
     file: "native-term-marker.test.ts",
     row: CREATION_CODEC_CASE,
+    rows: 1,
     label: "the in-parts creation-record scenario",
     timeoutMs: 35_000,
     failure: /"outcome": "new"|context_unknown/,
@@ -1314,9 +1328,18 @@ const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
   "frames.json#mailbox_predecessors": {
     file: "native-term-marker.test.ts",
     row: "(3) a live copy whose Envoy-Mailbox-Predecessor does not parse is dropped and counted before any catch-up read, reaches no host and moves no position; a copy with no such header is then taken",
+    rows: 1,
     label: "(3) of native-term-marker.test.ts",
     timeoutMs: 20_000,
     failure: /waiting for the copy dropped/,
+  },
+  "role-claim.json#answers": {
+    file: "native-roles-retention.test.ts",
+    row: "role retention cases (14, ",
+    rows: 4,
+    label: "case 14 of native-roles-retention.test.ts, through holdRole and the start's roles,",
+    timeoutMs: 20_000,
+    failure: /"outcome"/,
   },
 };
 
@@ -1468,7 +1491,7 @@ describe("the library reaches each wire form only through the contracts' codec",
       serviceTest(`${formName}: ${named.label} passes without the swap`, async () => {
         const run = await runNamedCase(named, childTmpdirs(), undefined);
         expect(run.exitCode, run.output).toBe(0);
-        expect(run.output).toMatch(/\b1 pass\b/);
+        expect(run.output).toMatch(new RegExp(`\\b${named.rows} pass\\b`));
         expect(run.output).toMatch(/\b0 fail\b/);
       });
 
@@ -1478,7 +1501,7 @@ describe("the library reaches each wire form only through the contracts' codec",
           const run = await runNamedCase(named, childTmpdirs(), formName);
           expect(run.exitCode, run.output).not.toBe(0);
           expect(run.output).toMatch(/\b0 pass\b/);
-          expect(run.output).toMatch(/\b1 fail\b/);
+          expect(run.output).toMatch(new RegExp(`\\b${named.rows} fail\\b`));
           expect(run.output).toMatch(named.failure);
         }
       );

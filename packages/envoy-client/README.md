@@ -586,10 +586,13 @@ from the service's returned time at most once an hour. If its `tail_seq` is belo
 an earlier merged read, `accounted_seq` stays at that higher value; an inherited read moves neither
 watermark field. A sibling copy excluded after activation still reports its retention gap before
 later delivery or completed-read accounting, and waits for the host to apply it without exposing
-the sibling payload. Held roles come from canonical granted claims (`HeldRole`): the requested
-role name accompanies the `RoleClaimAnswer`, whose holder must
-match this session and its presence's client instance. The initial `roles` option and live
-`holdRole(role, rawClaimAnswer)` use the same snapshot; `releaseRole(role)` ends it. Each project's
+the sibling payload. The start's `roles` and the live `holdRole(role, claimAnswer)` take the role
+name a claim asked for and the body of its answer as it came, which the contracts'
+`decodeRoleClaimAnswer` reads. A grant, whose holder must match this session and its presence's
+client instance, holds the role; `releaseRole(role)` ends it. A refusal, `unavailable` or an
+outcome the contracts do not know grants nothing: it leaves every hold as it is, that role's own
+included, keeps no context from starting, and is counted (`counters().roles.not_granted`). The host
+reads the answer itself to ask again under the same `control_id` or to tell its agent. Each project's
 handled position, traversal position and expiry floor stay separate. The ordered role read uses
 the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
 (`RoleReceipts`). Each mailbox a claim gives the context at a pair it does not hold it at, a
@@ -759,7 +762,7 @@ the topics the context's first registration takes as its follow set. The
 rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages
-(`onAgentStreamControl`) and the granted role snapshots (`roles`). `counters()` counts every
+(`onAgentStreamControl`) and the answers to its role claims (`roles`). `counters()` counts every
 message the context dropped and every refusal it made.
 
 ## The listener's relay socket

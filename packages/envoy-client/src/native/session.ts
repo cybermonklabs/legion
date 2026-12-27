@@ -130,7 +130,7 @@ import {
 } from "./receipts";
 import { readRoleCatchup } from "./role-catchup";
 import {
-  decodeHeldRole,
+  type ClaimedRole,
   type HeldRole,
   type RoleDecision,
   type RoleDropReason,
@@ -399,8 +399,10 @@ export interface NativeSessionOptions {
   readonly presence: NativePresenceMetadata;
   /** Each agent-stream control message that decoded. */
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
-  /** The roles the context holds from its start, each as its claim was granted. */
-  readonly roles?: readonly HeldRole[];
+  /** The roles the host claimed before the start, each with the answer it got, which the start
+   *  takes as `holdRole` does: the context holds each role that was granted from its start, and a
+   *  role whose answer grants nothing keeps neither the context nor another role from starting. */
+  readonly roles?: readonly ClaimedRole[];
 }
 
 /** How a change of scope starts its new context (`changeNativeScope`, `./scope`). */
@@ -421,12 +423,15 @@ export interface NativeSession {
   readonly admissionProfile: NativeAdmissionProfile;
   counters(): NativeSessionCounters;
   /**
-   * The context holds `role` as the role service granted this session's claim of it:
-   * `claimAnswer` is the granted claim's answer (`RoleClaimAnswerSchema`), and `role` the role the
-   * claim request named, since the answer names none. It throws for an answer that does not decode
-   * and for one whose holder is not this session at its presence's client instance. The claim's
-   * projects are the role's mailboxes from then on, each read from its handled position; a claim
-   * at a newer pair ends the earlier pair's receipts, and one at an older pair changes nothing.
+   * Takes the role service's answer to this session's claim of `role`: `claimAnswer` is the answer's
+   * body as it came (`RoleClaimAnswerSchema`), and `role` the role the claim request named, since
+   * the answer names none. Where it is a grant the context holds the role: the grant's projects are
+   * the role's mailboxes from then on, each read from its handled position; a grant at a newer pair
+   * ends the earlier pair's receipts, and one at an older pair changes nothing. Every other answer
+   * grants nothing and changes nothing the context holds, a hold of the same role included; it is
+   * counted (`counters().roles.not_granted`), and asking again is the host's. It throws for a body
+   * that does not decode and for a grant whose holder is not this session at its presence's client
+   * instance.
    */
   holdRole(role: string, claimAnswer: string | Uint8Array): void;
   /** The context no longer holds `role`: its mailboxes' frames and receipts end. */
@@ -901,7 +906,9 @@ class Session implements HeldContext {
     // No stream identity is held before the first tail answer, which resumes the reads the start
     // options' roles owe.
     this.roles.pause();
-    for (const held of options.roles ?? []) {
+    for (const claimed of options.roles ?? []) {
+      const held = this.roles.granted(claimed);
+      if (held === undefined) continue;
       this.awaitHandovers(held);
       this.roles.hold(held);
     }
@@ -930,8 +937,8 @@ class Session implements HeldContext {
   }
 
   holdRole(role: string, claimAnswer: string | Uint8Array): void {
-    const held = decodeHeldRole(role, claimAnswer);
-    if (this.stopped || this.receipts === undefined) return;
+    const held = this.roles.granted({ role, claimAnswer });
+    if (held === undefined || this.stopped || this.receipts === undefined) return;
     const before = this.roles.holdsOf(role);
     this.awaitHandovers(held);
     const decisions = this.roles.hold(held);
