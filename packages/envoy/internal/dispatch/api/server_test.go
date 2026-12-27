@@ -578,17 +578,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
-	atEnd(func() {
-		if _, isTest := t.(*testing.T); !isTest {
-			waitBackgroundOf(t, served)
-			return
-		}
-		releaseHeld(t)
-		finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
-			served.waitBackground()
-			return nil
-		})
-	})
+	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {
 		notices.runUntil(test, atEnd)
 		publisher := options.outboxPublisher
@@ -706,17 +696,10 @@ func finishTestServerCleanup(t testing.TB, what string, finish func(context.Cont
 
 func waitBackgroundOf(t testing.TB, served *server) {
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
 }
 
 func directServer(deps Deps) *server {
