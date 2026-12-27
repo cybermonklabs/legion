@@ -34,5 +34,5 @@
 }
 
 .milkdown .editor blockquote:not(:where(.not-prose, .not-prose *)) {
-  margin-left: clamp(-20px, calc((100% - 20px - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  margin-left: clamp(-20px, calc((100% - 20px - var(--proof-nesting-room, 20ch)) * 1000), 2px);
 }
