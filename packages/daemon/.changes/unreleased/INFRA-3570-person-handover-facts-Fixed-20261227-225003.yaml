@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A person's handover (the daemon's `todo` on a root a person labelled `legion` in triage, or whose spec they approved while it was parked) is decided from the facts Dispatch serves on the issue's row: `status_seq`, `legion_label_seq` and `legion_label_by`. It is owed only while a person's label stands on the triage issue and no status change came after it, or, for an approval, while no status change came after the approval. Every door (event, listing, boot, approval) queues it through one function, and the outbox decides again from a fresh read before each write and after each refused or repeated write, so a late event, a later boot, a comment or a lost answer no longer writes `todo` again over a person's later move back to triage. The daemon no longer reads an issue's event log to find who set the label. A label whose setter or sequences Dispatch does not serve (an older Dispatch, or a history its fill could not read whole) goes to the controller and gets no `todo`; so does an approval whose status change Dispatch does not report.
+time: 2026-12-27T22:50:03Z
+custom:
+  Issue: INFRA-3570
