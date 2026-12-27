@@ -13,4 +13,5 @@ go_test(
     size = "small",  # keep
     srcs = ["store_test.go"],
     embed = [":store"],
+    deps = ["@org_golang_google_protobuf//encoding/protowire"],
 )

@@ -653,7 +653,7 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 3
-        run: bash .github/scripts/report-test-keys.sh //packages/envoy/internal/cistore:cistore_test
+        run: exec bash .github/scripts/report-test-keys.sh //packages/envoy/internal/cistore:cistore_test
 
       - name: Save Bazel repository cache on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'

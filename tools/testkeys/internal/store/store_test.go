@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type fakeRemote struct {
@@ -64,6 +66,43 @@ func TestEachStoreGivesBackWhatItWasGiven(t *testing.T) {
 	fake.corrupt = true
 	if got, ok, err := stores["remote"].Get(ctx, key); ok || err == nil {
 		t.Fatalf("an entry that came back with other bytes was read as %q", got)
+	}
+}
+
+// An entry that the old form of a record left in the store, or that was cut or is no record at all,
+// is an error and not a record: a record read from it could have any bytes.
+func TestAnEntryOfAnotherFormIsNoRecord(t *testing.T) {
+	ctx := context.Background()
+	value := []byte("summary")
+	// The old form: the entry names the record's blob and does not hold its bytes.
+	var digest, file, old []byte
+	digest = protowire.AppendTag(digest, 1, protowire.BytesType)
+	digest = protowire.AppendString(digest, hashOf(value))
+	digest = protowire.AppendTag(digest, 2, protowire.VarintType)
+	digest = protowire.AppendVarint(digest, uint64(len(value)))
+	file = protowire.AppendTag(file, 1, protowire.BytesType)
+	file = protowire.AppendString(file, outputName)
+	file = protowire.AppendTag(file, 2, protowire.BytesType)
+	file = protowire.AppendBytes(file, digest)
+	old = protowire.AppendTag(old, 2, protowire.BytesType)
+	old = protowire.AppendBytes(old, file)
+	whole := actionResult(value)
+	entries := map[string][]byte{
+		"the old form":            old,
+		"a cut entry":             whole[:len(whole)-3],
+		"bytes of no entry":       []byte("summary"),
+		"an empty entry":          {},
+		"a digest of other bytes": bytes.Replace(whole, []byte(hashOf(value)), []byte(hashOf([]byte("other"))), 1),
+	}
+	for name, entry := range entries {
+		key := Key("record", name)
+		fake := &fakeRemote{entries: map[string][]byte{"/ac/" + key: entry}}
+		server := httptest.NewServer(fake)
+		got, ok, err := NewRemote(server.URL).Get(ctx, key)
+		server.Close()
+		if ok || err == nil {
+			t.Errorf("%s: read as the record %q, %v, %v", name, got, ok, err)
+		}
 	}
 }
 

@@ -2,7 +2,8 @@
 # Writes to the job summary which tests of one target have the key of a run that passed.
 # It reports only: it skips no test, and its step in ci.yaml and main-cache.yaml cannot fail the job.
 # Run it after the tests, in the checkout and on the machine that ran them, with BEP_DIR and
-# TESTED_SHA set as the job sets them.
+# TESTED_SHA set as the job sets them. The step runs it with exec: the runner signals the step's
+# own process alone, and a shell that waits for this script would end and leave it running.
 # usage: report-test-keys.sh //<package>:<go test target>
 set -euo pipefail
 
@@ -64,7 +65,26 @@ if ! grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" 
   say "\`$target\` did not run in this job, so there is no table of its test keys."
   exit 0
 fi
-job_seconds=$(($(date +%s) - $(stat -c %Y -- "$GITHUB_EVENT_PATH")))
+# The job's age is that of the runner's worker for the job, the process that the step runs under:
+# GitHub's runner starts one Runner.Worker for each job, before its first step (actions/runner
+# src/Runner.Listener/JobDispatcher.cs), as gh-read.sh reads it too. The event file does not tell
+# it: the runner writes that file again for each step.
+job_age() {
+  local pid=$$ name parent age
+  while ((pid > 1)) && read -r name parent age < <(ps -o comm=,ppid=,etimes= -p "$pid"); do
+    if [[ $name == Runner.Worker ]]; then
+      printf '%s\n' "$age"
+      return 0
+    fi
+    pid=$parent
+  done
+  return 1
+}
+if ! job_seconds=$(job_age); then
+  say "There is no table of the test keys of \`$target\`: this step runs under no GitHub Actions worker, so it cannot tell how much of the job's $job_minutes minutes is left."
+  exit 0
+fi
+echo "this job has run for $job_seconds s" >&2
 if ((job_seconds > (job_minutes - reserve_minutes) * 60)); then
   say "There is no table of the test keys of \`$target\`: this job has less than $reserve_minutes of its $job_minutes minutes left."
   exit 0
@@ -76,9 +96,12 @@ if ((free_kb < disk_gb * 1024 * 1024)); then
 fi
 
 mkdir -p "$out"
+cache_log="$RUNNER_TEMP/bazel-remote.log"
+log_from=$(stat -c %s -- "$cache_log" 2>/dev/null || echo 0)
 doing="reading the options of the job's bazel test"
-# The queries must describe the build that the test ran in, so they take its options.
-jq -r 'select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
+# The queries must describe the build that the test ran in, so they take its options. A line that
+# Bazel cut off as it ended is passed over, as testkeys passes it over.
+jq -R -r 'fromjson? | select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
   | select(test("^--(target_pattern_file|build_event_json_file|execution_log_compact_file)=") | not)' \
   "$BEP_DIR/bep.json" > "$out/options"
 mapfile -t options < "$out/options"
@@ -102,3 +125,23 @@ fi
 step 'comparing the keys' \
   "$out/testkeys" ci -target "$target" -bep "$BEP_DIR/bep.json" -reports "$BEP_DIR" -bazel-cquery "$out/cquery.json" \
   -bazel-runfiles "$out/runfiles.txt" -bazel-repos "$out/repos.json" -commit "$TESTED_SHA" -store "$store"
+
+# bazel-remote answers a read that its bucket failed as a miss (server/http.go), so the table
+# counts such a test under "no stored pass", and an upload that failed as a pass written. Its own
+# log tells them apart.
+if [[ -f $cache_log ]]; then
+  read -r reads uploads example < <(tail -c "+$((log_from + 1))" -- "$cache_log" | awk '
+    (at = index($0, " S3 ")) {
+      n = split(substr($0, at + 4), f, " ")
+      if (f[1] != "DOWNLOAD" && f[1] != "UPLOAD") next
+      status = f[4]
+      for (i = 5; i <= n; i++) status = status " " f[i]
+      if (status == "OK" || status == "NOT FOUND") next
+      failed[f[1]]++
+      if (example == "") example = status
+    }
+    END { print failed["DOWNLOAD"] + 0, failed["UPLOAD"] + 0, example }')
+  if ((reads + uploads > 0)); then
+    say "**The cache's bucket failed $reads reads and $uploads uploads while this report ran** ($example). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing."
+  fi
+fi

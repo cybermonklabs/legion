@@ -25,8 +25,9 @@ source "$root/parser.sh"
 
 ac=1111111111111111111111111111111111111111111111111111111111111111
 cas=2222222222222222222222222222222222222222222222222222222222222222
-put_ac="2026-12-27T03:00:00Z  PUT 200     1.2ms /ac/$ac"
-refused="2026-12-27T03:00:00Z  PUT 400     1.2ms /ac/$ac"
+# bazel-remote's access log line of an HTTP request: method, status, client address, path.
+put_ac="2026-12-27T03:00:00Z  PUT 200       127.0.0.1 /ac/$ac"
+refused="2026-12-27T03:00:00Z  PUT 400       127.0.0.1 /ac/$ac"
 grpc_cas="2026-12-27T03:00:00Z GRPC CAS PUT $cas OK"
 grpc_ac="2026-12-27T03:00:00Z GRPC AC PUT $ac OK"
 up_ac="2026-12-27T03:00:01Z S3 UPLOAD legion-cache prefix/ac/${ac:0:2}/$ac OK"
@@ -54,7 +55,7 @@ check 'a content blob read from the bucket needs no upload of its own' \
 check 'an action cache key read, then written again, is pending' "$(is "$(pending "$down_ac" "$put_ac")" 1)"
 check 'an action cache key read, written, then uploaded, is done' \
   "$(is "$(pending "$down_ac" "$put_ac" "$up_ac")" 0)"
-check 'a log with no write at all is done' "$(is "$(pending '2026-12-27T03:00:00Z GET 200 /status')" 0)"
+check 'a log with no write at all is done' "$(is "$(pending '2026-12-27T03:00:00Z  GET 200       127.0.0.1 /status')" 0)"
 check "a Bazel result's blob uploaded but not its action cache entry is pending" \
   "$(is "$(pending "$grpc_cas" "$grpc_ac" "$up_cas")" 1)"
 check 'the two of them uploaded are done' "$(is "$(pending "$grpc_cas" "$grpc_ac" "$up_cas" "$up_ac")" 0)"

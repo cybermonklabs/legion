@@ -554,9 +554,10 @@ func readJUnit(path string) (map[string]string, error) {
 // storeWorkers is how many store calls compare makes at once. A job's store is the bazel-remote
 // cache on the job's own loopback, which reads from the R2 bucket whatever its disk lacks, and
 // its disk is empty when the job starts; so a call waits on the network far longer than it
-// computes, and the count is not bounded by the processors. Twelve takes the gain that counts for
-// a step whose limit is five minutes, and six jobs then ask the bucket for 72 requests at once,
-// where twenty-four workers would ask for 144. Pull request #14525 has the measurements.
+// computes, and the count is not bounded by the processors. Twelve took the gain that counted
+// when the step had five minutes, and six jobs then ask the bucket for 72 requests at once, where
+// twenty-four workers would ask for 144. Pull request #14525 has the measurements. With twelve,
+// comparing 384 tests took 4 to 10 seconds of the report's 90 in pull request #13900's runs.
 const storeWorkers = 12
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its
@@ -691,9 +692,10 @@ func noKeyReason(reasons map[string][]string) string {
 	return strings.ReplaceAll(text, "\n", " ")
 }
 
-// listed are the names of at most fifty tests, one line each.
+// listed are the names of at most two thousand tests, one line each: a step's summary holds at
+// most 1 MiB, and GitHub drops a larger one whole.
 func listed(b *strings.Builder, names []string) {
-	const most = 50
+	const most = 2000
 	for i, name := range names {
 		if i == most {
 			fmt.Fprintf(b, "- and %d more\n", len(names)-most)
@@ -705,9 +707,10 @@ func listed(b *strings.Builder, names []string) {
 
 func (r *report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Which tests of `%s` this change can affect\n\n", r.target)
-	b.WriteString("For each test this compares a key, a hash of all that the test can use, with the keys of earlier runs that passed: a test whose key is unchanged would not have to run again. ")
-	b.WriteString("**Nothing was skipped:** this is a report alone, every test ran as it would without it, and it cannot fail the job.\n\n")
+	fmt.Fprintf(&b, "### Test keys of `%s`: which tests a stored pass would have covered\n\n", r.target)
+	b.WriteString("Each test has a key, a hash of all that the test can use. A test with the key of a pass that an earlier run stored would not have had to run again. ")
+	b.WriteString("Any job that runs the test stores its passes, a pull request's job too, so no stored pass may stand in for a run yet. ")
+	b.WriteString("**Nothing was skipped:** this is a report alone, Bazel ran each test or took its result from its own cache as it would without it, and the report cannot fail the job.\n\n")
 	if r.err != nil {
 		fmt.Fprintf(&b, "**There is no table for this run:** %v\n\n", r.err)
 		return b.String()
@@ -758,18 +761,23 @@ func (r *report) markdown() string {
 		fmt.Fprintf(&b, "**Nothing was compared:** the store of earlier runs did not answer: %v\n\n", r.unreadErr)
 	default:
 		fmt.Fprintf(&b, "| Tests and subtests of this target | %d |\n|---|---:|\n", total)
-		fmt.Fprintf(&b, "| Key unchanged since a run that passed: need not run again | %d |\n", len(r.covered))
-		fmt.Fprintf(&b, "| Key not seen in a run that passed: has to run | %d |\n", len(fresh))
+		fmt.Fprintf(&b, "| Same key as a stored pass: would not have had to run again | %d |\n", len(r.covered))
+		fmt.Fprintf(&b, "| No stored pass with this key: has to run | %d |\n", len(fresh))
 		fmt.Fprintf(&b, "| No key, since the tool cannot tell what the test uses: has to run | %d |\n\n", unknown)
 		if len(r.unread) > 0 {
 			fmt.Fprintf(&b, "**The store of earlier runs did not answer for %d of these tests, so they have to run:** %v\n\n", len(r.unread), r.unreadErr)
 		}
 		if len(r.wrong) > 0 {
-			fmt.Fprintf(&b, "**Failed here although the key is unchanged since a run that passed:** %s. Such a test is flaky, or its key misses something.\n\n", strings.Join(r.wrong, ", "))
+			fmt.Fprintf(&b, "**Failed here although a stored pass has the same key:** %s. Such a test is flaky, or its key misses something.\n\n", strings.Join(r.wrong, ", "))
 		}
 		if len(fresh) > 0 {
-			fmt.Fprintf(&b, "<details><summary>The %d tests that have to run for their key</summary>\n\n", len(fresh))
+			fmt.Fprintf(&b, "<details><summary>The %d tests with no stored pass for their key</summary>\n\n", len(fresh))
 			listed(&b, fresh)
+			b.WriteString("\n</details>\n\n")
+		}
+		if len(r.covered) > 0 {
+			fmt.Fprintf(&b, "<details><summary>The %d tests that a stored pass would have covered</summary>\n\n", len(r.covered))
+			listed(&b, r.covered)
 			b.WriteString("\n</details>\n\n")
 		}
 	}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What report-test-keys.sh writes, and what it leaves running, in each way it can end, and that its
-# step in ci.yaml cannot change the job's result. bazel, testkeys and jq are stand-ins.
+# step in ci.yaml cannot change the job's result. bazel, testkeys, jq, df and ps are stand-ins.
 # usage: test-keys-step.test.sh [<report-test-keys.sh> [<ci.yaml>]]
 set -euo pipefail
 
@@ -27,13 +27,36 @@ case " $* " in
   *) kind=compare ;;
 esac
 printf '%s\n' "$kind" >> "$CASE/calls"
+# A bazel command of the script must not wait for the job's own bazel, and the testkeys it builds
+# must be built as the job builds.
+if [ "$kind" != compare ]; then
+  case " $* " in *" --noblock_for_lock "*) ;; *) echo "$kind waits for the lock" >> "$CASE/flags" ;; esac
+fi
+if [ "$kind" = build ]; then
+  case " $* " in *" --config=ci "*) ;; *) echo "build without --config=ci" >> "$CASE/flags" ;; esac
+fi
 if [ "${HANG:-}" = "$kind" ]; then echo $$ > "$CASE/pid"; exec sleep 120; fi
 if [ "${DEAF:-}" = "$kind" ]; then echo $$ > "$CASE/pid"; trap '' TERM; while :; do sleep 0.1; done; fi
 if [ "${FAIL:-}" = "$kind" ]; then exit "$CODE"; fi
 for word in "$@"; do
   case $word in --script_path=*) cp -- "$0" "${word#*=}" ;; esac
 done
-if [ "$kind" = compare ]; then echo 'the table' >> "$GITHUB_STEP_SUMMARY"; fi
+if [ "$kind" = compare ]; then
+  echo 'the table' >> "$GITHUB_STEP_SUMMARY"
+  for word in "$@"; do
+    if [ "${last:-}" = -store ]; then printf '%s\n' "$word" > "$CASE/store"; fi
+    last=$word
+  done
+  if [ -n "${BUCKET_FAILS:-}" ]; then
+    {
+      echo '2026/12/27 21:00:01 S3 DOWNLOAD legion-cache ac/11/1111 Access Denied.'
+      echo '2026/12/27 21:00:01 S3 DOWNLOAD legion-cache ac/22/2222 NOT FOUND'
+      echo '2026/12/27 21:00:01 S3 DOWNLOAD legion-cache ac/33/3333 OK'
+      echo '2026/12/27 21:00:01 S3 DOWNLOAD legion-cache ac/44/4444 Access Denied.'
+      echo '2026/12/27 21:00:02 S3 UPLOAD legion-cache ac/55/5555 503 Service Unavailable'
+    } >> "$RUNNER_TEMP/bazel-remote.log"
+  fi
+fi
 exit 0
 STANDIN
 # A stand-in jq: it answers the options the script asks for, after a wait the signal cases need, or
@@ -50,25 +73,62 @@ cat > "$root/bin/df" <<'STANDIN'
 #!/usr/bin/env bash
 printf 'Avail\n%s\n' "${FREE_KB:-52428800}"
 STANDIN
-chmod +x "$root/bin/bazel" "$root/bin/jq" "$root/bin/df"
+# A stand-in ps: the script runs under a runner's worker, pid 4242, of the age the case says, or
+# under none. It answers comm, ppid and etimes, as the script asks.
+cat > "$root/bin/ps" <<'STANDIN'
+#!/usr/bin/env bash
+if [ "${*: -1}" = 4242 ]; then
+  echo "Runner.Worker 1 $CASE_JOB_AGE"
+elif [ "$CASE_JOB_AGE" = none ]; then
+  echo 'bash 1 5'
+else
+  echo 'bash 4242 5'
+fi
+STANDIN
+chmod +x "$root/bin/bazel" "$root/bin/jq" "$root/bin/df" "$root/bin/ps"
+
+# The step's run line, as ci.yaml has it.
+step_run=$(python3 - "$workflow" <<'PY'
+import sys
+import yaml
+
+for step in yaml.safe_load(open(sys.argv[1]))['jobs']['ci']['steps']:
+    if 'report-test-keys.sh' in step.get('run', ''):
+        print(step['run'])
+PY
+)
 
 events="{\"id\":{\"testResult\":{\"label\":\"${target}_shard_2\"}}}"
 
 # run <name> [VAR=value …]: runs the script, and sets code, said, calls and alive for the checks.
-# CASE_EVENTS, CASE_SUMMARY, CASE_SIGNAL, CASE_AFTER and CASE_JOB_AGE steer the case itself.
+# CASE_EVENTS, CASE_SUMMARY, CASE_SIGNAL, CASE_AFTER, CASE_JOB_AGE, CASE_CACHE and CASE_STEP steer
+# the case itself. With CASE_STEP, it runs the step's run line as the runner does, in `bash -e`, and
+# a signal goes to that shell alone, as the runner sends it.
 run() {
   local name=$1 step
   shift
-  local case="$root/$name"
+  local case="$root/$name" command=(bash "$script" "$target")
   mkdir -p "$case/bep" "$case/tmp"
   : > "$case/calls"
   : > "$case/summary"
-  touch -d "-${CASE_JOB_AGE:-60} seconds" "$case/event.json"
+  # The runner writes the event file again for each step, so it is always new.
+  touch "$case/event.json"
   [ "${CASE_EVENTS:-$events}" = none ] || printf '%s\n' "${CASE_EVENTS:-$events}" > "$case/bep/bep.json"
+  if [ -n "${CASE_CACHE:-}" ]; then
+    echo '1 1' > "$case/tmp/bazel-remote.pid"
+    # A failure from before the report is none of its business.
+    echo '2026/12/27 20:00:00 S3 DOWNLOAD legion-cache ac/66/6666 Access Denied.' > "$case/tmp/bazel-remote.log"
+  fi
+  if [ -n "${CASE_STEP:-}" ]; then
+    mkdir -p "$case/.github/scripts"
+    ln -s "$(realpath "$script")" "$case/.github/scripts/report-test-keys.sh"
+    printf '%s\n' "$step_run" > "$case/step.sh"
+    command=(env -C "$case" bash -e "$case/step.sh")
+  fi
   env PATH="$root/bin:$PATH" BAZEL="$root/bin/bazel" CASE="$case" BEP_DIR="$case/bep" \
-    RUNNER_TEMP="$case/tmp" TESTED_SHA=0000000000000000000000000000000000000000 \
+    RUNNER_TEMP="$case/tmp" TESTED_SHA=0000000000000000000000000000000000000000 CASE_JOB_AGE="${CASE_JOB_AGE:-60}" \
     GITHUB_EVENT_PATH="$case/event.json" GITHUB_STEP_SUMMARY="${CASE_SUMMARY:-$case/summary}" "$@" \
-    bash "$script" "$target" > "$case/out" 2>&1 &
+    "${command[@]}" > "$case/out" 2>&1 &
   step=$!
   if [ -n "${CASE_SIGNAL:-}" ]; then
     local marker=$case/${CASE_AFTER:-pid} waited=0
@@ -109,6 +169,19 @@ echo "The script $script:"
 run works
 check 'all five commands run, and the table is all that the summary holds' \
   "$(is "$code|$said|$calls" '0|the table|cquery runfiles repos build compare ')"
+check "no bazel command waits for the job's bazel, and testkeys is built as the job builds" \
+  "$(is "$(cat "$root/works/flags" 2>/dev/null)" '')"
+check "without the job's cache, testkeys keeps its records in a directory of the step" \
+  "$(is "$(<"$root/works/store")" "$root/works/tmp/test-keys/store")"
+
+CASE_CACHE=1 run with-cache
+check "with the job's cache, testkeys keeps its records there, and the table is all that the summary holds" \
+  "$(is "$code|$said|$(<"$root/with-cache/store")" '0|the table|http://127.0.0.1:9093')"
+
+CASE_CACHE=1 run bucket-fails BUCKET_FAILS=1
+check "the reads and uploads that the cache's bucket failed while the report ran are named, and none from before it" \
+  "$(is "$code|$said" "0|the table
+**The cache's bucket failed 2 reads and 1 uploads while this report ran** (Access Denied.). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing.")"
 
 CASE_EVENTS=none run no-events
 check 'no build events: it says that the target did not run, and runs no bazel' \
@@ -122,6 +195,9 @@ check 'a job in its last ten minutes: it says so, and runs no bazel' \
   "$(is "$code|$said|$calls" "0|There is no table of the test keys of \`$target\`: this job has less than 10 of its 100 minutes left.|")"
 CASE_JOB_AGE=5340 run eleven-minutes
 check 'a job with eleven minutes left gets its table' "$(is "$code|$said" '0|the table')"
+CASE_JOB_AGE=none run no-worker
+check 'no runner worker above it: it says that it cannot tell the time left, and runs no bazel' \
+  "$(is "$code|$said|$calls" "0|There is no table of the test keys of \`$target\`: this step runs under no GitHub Actions worker, so it cannot tell how much of the job's 100 minutes is left.|")"
 
 run little-disk FREE_KB=2097151
 check 'a runner with little disk left: it says so, and runs no bazel' \
@@ -173,6 +249,18 @@ check 'SIGINT between the commands: 130 and the reason' \
 
 CASE_SIGNAL=KILL run kill-while-bazel-runs HANG=compare
 check 'SIGKILL: 137, and the script cannot say anything' "$(is "$code|$said" '137| [and left its files]')"
+
+# The runner signals the step's own shell and no other process.
+CASE_STEP=1 run step-works
+check "the step's run line gives the table" "$(is "$code|$said" '0|the table')"
+
+CASE_STEP=1 CASE_SIGNAL=INT run step-int HANG=compare TEST_KEYS_SECONDS=10
+check "SIGINT to the step's shell, as the runner sends it: 130, the reason, and nothing left running" \
+  "$(is "$code|$said|$alive" "130|$no_table comparing the keys $stopped $report_alone|no")"
+
+CASE_STEP=1 CASE_SIGNAL=TERM run step-term HANG=compare TEST_KEYS_SECONDS=10
+check "SIGTERM to the step's shell: 143, the reason, and nothing left running" \
+  "$(is "$code|$said|$alive" "143|$no_table comparing the keys $stopped $report_alone|no")"
 
 echo "Its step in $workflow:"
 limits=$(python3 - "$workflow" <<'PY'

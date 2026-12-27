@@ -519,33 +519,33 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	// pure.go is in the library's sources, and a constraint leaves it out of the binary, so no declaration of
 	// it is in a key. The test gets the file, so its content is.
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
-	expect("after an edit to the file Bazel leaves out", ci(), "need not run again | 0 |")
-	expect("with no edit", ci(), "need not run again | 1 |")
+	expect("after an edit to the file Bazel leaves out", ci(), "would not have had to run again | 0 |")
+	expect("with no edit", ci(), "would not have had to run again | 1 |")
 	write("pkg/sub/nobody.go", "//go:build !cgo\n\npackage sub\n\nfunc Write() {}\n")
-	expect("after a new file that the test does not get", ci(), "need not run again | 1 |")
+	expect("after a new file that the test does not get", ci(), "would not have had to run again | 1 |")
 	if err := os.Remove(filepath.Join(dir, "bazel", "go", "wrapper.sh")); err != nil {
 		t.Fatal(err)
 	}
 	expect("without a file that the test gets", ci(), "**No test has a key, so nothing could be compared:** the test gets bazel/go/wrapper.sh, which cannot be read")
 	write("bazel/go/wrapper.sh", "bazel/go/wrapper.sh")
 	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
-	expect("after an edit to the file Bazel compiles", ci(), "need not run again | 0 |")
-	expect("with no edit", ci(), "need not run again | 1 |")
+	expect("after an edit to the file Bazel compiles", ci(), "would not have had to run again | 0 |")
+	expect("with no edit", ci(), "would not have had to run again | 1 |")
 	write("pkg/sub/more.txt", "two\n")
-	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "what the test uses: has to run | 0 |", "need not run again | 0 |")
+	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "what the test uses: has to run | 0 |", "would not have had to run again | 0 |")
 	// The test uses Read alone, so another function of the same file is in no key, until the test reads the file.
 	const source = "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n"
 	write("pkg/sub/cgo.go", source+"\nfunc Unused() {}\n")
-	expect("after a new function that the test does not use", ci(), "need not run again | 1 |")
+	expect("after a new function that the test does not use", ci(), "would not have had to run again | 1 |")
 	// It uses nothing of spare.go, so no declaration there is in its key, and the file's build constraint is.
 	write("pkg/sub/spare.go", "//go:build cgo || other\n\npackage sub\n\nfunc Spare() {}\n")
-	expect("after an edit to a build constraint that still holds", ci(), "need not run again | 0 |")
-	expect("with no edit", ci(), "need not run again | 1 |")
+	expect("after an edit to a build constraint that still holds", ci(), "would not have had to run again | 0 |")
+	expect("with no edit", ci(), "would not have had to run again | 1 |")
 	write("pkg/sub/sub_test.go", "package sub\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestRead(t *testing.T) { _, _ = os.ReadFile(\"cgo.go\"); _ = Read() }\n")
-	expect("after an edit to the test", ci(), "need not run again | 0 |")
-	expect("with no edit", ci(), "need not run again | 1 |")
+	expect("after an edit to the test", ci(), "would not have had to run again | 0 |")
+	expect("with no edit", ci(), "would not have had to run again | 1 |")
 	write("pkg/sub/cgo.go", source)
-	expect("after an edit to the text of a compiled file that the test reads", ci(), "need not run again | 0 |")
+	expect("after an edit to the text of a compiled file that the test reads", ci(), "would not have had to run again | 0 |")
 	raw, err := os.ReadFile(bep)
 	if err != nil {
 		t.Fatal(err)
@@ -794,18 +794,36 @@ func TestAStoreThatAnswersNothingGivesNoCounts(t *testing.T) {
 	}
 }
 
-func TestTheReportNamesTheTestsWhoseKeyIsNew(t *testing.T) {
+func TestTheReportNamesEachTestByWhatTheStoreHeld(t *testing.T) {
 	tests, out := manyTests(60)
 	st := store.NewMemory()
 	compareOver(tests[:3], out, st, "earlier")
 	text := compareOver(tests, out, st, "later").markdown()
-	for _, want := range []string{"need not run again | 3 |", "Key not seen in a run that passed: has to run | 57 |", "- `TestNumber003`\n", "- `TestNumber052`\n- and 7 more\n"} {
+	for _, want := range []string{"would not have had to run again | 3 |", "No stored pass with this key: has to run | 57 |"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "`TestNumber002`") {
-		t.Error("the report names a test as one that has to run although its key is unchanged")
+	_, fresh, _ := strings.Cut(text, "<summary>The 57 tests with no stored pass for their key</summary>")
+	fresh, covered, _ := strings.Cut(fresh, "<summary>The 3 tests that a stored pass would have covered</summary>")
+	covered, _, _ = strings.Cut(covered, "</details>")
+	for i, test := range tests {
+		name := "- `" + test.Name + "`\n"
+		if inFresh, inCovered := strings.Contains(fresh, name), strings.Contains(covered, name); inFresh != (i >= 3) || inCovered != (i < 3) {
+			t.Errorf("%s is listed with the tests that have to run: %t, with those covered: %t; its pass was stored: %t", test.Name, inFresh, inCovered, i < 3)
+		}
+	}
+}
+
+func TestALongListStopsWhereASummaryWouldBeDropped(t *testing.T) {
+	names := make([]string, 2001)
+	for i := range names {
+		names[i] = fmt.Sprintf("TestNumber%04d", i)
+	}
+	var b strings.Builder
+	listed(&b, names)
+	if text := b.String(); !strings.HasSuffix(text, "- `TestNumber1999`\n- and 1 more\n") {
+		t.Errorf("a list of 2,001 names ends with %q", text[max(len(text)-60, 0):])
 	}
 }
 
@@ -1011,7 +1029,7 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 		t.Fatalf("the run wrote %d passes, want %d: a write that failed is no pass", r.written, len(tests)-7)
 	}
 	text := r.markdown()
-	for _, want := range []string{"did not answer for 10 of these tests, so they have to run:**", "Key not seen in a run that passed: has to run | 50 |", "| Store calls that failed | 17 |"} {
+	for _, want := range []string{"did not answer for 10 of these tests, so they have to run:**", "No stored pass with this key: has to run | 50 |", "| Store calls that failed | 17 |"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
 		}
@@ -1083,7 +1101,7 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	}
 	kept := ran("pull_request", "refs/pull/14503/merge", "and-again")
 	text := kept.markdown()
-	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| Key unchanged since a run that passed: need not run again | 1 |", "| Key not seen in a run that passed: has to run | 0 |"} {
+	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| Same key as a stored pass: would not have had to run again | 1 |", "| No stored pass with this key: has to run | 0 |"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the table lacks %q:\n%s", want, text)
 		}
