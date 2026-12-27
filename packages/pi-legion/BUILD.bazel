@@ -158,6 +158,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//scripts:third-party-notices.ts",
     "//scripts/e2e/lib:all_files",
     "//scripts/sessions:archive_reader",
+    "//skills:tree",
 ]
 
 _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
@@ -166,12 +167,11 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/daemon/internal/daemon:rig_test_files",
     "//packages/pi-envoy:package.json",
     "//packages/pi-shared:reads_controller_p0_scored_run",
-    "//skills:tree",
 ]
 
 _CONTROLLER_P0_CASES = {
     "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
-    "t37": _CONTROLLER_P0_DATA + ["//skills:tree"],
+    "t37": _CONTROLLER_P0_DATA,
     "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
 }
 
