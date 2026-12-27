@@ -18,6 +18,11 @@ import {
   readOwedWithin,
 } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
+import {
+  reportActivityBetweenTurns,
+  sessionActivity,
+  sessionActivityRequest,
+} from "@legion/pi-shared/session-activity"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
 import { configuredValue } from "../claude-session"
@@ -74,6 +79,7 @@ const TurnOutcome = z.strictObject({
 const TurnEvent = z.discriminatedUnion("event", [
   z.strictObject({ event: z.literal("probe") }),
   z.strictObject({ event: z.literal("tool-call") }),
+  z.strictObject({ event: z.literal("activity"), kinds: z.array(z.string().min(1)) }),
   z.strictObject({
     event: z.literal("hook-context"),
     turnId: z.string().min(1),
@@ -245,13 +251,31 @@ export async function runCodexPhaseLifecycle(deps: {
       if (!result.updateAsk) await retireCodexWait(phaseSource, request.waitId)
       return result
     },
-    wakeChanged: () => undefined,
+    wakeChanged: () => void reportActivity(),
     publisher: async () => publish,
     project: configuredValue(env["LEGION_PROJECT"]),
     limits: stallLimits(env, log, claim.role),
     log,
   })
   reminder.restore(initialEntry)
+
+  // The daemon may close the pod of a worker that reports no running work, so none is reported before it is known.
+  let backgroundKinds: readonly string[] | undefined
+  async function reportActivity(): Promise<void> {
+    if (backgroundKinds === undefined || stopping.signal.aborted) return
+    const report = sessionActivity(backgroundKinds, reminder.phaseWake())
+    try {
+      await reportActivityBetweenTurns(
+        (request, signal) =>
+          daemon.activity(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
+        sessionActivityRequest({ claim, report }),
+      )
+    } catch {
+      if (!stopping.signal.aborted) {
+        warn("legion: this Codex session's activity report did not reach the daemon")
+      }
+    }
+  }
 
   const observeWait = (id: string, wakeAt: string): void => {
     if (id === observedWaitId) return
@@ -527,6 +551,10 @@ export async function runCodexPhaseLifecycle(deps: {
         case "tool-call":
           if (turn !== undefined) reminder.apply({ kind: "tool-call" })
           break
+        case "activity":
+          backgroundKinds = event.kinds
+          void reportActivity()
+          break
         case "hook-context":
           if (turn !== undefined) await applyPhaseNews({ hook: event })
           break
@@ -563,6 +591,7 @@ export async function runCodexPhaseLifecycle(deps: {
               ? { kind: "refused", message: "" }
               : { kind: "settle", lastAssistantText: event.lastAssistantText ?? "" },
           )
+          void reportActivity()
           break
         }
       }
