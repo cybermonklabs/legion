@@ -286,30 +286,45 @@ func (l *PG) Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error) 
 
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
-		h          Head
-		workspace  []byte
-		env        []byte
-		leaseOwner *string
-		owner      string
-		expires    *time.Time
-		reapers    []byte
+		h           Head
+		workspace   []byte
+		env         []byte
+		leaseOwner  *string
+		owner       string
+		expires     *time.Time
+		reapers     []byte
+		autoID      *uuid.UUID
+		auto        AutomaticReservation
+		autoMethods []string
 	)
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			stop_pending, held_by, reapers, awaiting_evidence, stop_cut, open_turn, pending_inputs, open_calls,
 			compact_pending, compact_seq, created_at, owner, ancestors, tool_user, definition_origin, definition_digest,
 			case when quarantined then fault_reason else '' end, fault_count,
-			case when quarantined then coalesce(unreadable_at, 0) else 0 end
+			case when quarantined then coalesce(unreadable_at, 0) else 0 end,
+			auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
+			auto_compact_methods, auto_compact_digest
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&h.StopPending, &h.HeldBy, &reapers, &h.AwaitingEvidence, &h.StopCut, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls,
-		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.ToolUser, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.ToolUser, &h.DefinitionOrigin,
+		&h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt,
+		&autoID, &auto.Epoch, &auto.Window.HeadSeq, &auto.Window.CoversToSeq, &autoMethods, &auto.Window.Digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
 	if err != nil {
 		return Head{}, err
+	}
+	if autoID != nil {
+		auto.ID = *autoID
+		auto.Window.Methods = make([]event.Method, 0, len(autoMethods))
+		for _, m := range autoMethods {
+			auto.Window.Methods = append(auto.Window.Methods, event.Method(m))
+		}
+		h.AutomaticCompaction = &auto
 	}
 	if err := json.Unmarshal(reapers, &h.Reapers); err != nil {
 		return h, fmt.Errorf("%w: reapers: %w", ErrHistory, err)

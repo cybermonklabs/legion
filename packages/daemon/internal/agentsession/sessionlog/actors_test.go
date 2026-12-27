@@ -66,19 +66,33 @@ func actorHead(t *testing.T, l *PG, sid uuid.UUID) Head {
 	return snap.Head
 }
 
+// mustEnd stops a session and completes that stop, which is how a session's work ends now.
 func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
+	ctx := testwait.Context(t)
+	owner := actorHead(t, l, sid).Owner
+	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop:" + sid.String(), Reason: "test"})
+	seq, _, err := l.AppendInput(ctx, sid, owner, stop, AppendOpts{})
+	if err != nil {
+		t.Fatalf("stopping %s: %v", sid, err)
+	}
 	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: seq, DeliveryID: "stop:" + sid.String()}))
 }
 
-func TestCannotCreateUnderEndedParent(t *testing.T) {
+func TestCannotCreateUnderStoppingParent(t *testing.T) {
 	l := migratedActorLog(t)
 	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
-	mustEnd(t, l, parent)
+	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-parent", Reason: "test"})
+	if _, _, err := l.AppendInput(t.Context(), parent, event.Person("owner@example.com"), stop, AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 	_, err := l.Create(t.Context(), event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
-	if !errors.Is(err, ErrEnded) {
-		t.Fatalf("create child under ended parent: %v; want ErrEnded", err)
+	if !errors.Is(err, ErrStopping) {
+		t.Fatalf("create child under a stopping parent: %v; want ErrStopping", err)
 	}
 	children, err := l.Children(t.Context(), parent)
 	if err != nil || len(children) != 0 {
@@ -94,7 +108,7 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 	root := createAs(t, l, owner, SessionSpec{})
 	other := createAs(t, l, owner, SessionSpec{})
 	left := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "left"})
-	right := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "right", Detached: true})
+	right := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "right"})
 
 	parents := []uuid.UUID{left, right}
 	epochs := []int64{acquire(t, l, left, "left-driver"), acquire(t, l, right, "right-driver")}
@@ -111,7 +125,7 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 		go func() {
 			<-start
 			j := i % len(parents)
-			id, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &parents[j], Key: fmt.Sprint(i), Detached: i%2 == 0}, epochs[j], "work")
+			id, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &parents[j], Key: fmt.Sprint(i)}, epochs[j], "work")
 			results <- result{id, parents[j], err}
 		}()
 	}
@@ -136,22 +150,14 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 		t.Fatalf("replaying a creation with a full budget = %s, %v; want %s", id, err, left)
 	}
 	createAs(t, l, owner, SessionSpec{Parent: &other, Key: "different-root"})
-	endAndPublish(t, l, admitted[0].id, admitted[0].parent)
+	mustEnd(t, l, admitted[0].id)
 	createAs(t, l, owner, SessionSpec{Parent: &root, Key: "freed-slot"})
-}
-
-func endAndPublish(t *testing.T, l *PG, sid, parent uuid.UUID) {
-	t.Helper()
-	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
-		event.ChildEndPublished{Parent: parent, DeliveryID: event.ChildEndDeliveryID(sid)}))
 }
 
 // TestCapacityCountsDescendantsWithWork: a descendant holds a slot of its root's budget while it
 // has work, not while it is merely open. Four idle children leave room for a fifth; four children
-// with running turns fill the budget, a retry of an admitted child's key still succeeds, an ended
-// child holds its slot until its end is delivered, and then frees it.
+// with running turns fill the budget, a retry of an admitted child's key still succeeds, and a
+// child whose stop completed with nothing left to do frees its place.
 func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 	l := migratedActorLog(t)
 	l.maxActiveDescendants = 4
@@ -186,13 +192,10 @@ func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 		t.Fatalf("retrying an admitted child's create key at capacity = %s, %v; want %s", id, err, children[0])
 	}
 	mustWrite(t, l, children[0], epochs[0],
-		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}),
-		mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	full("while an ended child's end is not yet delivered")
-	mustWrite(t, l, children[0], epochs[0], mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
-		event.ChildEndPublished{Parent: root, DeliveryID: event.ChildEndDeliveryID(children[0])}))
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}))
+	mustEnd(t, l, children[0])
 	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"}); err != nil {
-		t.Fatalf("creating a child once an ended child's end was delivered: %v; want its slot free", err)
+		t.Fatalf("creating a child once a stopped child had nothing left to do: %v; want its slot free", err)
 	}
 }
 
@@ -220,17 +223,15 @@ func TestWakeTakesASlotLikeACreation(t *testing.T) {
 			t.Fatalf("%s: %v; want the limit's refusal", what, err)
 		}
 	}
-	childEnd := func(child uuid.UUID) event.Event {
+	childResult := func(child uuid.UUID) event.Event {
 		return mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
-			DeliveryID: event.ChildEndDeliveryID(child), Source: event.SourceChildEnd, Wake: true,
-			Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+			DeliveryID: event.ChildResultDeliveryID(child, "call-1"), Source: event.SourceChildResult, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, "the child answered")},
 		})
 	}
-	end := func(sid uuid.UUID) int64 {
+	end := func(sid uuid.UUID) {
 		t.Helper()
-		epoch := acquire(t, l, sid, "driver")
-		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-		return epoch
+		mustEnd(t, l, sid)
 	}
 	waking := func(sid uuid.UUID) bool { return len(actorHead(t, l, sid).PendingInputs) > 0 }
 
@@ -264,8 +265,8 @@ func TestWakeTakesASlotLikeACreation(t *testing.T) {
 	if waking(loser) {
 		t.Fatal("both idle children hold a waking input after one was refused")
 	}
-	full(loser, owner, childEnd(loserLeaf), "an owner's input labelled as a child's end, in a full tree")
-	full(loser, event.SessionActor(loserLeaf), childEnd(loserLeaf), "a live child's end-labelled input, in a full tree")
+	full(loser, owner, childResult(loserLeaf), "an owner's input labelled as a child's result, in a full tree")
+	full(loser, event.SessionActor(loserLeaf), childResult(loserLeaf), "a live child's result input, in a full tree")
 	if _, _, err := l.AppendInput(ctx, loser, owner, input(t, "quiet", false, "later"), AppendOpts{}); err != nil {
 		t.Fatalf("a quiet input to an idle child in a full tree: %v; it takes no slot", err)
 	}
@@ -275,23 +276,21 @@ func TestWakeTakesASlotLikeACreation(t *testing.T) {
 		t.Fatalf("waking a grandchild once the busy child's turn ended: %v; want the freed slot", err)
 	}
 	full(loser, owner, input(t, "again", true, "go"), "waking a child while a grandchild holds the freed slot")
-	grandchildEpoch := end(grandchild)
-	if _, _, err := l.AppendInput(ctx, busy, event.SessionActor(grandchild), childEnd(grandchild), AppendOpts{}); err != nil {
-		t.Fatalf("a child's end delivered to its idle parent: %v", err)
+	end(grandchild)
+	if _, _, err := l.AppendInput(ctx, busy, event.SessionActor(grandchild), childResult(grandchild), AppendOpts{}); err != nil {
+		t.Fatalf("a child's result delivered to its idle parent: %v", err)
 	}
 	if !waking(busy) {
-		t.Fatal("an ending child's end did not wake its parent although the tree has room without the child")
+		t.Fatal("a stopped child's result did not wake its parent although the tree has room without the child")
 	}
-	mustWrite(t, l, grandchild, grandchildEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
-		event.ChildEndPublished{Parent: busy, DeliveryID: event.ChildEndDeliveryID(grandchild)}))
 	full(loser, owner, input(t, "again", true, "go"), "waking a child after a grandchild passed its slot to its parent")
 
 	end(loserLeaf)
-	if _, _, err := l.AppendInput(ctx, loser, event.SessionActor(loserLeaf), childEnd(loserLeaf), AppendOpts{}); err != nil {
-		t.Fatalf("a child's end delivered to its idle parent in a full tree: %v; it is kept, without waking the parent", err)
+	if _, _, err := l.AppendInput(ctx, loser, event.SessionActor(loserLeaf), childResult(loserLeaf), AppendOpts{}); err != nil {
+		t.Fatalf("a child's result delivered to its idle parent in a full tree: %v; it is kept, without waking the parent", err)
 	}
 	if waking(loser) {
-		t.Fatal("a child's end woke its parent in a tree that is full without the child")
+		t.Fatal("a child's result woke its parent in a tree that is full without the child")
 	}
 }
 
@@ -383,7 +382,7 @@ func TestActorTable(t *testing.T) {
 				{"wake input", "message", input(t, id+"wake", true, "wake")},
 				{"quiet input", "message", input(t, id+"quiet", false, "quiet")},
 				{"cancel", "cancel", mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: id + "cancel"})},
-				{"close", "close", mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: id + "close"})},
+				{"stop", "stop", mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: id + "stop", Reason: "test"})},
 				{"compact", "compact", mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: id + "compact"})},
 				{"workspace", "workspace", mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: id + "ws", Workspace: ws, Reason: event.WorkspacePause})},
 			} {
@@ -473,10 +472,10 @@ func TestForbiddenBeforeDuplicate(t *testing.T) {
 	}
 	mustEnd(t, l, r)
 	if _, _, err := l.AppendInput(ctx, r, stranger, input(t, "d2", false, "hi"), AppendOpts{}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("stranger messaging an ended session: %v; want ErrForbidden", err)
+		t.Fatalf("stranger messaging a stopped session: %v; want ErrForbidden", err)
 	}
-	if _, _, err := l.AppendInput(ctx, r, owner, input(t, "d2", false, "hi"), AppendOpts{}); !errors.Is(err, ErrEnded) {
-		t.Fatalf("owner messaging an ended session: %v; want ErrEnded", err)
+	if _, _, err := l.AppendInput(ctx, r, owner, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
+		t.Fatalf("owner messaging a stopped session: %v; want it kept for the next turn", err)
 	}
 }
 
@@ -653,11 +652,11 @@ func TestActorCheckInTheWriteTransaction(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := l.Permit(ctx, sid, owner, access.Close); err != nil {
+	if err := l.Permit(ctx, sid, owner, access.Stop); err != nil {
 		t.Fatalf("precheck must see the old grant before the revoke commits: %v", err)
 	}
 	done := make(chan error, 1)
-	in := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "after"})
+	in := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "after", Reason: "test"})
 	go func() {
 		_, _, err := writer.AppendInput(ctx, sid, owner, in, AppendOpts{})
 		done <- err
@@ -730,10 +729,6 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	sub := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/s/sub"}
 	if _, err := l.Create(ctx, event.SessionActor(s), SessionSpec{Parent: &s, Workspace: sub}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), operator.String()) {
 		t.Fatalf("the child naming a different directory in the shared workspace: %v; want ErrForbidden naming %s", err, operator)
-	}
-	mustEnd(t, l, operator)
-	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrEnded) {
-		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrEnded", err)
 	}
 	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
 	if h := actorHead(t, l, fork); h.Owner.String() != "session:"+s.String() {
@@ -1033,12 +1028,12 @@ func TestActorsMigration(t *testing.T) {
 	if err != nil || len(evs) != 1 || evs[0].Actor != relay {
 		t.Fatalf("new input in migrated log: %+v, %v; want an input from %s", evs, err, relay)
 	}
-	closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"})
-	if _, _, err := l.AppendInput(ctx, root, event.Person("x@example.com"), closeReq, AppendOpts{}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("an unlisted person closing a migrated root: %v; want ErrForbidden", err)
+	stopReq := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop", Reason: "test"})
+	if _, _, err := l.AppendInput(ctx, root, event.Person("x@example.com"), stopReq, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("an unlisted person stopping a migrated root: %v; want ErrForbidden", err)
 	}
-	if seq, dup, err := l.AppendInput(ctx, root, event.Person("op@example.com"), closeReq, AppendOpts{}); seq != 3 || dup || err != nil {
-		t.Fatalf("operator closing the migrated root: (%d, %t, %v); want (3, false, nil)", seq, dup, err)
+	if seq, dup, err := l.AppendInput(ctx, root, event.Person("op@example.com"), stopReq, AppendOpts{}); seq != 3 || dup || err != nil {
+		t.Fatalf("operator stopping the migrated root: (%d, %t, %v); want (3, false, nil)", seq, dup, err)
 	}
 }
 
@@ -1073,7 +1068,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
 	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
 	old := acquire(t, l, child, "old-driver")
-	mustWrite(t, l, child, old, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, child, old, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
 	expireAuditLease(t, l, child)
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
@@ -1083,17 +1078,17 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	}
 
 	actor := event.SessionActor(child)
-	delivery := event.ChildEndDeliveryID(child)
+	delivery := event.ChildResultDeliveryID(child, "call-1")
 	in := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
-		DeliveryID: delivery, Source: event.SourceChildEnd, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+		DeliveryID: delivery, Source: event.SourceChildResult, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child answered")},
 	})
 	first, dup, err := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
 	if first != 1 || dup || err != nil {
 		t.Fatalf("first child end after lease loss: (%d, %t, %v); want (1, false, nil)", first, dup, err)
 	}
 	again, dup, repeatErr := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
-	close := mustEvent(t, event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{DeliveryID: "close-parent"})
+	close := mustEvent(t, event.KindStopRequested, event.AuthorDriver, event.StopRequested{DeliveryID: "stop-parent", Reason: "test"})
 	seq, closeDup, closeErr := l.AppendInput(ctx, parent, actor, close, AppendOpts{})
 	evs, err := l.Range(ctx, parent, 1, 10)
 	if err != nil || len(evs) != 1 {
@@ -1120,14 +1115,14 @@ func TestCrossSessionAppendNeedsNoSourceLease(t *testing.T) {
 	expireAuditLease(t, l, child)
 	actor := event.SessionActor(child)
 	in := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
-		DeliveryID: event.ChildEndDeliveryID(child), Source: event.SourceChildEnd, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+		DeliveryID: event.ChildResultDeliveryID(child, "call-1"), Source: event.SourceChildResult, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child answered")},
 	})
 	seq, dup, err := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
 	if err != nil || dup || seq != 1 {
 		t.Fatalf("the first permitted cross-session append failed: seq %d, duplicate %t, error %v", seq, dup, err)
 	}
-	closeParent := mustEvent(t, event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{DeliveryID: "close-parent"})
+	closeParent := mustEvent(t, event.KindStopRequested, event.AuthorDriver, event.StopRequested{DeliveryID: "stop-parent", Reason: "test"})
 	if _, _, err := l.AppendInput(ctx, parent, actor, closeParent, AppendOpts{}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a child closing its parent: %v, want ErrForbidden", err)
 	}

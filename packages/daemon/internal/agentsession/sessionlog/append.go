@@ -417,6 +417,8 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindStopRequested,
 		event.KindWorkspaceSet:
 		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
+	case event.KindStopComplete:
+		return h.completeStop(ctx, tx, ev)
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindModelReply:
@@ -746,6 +748,15 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	case event.KindCompactRequested:
 		h.compactPending = true
 		h.compactSeq = seq
+	case event.KindStopRequested:
+		request, err := event.Decode[event.StopRequested](ev.Body)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		h.requestStop(seq, request)
+		if err := stopTree(ctx, tx, h, seq, request); err != nil {
+			return 0, false, err
+		}
 	case event.KindWorkspaceSet:
 		h.workspace, h.workspaceSet = b.Workspace, true
 	}

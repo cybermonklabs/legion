@@ -59,6 +59,14 @@ alter table public.sessions
     add column active_children uuid[] not null default '{}',
     add column reapers jsonb not null default '{}',
     add column evidence_round bigint not null default 0,
+    add column auto_compact_id uuid,
+    add column auto_compact_epoch bigint not null default 0,
+    add column auto_compact_head bigint not null default 0,
+    add column auto_compact_covers bigint not null default 0,
+    add column auto_compact_methods text[] not null default '{}',
+    add column auto_compact_digest text not null default '',
+    add column auto_compact_last_id uuid,
+    add column auto_compact_last_seq bigint not null default 0,
     add column compact_seq bigint not null default 0,
     add column workspace_inherited boolean not null default false,
     add column tool_user text,
@@ -79,7 +87,7 @@ alter table public.sessions add column awaiting_evidence boolean generated alway
     jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
 ) stored;
 alter table public.sessions add column unfinished boolean generated always as (
-    open_turn > 0 or cardinality(open_calls) > 0 or compact_pending
+    open_turn > 0 or cardinality(open_calls) > 0 or compact_pending or auto_compact_id is not null
     or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
     or (cardinality(stop_pending) > 0 and stop_awaiting = 0
         and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')

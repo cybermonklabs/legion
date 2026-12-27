@@ -30,6 +30,9 @@ type Log interface {
 	ModelAttempt(ctx context.Context, sid uuid.UUID, turn int, attemptID string) (event.Event, error)
 	OpenReplay(ctx context.Context, sid uuid.UUID, afterSeq *int64) (*Replay, ReplayStart, error)
 	StopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
+	ReserveAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, w AutomaticWindow) (AutomaticReservation, error)
+	CommitAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID, ev event.Event) (int64, error)
+	AbandonAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID) (int64, error)
 	StopSettlement(ctx context.Context, sid uuid.UUID, deliveryID string) (StopSettlement, error)
 	WaitStopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
 	WaitStopSettled(ctx context.Context, sid uuid.UUID, deliveryID string) (StopSettlement, error)
@@ -212,10 +215,13 @@ type Head struct {
 	OpenCalls        []string
 	CompactPending   bool
 	CompactSeq       int64
-	QuarantineReason string
-	UnreadableAt     int64
-	FaultCount       int
-	CreatedAt        time.Time
+	// AutomaticCompaction is the reservation an automatic compaction worker holds, nil for none.
+	// A taker reads it to retire work its holder will not finish.
+	AutomaticCompaction *AutomaticReservation
+	QuarantineReason    string
+	UnreadableAt        int64
+	FaultCount          int
+	CreatedAt           time.Time
 }
 
 type ReaperState struct {
@@ -273,6 +279,8 @@ var (
 	ErrBusy = errors.New("sessionlog: the session is busy")
 	// ErrCompactionBusy refuses a distinct manual request while the previous one has no result.
 	ErrCompactionBusy = errors.New("sessionlog: a manual compaction is pending")
+	// ErrStaleCompaction refuses an automatic outcome whose reservation is not the session's live one.
+	ErrStaleCompaction = errors.New("sessionlog: the automatic compaction reservation is not the live one")
 	// ErrAttemptConflict means an attempt already has a different durable outcome or batch.
 	ErrAttemptConflict = errors.New("sessionlog: model attempt has a different durable outcome")
 	// ErrNoAttempt means no durable outcome exists for the requested model attempt.
