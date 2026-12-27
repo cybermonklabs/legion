@@ -288,7 +288,10 @@ def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Arr
         if h : n.place q < n.tables.size then n.tables[n.place q].atomically (m := BaseIO) (modify (·.insert q said))
       return numbers
     for (i, number) in numbers do out := out.set! i (some number)
-  return out.map (·.getD 0)
+  -- never another number in its place: that would be another question's answer
+  out.zip questions |>.mapM fun
+    | (some number, _) => pure number
+    | (none, q, _) => throw <| IO.userError s!"the question {q.render} got no number"
 
 def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   let base := [("unit", Json.str m.toString), ("took_ms", toJson c.ms)]
