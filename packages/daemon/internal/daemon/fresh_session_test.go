@@ -66,7 +66,7 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 	sup.store = openOutboxStore(t, pool)
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
 	trees := outboxTreeStore(t, pool, issue.Key)
 	if claimWrites != nil {
@@ -88,7 +88,7 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
 	}
@@ -342,16 +342,16 @@ func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
 		writes.use(refusing(healthy, rig.implementer, errors.New("the database did not answer the claim's write")))
 		defer writes.use(healthy)
 		if response := rig.operator(http.MethodPost, route+"/stop", nil); response.Code != http.StatusInternalServerError {
-			t.Fatalf("stop with a failed retirement write: status %d; body %s", response.Code, response.Body)
+			t.Fatalf("stop with a failed stop write: status %d; body %s", response.Code, response.Body)
 		}
-		if got := rig.machine.Claim().State; got != supervise.StateRetired {
-			t.Fatalf("after stop: machine state %s, want retired", got)
+		if got := rig.machine.Claim().State; got != supervise.StateQueued {
+			t.Fatalf("after stop: machine state %s, want queued", got)
 		}
 		if response := rig.operator(http.MethodPost, route+"/retry", nil); response.Code != http.StatusAccepted {
-			t.Fatalf("retry before the retirement write lands: status %d; body %s", response.Code, response.Body)
+			t.Fatalf("retry before the stop's write lands: status %d; body %s", response.Code, response.Body)
 		}
 		stored, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
-		if err != nil || !found || stored.State == supervise.StateRetired {
+		if err != nil || !found || stored.State == supervise.StateQueued {
 			t.Fatalf("after the retry was queued: state %s, found=%t, err=%v; want the stop's write still owed", stored.State, found, err)
 		}
 		if rows, resumes := outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindSupervise), len(resumesOf(rig.rt, rig.implementer)); rows == 0 || resumes != 0 {
@@ -377,7 +377,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if recorder := rig.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateRetired || got.Session != oldSession {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued || got.Session != oldSession {
 		t.Fatalf("after the operator's stop the implementer is %s on session %q, want it retired with its session still recorded", got.State, got.Session)
 	}
 	if current, from := rig.recordedPhase(); current != phase.Implementing || from != "" {
@@ -413,7 +413,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
 		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
 	}
-	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
+	wantsAbandonment(t, prompts[1].Message, "retried it in a new session")
 }
 
 func wantsAbandonment(t *testing.T, prompt, why string) {

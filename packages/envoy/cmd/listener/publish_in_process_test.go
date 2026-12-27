@@ -166,9 +166,7 @@ func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription
 		t.Fatalf("subscribe to %s on the leader: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = heard.Unsubscribe() })
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := rig.watch.FlushWithContext(ctx); err != nil {
+	if err := rig.watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return heard

@@ -71,10 +71,11 @@ func BenchmarkSessionTitlesBootScale(b *testing.B) {
 
 func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load int64, sessions int) {
 	ctx := context.Background()
-	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
+	opened, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
+	database := withTestDeadline(t, opened)
 	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)

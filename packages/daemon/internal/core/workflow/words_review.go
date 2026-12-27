@@ -11,6 +11,8 @@ func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
+
 func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -20,8 +22,12 @@ func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 	case mergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", pr.ReviewRequests)
 	}
+	checks := pr.Checks
+	if checks == "" {
+		checks = headChecksUnrecorded
+	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, pr.Checks)
+		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
 }
 
 const commentReviewsDecideNothing = "under review_on_github comment no review of the review App decides a round"
