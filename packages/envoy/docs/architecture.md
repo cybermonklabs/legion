@@ -85,6 +85,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
   The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
+  When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
+  A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+  Three consecutive unrepaired terminal faults still terminate it for restart.
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
@@ -1206,10 +1209,6 @@ The line `session relays follow the durable binding`, with its `relaying` attrib
 With the setting off, the listener writes none of these records, and neither the counting this section and "Delivery and traffic series" describe nor the loss latch writes a line of its own: the relay's lifecycle (a bind, a loss of the binding and the bind that follows it, a relay start, a run replacement, a new pass, a consumer recreation, a forget and a relay end) writes the lines of the relay's own work alone.
 The one exception is a loss and a gain that reach the relay loop together: each run of a lost relay that held a pull writes the hand-over line that `sessionRelays.handOver` writes for a binding loss (`relayHandOverLines`), the same line it writes when the loop reads a loss alone.
 No other line is added.
-
-When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
-A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
-Three consecutive unrepaired terminal faults still terminate it for restart.
 
 ## Profile server
 
