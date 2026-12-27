@@ -571,6 +571,7 @@ func TestATaskRestoreRefusalKeepsTheIssuesVolume(t *testing.T) {
 	store.mu.Lock()
 	store.branches = []string{keptBranch, refusedBranch}
 	store.mu.Unlock()
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
 		t.Fatal(err)
 	}

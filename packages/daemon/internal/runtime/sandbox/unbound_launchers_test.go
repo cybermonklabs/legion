@@ -59,6 +59,7 @@ func TestALaunchRefusesToEvictAPodWhoseLaunchersAreNotBoundToIt(t *testing.T) {
 	if !reasons.Breaks() {
 		t.Fatalf("PodDrift of the pod whose launchers are not bound to it = %+v, want a reason that replaces it: otherwise no round ever decides about it", reasons)
 	}
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("the update round over the pod whose launchers are not bound to it: %v", err)
 	}

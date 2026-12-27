@@ -946,6 +946,7 @@ func TestReplacePodRecordsTheDecisionAndTheNextLaunchEvictsThePod(t *testing.T) 
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
 	name := testerLoc.Sandbox.Name
 
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &testerLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -1048,6 +1049,7 @@ func TestTheLaunchAfterAReplacementPassesBothRunningBranchesToWorkspaceInit(t *t
 	store.branches = []string{issueBranch + ".docs.2", issueBranch + ".sdk"}
 	store.mu.Unlock()
 
+	g.connectEveryRole(original.Sandbox.Name)
 	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -1108,6 +1110,7 @@ func checkReplacementTaskCopy(t *testing.T, spec runtime.SpawnSpec, suffix, file
 	store.branches = branches
 	store.mu.Unlock()
 
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -1219,6 +1222,7 @@ func TestReplacePodAsksWhetherItIsStillDueBeforeItRecordsItsDecision(t *testing.
 		t.Fatalf("the pod of a replacement that was no longer due is %+v, want %s still running", pod, loc.Sandbox.PodUID)
 	}
 
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("ReplacePod of a replacement still due: %v", err)
 	}
@@ -1312,6 +1316,7 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 		t.Fatalf("the pod of a replacement no longer due is %+v, want %s still running", p, pod)
 	}
 
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod of a replacement still due: %v", err)
 	}

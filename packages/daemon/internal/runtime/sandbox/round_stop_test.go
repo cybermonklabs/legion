@@ -33,6 +33,7 @@ func TestARoundWhoseRolesLauncherIsGoneStaysOpenAndItsMarkEvictsNothing(t *testi
 	if tester.Sandbox.PodUID != recorded {
 		t.Fatalf("the tester started in pod %s, want the architect's pod %s: this case needs two roles in one pod", tester.Sandbox.PodUID, recorded)
 	}
+	g.connectEveryRole(name)
 	disconnectLauncher(t, g, rootToken)
 
 	mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue)

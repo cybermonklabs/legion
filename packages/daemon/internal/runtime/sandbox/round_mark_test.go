@@ -36,6 +36,7 @@ func TestARoundsReplacementSaysItMarkedThePodWhenItsCallbackRan(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil)
 			loc := g.spawn(workerSpec(t))
+			g.connectEveryRole(loc.Sandbox.Name)
 			asked := 0
 			mark, err := replace(g, loc, loc.Sandbox.PodUID, countingDue(&asked))
 			if err != nil || mark != runtime.Marked {
@@ -58,6 +59,7 @@ func TestARoundsReplacementOfAPodAlreadyMarkedSaysSoAndRunsNoCallback(t *testing
 			t.Parallel()
 			g := newRig(t, nil)
 			loc := g.spawn(workerSpec(t))
+			g.connectEveryRole(loc.Sandbox.Name)
 			if mark, err := replace(g, loc, loc.Sandbox.PodUID, stillDue); err != nil || mark != runtime.Marked {
 				t.Fatalf("the first replacement = %s, %v; want %s", mark, err, runtime.Marked)
 			}

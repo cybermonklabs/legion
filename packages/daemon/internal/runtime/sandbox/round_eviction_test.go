@@ -548,7 +548,7 @@ func TestARestartAfterTheRoundsDecisionEvictsTheRecordedPodAtTheNextLaunch(t *te
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
 	r3 := secondRuntime(t, g, func(o *Options) { o.Image = nextImage })()
 	if g.pod(name) != nil {
-		g.connect(workerToken)
+		g.connectEveryRole(name)
 	}
 	g.clearActions()
 	next := resumeTester(t, g, r3, loc)

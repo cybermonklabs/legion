@@ -216,7 +216,11 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			podObject(name, "uid-pod-old", "uid-sandbox-kept", labels, runningStatus()),
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
-		roundDecides(t, g, g.r, testTree, "uid-pod-old")
+		// The seeded pod has no launcher of this runtime and no role Secret that binds it, so the
+		// round has no role to stop, and no launcher is connected for it.
+		if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, "uid-pod-old", stillDue); err != nil {
+			t.Fatalf("the update round over the seeded pod: %v", err)
+		}
 		loc := g.spawn(workerSpec(t))
 		// The writes in order: the round's own mark (drift.go:533, recordEnding under the mark of
 		// replaceRoundPod), then this launch's secret, template and run, its eviction of the pod the
@@ -607,7 +611,6 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		was := r.clock
 		r.clock = clocktest.New(rigNow)
 		defer func() { r.clock = was }()
-		g.connectEveryRole(loc.Sandbox.Name)
 		if _, err := r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 			t.Fatalf("ReplacePod: %v", err)
 		}
@@ -622,6 +625,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
 		}
 		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM)))
+		g.connectEveryRole(loc.Sandbox.Name)
 		roundOver(t, g, r2, loc)
 		g.clearActions()
 		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
@@ -636,6 +640,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			t.Fatalf("the Sandbox built with keep_volume on owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
 		}
 		r2 := restartedOver(t, g, loc, logged(log, sandboxBlock(SandboxMicroVM)))
+		g.connectEveryRole(loc.Sandbox.Name)
 		roundOver(t, g, r2, loc)
 		g.clearActions()
 		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, false, log, replacedToKeepNone)
@@ -1816,6 +1821,7 @@ func TestOnlyAPodsUnboundLaunchersHoldItsLaunchNotAFailedRead(t *testing.T) {
 				if !reasons.Breaks() {
 					t.Fatalf("PodDrift of that pod = %+v, want a reason that replaces it, so a round decides it", reasons)
 				}
+				g.connectEveryRole(sandboxName)
 				if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
 					t.Fatalf("the update round over the pod whose launchers are not bound to it: %v", err)
 				}

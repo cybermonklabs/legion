@@ -15,6 +15,11 @@ const (
 
 func markedWith(t *testing.T, g *rig, r *Runtime, pod string, op runtime.RoundOperation) {
 	t.Helper()
+	name, err := r.issueSandbox(testTree)
+	if err != nil {
+		t.Fatalf("the sandbox of %s: %v", testTree, err)
+	}
+	g.connectEveryRole(name)
 	mark, err := r.ReplaceCheckedIssuePod(g.ctx, testTree, pod, op, func(_ context.Context, write func() error, replay bool) error {
 		if replay {
 			t.Errorf("the first call over pod %s replayed a mark, want it to write its own", pod)
@@ -94,6 +99,7 @@ func TestAMarkWithNoOperationIsForeignToEveryOperation(t *testing.T) {
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	recorded := loc.Sandbox.PodUID
+	g.connectEveryRole(loc.Sandbox.Name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("the round that records no operation: %v", err)
 	}
@@ -174,6 +180,7 @@ func TestOnlyACallerThatNamesAnOperationReadsALaunchsDecisionAsForeign(t *testin
 			g := newRig(t, nil)
 			loc := g.spawn(workerSpec(t))
 			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			g.connectEveryRole(sandboxName)
 			if _, err := g.r.recordEnding(g.ctx, g.sandbox(sandboxName), g.pod(sandboxName), true, launchReplacement, ""); err != nil {
 				t.Fatalf("record a launch's own decision over the pod it replaces: %v", err)
 			}

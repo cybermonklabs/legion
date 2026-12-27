@@ -27,6 +27,7 @@ func TestARoundReplacesTheWarmPodAnIssueAdopted(t *testing.T) {
 					s.Labels[labelPool], s.Labels[labelIssue], testTree)
 			}
 			recorded := loc.Sandbox.PodUID
+			g.connectEveryRole(warm.Name)
 			asked := 0
 			due := func(context.Context) error {
 				asked++

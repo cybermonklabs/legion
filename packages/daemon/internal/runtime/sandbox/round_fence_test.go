@@ -44,6 +44,7 @@ func TestALaunchCarriesOutOnlyTheRoundItsFenceNames(t *testing.T) {
 				return &runtime.RoundFence{PodUID: recorded, Operation: firstOperation}
 			},
 			mark: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
+				g.connectEveryRole(loc.Sandbox.Name)
 				if _, err := r.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
 					t.Fatalf("the round that records no operation: %v", err)
 				}

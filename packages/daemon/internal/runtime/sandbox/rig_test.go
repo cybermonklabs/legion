@@ -1572,13 +1572,14 @@ func (g *rig) createPod(s *sandbox) {
 // connectEveryRole connects a launcher session for each role the Sandbox's stored template names,
 // as a live pod's own launcher does: internal/launcher/launcher.go:270-283 builds one manager per
 // role of its config, each reading that role's own token, so a pod that runs holds one session per
-// role it was built with. A test calls this after its pod exists and before a round, where the pod
-// it models is live and its roles can be stopped.
+// role it was built with. A test calls this after its pod exists and before a round, or before a
+// launch that carries out a round's decision, where the pod it models is live and its roles can be
+// stopped; after a restart it calls it again, as each launcher connects to the new daemon.
 func (g *rig) connectEveryRole(name string) {
 	g.t.Helper()
-	s := g.sandbox(name)
-	if s == nil {
-		g.t.Fatalf("connect every role of %s: no such sandbox", name)
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		g.t.Fatalf("connect every role of %s: no such sandbox, or no pod of it", name)
 	}
 	wanted := g.wantedRolesOf(name)
 	if len(wanted) == 0 {
@@ -1590,11 +1591,24 @@ func (g *rig) connectEveryRole(name string) {
 	}
 	for _, role := range templateRoles(s) {
 		token := claim.Token(issue + "-" + string(role))
-		if launcherSessionOf(g, token) != nil || g.r.sandboxOf(token) != name {
+		if g.r.sandboxOf(token) != name || connectedIn(g, token, string(pod.UID)) {
 			continue
 		}
 		g.connect(token)
 	}
+}
+
+// connectedIn reports whether token has an open launcher session from the pod podUID. A session from
+// an earlier pod of the same Sandbox stays registered after that pod ends, and it connects no role
+// of the pod that took its place.
+func connectedIn(g *rig, token claim.Token, podUID string) bool {
+	session := launcherSessionOf(g, token)
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.podUID == podUID && !session.closed
 }
 
 func (g *rig) wantedRolesOf(name string) []claim.Token {
