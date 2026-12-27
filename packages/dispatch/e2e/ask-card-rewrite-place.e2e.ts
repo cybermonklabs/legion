@@ -528,9 +528,9 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
             Math.abs(movesInto(samples, index, ["height"])[0]?.px ?? 0) > STILL_PX
         );
       expect(
-        handOver.length,
-        "the card's own drawing is a different height from the draft's, so the hand-over changes the place's height"
-      ).toBeGreaterThan(0);
+        handOver,
+        `a card draws the saved wording at the draft's own height, so nothing moves after the hand-over; these frames moved: ${handOver.join(", ")}`
+      ).toStrictEqual([]);
     }
     const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
     expect(
