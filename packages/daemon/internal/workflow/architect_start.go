@@ -20,7 +20,7 @@ const (
 	ArchitectGateRowsLabel      = "its design gate already stands part way"
 	ArchitectGateOpenLabel      = "its design gate is open"
 	ArchitectReadmittedLabel    = "ran at an earlier generation"
-	ArchitectDecompositionLabel = "every child of your decomposition filed"
+	ArchitectDecompositionLabel = "the work divided into tasks or necessary independent children"
 )
 
 type ArchitectStart struct {
@@ -172,7 +172,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, "+
+		"Each open child under it that is not released yet waits for its plan and its release, which you give once its work is ready, "+
 		"as your role says, so do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }

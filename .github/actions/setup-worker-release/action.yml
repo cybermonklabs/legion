@@ -1,0 +1,15 @@
+name: Set up the worker release planner
+description: Build the checkout's planner for this read-only job.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: tools/go.mod
+        cache: false
+    - shell: bash
+      env:
+        GOWORK: 'off'
+      run: |
+        go -C tools build -mod=readonly -buildvcs=false -trimpath -o "$RUNNER_TEMP/worker-tools/worker-release" ./worker-release
+        printf '%s\n' "$RUNNER_TEMP/worker-tools" >> "$GITHUB_PATH"

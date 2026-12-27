@@ -12,16 +12,13 @@ git fetch --quiet --tags origin refs/heads/main
 main=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 git merge-base --is-ancestor "$GITHUB_SHA" "$main"
 if [[ ${2:-} == --worker ]]; then
-  source=$(python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/worker-inputs.py" --source "$main")
-  [[ $source =~ ^[0-9a-f]{40}$ ]]
-  if git merge-base --is-ancestor "$source" "$GITHUB_SHA"; then
-    :
-  elif [ "$?" -eq 1 ]; then
-    printf 'A newer worker or package input at %s supersedes %s.\n' "$source" "$GITHUB_SHA" >&2
+  # The read-only job made this decision under the publisher's queue lock.
+  # Never use a prior attempt's result for a tip it didn't examine.
+  [[ ${CHECKED_TIP:-} == superseded || ${CHECKED_TIP:-} =~ ^[0-9a-f]{40}$ ]]
+  if [[ $CHECKED_TIP != "$main" ]]; then
+    printf 'The worker at %s is superseded or its source proof is stale.\n' "$GITHUB_SHA" >&2
     printf 'current=false\n'
     exit 0
-  else
-    exit 1
   fi
 fi
 

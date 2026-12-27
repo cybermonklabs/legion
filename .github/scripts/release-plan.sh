@@ -89,7 +89,7 @@ done < "$work/fragments"
 if $worker_inputs && [ ! -s "$work/fragments" ]; then
   changed=changed=true
   if [ -n "$base" ]; then
-    changed=$(python3 "$root/worker-inputs.py" "$base" HEAD) || changed=changed=true
+    changed=$(worker-release changed "$base" HEAD) || changed=changed=true
   fi
   case "$changed" in
     changed=false)

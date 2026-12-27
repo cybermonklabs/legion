@@ -326,13 +326,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            tools/worker-release
           persist-credentials: false
+      - if: github.event_name == 'push'
+        uses: ./.github/actions/setup-worker-release
       - id: inputs
         run: |
           source=$GITHUB_SHA
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            source=$(python3 -I .github/scripts/worker-inputs.py --source "$GITHUB_SHA")
+            source=$(worker-release source "$GITHUB_SHA")
           else
             printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/test-source"
           fi

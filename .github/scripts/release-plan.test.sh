@@ -99,25 +99,16 @@ grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
 grep -qx -- '- Preserve the fragment from the next push too' "$work/notes.md"
 echo 'PASS: only public releases bound the version and notes'
 
-mkdir -p "$work/repo/worker"
+mkdir -p "$work/repo/worker" packages/daemon/docker
+printf 'FROM scratch\nCOPY worker /worker\n' > packages/daemon/docker/worker.Dockerfile
 printf 'original tool\n' > worker/tool
-git add worker
+git add worker packages
 git commit -qm 'chore: baseline worker'
 git tag legion-v2.0.0
 printf '%s\n' 'legion-v2.0.0 public' > "$work/releases"
-release_tools="$work/release-tools"
-mkdir "$release_tools"
-cp "$root/release-plan.sh" "$root/release-bump.sh" "$release_tools"
-cat > "$release_tools/worker-inputs.py" <<'PY'
-import subprocess
-import sys
-
-diff = subprocess.check_output(["git", "diff", "--name-only", *sys.argv[1:], "--", "worker/"])
-print("changed=true" if diff else "changed=false")
-PY
 worker_plan() {
   env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
-    bash "$release_tools/release-plan.sh" legion-v widget "$work/notes.md" --worker-inputs -- widget
+    bash "$root/release-plan.sh" legion-v widget "$work/notes.md" --worker-inputs -- widget
 }
 printf 'unrelated\n' > NOTES.md
 git add NOTES.md

@@ -12,7 +12,33 @@ on:
 permissions: {}
 
 jobs:
+  # The invoking job already holds the shared queue. This job never builds
+  # packages or images, and its executable is not passed to the signer.
+  freshness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      contents: read
+    outputs:
+      tip: ${{ steps.proof.outputs.tip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            tools/worker-release
+      - uses: ./.github/actions/setup-worker-release
+      - id: proof
+        shell: bash
+        run: worker-release proof "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/release-push.sh no-credential
+
   publish:
+    needs: freshness
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -95,6 +121,8 @@ jobs:
           sparse-checkout: .github
       - name: Check for a newer release before publishing
         id: source
+        env:
+          CHECKED_TIP: ${{ needs.freshness.outputs.tip }}
         run: |
           current=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --worker)
           if [ "$current" = current=false ]; then

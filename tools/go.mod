@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
 	github.com/bazelbuild/buildtools v0.0.0-20260211083412-859bfffeef82
+	github.com/moby/patternmatcher v0.6.1
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0

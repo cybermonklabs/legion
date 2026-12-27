@@ -235,6 +235,7 @@ TOOLS = {
     "watchman": struct(path = ["//bazel/tools:watchman"]),
     "weed": struct(path = ["//bazel/seaweedfs:weed"]),
     "wget": struct(path = ["@wget//:wget"]),
+    "worker_release": struct(path = ["//tools/worker-release"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
     "zstd": struct(path = ["@zstd//:zstd"]),

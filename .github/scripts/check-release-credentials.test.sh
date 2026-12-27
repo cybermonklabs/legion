@@ -598,13 +598,36 @@ on:
       PRIVATE_NAME_TERMS:
         required: true
 jobs:
-  attest:
+  freshness:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    permissions:
+      contents: read
+    outputs:
+      tip: ${{ steps.proof.outputs.tip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-worker-release
+      - id: proof
+        shell: bash
+        run: worker-release proof "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/release-push.sh no-credential
+  publish:
+    needs: freshness
     runs-on: ubuntu-24.04
     permissions:
       attestations: write
       id-token: write
     cache-mode: none
     steps:
+      - id: source
+        env:
+          CHECKED_TIP: ${{ needs.freshness.outputs.tip }}
+        run: echo verify
       - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           subject-name: ghcr.io/example/worker
@@ -727,7 +750,7 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 11 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 12 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -1251,6 +1274,21 @@ mutate "$root/$ORDERED" $'      - uses: docker/build-push-action@3d3c42e5aac5ba8
 run_check "$root"
 check "rejects a worker image build without the final tripwire" "$(is "$status" 1)"
 check "names the worker image tripwire" "$(contains "$out" "job 'worker_image'.*its last step must be the tripwire")"
+
+for mutation in credential checkout artifact spoof payload unchecked; do
+  root=$(fixture "freshness-$mutation")
+  signer="$root/.github/workflows/worker-image.yaml"
+  case "$mutation" in
+    credential) mutate "$signer" 'contents: read' 'contents: write' ;;
+    checkout) mutate "$signer" 'ref: ${{ github.sha }}' 'ref: main' ;;
+    artifact) mutate "$signer" '      - id: proof' $'      - uses: actions/download-artifact@v7\n      - id: proof' ;;
+    spoof) mutate "$signer" 'needs.freshness.outputs.tip' 'fromJSON(inputs.builds).source.outputs.tip' ;;
+    payload) mutate "$signer" 'worker-release proof "$GITHUB_SHA"' 'echo "${{ inputs.builds }}"' ;;
+    unchecked) mutate "$signer" 'worker-release proof "$GITHUB_SHA"' 'echo "tip=$GITHUB_SHA"' ;;
+  esac
+  run_check "$root"
+  check "rejects a $mutation change to the isolated worker freshness check" "$(is "$status" 1)"
+done
 
 echo "case: all moved builds still have only repository read access"
 root=$(fixture independent-image-write)

@@ -25,7 +25,10 @@ tool_harness_test(
         ".github/scripts/workflow_conditions.py",
         ":workflows",
     ] + glob([".github/actions/**/action.y*ml"]),
-    tools = ["pyyaml"],
+    tools = [
+        "pyyaml",
+        "worker_release",
+    ],
 )
 
 # keep
@@ -40,7 +43,10 @@ tool_harness_test(
         ".github/workflows/dispatch-ci-inputs.yaml",
         "//bazel/sh:test-lib.sh",
     ],
-    tools = ["pyyaml"],
+    tools = [
+        "pyyaml",
+        "worker_release",
+    ],
 )
 
 # keep
@@ -115,6 +121,19 @@ tool_harness_test(
     data = [
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_ci_workflow_steps_test",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
+    data = [
+        ".github/scripts/check-ci-workflow-steps.sh",
+        "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
@@ -413,6 +432,7 @@ tool_harness_test(
         "changie",
         "git",
         "jq",
+        "worker_release",
     ],
 )
 
@@ -422,21 +442,27 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/worker-inputs.test.sh",
     data = [
+        ".bun-version",
+        ".codex-pin",
         ".dockerignore",
+        ".github/ci-tools.yaml",
+        ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
-        ".github/scripts/worker-inputs.py",
         ".github/workflows/release.yaml",
         ".github/workflows/release-ordered.yaml",
         ".github/workflows/worker-image.yaml",
+        "MODULE.bazel",
         "//bazel/images:images.MODULE.bazel",
         "//bazel/images:worker_notice_sources.bzl",
+        "//bazel/tools:tools.MODULE.bazel",
         "//packages/daemon:docker/worker.Dockerfile",
     ],
     tags = ["block-network"],
     tools = [
         "git",
-        "pyyaml",
+        "worker_release",
+        "yq",
     ],
 )
 
@@ -452,6 +478,7 @@ tool_harness_test(
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/repo-paths.sh",
+        ".github/scripts/worker-publication.test.sh",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
@@ -463,6 +490,7 @@ tool_harness_test(
         "jq",
         "pyyaml",
         "tar",
+        "yq",
     ],
 )
 

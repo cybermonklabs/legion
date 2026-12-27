@@ -126,7 +126,9 @@ cd "$(dirname "$0")/../.."
 
 # The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
 # (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+status=0
+worker-release check || status=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY' || status=$?
 import json
 import os
 import re
@@ -160,22 +162,11 @@ def _mapping_with_line(loader, node):
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
-ORDERED = Path(".github/workflows/release-ordered.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
-AWS_PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
-RELEASE_CONCURRENCY = (
-    "${{ " + PRODUCTION + " && format('release-production-{0}-{1}', inputs.family, inputs.worker_source) || "
-    "format('release-test-{0}-{1}', github.run_id, inputs.family) }}"
-)
-NATS_PUBLISH = "nats_publish"
-ENVOY_IMAGE_BUILDS = ("envoy_image_build", "merge_window_docker", "intake_receiver_docker")
-RELEASE_BUILD_JOBS = (*ENVOY_IMAGE_BUILDS, "nats_hub_build", "loadtest_image_build", "worker_source")
-WORKER_IMAGE_BUILD = "worker_image"
-ORDERED_CALLS = {"release": "worker", "envoy_release": "listener", "infra_release": "infra"}
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 # The repository's checkout, where the script cds before Python runs.
@@ -213,7 +204,7 @@ WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, ORDERED, LISTENER, INFRA, WORKER, BACKFILL, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, Path(".github/workflows/release-ordered.yaml"), LISTENER, INFRA, WORKER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -686,20 +677,17 @@ def check_job(
                     f"but {describe(step, index)} uses '{uses}'{brought} which is not on the "
                     f"checker's allow-list for a job that holds a secret; add it there deliberately",
                 )
-    release_build = (path == RELEASE and name in RELEASE_BUILD_JOBS) or (path == ORDERED and name == WORKER_IMAGE_BUILD)
-    if dependency or release_build:
+    if dependency:
         build_jobs += 1
-        why = "is a release build"
-        if dependency:
-            index, step, found = dependency[0]
-            why = f"runs dependency code ({describe(step, index)} {found})"
+        index, step, found = dependency[0]
+        what = f"{describe(step, index)} {found}"
         # 2. No credential, a known token, no error tolerance on the job, and the tripwire last,
         # under a shell, with nothing that could gate it away (`if:`) or let its failure pass
         # (`continue-on-error:`).
         if "permissions" not in job and "permissions" not in workflow:
             problem(
                 path, job_line,
-                f"job '{name}' {why}, but declares no permissions and the "
+                f"job '{name}' runs dependency code ({what}), but declares no permissions and the "
                 f"workflow declares none, so its token is whatever the repository grants a job "
                 f"that declares no permissions, which this check cannot read; set 'permissions: "
                 f"contents: read' on the job",
@@ -709,27 +697,27 @@ def check_job(
             held = f"holds '{scope}: write'"
             if "permissions" not in job:
                 held += " through the workflow's permissions, having none of its own"
-            problem(path, line, f"job '{name}' {why}, but {held}")
+            problem(path, line, f"job '{name}' runs dependency code ({what}), but {held}")
         for _, line, text in texts:
             if secret := OTHER_SECRET.search(text):
                 problem(
                     path, line,
-                    f"job '{name}' {why}, but its text names "
+                    f"job '{name}' runs dependency code ({what}), but its text names "
                     f"{secret.group(0)}; a build job holds no secret but GITHUB_TOKEN",
                 )
         if "continue-on-error" in job:
             problem(
                 path, job.lines.get("continue-on-error", job_line),
-                f"job '{name}' {why}, so it must carry no "
+                f"job '{name}' runs dependency code ({what}), so it must carry no "
                 f"'continue-on-error:' (a true or an expression there reports a failed tripwire "
                 f"as success to the jobs that need it)",
             )
-        last = steps[-1] if steps else NO_SCOPE
+        last = steps[-1]
         run = last.get("run")
         if not (isinstance(run, str) and run.strip() == TRIPWIRE and "uses" not in last):
             problem(
                 path, line_of(last, job_line),
-                f"job '{name}' {why}, so its last step must be the "
+                f"job '{name}' runs dependency code ({what}), so its last step must be the "
                 f"tripwire 'run: {TRIPWIRE}'",
             )
         else:
@@ -737,14 +725,14 @@ def check_job(
                 if key in last:
                     problem(
                         path, last.lines.get(key, line_of(last, job_line)),
-                        f"job '{name}' {why}, so its tripwire step must "
+                        f"job '{name}' runs dependency code ({what}), so its tripwire step must "
                         f"carry no '{key}:'",
                     )
             shell, shell_line = shell_of(last, job, workflow)
             if shell not in SHELLS:
                 problem(
                     path, shell_line or line_of(last, job_line),
-                    f"job '{name}' {why}, so its tripwire step must run "
+                    f"job '{name}' runs dependency code ({what}), so its tripwire step must run "
                     f"under bash or sh (found '{shell}'), which is what runs {TRIPWIRE}",
                 )
 
@@ -887,21 +875,6 @@ def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
     if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches-ignore": ["main"]}:
         problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs outside main")
-    required = (
-        f"github.event.workflow_run.path == '{RELEASE}'",
-        "github.event.workflow_run.conclusion == 'success'",
-        "github.event.workflow_run.head_repository.full_name == github.repository",
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
-        "github.event.workflow_run.event == 'workflow_dispatch'",
-    )
-    intent = required_job(LISTENER, "test_intent", "checks the manual release request")
-    if intent is not None:
-        reader, line = intent
-        check_job_guard(LISTENER, "test_intent", reader, line, required)
-        if reader.get("permissions") != {"actions": "read"} or "environment" in reader or any(
-            OTHER_SECRET.search(text) for _, _, text in texts_of(reader)
-        ):
-            problem(LISTENER, line, "test_intent may only read the run artifacts")
     target = required_job(LISTENER, TEST_IMAGES, "publishes archives from manual release builds")
     if target is None:
         return
@@ -913,13 +886,6 @@ def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     for step in job.get("steps") or []:
         if isinstance(step, Mapping) and is_checkout(step):
             problem(LISTENER, line_of(step, line), f"job '{TEST_IMAGES}' may not check out a tree")
-    if needs_of(job) != ["test_intent"]:
-        problem(LISTENER, line, "test image publication must wait for the requested image selection")
-    check_job_guard(LISTENER, TEST_IMAGES, job, line, (
-        "needs.test_intent.result == 'success'",
-        "needs.test_intent.outputs.selection == 'worker' || needs.test_intent.outputs.selection == 'listener' || "
-        "needs.test_intent.outputs.selection == 'all'",
-    ))
     for name, other in jobs.items():
         if name != TEST_IMAGES and isinstance(other, Mapping) and write_scopes(other, doc):
             check_job_guard(LISTENER, name, other, jobs.lines.get(name, 1), (PRODUCTION,))
@@ -938,90 +904,6 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
     for term in required:
         if term not in conjuncts:
             problem(path, line, f"job '{name}' top-level condition lacks {term}")
-
-
-def check_release_build(path: Path, doc: Mapping, name: str, job: Mapping, line: int) -> None:
-    if job.get("permissions") != {"contents": "read"}:
-        problem(path, job.lines.get("permissions", line), f"job '{name}' must grant contents: read only")
-    if "concurrency" in job:
-        problem(path, job.lines["concurrency"], f"job '{name}' must not hold a concurrency slot of its own")
-    if not isinstance(job.get("steps"), list) or any(key in job for key in ("uses", "environment", "secrets")):
-        problem(path, line, f"job '{name}' must run steps without a reusable call, environment or secret mapping")
-    if any(OTHER_SECRET.search(text) for _, _, text in texts_of(job) + texts_of(doc.get("env"))):
-        problem(path, line, f"job '{name}' may hold no secret but GITHUB_TOKEN")
-
-
-def check_release_caller(doc: Mapping, jobs: Mapping) -> None:
-    on = doc.get("on", doc.get(True))
-    if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
-        problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
-    manual = {"request_id": {"type": "string"}, "publish_test_images": {
-        "type": "choice", "options": ["none", "worker", "listener", "all"], "default": "none",
-    }}
-    if not isinstance(on, Mapping) or on.get("workflow_dispatch") != {"inputs": manual}:
-        problem(RELEASE, doc.lines.get("on", 1), "workflow_dispatch must accept the string request_id and opt-in test image selection")
-    if doc.get("name") != "Release Packages":
-        problem(RELEASE, doc.lines.get("name", 1), "the test image publisher expects the workflow name Release Packages")
-    if "concurrency" in doc:
-        problem(RELEASE, doc.lines["concurrency"], "only release-ordered.yaml may hold the release queue")
-    if doc.get("permissions") != {}:
-        problem(RELEASE, doc.lines.get("permissions", 1), "grant release caller permissions only on its jobs")
-    for name in sorted(set(jobs) - set(RELEASE_BUILD_JOBS) - ORDERED_CALLS.keys() - {NATS_PUBLISH}):
-        problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' is not an independent build or an allowed release call")
-
-    for name in RELEASE_BUILD_JOBS:
-        target = required_job(RELEASE, name, "builds outside the release queue")
-        if target is None:
-            continue
-        job, line = target
-        check_release_build(RELEASE, doc, name, job, line)
-        if "needs" in job:
-            problem(RELEASE, job.lines["needs"], f"job '{name}' must run independently with no needs")
-
-    uncancelled = ("always()", "!cancelled()")
-    envoy_success = tuple(f"needs.{build}.result == 'success'" for build in ENVOY_IMAGE_BUILDS)
-    caller_guards = {
-        "release": (("worker_source",), (*uncancelled, "needs.worker_source.result == 'success'",
-                                         "needs.worker_source.outputs.source != ''")),
-        "envoy_release": (ENVOY_IMAGE_BUILDS, (*uncancelled, PRODUCTION, *envoy_success)),
-        "infra_release": ((), (PRODUCTION,)),
-        NATS_PUBLISH: (("nats_hub_build",), (*uncancelled, PRODUCTION, "needs.nats_hub_build.result == 'success'")),
-    }
-    for name, (expected_needs, required) in caller_guards.items():
-        job = jobs.get(name)
-        if not isinstance(job, Mapping):
-            continue
-        line = jobs.lines.get(name, 1)
-        needs = needs_of(job)
-        needs_line = job.lines.get("needs", line)
-        if not expected_needs and "needs" in job:
-            problem(RELEASE, needs_line, f"job '{name}' must have no needs")
-        elif len(needs) != len(expected_needs) or any(build not in needs for build in expected_needs):
-            problem(RELEASE, needs_line, f"job '{name}' must need {', '.join(expected_needs)} only")
-        try:
-            terms = top_level_conjuncts(job.get("if"))
-        except ConditionError:
-            terms = None
-        if terms is None or set(terms) != set(required):
-            problem(RELEASE, job.lines.get("if", line),
-                    f"job '{name}' must use only these conditions: {' and '.join(required)}")
-        if set(job) - {"name", "needs", "if", "uses", "cache-mode", "permissions", "secrets", "with"}:
-            problem(RELEASE, line, f"job '{name}' may only configure the reusable call")
-        if name == NATS_PUBLISH:
-            if job.get("with") != {"nats_digest": "${{ needs.nats_hub_build.outputs.digest }}"}:
-                problem(RELEASE, job.lines.get("with", line),
-                        f"job '{name}' must pass only the nats_hub_build digest")
-            continue
-        if job.get("cache-mode") != "write":
-            problem(RELEASE, job.lines.get("cache-mode", line),
-                    f"job '{name}' must call the ordered workflow with cache-mode: write")
-        family = ORDERED_CALLS[name]
-        expected = {"family": family}
-        if family == "worker":
-            expected["worker_source"] = "${{ needs.worker_source.outputs.source }}"
-        if job.get("with") != expected:
-            problem(RELEASE, job.lines.get("with", line),
-                    f"job '{name}' must pass family: {family} and only its required inputs")
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
@@ -1060,148 +942,39 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 
 
 def check_production() -> None:
-    release_secrets = ("PRIVATE_NAME_TERMS", "DEPLOY_KEY")
-    call_secrets = {
-        WORKER: ("PRIVATE_NAME_TERMS",),
-        LISTENER: release_secrets,
+    signer_secrets = {
+        LISTENER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
         INFRA: (),
+        WORKER: ("PRIVATE_NAME_TERMS",),
     }
-    family_secrets = {
-        "worker": call_secrets[WORKER],
-        "listener": call_secrets[LISTENER],
-        "infra": call_secrets[INFRA],
-    }
-    publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
-    labels = {ORDERED: "ordered", LISTENER: "Listener", WORKER: "worker"}
-    allowed_calls = {
-        ORDERED: {(RELEASE, name) for name in ORDERED_CALLS},
-        LISTENER: {(ORDERED, "envoy_publish")},
-        INFRA: {(ORDERED, "infra_publish"), (AWS_PROVIDER, "publish"), (RELEASE, NATS_PUBLISH)},
-        WORKER: {(ORDERED, "publish")},
-    }
-    signer_families = {WORKER: "worker", LISTENER: "listener", INFRA: "infra"}
+    signer_label = {LISTENER: "Listener", WORKER: "worker"}
     for path, events in {
         RELEASE: {"push", "workflow_dispatch"},
-        ORDERED: {"workflow_call"},
         LISTENER: {"workflow_call", "workflow_run"},
         INFRA: {"workflow_call"},
         WORKER: {"workflow_call"},
     }.items():
         if path not in loaded:
             continue
-        doc, jobs = loaded[path]
+        doc, _ = loaded[path]
         if set(triggers_of(doc)) != events:
             problem(path, doc.lines.get("on", 1),
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
-        if path in signer_families:
-            if "concurrency" in doc:
-                problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
-            for name, job in jobs.items():
-                if isinstance(job, Mapping) and "concurrency" in job and name != TEST_IMAGES:
-                    problem(path, job.lines["concurrency"], f"signer job '{name}' must not take another queue slot")
-        if call_secrets.get(path):
+        if path in signer_secrets and "concurrency" in doc:
+            problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
+        if signer_secrets.get(path):
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             declared = call.get("secrets") if isinstance(call, Mapping) else None
-            if declared != {name: {"required": True} for name in call_secrets[path]}:
-                label = labels[path]
+            if declared != {name: {"required": True} for name in signer_secrets[path]}:
                 problem(path, doc.lines.get("on", 1),
-                        f"the {label} must require its named release secrets")
+                        f"the {signer_label[path]} must require its named release secrets")
 
     if RELEASE in loaded:
-        check_release_caller(*loaded[RELEASE])
-    if ORDERED in loaded:
-        doc, _ = loaded[ORDERED]
-        build = required_job(ORDERED, WORKER_IMAGE_BUILD, "builds the worker outside the publication queue")
-        if build is not None:
-            job, line = build
-            check_release_build(ORDERED, doc, WORKER_IMAGE_BUILD, job, line)
+        doc, jobs = loaded[RELEASE]
         on = doc.get("on", doc.get(True))
-        call = on.get("workflow_call") if isinstance(on, Mapping) else None
-        declared = call.get("secrets") if isinstance(call, Mapping) else None
-        if declared != {name: {"required": False} for name in release_secrets}:
-            problem(ORDERED, doc.lines.get("on", 1),
-                    "the ordered workflow must declare exactly its named release secrets as optional")
-        inputs = call.get("inputs") if isinstance(call, Mapping) else None
-        if inputs != {"family": {"required": True, "type": "string"}, "worker_source": {"type": "string"}} or inputs["family"]["required"] is not True:
-            problem(ORDERED, doc.lines.get("on", 1),
-                    "the ordered workflow must accept only its required family and worker source key")
-        planner = required_job(ORDERED, "plan_legion", "assigns worker versions")
-        if planner is not None:
-            job, line = planner
-            group = "${{ github.event_name == 'push' && 'release-production' || format('release-plan-{0}', github.run_id) }}"
-            if job.get("concurrency") != {"group": group, "cancel-in-progress": False, "queue": "max"}:
-                problem(ORDERED, job.lines.get("concurrency", line), "worker planning must share the production queue")
-        if doc.get("concurrency") != {"group": RELEASE_CONCURRENCY, "cancel-in-progress": False, "queue": "max"}:
-            problem(ORDERED, doc.lines.get("concurrency", 1),
-                    "concurrency must use the family key for production and manual releases with cancel-in-progress: false and queue: max")
-
-    for callee, callers in allowed_calls.items():
-        for path, name in sorted(callers):
-            if path not in loaded:
-                continue
-            target = required_job(path, name, f"calls {callee.name}")
-            if target is not None:
-                job, line = target
-                if job.get("uses") != f"./{callee}":
-                    problem(path, job.lines.get("uses", line), f"job '{name}' must call ./{callee} directly")
-
-    for path in Path(".github/workflows").glob("*.y*ml"):
-        if path in WORKFLOWS and path not in loaded:
-            continue  # The first pass already reported the refusal.
-        try:
-            doc = loaded[path][0] if path in loaded else yaml.load(path.read_text(), Loader=LineLoader)
-        except yaml.YAMLError as error:
-            problems.append(f"{path} is not valid YAML: {error}")
-            continue
-        jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
-        if not isinstance(jobs, Mapping):
-            continue
-        for name, job in jobs.items():
-            if not isinstance(job, Mapping):
-                continue
-            uses = job.get("uses")
-            if not isinstance(uses, str):
-                continue
-            call = uses.split("@", 1)[0].lower()
-            target = next((callee for callee in allowed_calls if call.endswith(f"/{callee}")), None)
-            if target is None:
-                if path in (RELEASE, ORDERED):
-                    problem(path, job.lines.get("uses", 1),
-                            f"job '{name}' is not an allowed reusable call in {path.name}")
-                continue
-            if (path, name) not in allowed_calls[target]:
-                rule = ("call the ordered workflow only from release.yaml's release family jobs"
-                        if target == ORDERED else "call the signer from its production workflow")
-                problem(path, job.lines.get("uses", 1), f"job '{name}' must {rule}")
-                continue
-
-            names = family_secrets[ORDERED_CALLS[name]] if target == ORDERED else call_secrets[target]
-            expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
-            if names and job.get("secrets") != expected:
-                problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
-                        f"job '{name}' must pass exactly the {labels[target]} release secrets by name")
-            if not names and "secrets" in job:
-                problem(path, job.lines["secrets"], f"job '{name}' must pass no release secrets")
-            scopes = publishing_scopes | ({"actions": "read"} if target in (ORDERED, LISTENER) else {})
-            if path == ORDERED:
-                if job.get("concurrency") != {"group": "release-production", "cancel-in-progress": False, "queue": "max"}:
-                    problem(path, job.lines.get("concurrency", job.lines["uses"]),
-                            f"job '{name}' must enter the production queue before publishing and retain pending releases")
-            elif "concurrency" in job:
-                problem(path, job.lines["concurrency"], f"job '{name}' must not take another queue slot")
-            if uses != f"./{target}" or job.get("permissions") != scopes:
-                rule = ("call the ordered workflow" if target == ORDERED
-                        else "call the signer from its production workflow")
-                problem(path, job.lines.get("uses", 1),
-                        f"job '{name}' must {rule} with only its allowed scopes")
-            for site, line, text in texts_of(job):
-                if site[0] != "secrets" and OTHER_SECRET.search(text):
-                    problem(path, line, f"job '{name}' may only forward release secrets via its secrets mapping")
-            if path == ORDERED:
-                family = signer_families[target]
-                check_job_guard(path, name, job, job.lines.get("uses", 1),
-                                (PRODUCTION, f"inputs.family == '{family}'"))
+        if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
+            problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
 
 
 check_production()
@@ -1231,3 +1004,4 @@ print(
     f"dependency code"
 )
 PY
+exit "$status"

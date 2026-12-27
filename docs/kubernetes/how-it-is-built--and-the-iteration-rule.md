@@ -5,6 +5,10 @@ Worker, Listener, and NATS builds start independently.
 The worker build imports BuildKit cache from the digest of the previous published worker when it can resolve that image.
 It puts the new cache metadata in the image archive, which the build exports without registry credentials.
 The publishable worker build stages third-party notice sources from Bazel's repository cache.
+The selector follows the Linux x64 Bun, Bazel and Bazelisk pins used to produce those notices, not every row of `.github/ci-tools.yaml`.
+The Linux worker reads the `codex_linux_amd64` integrity for the version in `.codex-pin`. A change to another tool or an unused version in `bazel/tools/tools.MODULE.bazel` does not select a worker build.
+The worker image targets Linux AMD64, but the Legion archive and image share one release version.
+The release planner treats all of `.codex-pin` as a patch input, so changing only its ARM64 integrity still advances that version.
 When a bundled tool changes its notice bytes, update the source digest in `bazel/images/worker_notice_sources.bzl`.
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
@@ -18,6 +22,10 @@ The publisher records the `test-<full commit SHA>` tag and its digest without a 
 The worker planner compares the source with the last public Legion release.
 It follows the Dockerfile's repository copies and bind mounts through the effective `.dockerignore`.
 It also includes the release and notice inputs outside the Docker context.
+For a local comparison from the repository root, install the same Go tool as the read-only jobs with `GOWORK=off go -C tools install ./worker-release` and put its installation directory on `PATH`.
+`worker-release changed BASE HEAD` prints `changed=true` or `changed=false` from committed inputs, ignoring worktree edits.
+`worker-release source REV` prints the most recent first-parent commit that changed worker or shared package inputs.
+`worker-release check` checks the release workflow graph. Run `.github/scripts/check-release-credentials.sh` to check the graph and the individual job permissions and commands together.
 If a worker input changes without a package version bump, the planner assigns a patch version.
 The production worker build skips when the planner finds no release.
 The Dockerfile probes the image before the final browser payload scan.
@@ -51,11 +59,14 @@ Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` for the failed push at its tip.
 The worker queue key is the last first-parent change to worker inputs, daemon release notes or paths that determine the plugin versions.
+Archive planning also follows the `go.mod` and `go.sum` files of every module in `go.work`, even those excluded from the Docker build.
+The shared writer also checks the Claude and Codex version arguments. Changing those arguments alone does not rebuild the worker.
 Unrelated pushes share that queue, so a pending build can finish and the next run can skip it.
 Different worker revisions can build at the same time.
 The planner reads versions under `release-production` and releases the queue before the image and archives build.
-The publisher takes the same queue and checks the latest input change and reserved versions again.
-It writes nothing for a superseded worker.
+Inside that queue, a read-only job runs `worker-release proof "$GITHUB_SHA"` to check `main` again using the planner from the exact run revision. It does not download build artifacts or restore caches.
+The signer fetches `main` and the reserved tags independently. It writes nothing if the job reported a newer input, if `main` moved after the check, or if a newer release holds the reservation.
+Only source metadata crosses from that job to the signer, not the planner executable.
 The Listener and infrastructure hold their own build queues and enter `release-production` only to publish.
 NATS publishes its commit tag independently.
 Each publisher rechecks its source against `main` and its family's reserved tags after entering the production queue.

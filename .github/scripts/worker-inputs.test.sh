@@ -15,7 +15,11 @@ dockerfile=packages/daemon/docker/worker.Dockerfile
 mkdir -p -- "${dockerfile%/*}"
 cp -- "$root/$dockerfile" "$dockerfile"
 cp -- "$root/.dockerignore" .dockerignore
-mkdir -p .github/workflows bazel/images
+mkdir -p .github/workflows bazel/images bazel/tools
+cp -- "$root/.github/ci-tools.yaml" .github/
+cp -- "$root/.bun-version" "$root/.codex-pin" "$root/MODULE.bazel" .
+tools=bazel/tools/tools.MODULE.bazel
+cp -- "$root/$tools" "$tools"
 cp -- "$root/.github/workflows/release.yaml" "$root/.github/workflows/release-ordered.yaml" .github/workflows/
 cp -- "$root/bazel/images/images.MODULE.bazel" "$root/bazel/images/worker_notice_sources.bzl" bazel/images/
 
@@ -32,7 +36,7 @@ commit() {
 
 expect() {
   local wanted=$1 description=$2 output status=0
-  output=$(python3 "$scripts/worker-inputs.py" "$3" "$4" 2>"$work/diagnostic") || status=$?
+  output=$(worker-release changed "$3" "$4" 2>"$work/diagnostic") || status=$?
   if [[ $wanted == unknown ]]; then
     if [[ $status == 1 && -z $output ]]; then
       printf 'ok - %s\n' "$description"
@@ -55,12 +59,17 @@ write "$plugin" base
 write "$tool" base
 write docs/site/package.json '{}'
 write packages/proof-editor/proof-sdk-fixture.tgz base
+write go.work $'go 1.27.3\nuse (\n  ./packages/daemon\n  ./packages/envoy/infra\n)'
+write packages/envoy/infra/go.mod $'module example.org/infra\nrequire golang.org/x/sync v0.25.0'
 write .github/workflows/release.yaml $'jobs:\n  legacy:\n    runs-on: ubuntu-24.04'
 commit 'old release layout'
 cp "$root/.github/workflows/release.yaml" .github/workflows/
 commit 'published worker'
 published=$(git rev-parse HEAD)
-test "$(python3 "$scripts/worker-inputs.py" --source HEAD)" = "$published"
+source_key() {
+  worker-release source "$1"
+}
+test "$(source_key HEAD)" = "$published"
 echo 'PASS: the cutover from the old workflow starts a new worker queue'
 git tag legion-v2.0.0
 printf '%s\n' legion-v2.0.0 > "$work/public"
@@ -83,15 +92,114 @@ expect_plan() {
 }
 expect_plan skip=true
 
+replace() {
+  local text rest
+  text=$(<"$1")
+  rest=${text#*"$2"}
+  [[ $rest != "$text" && $rest != *"$2"* ]] || { echo "Expected one occurrence of $2 in $1" >&2; exit 1; }
+  printf '%s%s%s\n' "${text%%"$2"*}" "$3" "$rest" > "$1"
+}
+
+replace "$tools" 'row = "shellcheck-darwin-arm64"' 'row = "shellcheck-darwin-amd64"'
+commit 'change only the macOS ShellCheck row'
+expect false 'non-worker tool in the mounted Bazel manifest' HEAD^ HEAD
+expect_plan skip=true
+test "$(source_key HEAD)" = "$published"
+cp -- "$root/$tools" "$tools"
+commit 'restore the unrelated row'
+
+version=$(cut -d ' ' -f 1 .codex-pin)
+integrity=$(awk -F '"' -v version="$version" '$2 == "codex_linux_amd64" { active=1 }
+  active && $2 == version { print $4; exit }' "$tools")
+[[ $integrity == sha512-* ]]
+entry="\"$version\": \"$integrity\""
+replace "$tools" "$entry}," "$entry},  # pinned Codex archive"
+commit 'annotate the pinned Codex archive'
+test "$(source_key HEAD)" = "$published"
+expect false 'the installer ignores an integrity map comment' HEAD^ HEAD
+expect_plan skip=true
+replace "$tools" "$entry" "\"0.0.0\": \"$integrity\", $entry"
+commit 'add a different Codex version to the same integrity map'
+expect false 'unused version in the native Codex row' HEAD^ HEAD
+expect_plan skip=true
+other="sha512-A${integrity:8}"
+if [[ $other == "$integrity" ]]; then other="sha512-B${integrity:8}"; fi
+replace "$tools" "$entry" "\"$version\": \"$other\""
+commit 'change only the selected Linux Codex integrity'
+expect true 'active Linux Codex digest' HEAD^ HEAD
+expect_plan version=2.0.1
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+cp -- "$root/$tools" "$tools"
+commit 'restore the selected integrity'
+expect_plan skip=true
+for selection in "missing" "ambiguous"; do
+  if [[ $selection == missing ]]; then
+    replace "$tools" "$entry" "\"0.0.0\": \"$integrity\""
+  else
+    replace "$tools" "$entry" "$entry, $entry"
+  fi
+  commit "$selection Codex selection"
+  expect unknown "$selection Codex integrity cannot prove unchanged" HEAD^ HEAD
+  expect_plan skip=false
+  cp -- "$root/$tools" "$tools"
+  commit 'restore a unique selected version'
+done
+
+legion_args=$(yq -er '.env.LEGION_VERSION_ARGS' .github/workflows/release-ordered.yaml)
+read -ra args <<< "$legion_args"
+read -r version arm64 < .codex-pin
+other="sha512-A${arm64:8}"
+if [[ $other == "$arm64" ]]; then other="sha512-B${arm64:8}"; fi
+write .codex-pin "$version $other"
+commit 'docs: refresh only the ARM64 integrity'
+test "$("$scripts/release-bump.sh" 2.0.0 HEAD^..HEAD "${args[@]}")" = 2.0.1
+result=$(env PATH="$work:$PATH" PUBLIC="$work/public" GITHUB_REPOSITORY=example/project \
+  bash "$scripts/release-plan.sh" legion-v packages/daemon "$work/notes" --worker-inputs "${args[@]}")
+grep -qxF version=2.0.1 <<< "$result"
+echo 'PASS: the ARM64-only pin edit retains the mandatory Legion release bump'
+cp -- "$root/.codex-pin" .
+commit 'restore the release pin'
+
+restored=$(git rev-parse HEAD)
+change_tool_digest() {
+  local digest other
+  digest=$(TOOL="$1" yq -er '.tools[] | select(.name == strenv(TOOL)) | .digest' .github/ci-tools.yaml)
+  other="0${digest:1}"
+  if [[ $other == "$digest" ]]; then other="1${digest:1}"; fi
+  TOOL="$1" DIGEST="$other" yq -i '(.tools[] | select(.name == strenv(TOOL)) | .digest) = strenv(DIGEST)' .github/ci-tools.yaml
+  commit "change the $1 tool digest"
+}
+change_tool_digest bun-linux-x64-baseline
+expect false 'a Bun variant not used for the worker notice install' HEAD^ HEAD
+change_tool_digest shellcheck
+expect false 'unrelated lint tool digest' HEAD^ HEAD
+expect_plan skip=true
+test "$(source_key HEAD)" = "$restored"
+change_tool_digest bun-linux-x64
+expect true 'Bun toolchain digest alone selects the worker' HEAD^ HEAD
+expect_plan version=2.0.1
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+change_tool_digest bazel
+expect true 'Bazel digest used by the notice action' HEAD^ HEAD
+change_tool_digest bazelisk
+expect true 'Bazelisk digest used by the notice action' HEAD^ HEAD
+cp -- "$root/.github/ci-tools.yaml" .github/
+commit 'restore the tool manifest'
+expect_plan skip=true
+write .bun-version 0.0.0
+commit 'change the Bun version pin'
+expect true 'Bun version file selects the worker' HEAD^ HEAD
+expect_plan version=2.0.1
+cp -- "$root/.bun-version" .
+commit 'restore the Bun version pin'
+expect_plan skip=true
+
 expect false 'same commit' "$published" "$published"
 write "$role" updated
 expect false 'worktree edit outside both revisions' "$published" HEAD
 commit 'change a role prompt'
 missed=$(git rev-parse HEAD)
 expect true 'role prompt' "$published" "$missed"
-source_key() {
-  python3 "$scripts/worker-inputs.py" --source "$1"
-}
 test "$(source_key HEAD)" = "$missed"
 expect_plan version=2.0.1
 
@@ -101,20 +209,21 @@ expect false 'unrelated immediate successor' "$missed" HEAD
 expect true 'role change survives an unpublished predecessor' "$published" HEAD
 test "$(source_key HEAD)" = "$missed"
 git remote add origin "$work/repo"
-writer_check=$(python3 - "$root/.github/workflows/worker-image.yaml" <<'PY'
-import sys
-import yaml
-
-with open(sys.argv[1]) as file:
-    steps = yaml.safe_load(file)["jobs"]["publish"]["steps"]
-[check] = [step["run"] for step in steps if step.get("id") == "source"]
-print(check)
-PY
-)
+workflow="$root/.github/workflows/worker-image.yaml"
+fence=$(yq -er '.jobs.freshness.steps[] | select(.id == "proof") | .run' "$workflow")
+writer_check=$(yq -er '.jobs.publish.steps[] | select(.id == "source") | .run' "$workflow")
+proof() {
+  : > "$work/proof"
+  env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" GITHUB_WORKSPACE="$root" \
+    GITHUB_OUTPUT="$work/proof" bash -eo pipefail -c "$fence" || return
+  grep '^tip=' "$work/proof" | cut -d= -f2
+}
 current() {
+  local tip=${2:-}
+  if [[ $# == 1 ]]; then tip=$(proof "$1") || return; fi
   : > "$work/accepted"
   env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" GITHUB_WORKSPACE="$root" \
-    GITHUB_OUTPUT="$work/accepted" bash -eo pipefail -c "$writer_check" || return
+    CHECKED_TIP="$tip" GITHUB_OUTPUT="$work/accepted" bash -eo pipefail -c "$writer_check" || return
   if grep -Fxq current=false "$work/accepted"; then
     test "$(wc -l < "$work/accepted")" -eq 1 || return 1
   else
@@ -125,6 +234,8 @@ current() {
   grep '^current=' "$work/accepted"
 }
 test "$(current "$missed")" = current=true
+prior_proof=$(proof "$missed")
+if current "$missed" "" >/dev/null; then echo "Absent writer proof was accepted" >&2; exit 1; fi
 expect_plan version=2.0.1
 git tag legion-v2.0.1 "$missed"
 expect_plan version=2.0.2
@@ -132,8 +243,36 @@ printf '%s\n' legion-v2.0.1 >> "$work/public"
 expect_plan skip=true
 echo 'PASS: an unrelated push shares the build queue and admits a delayed publisher'
 
+replace packages/envoy/infra/go.mod 'v0.25.0' 'v0.26.0'
+commit 'change only the workspace module excluded from Docker'
+expect true 'the archive still builds with the infra module graph' HEAD^ HEAD
+expect_plan version=2.0.2
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+test "$(current "$missed")" = current=false
+replace packages/envoy/infra/go.mod 'v0.26.0' 'v0.25.0'
+commit 'restore the workspace graph'
+expect_plan skip=true
+write packages/envoy/infra/other.go 'package infra'
+commit 'edit unrelated implementation in the same module'
+expect false 'unlinked infrastructure source is still excluded' HEAD^ HEAD
+test "$(source_key HEAD)" = "$(git rev-parse HEAD^)"
+expect_plan skip=true
+
+before_claude=$(git rev-parse HEAD)
+replace .github/workflows/release-ordered.yaml '--npm @sjawhar/codex-envoy' \
+  '--npm @sjawhar/codex-envoy --patch-path packages/claude-envoy/'
+commit 'change only the shared Claude and Codex release policy'
+expect false 'package-only planning does not rebuild the worker' HEAD^ HEAD
+expect_plan skip=true
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+test "$(current "$before_claude")" = current=false
+test "$(current "$(git rev-parse HEAD)")" = current=true
+echo 'PASS: changed Claude/Codex arguments fence the older package writer independently'
+
 write "$plugin" updated
 commit 'change an embedded plugin'
+test "$(current "$missed" "$prior_proof")" = current=false
+echo 'PASS: a new main input between preflight and signing invalidates the old proof'
 expect true 'embedded Pi Legion plugin' HEAD^ HEAD
 plugin_source=$(git rev-parse HEAD)
 test "$(source_key HEAD)" = "$plugin_source"
@@ -161,6 +300,14 @@ git update-index --chmod=+x "$tool"
 commit 'change only the tool file mode'
 expect true 'worker tool executable bit' HEAD^ HEAD
 
+write .codex-pin 1.2.3
+commit 'change the native Codex pin'
+expect true 'native Codex version selects the worker' HEAD^ HEAD
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+write packages/daemon/docker/install-codex.sh changed
+commit 'change the native Codex installer'
+expect true 'native Codex installer selects the worker' HEAD^ HEAD
+
 write packages/daemon/.changes/unreleased/fixture.yaml ignored
 write packages/daemon/internal/api/testdata/fixture.txt ignored
 write packages/daemon/internal/api/fixture_test.go ignored
@@ -184,18 +331,15 @@ write packages/proof-editor/proof-sdk-fixture.tgz updated
 commit 'change a wildcard source'
 expect true 'wildcard COPY' HEAD^ HEAD
 
-replace() {
-  python3 - "$1" "$2" "$3" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-old, new = sys.argv[2:]
-text = path.read_text()
-assert text.count(old) == 1, (path, old)
-path.write_text(text.replace(old, new))
-PY
-}
+replace MODULE.bazel 'version_file = "//:.bun-version"' 'version_file = "//:.trial-version"'
+commit 'change the Bun toolchain input binding'
+expect true 'worker notice toolchain declaration' HEAD^ HEAD
+write bazel/bun/finalize-cyclic-bins.mjs changed
+commit 'change the installer used to produce the CLI notice inputs'
+expect true 'Bun install finalizer' HEAD^ HEAD
+write packages/daemon/docker/codegraph/patches/cli.patch changed
+commit 'patch the installed CLI used for the notices'
+expect true 'CLI install patch outside the Docker context' HEAD^ HEAD
 
 replace .github/workflows/release.yaml packages/envoy/docker/loadtest.Dockerfile packages/envoy/docker/loadtest-trial.Dockerfile
 commit 'change the Loadtest build recipe'
@@ -229,6 +373,8 @@ expect false 'unrelated Bazel setup state' HEAD^ HEAD
 
 write .github/go-release-targets.json '{"legion":["linux/amd64"],"envoy":["amd64"]}'
 commit 'record release archive platforms'
+expect true 'new Legion archive manifest' HEAD^ HEAD
+test ! -s "$work/diagnostic"
 write .github/go-release-targets.json '{"legion":["linux/amd64"],"envoy":["amd64","arm64"]}'
 commit 'add an Envoy archive platform'
 expect false 'Envoy-only archive platform change' HEAD^ HEAD
@@ -259,6 +405,13 @@ done
 write opt/omp-plugins/package.json updated
 commit 'add a repository path used only by another Docker build stage'
 expect false 'build stage COPY does not read the repository path' HEAD^ HEAD
+
+cp -- "$root/.codex-pin" .
+printf 'COPY %s /tmp/extra-tools\n' "$tools" >> "$dockerfile"
+commit 'also copy the entire tool manifest'
+replace "$tools" 'row = "shellcheck-darwin-arm64"' 'row = "shellcheck-darwin-amd64"'
+commit 'change an independently copied tool input'
+expect true 'a separate COPY must still track the full manifest' HEAD^ HEAD
 
 printf '%s\n' 'packages/daemon/internal/api/fixture*' '!packages/daemon/internal/api/fixture_test.go' > "$dockerfile.dockerignore"
 commit 'add a Dockerfile-specific ignore file'
