@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets-helper serve` keeps the socket it listens on. A unix socket is reached only by its pathname, and a sweep of the directory it sits in takes that pathname away while the listening socket lives on: the helper went on serving an inode nothing could dial, every session it signs for lost its identity at once, and no replacement helper could start, because the live one holds the lock on the machine login. The helper now reads that path every two seconds, and where it no longer names the socket it listens on, it makes the directory, the lock beside the socket and a listening socket again at the same path, and goes on serving there, keeping its machine login and every session registered with it. It leaves the path alone, and says so once, where another helper answers at it; a socket nobody answers at it takes back, as a start does. A requested stop still leaves no socket behind.
+time: 2026-12-27T02:58:27Z
+custom:
+  Issue: INFRA-10102
