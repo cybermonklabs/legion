@@ -79,7 +79,6 @@ var declarations = map[string][]string{
 	"bazel/images/images.MODULE.bazel": {"worker_notice_sources"},
 }
 
-// Files shared with unrelated builds contribute only what the worker reads.
 func configInput(name string, codex, publishing bool) func(string) ([]byte, error) {
 	switch name {
 	case codexTools:
@@ -98,79 +97,92 @@ func configInput(name string, codex, publishing bool) func(string) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
-		switch name {
-		case release, ordered:
-			var wf struct {
-				Env  map[string]string
-				Jobs mapping
-			}
-			if err := yaml.Unmarshal(data, &wf); err != nil {
-				return nil, err
-			}
-			if name == release {
-				return json.Marshal(wf.Jobs["release"])
-			}
-			inputs := []any{wf.Jobs["plan_legion"], wf.Jobs["legion_build"], wf.Jobs["worker_image"],
-				wf.Env["LEGION_VERSION_ARGS"], wf.Env["PI_ENVOY_VERSION_ARGS"], wf.Env["PI_LEGION_VERSION_ARGS"]}
-			if publishing {
-				inputs = append(inputs, wf.Env["CLAUDE_ENVOY_VERSION_ARGS"])
-			}
-			return json.Marshal(inputs)
-		case ".github/go-release-targets.json":
-			var targets struct{ Legion []string }
-			if err := json.Unmarshal(data, &targets); err != nil || len(targets.Legion) == 0 {
-				return nil, fmt.Errorf("invalid Legion release targets")
-			}
-			return json.Marshal(targets.Legion)
-		case ".github/ci-tools.yaml":
-			var manifest struct{ Tools []map[string]string }
-			if err := yaml.Unmarshal(data, &manifest); err != nil {
-				return nil, err
-			}
-			pins := map[string][]string{}
-			for _, row := range manifest.Tools {
-				tool := row["name"]
-				switch tool {
-				case "bazel", "bazelisk", "bun-linux-x64":
-					if pins[tool] != nil {
-						return nil, fmt.Errorf("duplicate %s", tool)
-					}
-					pins[tool] = []string{row["version"], row["digest"]}
-					if tool == "bun-linux-x64" {
-						pins[tool] = append(pins[tool], row["npm_package"], row["npm_member"])
-					}
-				}
-			}
-			if len(pins) != 3 {
-				return nil, fmt.Errorf("missing worker tool pin")
-			}
-			return json.Marshal(pins)
+		return projectConfig(name, data, publishing)
+	}
+}
+
+func projectConfig(name string, data []byte, publishing bool) ([]byte, error) {
+	switch name {
+	case release, ordered:
+		var wf struct {
+			Env  map[string]string
+			Jobs mapping
 		}
-		file, err := build.ParseDefault(name, data)
-		if err != nil {
+		if err := yaml.Unmarshal(data, &wf); err != nil {
 			return nil, err
 		}
-		var out bytes.Buffer
-		for _, stmt := range file.Stmt {
-			var symbol string
-			switch s := stmt.(type) {
-			case *build.CallExpr:
-				symbol = file.Rule(s).Name()
-			case *build.DefStmt:
-				symbol = s.Name
-			case *build.AssignExpr:
-				symbol = build.FormatString(s.LHS)
-			}
-			if slices.Contains(declarations[name], symbol) {
-				out.WriteString(build.FormatString(stmt))
-				out.WriteByte('\n')
-			}
+		if name == release {
+			return json.Marshal(wf.Jobs["release"])
 		}
-		if out.Len() == 0 {
-			return nil, fmt.Errorf("missing worker notice declarations")
+		inputs := []any{wf.Jobs["plan_legion"], wf.Jobs["legion_build"], wf.Jobs["worker_image"],
+			wf.Env["LEGION_VERSION_ARGS"], wf.Env["PI_ENVOY_VERSION_ARGS"], wf.Env["PI_LEGION_VERSION_ARGS"]}
+		if publishing {
+			inputs = append(inputs, wf.Env["CLAUDE_ENVOY_VERSION_ARGS"])
 		}
-		return out.Bytes(), nil
+		return json.Marshal(inputs)
+	case ".github/go-release-targets.json":
+		var targets struct{ Legion []string }
+		if err := json.Unmarshal(data, &targets); err != nil || len(targets.Legion) == 0 {
+			return nil, fmt.Errorf("invalid Legion release targets")
+		}
+		return json.Marshal(targets.Legion)
+	case ".github/ci-tools.yaml":
+		return noticePins(data)
 	}
+	return noticeDeclarations(name, data)
+}
+
+func noticePins(data []byte) ([]byte, error) {
+	var manifest struct{ Tools []map[string]string }
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		return nil, err
+	}
+	pins := map[string][]string{}
+	for _, row := range manifest.Tools {
+		tool := row["name"]
+		if tool != "bazel" && tool != "bazelisk" && tool != "bun-linux-x64" {
+			continue
+		}
+		if pins[tool] != nil {
+			return nil, fmt.Errorf("duplicate %s", tool)
+		}
+		pins[tool] = []string{row["version"], row["digest"]}
+		if tool == "bun-linux-x64" {
+			pins[tool] = append(pins[tool], row["npm_package"], row["npm_member"])
+		}
+	}
+	if len(pins) != 3 {
+		return nil, fmt.Errorf("missing worker tool pin")
+	}
+	return json.Marshal(pins)
+}
+
+func noticeDeclarations(name string, data []byte) ([]byte, error) {
+	names := declarations[name]
+	file, err := build.ParseDefault(name, data)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	for _, stmt := range file.Stmt {
+		var symbol string
+		switch s := stmt.(type) {
+		case *build.CallExpr:
+			symbol = file.Rule(s).Name()
+		case *build.DefStmt:
+			symbol = s.Name
+		case *build.AssignExpr:
+			symbol = build.FormatString(s.LHS)
+		}
+		if slices.Contains(names, symbol) {
+			out.WriteString(build.FormatString(stmt))
+			out.WriteByte('\n')
+		}
+	}
+	if out.Len() == 0 {
+		return nil, fmt.Errorf("missing worker notice declarations")
+	}
+	return out.Bytes(), nil
 }
 
 var version = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)

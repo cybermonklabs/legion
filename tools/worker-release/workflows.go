@@ -22,8 +22,6 @@ const (
 
 type edge struct{ caller, callee, family string }
 
-// Enumerate the direct edges once. A workflow-qualified alias, another job
-// calling the same signer or an inherited secret would change this boundary.
 var calls = map[edge]string{
 	{release, ordered, "worker"}:    "release",
 	{release, ordered, "listener"}:  "envoy_release",
@@ -73,8 +71,6 @@ func containsText(v any, match func(string) bool) bool {
 	return false
 }
 
-// The shared credential checker checks every command, checkout, and token.
-// This pass also checks which jobs are allowed to pass artifacts and authority.
 func checkWorkflows() error {
 	files, err := filepath.Glob(directory + "*.y*ml")
 	if err != nil {
@@ -441,7 +437,6 @@ func requireTerms(id string, j mapping, report diagnostic, required ...string) {
 	}
 }
 
-// Reject a top-level alternative even when one arm has every required check.
 func conjuncts(raw string) []string {
 	if strings.Contains(raw, "${{") {
 		if !strings.HasPrefix(raw, "${{") || !strings.HasSuffix(raw, "}}") {

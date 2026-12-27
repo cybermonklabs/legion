@@ -124,133 +124,9 @@ func (in *inputs) instruction(op, body string, stages map[string]bool) error {
 			stages[strings.ToLower(match[1])] = true
 		}
 	case "ADD", "COPY":
-		fromStage := false
-		seen := make(map[string]bool)
-		for _, flag := range flags {
-			key, value, _ := strings.Cut(flag, "=")
-			if seen[key] {
-				return fmt.Errorf("duplicate %s flag %q", op, key)
-			}
-			seen[key] = true
-			switch key {
-			case "--from":
-				if op != "COPY" || !stages[strings.ToLower(value)] {
-					return fmt.Errorf("unknown stage %q", value)
-				}
-				fromStage = true
-			case "--chown":
-				if !ownership.MatchString(value) {
-					return fmt.Errorf("unresolved copy owner %q", value)
-				}
-			case "--chmod":
-				if !permissions.MatchString(value) {
-					return fmt.Errorf("unresolved copy mode %q", value)
-				}
-			case "--link":
-				if value != "" && value != "true" && value != "false" {
-					return fmt.Errorf("unsupported copy link option %q", flag)
-				}
-			default:
-				return fmt.Errorf("unresolved copy flag %q", flag)
-			}
-		}
-		var args []string
-		if strings.HasPrefix(body, "[") {
-			if err := json.Unmarshal([]byte(body), &args); err != nil {
-				return err
-			}
-		} else {
-			args = strings.Fields(body)
-		}
-		if len(args) < 2 {
-			return fmt.Errorf("missing copy source or destination")
-		}
-		if !literal.MatchString(args[len(args)-1]) {
-			return fmt.Errorf("unresolved copy destination %q", args[len(args)-1])
-		}
-		for _, name := range args[:len(args)-1] {
-			if !literal.MatchString(name) || strings.Contains(name, "**") || strings.Contains("/"+name+"/", "/../") {
-				return fmt.Errorf("unresolved copy source %q", name)
-			}
-			if fromStage {
-				continue
-			}
-			name = path.Clean(strings.TrimLeft(name, "/"))
-			if strings.Contains(name, "*") {
-				in.globs = append(in.globs, name)
-			} else {
-				in.paths[name] = true
-			}
-		}
+		return in.copySources(op, body, flags, stages)
 	case "RUN":
-		mounted := make(map[string]bool)
-		targets := make(map[string]bool)
-		for _, flag := range flags {
-			if flag == "--network=none" || flag == "--network=default" || flag == "--network=host" {
-				continue
-			}
-			spec, ok := strings.CutPrefix(flag, "--mount=")
-			if !ok {
-				return fmt.Errorf("unsupported run option %q", flag)
-			}
-			mount := map[string]string{}
-			for item := range strings.SplitSeq(spec, ",") {
-				k, v, _ := strings.Cut(item, "=")
-				switch k {
-				case "src":
-					k = "source"
-				case "dst", "destination":
-					k = "target"
-				case "ro", "readonly", "rw", "readwrite":
-					k = "access"
-				case "type", "from", "source", "target", "size":
-				default:
-					return fmt.Errorf("unknown mount option %q", item)
-				}
-				if _, dup := mount[k]; dup {
-					return fmt.Errorf("duplicate mount key %q", k)
-				}
-				if k != "access" && v == "" {
-					return fmt.Errorf("empty mount option %q", item)
-				}
-				mount[k] = v
-			}
-			if !literal.MatchString(mount["target"]) {
-				return fmt.Errorf("missing or unresolved mount target in %q", spec)
-			}
-			target := path.Clean(mount["target"])
-			if targets[target] {
-				return fmt.Errorf("duplicate mount target %q", target)
-			}
-			targets[target] = true
-			switch mount["type"] {
-			case "tmpfs":
-				if mount["source"] != "" || mount["from"] != "" {
-					return fmt.Errorf("ambiguous tmpfs source in %q", spec)
-				}
-				continue
-			case "", "bind":
-			default:
-				return fmt.Errorf("unsupported mount %q", spec)
-			}
-			src := mount["source"]
-			if src != "" && (!literal.MatchString(src) || strings.Contains(src, "*") || strings.Contains("/"+src+"/", "/../")) {
-				return fmt.Errorf("unresolved mount source %q", src)
-			}
-			if from := mount["from"]; from != "" {
-				if !stages[strings.ToLower(from)] {
-					return fmt.Errorf("unknown mount stage %q", from)
-				}
-				continue
-			}
-			mounted[path.Clean(strings.TrimLeft(src, "/"))] = true
-		}
-		// Only the installer mount projects one integrity. Other consumers still get the full file.
-		if mounted[codexTools] && mounted[codexInstaller] && mounted[codexPin] {
-			in.codex = true
-			delete(mounted, codexTools)
-		}
-		maps.Copy(in.paths, mounted)
+		return in.runMounts(flags, stages)
 	case "ARG", "CMD", "ENTRYPOINT", "ENV", "EXPOSE", "HEALTHCHECK", "LABEL", "MAINTAINER", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR":
 	default:
 		return fmt.Errorf("unresolved instruction %q", op)
@@ -258,16 +134,141 @@ func (in *inputs) instruction(op, body string, stages map[string]bool) error {
 	return nil
 }
 
+func (in *inputs) copySources(op, body string, flags []string, stages map[string]bool) error {
+	seen := make(map[string]bool)
+	for _, flag := range flags {
+		key, value, _ := strings.Cut(flag, "=")
+		if seen[key] {
+			return fmt.Errorf("duplicate %s flag %q", op, key)
+		}
+		seen[key] = true
+		switch key {
+		case "--from":
+			if op != "COPY" || !stages[strings.ToLower(value)] {
+				return fmt.Errorf("unknown stage %q", value)
+			}
+		case "--chown":
+			if !ownership.MatchString(value) {
+				return fmt.Errorf("unresolved copy owner %q", value)
+			}
+		case "--chmod":
+			if !permissions.MatchString(value) {
+				return fmt.Errorf("unresolved copy mode %q", value)
+			}
+		case "--link":
+			if value != "" && value != "true" && value != "false" {
+				return fmt.Errorf("unsupported copy link option %q", flag)
+			}
+		default:
+			return fmt.Errorf("unresolved copy flag %q", flag)
+		}
+	}
+	var args []string
+	if strings.HasPrefix(body, "[") {
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return err
+		}
+	} else {
+		args = strings.Fields(body)
+	}
+	if len(args) < 2 {
+		return fmt.Errorf("missing copy source or destination")
+	}
+	if !literal.MatchString(args[len(args)-1]) {
+		return fmt.Errorf("unresolved copy destination %q", args[len(args)-1])
+	}
+	for _, name := range args[:len(args)-1] {
+		if !literal.MatchString(name) || strings.Contains(name, "**") || strings.Contains("/"+name+"/", "/../") {
+			return fmt.Errorf("unresolved copy source %q", name)
+		}
+		if seen["--from"] {
+			continue
+		}
+		name = path.Clean(strings.TrimLeft(name, "/"))
+		if strings.Contains(name, "*") {
+			in.globs = append(in.globs, name)
+		} else {
+			in.paths[name] = true
+		}
+	}
+	return nil
+}
+
+func (in *inputs) runMounts(flags []string, stages map[string]bool) error {
+	mounted := make(map[string]bool)
+	targets := make(map[string]bool)
+	for _, flag := range flags {
+		if flag == "--network=none" || flag == "--network=default" || flag == "--network=host" {
+			continue
+		}
+		spec, ok := strings.CutPrefix(flag, "--mount=")
+		if !ok {
+			return fmt.Errorf("unsupported run option %q", flag)
+		}
+		mount := map[string]string{}
+		for item := range strings.SplitSeq(spec, ",") {
+			k, v, _ := strings.Cut(item, "=")
+			switch k {
+			case "src":
+				k = "source"
+			case "dst", "destination":
+				k = "target"
+			case "ro", "readonly", "rw", "readwrite":
+				k = "access"
+			case "type", "from", "source", "target", "size":
+			default:
+				return fmt.Errorf("unknown mount option %q", item)
+			}
+			if _, dup := mount[k]; dup {
+				return fmt.Errorf("duplicate mount key %q", k)
+			}
+			if k != "access" && v == "" {
+				return fmt.Errorf("empty mount option %q", item)
+			}
+			mount[k] = v
+		}
+		if !literal.MatchString(mount["target"]) {
+			return fmt.Errorf("missing or unresolved mount target in %q", spec)
+		}
+		target := path.Clean(mount["target"])
+		if targets[target] {
+			return fmt.Errorf("duplicate mount target %q", target)
+		}
+		targets[target] = true
+		switch mount["type"] {
+		case "tmpfs":
+			if mount["source"] != "" || mount["from"] != "" {
+				return fmt.Errorf("ambiguous tmpfs source in %q", spec)
+			}
+			continue
+		case "", "bind":
+		default:
+			return fmt.Errorf("unsupported mount %q", spec)
+		}
+		src := mount["source"]
+		if src != "" && (!literal.MatchString(src) || strings.Contains(src, "*") || strings.Contains("/"+src+"/", "/../")) {
+			return fmt.Errorf("unresolved mount source %q", src)
+		}
+		if from := mount["from"]; from != "" {
+			if !stages[strings.ToLower(from)] {
+				return fmt.Errorf("unknown mount stage %q", from)
+			}
+			continue
+		}
+		mounted[path.Clean(strings.TrimLeft(src, "/"))] = true
+	}
+	// Only the installer mount projects one integrity. Other consumers still get the full file.
+	if mounted[codexTools] && mounted[codexInstaller] && mounted[codexPin] {
+		in.codex = true
+		delete(mounted, codexTools)
+	}
+	maps.Copy(in.paths, mounted)
+	return nil
+}
+
 func (in *inputs) includes(name string) (bool, error) {
 	for p := name; ; p = path.Dir(p) {
-		match := in.paths[p]
-		for _, glob := range in.globs {
-			if ok, _ := path.Match(glob, p); ok {
-				match = true
-				break
-			}
-		}
-		if match {
+		if in.paths[p] || in.matchesGlob(p) {
 			ignored, err := in.ignore.MatchesOrParentMatches(name)
 			return !ignored, err
 		}
@@ -275,4 +276,13 @@ func (in *inputs) includes(name string) (bool, error) {
 			return false, nil
 		}
 	}
+}
+
+func (in *inputs) matchesGlob(p string) bool {
+	for _, glob := range in.globs {
+		if match, _ := path.Match(glob, p); match {
+			return true
+		}
+	}
+	return false
 }

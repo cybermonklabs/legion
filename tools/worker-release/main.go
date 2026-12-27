@@ -66,8 +66,6 @@ func blob(ref, file string) ([]byte, error) {
 	return git("cat-file", "blob", ref+":"+file)
 }
 
-// proof runs in the read-only job in the writer queue. Bind the decision
-// to the fetched tip; the signer independently checks that tip and the tags.
 func proof(revision string) (string, error) {
 	if _, err := git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main"); err != nil {
 		return "", err
@@ -248,8 +246,6 @@ func (in *inputs) changed(base, head string, packages []string) (bool, error) {
 		}
 		if projection := configInput(name, in.codex, packages != nil); projection != nil {
 			if status[0] != 'M' {
-				// Added, removed or type-changed: there are not two regular
-				// blobs to compare, and the existing input cannot be reused.
 				return true, nil
 			}
 			value, err := projection(head)
