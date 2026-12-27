@@ -24,6 +24,7 @@ E2E_PARTS = {
     "e2e_turns_test": [
         "TestADuplicateDeliveryCommitsOnce",
         "TestATurnWithBashReadEditAndASubagent",
+        "TestAgentSelectorsRefuseBeforeProviderCalls",
         "TestCancelStopsEveryRunningGroup",
         "TestEveryTurnEndCode",
         "TestNotesBelongToTheirSession",

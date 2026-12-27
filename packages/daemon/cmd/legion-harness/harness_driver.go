@@ -170,8 +170,14 @@ func definitionsIn(dir string) func(string) ([]byte, string, error) {
 		if !agentName.MatchString(name) {
 			return nil, "", fmt.Errorf("%q names no agent definition file", name)
 		}
-		path := filepath.Join(dir, name+".md")
-		body, err := os.ReadFile(path)
+		file := name + ".md"
+		path := filepath.Join(dir, file)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, path, err
+		}
+		defer root.Close()
+		body, err := root.ReadFile(file)
 		return body, path, err
 	}
 }
