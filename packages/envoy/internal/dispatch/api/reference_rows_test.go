@@ -73,12 +73,13 @@ type referenceRowsEdge struct {
 	raw  json.RawMessage
 	Kind string `json:"kind"`
 	Node struct {
-		Kind     string            `json:"kind"`
-		ID       string            `json:"id"`
-		Ref      string            `json:"ref"`
-		Document string            `json:"document"`
-		IssueKey *string           `json:"issue_key"`
-		Parent   *model.NodeParent `json:"parent"`
+		Kind          string            `json:"kind"`
+		ID            string            `json:"id"`
+		Ref           string            `json:"ref"`
+		Document      string            `json:"document"`
+		IssueKey      *string           `json:"issue_key"`
+		Parent        *model.NodeParent `json:"parent"`
+		ParentVersion *int              `json:"parent_version"`
 	} `json:"node"`
 	Excerpt *struct {
 		Text     string          `json:"text"`
