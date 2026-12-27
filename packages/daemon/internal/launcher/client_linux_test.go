@@ -28,11 +28,22 @@ func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sibling := filepath.Join(layout.RolesDir, "sibling.probe")
-	if err := os.WriteFile(sibling, []byte("sentinel"), 0o600); err != nil {
-		t.Fatal(err)
+	paths := []string{
+		filepath.Join(layout.RolesDir, "sibling.probe"),
+		filepath.Join(layout.FixedRoot, "providers", "provider.probe"),
+		filepath.Join(root, "external-mount", "pod.probe"),
 	}
-	body := fmt.Appendf(nil, "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\nif [ -r %q ]; then echo visible; else echo 2.1.311; fi\n", sibling)
+	body := []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 2\nseen=0\n")
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("sentinel"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		body = fmt.Appendf(body, "if [ -r %q ] || [ -r %q ]; then seen=$((seen+1)); fi\n", path, "/proc/1/root"+path)
+	}
+	body = append(body, "if [ \"$seen\" = 0 ]; then echo 2.1.311; else echo visible:$seen; fi\n"...)
 	h := shimwire.HarnessIdentity{Tool: "claude", Version: "2.1.311", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
 	dir := filepath.Join(root, h.Tool, h.Version, h.SHA256)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -45,10 +56,10 @@ func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "min-claude"), []byte(h.Version), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.CommandContext(t.Context(), "/bin/sh", path, "--version").Output(); err != nil || string(out) != "visible\n" {
-		t.Fatalf("unisolated control could not see the sibling probe: %q %v", out, err)
+	if out, err := exec.CommandContext(t.Context(), "/bin/sh", path, "--version").Output(); err != nil || string(out) != "visible:3\n" {
+		t.Fatalf("unisolated control did not see all three probes: %q %v", out, err)
 	}
-	m := manager{role: "worker", namespaced: true, guard: &pidGuard{}, stderr: io.Discard, cfg: Config{
+	m := manager{role: "worker", namespaced: true, guard: &pidGuard{}, stderr: os.Stderr, cfg: Config{
 		RolesDir: layout.RolesDir, roleHome: layout.Home, roleHomeMounts: layout.HomeMounts, roleFixedRoot: layout.FixedRoot,
 		roleInitLaunch: roleInitByTestBinary(t), harnessDefaults: root,
 	}}

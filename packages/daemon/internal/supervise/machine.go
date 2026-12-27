@@ -2017,11 +2017,37 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if l.harnessContext != nil {
 			launching = l.harnessContext(starting)
 		}
-		if l.serving != nil {
-			launching = runtime.WithHarnessCredential(launching, m.publishTry)
+		previous := l.serving
+		var publicationRefused error
+		if previous != nil {
+			launching = runtime.WithHarnessCredential(launching, func(ctx context.Context) error {
+				// The receipt retires the old writer. Read its last activity
+				// before publishing the new generation clears that report.
+				m.retireHarnessServing(ctx, &l)
+				retirement := m.awaitingRecord
+				method := m.claimWriteMethod()
+				if err := m.putClaim(ctx); err != nil {
+					if writeFailureOf(err) != WriteRefused {
+						return m.claimWriteFailed(method, err)
+					}
+					// The old writer is gone. Record the failed start before the
+					// refused-write handler reloads the last durable row, which
+					// would otherwise name that dead writer as still serving.
+					m.awaitRecord(retirement)
+					m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+					m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+					writing, cancel := m.bounded(context.WithoutCancel(ctx))
+					defer cancel()
+					publicationRefused = m.failLaunch(writing, err, "the replacement credential could not be recorded")
+					m.refusedWrite(method, err)
+					return publicationRefused
+				}
+				m.signalLaunchWritten()
+				return nil
+			})
 		}
-		loc, way, specRepository, err := m.start(launching, token, l.serving)
-		if starting.Err() != nil && l.serving != nil && errors.Is(context.Cause(starting), context.DeadlineExceeded) {
+		loc, way, specRepository, err := m.start(launching, token, previous)
+		if starting.Err() != nil && previous != nil && errors.Is(context.Cause(starting), context.DeadlineExceeded) {
 			// A completed or stopped start can be confirmed after the request
 			// deadline. Finish only that recorded transition, on a fresh bound.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(starting), m.deps.Timeouts.Boot)
@@ -2066,6 +2092,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return err
 		}
 		m.podStartFailed(hold)
+		if publicationRefused != nil {
+			return errors.Join(publicationRefused, err)
+		}
+		if l.serving != nil && errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+			// No stop receipt. Keep the last recorded owner and watch its
+			// locator again; the transport loss proves neither life nor exit.
+			return m.keepHarnessServing(ctx, &l, err)
+		}
 		var preserved *runtime.HarnessStartPreserved
 		if l.serving != nil && errors.As(err, &preserved) && preserved.Previous.Claim == l.serving.Token &&
 			preserved.Previous.Sandbox != nil && l.serving.Locator != nil && l.serving.Locator.Sandbox != nil &&
@@ -2074,9 +2108,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.keepHarnessServing(ctx, &l, err)
 		}
 		var recovery *runtime.HarnessStartRecovery
-		if starting.Err() == nil && l.serving != nil && errors.As(err, &recovery) && recovery.Claim == l.serving.Token &&
-			recovery.PodUID != "" && recovery.PodUID == locatorPod(l.serving.Locator) && recovery.FailedGeneration == m.claim.Generation &&
-			recovery.Receipt.StoppedGeneration == l.serving.Generation {
+		if starting.Err() == nil && previous != nil && errors.As(err, &recovery) && recovery.Claim == previous.Token &&
+			recovery.PodUID != "" && recovery.PodUID == locatorPod(previous.Locator) && recovery.FailedGeneration == m.claim.Generation &&
+			recovery.Receipt.StoppedGeneration == previous.Generation {
 			m.retireHarnessServing(ctx, &l)
 			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: the replacement failed after stop, resuming the session with its previous executable", err,
@@ -2233,11 +2267,15 @@ func (m *Machine) publishTry(ctx context.Context) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	m.signalLaunchWritten()
+	return nil
+}
+
+func (m *Machine) signalLaunchWritten() {
 	if m.launchWritten != nil {
 		close(m.launchWritten)
 		m.launchWritten = nil
 	}
-	return nil
 }
 
 func (m *Machine) keepHarnessServing(ctx context.Context, l *launchTry, cause error) error {

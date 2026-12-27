@@ -73,8 +73,8 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		if err := containEveryRoleCover(cfg.RoleCover, "", cfg.MicroVM); err != nil {
 			return fmt.Errorf("role-init: isolate the harness probe: %w", err)
 		}
-		if err := coverWatchmanProjection(); err != nil {
-			return fmt.Errorf("role-init: hide the gateway projection: %w", err)
+		if err := prepareProbeRoot(); err != nil {
+			return fmt.Errorf("role-init: build private probe filesystem: %w", err)
 		}
 		return runRoleShim(stop, cfg, exits)
 	}
@@ -498,6 +498,40 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	}
 }
 
+// The probe gets an empty root, not the role's view of the container.
+// A non-recursive bind of the system libraries excludes any mounts below
+// them. In particular the probe cannot reach a provider, a projected token
+// or a session volume by finding another path in the pod.
+func prepareProbeRoot() error {
+	const root = "/tmp"
+	for _, dir := range []string{"bin", "tmp", "proc", "usr/lib", "lib", "lib64"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{"/lib", "/lib64", "/usr/lib"} {
+		target := filepath.Join(root, dir)
+		if err := unix.Mount(dir, target, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s: %w", dir, err)
+		}
+		if err := remountReadOnly(target); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin/sh"), nil, 0700); err != nil {
+		return err
+	}
+	if err := bindReadOnly("/bin/sh", filepath.Join(root, "bin/sh")); err != nil {
+		return err
+	}
+	// Use the role's already isolated procfs for the sealed descriptor and
+	// for executable discovery. Do not allow a walk through role-init's root.
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return err
+	}
+	return bindMount("/proc", filepath.Join(root, "proc"))
+}
+
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
@@ -511,6 +545,11 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	if cfg.HarnessProbe {
+		cmd.SysProcAttr.Chroot = "/tmp"
+		cmd.Dir = "/"
+		cmd.Env = []string{"HOME=/tmp", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin"}
+	}
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
@@ -986,6 +1025,10 @@ func bindReadOnly(source, target string) error {
 	if err := bindMount(source, target); err != nil {
 		return err
 	}
+	return remountReadOnly(target)
+}
+
+func remountReadOnly(target string) error {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(target, &stat); err != nil {
 		return fmt.Errorf("read the mount's flags: %w", err)

@@ -24,7 +24,7 @@ func (r preparedActivityRuntime) SpawnSpec(context.Context, supervise.Claim) (ru
 }
 
 func TestPreparedIncumbentActivity(t *testing.T) {
-	for _, mode := range []string{"replacement", "preserved"} {
+	for _, mode := range []string{"replacement", "preserved", "disconnected"} {
 		t.Run(mode, func(t *testing.T) {
 			st := migratedStore(t)
 			openRunningTree(t, st)
@@ -36,6 +36,7 @@ func TestPreparedIncumbentActivity(t *testing.T) {
 			prior := loc(4)
 			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue, TreeEpoch: 1,
 				Role: claim.RoleImplementer, State: supervise.StateIdle, Generation: 4, ServingGeneration: 4, Locator: &prior,
+				BootTokenHash: supervise.HashBootToken("fixture-only"), CapabilityHash: []byte("fixture-capability"),
 				Session: "recorded", SessionFile: "/fixture/recorded.jsonl", PluginContract: supervise.PodUpdateContract - 1}
 			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
@@ -45,6 +46,10 @@ func TestPreparedIncumbentActivity(t *testing.T) {
 			denied := errors.New("prepared, refused before incumbent stop")
 			if mode == "preserved" {
 				r.OnResume = func(context.Context) error { return &runtime.HarnessStartPreserved{Previous: prior, Cause: denied} }
+			}
+			if mode == "disconnected" {
+				denied = runtime.ErrHarnessUnconfirmed
+				r.OnResume = func(context.Context) error { return denied }
 			}
 			m, err := supervise.NewMachine(ctx, supervise.Deps{Runtime: r, Specs: r, Store: st, ClaimActivity: st.ClaimActivity,
 				Conns: fake.NewConns(), Clock: supervise.RealClock{}, PluginContract: supervise.PodUpdateContract,
@@ -73,15 +78,29 @@ func TestPreparedIncumbentActivity(t *testing.T) {
 				}
 			}
 			check("before", 4, true)
+			if mode == "replacement" {
+				r.OnResume = func(launch context.Context) error {
+					check("at stop", 4, true)
+					publish := runtime.HarnessCredentialFrom(launch)
+					if publish == nil {
+						t.Fatal("the launcher has no way to publish the replacement credential")
+					}
+					if err := publish(launch); err != nil {
+						t.Fatal(err)
+					}
+					check("before child start", 5, false)
+					return nil
+				}
+			}
 			err = m.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"})
-			if mode == "preserved" && !errors.Is(err, denied) || mode == "replacement" && err != nil {
+			if mode != "replacement" && !errors.Is(err, denied) || mode == "replacement" && err != nil {
 				t.Fatalf("wrong launch result: %v", err)
 			}
 			if len(r.CallsOf("Resume")) != 1 || len(r.CallsOf("Spawn")) != 0 || len(r.CallsOf("Stop")) != 0 {
 				t.Fatal("expected exactly one prepared resume and no stop or spawn")
 			}
 			generation := uint64(5)
-			if mode == "preserved" {
+			if mode != "replacement" {
 				generation = 4
 			}
 			stored, present, err := st.ReadClaim(ctx, token)
@@ -89,11 +108,20 @@ func TestPreparedIncumbentActivity(t *testing.T) {
 				t.Fatalf("read claim: present=%t err=%v", present, err)
 			}
 			for _, got := range []supervise.Claim{m.Claim(), stored} {
+				if mode != "replacement" && (string(got.BootTokenHash) != string(c.BootTokenHash) || string(got.CapabilityHash) != string(c.CapabilityHash)) {
+					t.Fatal("unconfirmed retirement revoked the prior credential")
+				}
+				if mode == "disconnected" && (got.Generation != 4 || got.LastStartFailure == "" || got.Session != c.Session || got.SessionFile != c.SessionFile) {
+					t.Fatal("ambiguous disconnection reported an unproven outcome")
+				}
 				if got.Generation != generation || got.Locator == nil || got.Locator.Incarnation != loc(generation).Incarnation || got.Session != c.Session || got.SessionFile != c.SessionFile {
 					t.Fatalf("unexpected claim generation=%d locator=%+v", got.Generation, got.Locator)
 				}
+				if work := got.EndedWork; mode == "replacement" && (!work.Reported || !work.Background || work.Generation != 4 || len(work.Kinds) != 1 || work.Kinds[0] != "async-job") {
+					t.Fatalf("the replacement lost its predecessor's interrupted work: %+v", work)
+				}
 			}
-			check("after", generation, mode == "preserved")
+			check("after", generation, mode != "replacement")
 		})
 	}
 }

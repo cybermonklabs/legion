@@ -95,7 +95,7 @@ func TestUnconfirmedReplacementWithoutPreflightSnapshotDoesNotStopOrRetry(t *tes
 	}
 }
 
-func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *testing.T) {
+func TestUnprovenRetirementKeepsTheRecordedGeneration(t *testing.T) {
 	t.Parallel()
 	for _, preserved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("preserved=%t", preserved), func(t *testing.T) {
@@ -121,13 +121,8 @@ func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *te
 			if err == nil {
 				t.Fatalf("the candidate refusal returned %v", err)
 			}
-			if !preserved {
-				h.wantCalls("Stop", stops)
-				h.wantState(StateFailed)
-				if h.claim().Session != before.Session || h.claim().SessionFile != before.SessionFile || h.claim().Locator != nil {
-					t.Fatal("an uncertain replacement must preserve the recorded session, not assert a surviving process")
-				}
-				return
+			if !preserved && !errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+				t.Fatalf("lost contact must not claim the candidate or previous process is alive: %v", err)
 			}
 			for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
 				if after.Generation != before.Generation || after.State != before.State ||
