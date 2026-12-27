@@ -39,4 +39,14 @@
     Run it detached, as `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role", and the harness's own header set out (`flock "$log" setsid -f bash …`): it runs about twenty minutes on the default repository (its pod ran 19m17s and 20m31s in the two runs of 2026-11-26 and 2026-11-27), and its clean-up is a trap that a tool killing a long call does not let run.
     Exit statuses: 0 pass; 1 the Job ran and a check failed; 2 the harness could not run, or the run is void; 3 the Job reached no verdict inside its deadline.
 
+  When admission sends the Job through MultiKueue, the harness reads its Workload to locate the worker.
+  Pod and log reads prefer the exact worker context, then one context ending in `_<worker>`.
+  With no matching context or no successful context listing, the harness keeps its current-context pod reads.
+  Multiple suffix matches without an exact match, or selection of the manager's current context as the worker, stops the run.
+  Creation and Job-condition reads stay on the caller's selected manager.
+  A routed run starts [`lib/job-worker-capture.sh`](./lib/job-worker-capture.md) before manager completion to retain worker evidence before retirement.
+  The helper requires Linux Python 3, `waitid(WNOWAIT)`, `/proc` and child-subreaper support.
+  The `cache` log remains authoritative, while `double` and `fetchers` failures remain diagnostic after their readers settle.
+  Missing invocation marks or incomplete newest-attempt evidence refuse the measurement.
+  Unproved reader settlement keeps the Job and `$work`.
   Legion pod only

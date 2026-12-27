@@ -12,6 +12,15 @@
   Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), `go` and a checkout of the head measured, the image to measure by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class, storage class, labels and annotations (`--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
   `--repo` and `--walk-file` name another public repository and file than firefox's;
   `--dry-run` renders the manifest, validates it with `kubectl` (the namespace's admission where this pod may create a Job, else `kubectl`'s own schema), creates nothing, and exits.
+  When admission sends the Job through MultiKueue, the harness reads its Workload to locate the worker.
+  Pod and log reads prefer the exact worker context, then one context ending in `_<worker>`.
+  With no matching context or no successful context listing, the harness keeps its current-context pod reads.
+  Multiple suffix matches without an exact match, or selection of the manager's current context as the worker, stops the run.
+  Creation and Job-condition reads stay on the caller's selected manager.
+  A routed run starts [`lib/job-worker-capture.sh`](./lib/job-worker-capture.md) before manager completion to retain worker evidence before retirement.
+  The helper requires Linux Python 3, `waitid(WNOWAIT)`, `/proc` and child-subreaper support.
+  Missing invocation marks or incomplete newest-attempt evidence refuse the measurement.
+  Unproved reader settlement keeps the Job and `$work`.
   Legion pod only
 
 ## How it measures

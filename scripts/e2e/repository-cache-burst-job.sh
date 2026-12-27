@@ -5,6 +5,7 @@
 set -euo pipefail
 
 job_ttl=3600
+workload_wait=600
 pod_wait=900
 terminated_wait=300
 poll=10
@@ -226,6 +227,8 @@ probe=$here/repository-cache-burst-probe.sh
 probe_name=repository-cache-burst-probe.sh
 [ -r "$probe" ] || refuse "the probe is not beside this script at $probe; it is part of this recipe"
 bash -n "$probe" || refuse "the probe $probe is not valid bash"
+# shellcheck source-path=SCRIPTDIR source=lib/job-worker-capture.sh
+. "$here/lib/job-worker-capture.sh" || refuse "the worker capture helper at $here/lib/job-worker-capture.sh could not be loaded"
 
 double_pkg=packages/daemon/internal/repocache/fakegcs
 double_files=()
@@ -270,6 +273,7 @@ fi
 work=""
 workload=""
 run_label=""
+worker_context=""
 
 # shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
 cleanup() {
@@ -277,6 +281,11 @@ cleanup() {
   trap - EXIT INT TERM HUP
   trap '' INT TERM HUP
   set +e
+  capture_stop || {
+    echo "reader settlement is unproved; keeping Job and $work" >&2
+    [ "$status" -ne 0 ] || status=2
+    exit "$status"
+  }
   if [ -n "$workload" ]; then
     echo "== cleanup: deleting Job $workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
@@ -605,7 +614,9 @@ kubectl -n "$namespace" create -o json -f "$manifest" > "$work/created.json" || 
   exit 2
 }
 workload=$(jq -r .metadata.name "$work/created.json")
-echo "workload: $workload (uid $(jq -r .metadata.uid "$work/created.json"))"
+uid=$(jq -r .metadata.uid "$work/created.json")
+managed_by=$(jq -r '.spec.managedBy // ""' "$work/created.json")
+echo "workload: $workload (uid $uid)"
 read -r cache_request cache_limit <<< "$(cache_cpu_read "$work/created.json")"
 echo "the cache container as admitted: CPU request $cache_request, limit $cache_limit"
 if ! cache_cpu_holds "$cache_request" "$cache_limit"; then
@@ -613,7 +624,64 @@ if ! cache_cpu_holds "$cache_request" "$cache_limit"; then
   exit 2
 fi
 
-if ! kubectl -n "$namespace" wait --for=create pod -l "job-name=$workload" --timeout="${pod_wait}s"; then
+pods_on=(kubectl -n "$namespace")
+place_pods() {
+  local selector="kueue.x-k8s.io/job-uid=$1" all_contexts placed contexts current
+  pods_on=(kubectl -n "$namespace")
+  all_contexts=$(kubectl config get-contexts -o name 2> /dev/null) || all_contexts=""
+  [ -n "$all_contexts" ] || return 0
+  if ! kubectl -n "$namespace" wait --for=create workloads.kueue.x-k8s.io -l "$selector" \
+    --timeout="${workload_wait}s" > /dev/null; then
+    echo "the manager made no Workload of $workload inside ${workload_wait}s"
+    return 1
+  fi
+  if ! kubectl -n "$namespace" wait --for=jsonpath='{.status.clusterName}' workloads.kueue.x-k8s.io \
+    -l "$selector" --timeout=-1s > /dev/null; then
+    echo "no worker took $workload"
+    return 1
+  fi
+  placed=$(kubectl -n "$namespace" get workloads.kueue.x-k8s.io -l "$selector" \
+    -o jsonpath='{range .items[*]}{.status.clusterName}{"\n"}{end}') || placed=""
+  if ! [[ $placed =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "the manager's Workloads of $workload name the workers [$placed], which is not one worker"
+    return 1
+  fi
+  worker_cluster=$placed
+  contexts=$(printf '%s\n' "$all_contexts" |
+    awk -v c="$worker_cluster" '$0 == c { exact = $0; next }
+      substr($0, length($0) - length(c)) == "_" c { suffix = suffix $0 "\n" }
+      END { if (exact != "") print exact; else printf "%s", suffix }') || contexts=""
+  case "$contexts" in
+    "") return 0 ;;
+    *$'\n'*)
+      echo "the manager placed $workload on the worker $worker_cluster, which more than one context of KUBECONFIG names: $(printf '%s' "$contexts" | tr '\n' ' ')"
+      return 1
+      ;;
+  esac
+  current=$(kubectl config current-context 2> /dev/null) || current=""
+  if [ "$contexts" = "$current" ]; then
+    echo "the context that names the worker $worker_cluster, $contexts, is the current one, the manager's own, where $workload holds no pod"
+    return 1
+  fi
+  worker_context=$contexts
+  pods_on=(kubectl --context "$worker_context" -n "$namespace")
+  echo "worker: $worker_cluster, read in the context $worker_context"
+}
+if [ "$managed_by" = kueue.x-k8s.io/multikueue ]; then
+  place_pods "$uid" || exit 2
+fi
+if [ -n "$worker_context" ]; then
+  manager_workload=$(kubectl -n "$namespace" get workloads.kueue.x-k8s.io -l "kueue.x-k8s.io/job-uid=$uid" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') || exit 2
+  [[ $manager_workload =~ ^[a-z0-9][a-z0-9.-]*$ ]] || {
+    echo "the manager Job has no unique Workload name for worker association" >&2
+    exit 2
+  }
+  capture_start "$work/capture" "$worker_context" "$namespace" "$workload" "$poll" "$terminated_wait" \
+    cache "$manager_workload" double fetchers image:stage-double image:stage-probe image:double image:cache image:fetchers || exit 2
+fi
+
+if ! "${pods_on[@]}" wait --for=create pod -l "job-name=$workload" --timeout="${pod_wait}s"; then
   echo "no pod of $workload exists after ${pod_wait}s"
   kubectl -n "$namespace" get job "$workload" -o wide || true
   kubectl -n "$namespace" describe job "$workload" | tail -n 20 || true
@@ -622,10 +690,10 @@ fi
 
 echo
 echo "== the pod's labels"
-kubectl -n "$namespace" get pods -l "job-name=$workload" --show-labels || true
+"${pods_on[@]}" get pods -l "job-name=$workload" --show-labels || true
 
 pods_line() {
-  kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
+  "${pods_on[@]}" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
     -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}/{.status.containerStatuses[?(@.name=="cache")].state.terminated.reason}{" "}{end}' 2> /dev/null || true
 }
 
@@ -649,51 +717,102 @@ while :; do
     echo "the Job reached no condition inside $((deadline + pod_wait)) s"
     exit 3
   fi
+  if [ -n "$worker_context" ] && ! capture_running; then
+    echo "the worker evidence collector ended before the Job finished"
+    exit 2
+  fi
   sleep "$poll"
 done
 echo "  job conditions: [$conditions]"
 
-pod=$(kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | tail -n 1)
-[ -n "$pod" ] || {
-  echo "the Job $workload ended with no pod left to read"
-  exit 2
-}
-echo "the newest attempt: $pod"
-terminated=""
-terminated_until=$((SECONDS + terminated_wait))
-while [ "$SECONDS" -lt "$terminated_until" ]; do
-  terminated=$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="cache")].state.terminated.reason}' 2> /dev/null || true)
-  [ -z "$terminated" ] || break
-  sleep 5
-done
-echo "  its cache container: ${terminated:-not terminated after $terminated_wait s}"
-
 digest=${image#*@}
-ran=$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}={.imageID}{"\n"}{end}{range .status.containerStatuses[*]}{.name}={.imageID}{"\n"}{end}' 2> /dev/null || true)
-echo "  imageIDs:"
-while IFS= read -r line; do echo "    $line"; done <<< "${ran:-unreadable}"
+if [ -n "$worker_context" ]; then
+  counts=$(kubectl -n "$namespace" get job "$workload" \
+    -o jsonpath='succeeded={.status.succeeded} failed={.status.failed} active={.status.active} uncounted_s={.status.uncountedTerminatedPods.succeeded} uncounted_f={.status.uncountedTerminatedPods.failed}' 2> /dev/null) || {
+    echo "the manager Job's final attempt counts could not be read"
+    exit 2
+  }
+  if ! capture_finish "$conditions" "$counts"; then
+    echo "the worker evidence for $workload could not be captured before retirement"
+    case " $conditions " in
+      *" Failed:DeadlineExceeded "*) exit 3 ;;
+    esac
+    exit 2
+  fi
+  pod=$(cat "$capture_dir/pod")
+  pod_uid=$(cat "$capture_dir/uid")
+  terminated=$(cat "$capture_dir/terminated")
+  ran=$(cat "$capture_dir/images")
+  attempts_line=$(cat "$capture_dir/attempts")
+  echo "the newest attempt: $pod (uid $pod_uid)"
+  echo "  its cache container: ${terminated:-unreadable}"
+  echo "  imageIDs:"
+  while IFS= read -r line; do echo "    $line"; done <<< "${ran:-unreadable}"
+  for container in double fetchers cache; do
+    echo
+    echo "== the log of $pod, container $container"
+    log=$capture_dir/$container.log
+    if [ "$(cat "$capture_dir/$container.status")" != 0 ]; then
+      echo "the $container container's log could not be read"
+      cat "$log" || true
+      [ "$container" != cache ] || exit 2
+      continue
+    fi
+    if [ "$container" = cache ]; then
+      cat "$log"
+    elif [ "$(wc -l < "$log")" -gt 120 ]; then
+      head -n 50 "$log"
+      echo "… $(($(wc -l < "$log") - 100)) lines left out …"
+      tail -n 50 "$log"
+    else
+      cat "$log"
+    fi
+  done
+  cache_log=$capture_dir/cache.log
+else
+  pod=$("${pods_on[@]}" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | tail -n 1)
+  [ -n "$pod" ] || {
+    echo "the Job $workload ended with no pod left to read"
+    exit 2
+  }
+  echo "the newest attempt: $pod"
+  terminated=""
+  terminated_until=$((SECONDS + terminated_wait))
+  while [ "$SECONDS" -lt "$terminated_until" ]; do
+    terminated=$("${pods_on[@]}" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="cache")].state.terminated.reason}' 2> /dev/null || true)
+    [ -z "$terminated" ] || break
+    sleep 5
+  done
+  echo "  its cache container: ${terminated:-not terminated after $terminated_wait s}"
 
-for container in double fetchers cache; do
-  echo
-  echo "== the log of $pod, container $container"
-  log=$work/$container.log
-  if ! kubectl -n "$namespace" logs "pod/$pod" -c "$container" --tail=-1 > "$log" 2>&1; then
-    echo "the $container container's log could not be read"
-    cat "$log" || true
-    [ "$container" != cache ] || exit 2
-    continue
-  fi
-  if [ "$container" = cache ]; then
-    cat "$log"
-  elif [ "$(wc -l < "$log")" -gt 120 ]; then
-    head -n 50 "$log"
-    echo "… $(($(wc -l < "$log") - 100)) lines left out …"
-    tail -n 50 "$log"
-  else
-    cat "$log"
-  fi
-done
+  ran=$("${pods_on[@]}" get pod "$pod" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}={.imageID}{"\n"}{end}{range .status.containerStatuses[*]}{.name}={.imageID}{"\n"}{end}' 2> /dev/null || true)
+  echo "  imageIDs:"
+  while IFS= read -r line; do echo "    $line"; done <<< "${ran:-unreadable}"
+
+  for container in double fetchers cache; do
+    echo
+    echo "== the log of $pod, container $container"
+    log=$work/$container.log
+    if ! "${pods_on[@]}" logs "pod/$pod" -c "$container" --tail=-1 > "$log" 2>&1; then
+      echo "the $container container's log could not be read"
+      cat "$log" || true
+      [ "$container" != cache ] || exit 2
+      continue
+    fi
+    if [ "$container" = cache ]; then
+      cat "$log"
+    elif [ "$(wc -l < "$log")" -gt 120 ]; then
+      head -n 50 "$log"
+      echo "… $(($(wc -l < "$log") - 100)) lines left out …"
+      tail -n 50 "$log"
+    else
+      cat "$log"
+    fi
+  done
+  attempts_line=$(pods_line)
+  cache_log=$work/cache.log
+fi
 
 while IFS= read -r line; do
   [ -n "$line" ] || continue
@@ -716,8 +835,8 @@ echo
 echo "======== the verdict"
 echo "image: $image"
 echo "tested revision: $tested_revision"
-echo "attempts: $(pods_line)"
-result=$(grep -x 'JOB-RESULT \(pass\|fail\|void\)' "$work/cache.log" | tail -n 1 || true)
+echo "attempts: $attempts_line"
+result=$(grep -x 'JOB-RESULT \(pass\|fail\|void\)' "$cache_log" | tail -n 1 || true)
 case "$result" in
   "JOB-RESULT pass")
     echo "pass: every check held"

@@ -15,9 +15,9 @@ the image carries the client and no credential for it ([Worker image](worker-ima
 Three answers tell a role which deployment it is in, and they are the gate for everything below:
 
 ```sh
-kubectl -n <namespace> auth can-i create jobs      # may this role start a workload at all
-kubectl -n <namespace> auth can-i create services  # may it give one a name on the network
-kubectl -n <namespace> auth can-i get services     # `kubectl apply` reads the live object before it creates one
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i create jobs      # may this role start a workload at all
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i create services  # may it give one a name on the network
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i get services     # `kubectl apply` reads the live object before it creates one
 ```
 
 The third is not a duplicate of the second.
@@ -29,7 +29,7 @@ this section publishes no second form for that case, and no deployment answering
 — in this one, before dispatch://INFRA-206's declarations were applied, both Service answers were `no`.
 
 None of the three is the answer a role with no credential gets.
-The image ships no kubeconfig and sets no `KUBECONFIG`, so without a projected token `kubectl` builds no in-cluster configuration at all:
+A pod whose deployment sets `KUBECONFIG` to another cluster still reaches its own cluster with `KUBECONFIG=/dev/null`; without a projected token `kubectl` builds no in-cluster configuration at all:
 it falls back to `localhost:8080` and **exits 1**, its last line `The
 connection to the server localhost:8080 was refused - did you specify the right host or port?` (measured from a role container with the in-cluster environment removed).
 That is as conclusive as `no` — nothing in this section applies, and a tool the work needs on the issue's own files arrives the way it already does, below.
@@ -43,7 +43,7 @@ Measured on 2026-10-25 with a Service step the namespace's admission refused
 — the trap deleted the Job within six seconds of its submission, while its pod was still `Pending`, and nothing of it was left.
 A role whose shell went away before the trap ran removes it with the recovery line under the sequence.
 
-`<namespace>` is the namespace the workload runs in, and each command names it because a pod's `kubectl` has no kubeconfig and takes its default namespace from the pod instead:
+`<namespace>` is the namespace the workload runs in, and each command names it (with `KUBECONFIG=/dev/null` so any pod kubeconfig is bypassed) because in-cluster `kubectl` takes its default namespace from the pod instead:
 `POD_NAMESPACE` when that is set, else the `namespace` file the projected credential carries (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`), else `default`.
 Without `-n`, the gate answers for whatever namespace the pod's projection names, which a role cannot see from this page and cannot assume is the workload's.
 In a pod projected as this deployment projects one, that file names the workload's namespace, so the form without `-n` answers as `-n <namespace>` does, which is why it reads as working;
@@ -139,27 +139,27 @@ cleanup() {
   set +e
   if [ -z "$workload" ]; then                  # no name read: find this run's Job by its label
     echo "cleanup: no Job name was read; deleting by label sequence-run=$run"
-    setsid -w kubectl delete job -l sequence-run="$run" --cascade=foreground --ignore-not-found \
+    KUBECONFIG=/dev/null setsid -w kubectl delete job -l sequence-run="$run" --cascade=foreground --ignore-not-found \
       || { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=1; }
-    setsid -w kubectl get jobs -l sequence-run="$run"   # empty is no proof none is left: see below
+    KUBECONFIG=/dev/null setsid -w kubectl get jobs -l sequence-run="$run"   # empty is no proof none is left: see below
     rm -rf "$dir"
     echo "sequence: exit $status"
     exit "$status"
   fi
   if [ "$status" -ne 0 ]; then                 # what the readings below send a role to look at
-    setsid -w kubectl get pods -l job-name="$workload" --show-labels
-    setsid -w kubectl logs -l job-name="$workload" --tail=20
-    setsid -w kubectl get pods -l job-name="$workload" \
+    KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload" --show-labels
+    KUBECONFIG=/dev/null setsid -w kubectl logs -l job-name="$workload" --tail=20
+    KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload" \
       -o jsonpath='{range .items[*].status.containerStatuses[*]}{.name}: {.state}{"\n"}{end}'
-    setsid -w kubectl get service "$workload" --ignore-not-found \
+    KUBECONFIG=/dev/null setsid -w kubectl get service "$workload" --ignore-not-found \
       -o jsonpath='{range .spec.ports[*]}port {.port} -> targetPort {.targetPort}{"\n"}{end}'
   fi
-  setsid -w kubectl delete job "$workload" --cascade=foreground --ignore-not-found \
+  KUBECONFIG=/dev/null setsid -w kubectl delete job "$workload" --cascade=foreground --ignore-not-found \
     || { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=1; }
-  setsid -w kubectl wait --for=delete service/"$workload" --timeout=60s \
+  KUBECONFIG=/dev/null setsid -w kubectl wait --for=delete service/"$workload" --timeout=60s \
     || { echo "cleanup: the Service is still there"; [ "$status" -ne 0 ] || status=1; }
-  setsid -w kubectl get job,service "$workload" --ignore-not-found   # nothing once both are gone
-  setsid -w kubectl get pods -l job-name="$workload"                 # "No resources found"
+  KUBECONFIG=/dev/null setsid -w kubectl get job,service "$workload" --ignore-not-found   # nothing once both are gone
+  KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload"                 # "No resources found"
   rm -rf "$dir"
   echo "sequence: exit $status"
   exit "$status"
@@ -207,7 +207,7 @@ spec:
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 1Gi }
 YAML
-created=$(kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
+created=$(KUBECONFIG=/dev/null kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
 workload=${created% *} uid=${created#* }       # the name it was given, and what the Service must name
 echo "workload: $workload"                     # the name the recovery line below needs
 
@@ -223,10 +223,10 @@ spec:
   selector: { batch.kubernetes.io/controller-uid: $uid }   # its owner's pods, no one else's
   ports: [{ port: 5432, targetPort: 5432 }]
 YAML
-kubectl apply -f "$dir/service.yaml"
+KUBECONFIG=/dev/null kubectl apply -f "$dir/service.yaml"
 
-kubectl wait --for=create pod -l job-name="$workload" --timeout=120s   # it does not exist yet
-kubectl wait --for=condition=Ready pod -l job-name="$workload" --timeout=300s
+KUBECONFIG=/dev/null kubectl wait --for=create pod -l job-name="$workload" --timeout=120s   # it does not exist yet
+KUBECONFIG=/dev/null kubectl wait --for=condition=Ready pod -l job-name="$workload" --timeout=300s
 ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)
 address="$workload.$ns.svc.cluster.local"
 python3 - "$address" 5432 <<'PY'                                  # does it answer yet?
@@ -251,7 +251,7 @@ while True:
             sys.exit(1)
         time.sleep(2)
 PY
-kubectl logs -l job-name="$workload" --tail=5                    # and what it says it is doing
+KUBECONFIG=/dev/null kubectl logs -l job-name="$workload" --tail=5                    # and what it says it is doing
 
 # The work itself goes here, inside this script: "$address" port 5432, user postgres, password
 # "$password". The trap above tries to remove the workload on every exit it runs on, and prints
@@ -292,7 +292,7 @@ No run measured that case, and none rules it out.
 The trap's own listing shows such a Job only if the server stored it before that listing, and prints `No resources found` if later, so an empty listing there does not show that no such Job exists;
 the block's closing comment names this case among those the trap can miss.
 Such a Job would run until the 3600 s deadline it and its pod carry, holding the four processors it requested.
-So after every run whose trap printed `cleanup: no Job name was read`, list `kubectl get jobs -l sequence-run=<the printed value>` once more after the sequence has ended, and remove any Job it lists with `kubectl delete job -l sequence-run=<the printed value> --cascade=foreground`, the recovery that removed a Job a `SIGKILL` left before its name was printed, measured on 2026-10-25.
+So after every run whose trap printed `cleanup: no Job name was read`, list `KUBECONFIG=/dev/null kubectl get jobs -l sequence-run=<the printed value>` once more after the sequence has ended, and remove any Job it lists with `KUBECONFIG=/dev/null kubectl delete job -l sequence-run=<the printed value> --cascade=foreground`, the recovery that removed a Job a `SIGKILL` left before its name was printed, measured on 2026-10-25.
 No wait was measured either: how long after its client is gone the server can still store a create is not known, so an empty listing shows only that no such Job was stored by the time the listing ran.
 Another run's Job carries a value drawn for that run, so neither command touches it.
 No Service exists on that path: the sequence applies its Service only once it has read the name.
@@ -333,17 +333,17 @@ The Job's two deadlines bound what such a run leaves, and a role that stopped th
 — or that ran the sequence in its tool's foreground and saw the call time out — removes it with the name the sequence printed once its Job was created:
 
 ```sh
-kubectl delete job <the printed workload name> --cascade=foreground
-kubectl wait --for=delete service/<the printed workload name> --timeout=60s
+KUBECONFIG=/dev/null kubectl delete job <the printed workload name> --cascade=foreground
+KUBECONFIG=/dev/null kubectl wait --for=delete service/<the printed workload name> --timeout=60s
 ```
 
-A role that lost the name lists the Jobs with `kubectl get jobs`.
+A role that lost the name lists the Jobs with `KUBECONFIG=/dev/null kubectl get jobs`.
 Its issue's start with its issue key, and so do its sibling roles', so it deletes only the one it started.
 A run can leave a Job with no name printed:
 a `SIGKILL` or the role's pod going away before the name printed;
 a label delete that failed, printing `cleanup: the Job's delete failed`;
 and a stop or failed connection whose create the server stored only after the trap's label delete had listed the Jobs (above).
-Each printed its label first, and `kubectl delete job -l sequence-run=<the printed value> --cascade=foreground` removes that Job once the server has stored it, as it removed the one a `SIGKILL` left on 2026-10-25; it had no Service yet.
+Each printed its label first, and `KUBECONFIG=/dev/null kubectl delete job -l sequence-run=<the printed value> --cascade=foreground` removes that Job once the server has stored it, as it removed the one a `SIGKILL` left on 2026-10-25; it had no Service yet.
 
 That check is `python3`, which the image carries, because **the role container had no client for any of these servers** when it was written ([Worker image](worker-image.md#worker-image)), a role may not `exec` into the workload's pod, and installing one in its own pod is the withheld `operator-setup` capability.
 The first of those three reasons has since changed, and only the first:

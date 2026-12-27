@@ -601,6 +601,11 @@ exports_files(
         "e2e/docs/daemon-go-job.md",
         "e2e/docs/results-many-heads.md",
         "e2e/docs/verification-results.md",
+        "e2e/leak-guard-image-job.sh",
+        "e2e/pack-memory-job.sh",
+        "e2e/pack-memory-probe.sh",
+        "e2e/repository-cache-burst-job.sh",
+        "e2e/repository-cache-burst-probe.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
