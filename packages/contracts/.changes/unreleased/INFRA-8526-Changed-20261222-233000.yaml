@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `LegionControllerNoticeRequest`'s `key` may carry `:r<n>` after the outbox key once the Envoy
+  listener refused the notice n times, and the daemon reads the row's notice under any such count
+  (daemon API entry 20261222215651, controller-notice-refusal-key). A release before it answers
+  `400 INVALID_KEY` to such a key.
+time: 2026-12-22T23:30:00Z
+custom:
+  Issue: INFRA-8526

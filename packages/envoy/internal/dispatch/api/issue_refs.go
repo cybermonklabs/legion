@@ -19,9 +19,6 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -77,7 +74,7 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 		return nil, err
 	}
 	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
 	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err

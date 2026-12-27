@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents/{session_id}/answers",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightUntilPrivate,
 	Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived. " +
 		"It reads the ask.answered, comment.created, message.created, message.answered and ask.resolved events a person wrote of which Dispatch recorded the session as a recipient (the issue's route, its claim, a credit on its primary document, the author or a follower of what the event answers, or a party an answer names, which each write records at its commit, and, for an event an older build wrote or published, the recipient the outbox records once its copy reached the session's subject or the recipients' catch-up pass records from the copies an older outbox recorded), from that record and whether or not a copy reached the session; " +
