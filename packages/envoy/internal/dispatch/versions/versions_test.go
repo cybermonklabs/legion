@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -671,6 +672,61 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})
+}
+
+type extendTaskRunsPages struct {
+	mu    sync.Mutex
+	spans []int
+}
+
+func (p *extendTaskRunsPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "v.number between $2 and $3") {
+		p.mu.Lock()
+		p.spans = append(p.spans, data.Args[2].(int)-data.Args[1].(int)+1)
+		p.mu.Unlock()
+	}
+	return ctx
+}
+
+func (p *extendTaskRunsPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAPlanWriteReadsEarlierVersionsWithNoValueAtMost128AtATime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "EXT", "EXT-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		select $1, n, $2 from generate_series(1, 600) n`, document, task); err != nil {
+		t.Fatal(err)
+	}
+	pages := &extendTaskRunsPages{}
+	tx, err := storetest.TracedStore(t, db, pages).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, document, 601, task, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"review": 1}; !maps.Equal(starts, want) {
+		t.Errorf("a plan write after 600 versions that hold no value computed %v, want %v", starts, want)
+	}
+	pages.mu.Lock()
+	spans := slices.Clone(pages.spans)
+	pages.mu.Unlock()
+	read := 0
+	for _, span := range spans {
+		if span > 128 {
+			t.Errorf("the plan write read a page of %d earlier versions, want at most 128: pages %v", span, spans)
+		}
+		read += span
+	}
+	if read < 600 {
+		t.Errorf("the plan write read %d earlier versions in pages %v, want all 600", read, spans)
+	}
 }
 
 func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {

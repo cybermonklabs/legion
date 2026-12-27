@@ -10,14 +10,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
-	taskRunStartsFillBatch  = 128
-	taskRunStartsFillMargin = 5 * time.Second
-	taskRunStartsOwedGroup  = 128
+	taskRunStartsFillBatch    = 128
+	taskRunStartsFillMargin   = 5 * time.Second
+	taskRunStartsFillReadSize = 16
+	taskRunStartsOwedGroup    = 128
+	taskRunStartsShrinkBound  = 5 * time.Second
 )
 
 const taskRunStartsOwedVersions = `
@@ -58,22 +59,23 @@ type TaskRunStartsFill struct {
 }
 
 // FillTaskRunStartsBatches stores the task run starts that document versions owe, in batches that
-// each read all their versions first and then, in one transaction, store the values, record the
-// versions they could not read and move the position task_run_starts_fill keeps, so that a call
-// that stops loses at most the batch in hand and the next call goes on from the position. Until
-// its walk has passed the last version, it searches every version for plan documents a page at a
-// time and then walks every version. From then on, and at every later call, it reads
-// TaskRunStartsOwed: while that is true it fills each document that holds an owed version, from its
-// latest recorded unreadable version below the first owed one, or else from the version before the
-// version before it, and reads no other document's text, so that each document gets the values the
-// walk would give it.
+// each read all their versions first and then, in one transaction, store what they found and move
+// the position task_run_starts_fill keeps, so that a call that stops loses at most the batch in
+// hand and the next call goes on from the position. Until its walk has passed the last version,
+// it searches every version for plan documents, recording each document it reads, and then walks
+// every version, passing over a document the search did not record. From then on, and at every
+// later call, it reads TaskRunStartsOwed: while that is true it fills each document that holds an
+// owed version from the document's first version, reading no other document's text, so that the
+// document gets the values the walk would give it; it first searches a document the search did not
+// record, in the same bounded and resumable batches.
 //
 // A batch covers at most 128 versions, read task_run_starts_fill.read_size at a time, and stops
 // reading, keeping what it read, once the time left before deadline by now is less than 5 s and
 // the longest read the call has seen; a zero deadline never stops it. The caller ends ctx at
-// deadline: a read cut there halves read_size, down to one version, for every later call. A
-// version whose text or tasks cannot be read is recorded with the class of its error, logged with
-// the first such version of its document the call meets, and not counted as owed. A batch a
+// deadline: a read cut there halves read_size, down to one version, for every later call, and a
+// batch whose slowest read would still take less than 5 s at twice the size doubles it, up to 16.
+// A version whose text or tasks cannot be read is recorded with the class of its error, logged
+// with the first such version of its document the call meets, and not counted as owed. A batch a
 // deadlock ended runs again. The call returns once TaskRunStartsOwed reads false (Ended), once its
 // time is up, or once a pass over the owed documents stored nothing.
 func FillTaskRunStartsBatches(ctx context.Context, pool *Pool, now func() time.Time, deadline time.Time) (TaskRunStartsFill, error) {
@@ -83,16 +85,19 @@ func FillTaskRunStartsBatches(ctx context.Context, pool *Pool, now func() time.T
 		if err != nil {
 			return f.fill, err
 		}
+		f.readSize = state.readSize
 		var more bool
 		switch {
 		case state.swept:
 			more, err = f.refill(ctx, state)
 		case state.plans.ArtifactID == "" && !state.plansDone:
-			more, err = f.begin(ctx, state)
+			more, err = f.begin(ctx)
 		case !state.plansDone:
-			more, err = f.searchPlans(ctx, state)
+			_, _, err = f.search(ctx, state.plans, "")
+			more = err == nil
 		default:
-			more, err = f.walk(ctx, state)
+			_, err = f.fillBatch(ctx, state.cursor, nil)
+			more = err == nil
 		}
 		if err != nil || !more {
 			return f.fill, f.shrunk(ctx, err)
@@ -106,6 +111,7 @@ type taskRunStartsFiller struct {
 	now      func() time.Time
 	deadline time.Time
 	longest  time.Duration
+	readSize int
 	reported string
 	fill     TaskRunStartsFill
 }
@@ -120,7 +126,7 @@ type taskRunStartsFillState struct {
 
 type unreadableTaskRunStarts struct {
 	version versions.TaskRunStartsCursor
-	err     error
+	class   string
 }
 
 type owedTaskRunStartsDocument struct {
@@ -132,24 +138,35 @@ type taskRunStartsBatch struct {
 	cursor     versions.TaskRunStartsCursor
 	filled     int64
 	unreadable []unreadableTaskRunStarts
+	readSize   int
 }
 
 func (f *taskRunStartsFiller) fits() bool {
 	return f.deadline.IsZero() || f.deadline.Sub(f.now()) >= taskRunStartsFillMargin+f.longest
 }
 
-func (f *taskRunStartsFiller) timed(read func() error) error {
+func (f *taskRunStartsFiller) timed(read func() error) (time.Duration, error) {
 	started := f.now()
 	err := read()
-	f.longest = max(f.longest, f.now().Sub(started))
-	return err
+	took := f.now().Sub(started)
+	f.longest = max(f.longest, took)
+	return took, err
+}
+
+func (f *taskRunStartsFiller) grown(slowest time.Duration) int {
+	if f.readSize < taskRunStartsFillReadSize && 2*slowest < taskRunStartsFillMargin {
+		return min(2*f.readSize, taskRunStartsFillReadSize)
+	}
+	return f.readSize
 }
 
 func (f *taskRunStartsFiller) shrunk(ctx context.Context, err error) error {
 	if err == nil || f.deadline.IsZero() || f.now().Before(f.deadline) {
 		return err
 	}
-	if _, shrinkErr := f.pool.Exec(context.WithoutCancel(ctx), `
+	shrinkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskRunStartsShrinkBound)
+	defer cancel()
+	if _, shrinkErr := f.pool.Exec(shrinkCtx, `
 		update public.task_run_starts_fill set read_size = greatest(read_size / 2, 1)`); shrinkErr != nil {
 		return errors.Join(err, fmt.Errorf("halve the task run starts fill's reads: %w", shrinkErr))
 	}
@@ -172,13 +189,14 @@ func readTaskRunStartsFillState(ctx context.Context, q Queryer) (taskRunStartsFi
 	return state, nil
 }
 
-func (f *taskRunStartsFiller) begin(ctx context.Context, state taskRunStartsFillState) (bool, error) {
+func (f *taskRunStartsFiller) begin(ctx context.Context) (bool, error) {
 	owed, err := TaskRunStartsOwed(ctx, f.pool)
 	if err != nil {
 		return false, err
 	}
 	if owed {
-		return f.searchPlans(ctx, state)
+		_, _, err := f.search(ctx, versions.TaskRunStartsCursor{}, "")
+		return err == nil, err
 	}
 	if _, err := f.pool.Exec(ctx, `update public.task_run_starts_fill set swept = true`); err != nil {
 		return false, fmt.Errorf("record that the task run starts fill owes nothing at its first start: %w", err)
@@ -188,71 +206,110 @@ func (f *taskRunStartsFiller) begin(ctx context.Context, state taskRunStartsFill
 	return false, nil
 }
 
-func (f *taskRunStartsFiller) searchPlans(ctx context.Context, state taskRunStartsFillState) (bool, error) {
-	var recorded int64
+func (f *taskRunStartsFiller) search(ctx context.Context, position versions.TaskRunStartsCursor, artifactID string) (versions.TaskRunStartsCursor, []versions.TaskRunStartsDocument, error) {
+	var next versions.TaskRunStartsCursor
+	var documents []versions.TaskRunStartsDocument
+	var recorded, size int
 	err := f.batch(ctx, func(tx pgx.Tx) error {
-		var plans []string
-		position, searched := state.plans, false
-		for n := 0; n < taskRunStartsFillBatch && !searched; n += state.readSize {
-			if n > 0 && !f.fits() {
-				break
-			}
-			var found []string
-			var last versions.TaskRunStartsCursor
-			if err := f.timed(func() error {
-				var err error
-				found, last, err = versions.FindTaskRunPlanPage(ctx, tx, position, state.readSize)
-				return err
-			}); err != nil {
-				return err
-			}
-			plans = append(plans, found...)
-			if searched = last.ArtifactID == ""; !searched {
-				position = last
-			}
-		}
-		tag, err := tx.Exec(ctx, `
-			insert into public.task_run_starts_fill_plans (artifact_id) select unnest($1::uuid[])
-			on conflict (artifact_id) do nothing`, plans)
+		var slowest time.Duration
+		var err error
+		documents, next, slowest, err = f.searchPages(ctx, tx, position, artifactID)
 		if err != nil {
-			return fmt.Errorf("record plan documents: %w", err)
+			return err
 		}
-		recorded = tag.RowsAffected()
-		if searched {
-			_, err = tx.Exec(ctx, `update public.task_run_starts_fill set plans_done = true`)
-		} else {
-			_, err = tx.Exec(ctx, `update public.task_run_starts_fill set plans_artifact_id = $1::uuid, plans_number = $2`,
-				position.ArtifactID, position.Number)
+		if artifactID != "" {
+			plan := len(documents) != 0 && documents[0].Plan
+			documents = nil
+			if plan || next.ArtifactID == "" {
+				next = versions.TaskRunStartsCursor{}
+				documents = []versions.TaskRunStartsDocument{{ArtifactID: artifactID, Plan: plan}}
+			}
 		}
-		return err
+		if recorded, err = recordTaskRunStartsDocuments(ctx, tx, documents); err != nil {
+			return err
+		}
+		size = f.grown(slowest)
+		var at, number any
+		if next.ArtifactID != "" {
+			at, number = next.ArtifactID, next.Number
+		}
+		if _, err := tx.Exec(ctx, `
+			update public.task_run_starts_fill
+			set plans_done = plans_done or $1, plans_artifact_id = $2::uuid, plans_number = $3::integer, read_size = $4`,
+			artifactID == "" && at == nil, at, number, size); err != nil {
+			return fmt.Errorf("store the plan search's position: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
-		return false, err
+		return position, nil, err
 	}
+	f.readSize = size
 	f.fill.Batches++
-	f.fill.Plans += int(recorded)
-	return true, nil
+	f.fill.Plans += recorded
+	return next, documents, nil
 }
 
-func (f *taskRunStartsFiller) walk(ctx context.Context, state taskRunStartsFillState) (bool, error) {
-	var batch taskRunStartsBatch
-	err := f.batch(ctx, func(tx pgx.Tx) error {
-		var err error
-		if batch, err = f.fillRows(ctx, tx, state.cursor, "", state.readSize); err != nil {
-			return err
+func (f *taskRunStartsFiller) searchPages(ctx context.Context, tx pgx.Tx, position versions.TaskRunStartsCursor, artifactID string) ([]versions.TaskRunStartsDocument, versions.TaskRunStartsCursor, time.Duration, error) {
+	var documents []versions.TaskRunStartsDocument
+	var slowest time.Duration
+	for n := 0; n < taskRunStartsFillBatch; n += f.readSize {
+		if n > 0 && !f.fits() {
+			break
 		}
-		if batch.cursor.ArtifactID == "" {
-			_, err = tx.Exec(ctx, `update public.task_run_starts_fill
-				set swept = true, artifact_id = null, number = null, recalculated_starts = null`)
+		var found []versions.TaskRunStartsDocument
+		var last versions.TaskRunStartsCursor
+		took, err := f.timed(func() error {
+			var err error
+			found, last, err = versions.FindTaskRunPlanPage(ctx, tx, position, artifactID, f.readSize)
 			return err
+		})
+		if err != nil {
+			return nil, position, 0, err
 		}
-		return storeTaskRunStartsPosition(ctx, tx, batch.cursor)
-	})
-	if err != nil {
-		return false, err
+		slowest = max(slowest, took)
+		for _, document := range found {
+			if end := len(documents) - 1; end >= 0 && documents[end].ArtifactID == document.ArtifactID {
+				documents[end].Plan = documents[end].Plan || document.Plan
+			} else {
+				documents = append(documents, document)
+			}
+		}
+		position = last
+		if last.ArtifactID == "" || artifactID != "" && len(documents) != 0 && documents[0].Plan {
+			break
+		}
 	}
-	f.committed(batch)
-	return true, nil
+	return documents, position, slowest, nil
+}
+
+func recordTaskRunStartsDocuments(ctx context.Context, tx pgx.Tx, documents []versions.TaskRunStartsDocument) (int, error) {
+	if len(documents) == 0 {
+		return 0, nil
+	}
+	ids, plans := make([]string, len(documents)), make([]bool, len(documents))
+	for i, document := range documents {
+		ids[i], plans[i] = document.ArtifactID, document.Plan
+	}
+	rows, err := tx.Query(ctx, `
+		insert into public.task_run_starts_fill_documents as d (artifact_id, plan)
+		select * from unnest($1::uuid[], $2::boolean[])
+		on conflict (artifact_id) do update set plan = true where excluded.plan and not d.plan
+		returning plan`, ids, plans)
+	if err != nil {
+		return 0, fmt.Errorf("record the documents the plan search read: %w", err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return 0, fmt.Errorf("record the documents the plan search read: %w", err)
+	}
+	plansRecorded := 0
+	for _, plan := range recorded {
+		if plan {
+			plansRecorded++
+		}
+	}
+	return plansRecorded, nil
 }
 
 func (f *taskRunStartsFiller) refill(ctx context.Context, state taskRunStartsFillState) (bool, error) {
@@ -261,6 +318,14 @@ func (f *taskRunStartsFiller) refill(ctx context.Context, state taskRunStartsFil
 		return false, err
 	}
 	if f.fill.Ended = !owed; !owed {
+		if state.cursor.ArtifactID == "" && state.plans.ArtifactID == "" {
+			return false, nil
+		}
+		if _, err := f.pool.Exec(ctx, `
+			update public.task_run_starts_fill
+			set artifact_id = null, number = null, recalculated_starts = null, plans_artifact_id = null, plans_number = null`); err != nil {
+			return false, fmt.Errorf("clear the task run starts fill's positions: %w", err)
+		}
 		return false, nil
 	}
 	documents, err := owedTaskRunStartsDocuments(ctx, f.pool)
@@ -268,34 +333,29 @@ func (f *taskRunStartsFiller) refill(ctx context.Context, state taskRunStartsFil
 		return false, err
 	}
 	stored := false
-	for _, document := range documents {
+	for _, owing := range documents {
 		if !f.fits() {
 			break
 		}
-		after, err := f.refillStart(ctx, document, state.cursor)
+		document, known, err := f.searchedDocument(ctx, state, owing.artifactID)
 		if err != nil {
 			return false, err
 		}
+		if !known {
+			return true, nil
+		}
+		after := versions.TaskRunStartsCursor{ArtifactID: owing.artifactID}
+		if state.cursor.ArtifactID == owing.artifactID && state.cursor.Number < owing.first {
+			after = state.cursor
+		}
 		for after.ArtifactID != "" {
 			if !f.fits() {
-				return stored, nil
+				return true, nil
 			}
-			var batch taskRunStartsBatch
-			if err := f.batch(ctx, func(tx pgx.Tx) error {
-				var err error
-				if batch, err = f.fillRows(ctx, tx, after, document.artifactID, state.readSize); err != nil {
-					return err
-				}
-				if batch.cursor.ArtifactID == "" {
-					_, err = tx.Exec(ctx, `update public.task_run_starts_fill
-						set artifact_id = null, number = null, recalculated_starts = null`)
-					return err
-				}
-				return storeTaskRunStartsPosition(ctx, tx, batch.cursor)
-			}); err != nil {
+			batch, err := f.fillBatch(ctx, after, &document)
+			if err != nil {
 				return false, err
 			}
-			f.committed(batch)
 			stored = stored || batch.filled > 0 || len(batch.unreadable) > 0
 			after = batch.cursor
 		}
@@ -303,41 +363,30 @@ func (f *taskRunStartsFiller) refill(ctx context.Context, state taskRunStartsFil
 	return stored, nil
 }
 
-func (f *taskRunStartsFiller) refillStart(ctx context.Context, document owedTaskRunStartsDocument, stored versions.TaskRunStartsCursor) (versions.TaskRunStartsCursor, error) {
-	var start versions.TaskRunStartsCursor
-	var recorded int64
-	err := f.batch(ctx, func(tx pgx.Tx) error {
-		recorded = 0
-		var unreadable int
-		var plan bool
-		if err := tx.QueryRow(ctx, `
-			select coalesce((select max(number) from public.task_run_starts_fill_unreadable
-			                 where artifact_id = $1::uuid and number < $2), 0),
-			       exists (select from public.task_run_starts_fill_plans where artifact_id = $1::uuid)`,
-			document.artifactID, document.first).Scan(&unreadable, &plan); err != nil {
-			return fmt.Errorf("read where the refill of document %s starts: %w", document.artifactID, err)
+func (f *taskRunStartsFiller) searchedDocument(ctx context.Context, state taskRunStartsFillState, artifactID string) (versions.TaskRunStartsDocument, bool, error) {
+	document := versions.TaskRunStartsDocument{ArtifactID: artifactID}
+	err := f.pool.QueryRow(ctx, `select plan from public.task_run_starts_fill_documents where artifact_id = $1::uuid`, artifactID).Scan(&document.Plan)
+	if err == nil {
+		return document, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return document, false, fmt.Errorf("read whether document %s holds a plan task: %w", artifactID, err)
+	}
+	var position versions.TaskRunStartsCursor
+	if state.plans.ArtifactID == artifactID {
+		position = state.plans
+	}
+	for f.fits() {
+		next, documents, err := f.search(ctx, position, artifactID)
+		if err != nil {
+			return document, false, err
 		}
-		start = versions.TaskRunStartsCursor{ArtifactID: document.artifactID, Number: max(document.first-3, 0)}
-		if unreadable > 0 {
-			start.Number = unreadable - 1
+		if next.ArtifactID == "" {
+			return documents[0], true, nil
 		}
-		if stored.ArtifactID == document.artifactID && stored.Number >= start.Number && stored.Number < document.first {
-			start = stored
-		}
-		if plan {
-			return nil
-		}
-		plans, err := versions.FindTaskRunPlanHistories(ctx, tx, document.artifactID)
-		if err != nil || len(plans) == 0 {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `insert into public.task_run_starts_fill_plans (artifact_id) values ($1::uuid) on conflict (artifact_id) do nothing`,
-			document.artifactID)
-		recorded = tag.RowsAffected()
-		return err
-	})
-	f.fill.Plans += int(recorded)
-	return start, err
+		position = next
+	}
+	return document, false, nil
 }
 
 func owedTaskRunStartsDocuments(ctx context.Context, q Queryer) ([]owedTaskRunStartsDocument, error) {
@@ -357,47 +406,85 @@ func owedTaskRunStartsDocuments(ctx context.Context, q Queryer) ([]owedTaskRunSt
 	return documents, nil
 }
 
-func storeTaskRunStartsPosition(ctx context.Context, tx pgx.Tx, cursor versions.TaskRunStartsCursor) error {
-	var recalculated any
-	if cursor.RecalculatedStarts != nil {
-		recalculated = cursor.RecalculatedStarts
+func (f *taskRunStartsFiller) fillBatch(ctx context.Context, after versions.TaskRunStartsCursor, document *versions.TaskRunStartsDocument) (taskRunStartsBatch, error) {
+	var batch taskRunStartsBatch
+	err := f.batch(ctx, func(tx pgx.Tx) error {
+		artifactID, documents := "", []versions.TaskRunStartsDocument(nil)
+		var err error
+		if document != nil {
+			artifactID, documents = document.ArtifactID, []versions.TaskRunStartsDocument{*document}
+		} else if documents, err = walkedTaskRunStartsDocuments(ctx, tx, after); err != nil {
+			return err
+		}
+		if batch, err = f.fillRows(ctx, tx, after, artifactID, documents); err != nil {
+			return err
+		}
+		var at, number, recalculated any
+		if batch.cursor.ArtifactID != "" {
+			at, number = batch.cursor.ArtifactID, batch.cursor.Number
+			if batch.cursor.RecalculatedStarts != nil {
+				recalculated = batch.cursor.RecalculatedStarts
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			update public.task_run_starts_fill
+			set artifact_id = $1::uuid, number = $2::integer, recalculated_starts = $3::jsonb,
+			    swept = swept or $1::uuid is null, read_size = $4`,
+			at, number, recalculated, batch.readSize); err != nil {
+			return fmt.Errorf("store the task run starts fill's position: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return taskRunStartsBatch{}, err
 	}
-	_, err := tx.Exec(ctx, `update public.task_run_starts_fill set artifact_id = $1::uuid, number = $2, recalculated_starts = $3`,
-		cursor.ArtifactID, cursor.Number, recalculated)
-	return err
+	f.readSize = batch.readSize
+	f.committed(batch)
+	return batch, nil
 }
 
-func (f *taskRunStartsFiller) fillRows(ctx context.Context, tx pgx.Tx, after versions.TaskRunStartsCursor, artifactID string, size int) (taskRunStartsBatch, error) {
+func walkedTaskRunStartsDocuments(ctx context.Context, tx pgx.Tx, after versions.TaskRunStartsCursor) ([]versions.TaskRunStartsDocument, error) {
 	rows, err := tx.Query(ctx, `
-		select artifact_id::text from public.task_run_starts_fill_plans
+		select artifact_id::text, plan from public.task_run_starts_fill_documents
 		where artifact_id >= $1::uuid order by artifact_id limit $2`,
 		cmp.Or(after.ArtifactID, "00000000-0000-0000-0000-000000000000"), taskRunStartsFillBatch+1)
 	if err != nil {
-		return taskRunStartsBatch{}, fmt.Errorf("read the plan documents the fill recorded: %w", err)
+		return nil, fmt.Errorf("read the documents the plan search recorded: %w", err)
 	}
-	plans, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (versions.TaskRunStartsDocument, error) {
+		var document versions.TaskRunStartsDocument
+		err := row.Scan(&document.ArtifactID, &document.Plan)
+		return document, err
+	})
 	if err != nil {
-		return taskRunStartsBatch{}, fmt.Errorf("read the plan documents the fill recorded: %w", err)
+		return nil, fmt.Errorf("read the documents the plan search recorded: %w", err)
 	}
+	return documents, nil
+}
+
+func (f *taskRunStartsFiller) fillRows(ctx context.Context, tx pgx.Tx, after versions.TaskRunStartsCursor, artifactID string, documents []versions.TaskRunStartsDocument) (taskRunStartsBatch, error) {
 	var passedOver []unreadableTaskRunStarts
-	passOver := func(version versions.TaskRunStartsCursor, err error) {
-		passedOver = append(passedOver, unreadableTaskRunStarts{version: version, err: err})
+	passOver := func(version versions.TaskRunStartsCursor, class string) {
+		passedOver = append(passedOver, unreadableTaskRunStarts{version: version, class: class})
 	}
 	var values []versions.TaskRunStartsValue
+	var slowest time.Duration
 	cursor := after
-	for n := 0; n < taskRunStartsFillBatch; n += size {
+	for n := 0; n < taskRunStartsFillBatch; n += f.readSize {
 		if n > 0 && !f.fits() {
 			break
 		}
 		var next versions.TaskRunStartsCursor
 		var computed []versions.TaskRunStartsValue
-		if err := f.timed(func() error {
+		took, err := f.timed(func() error {
 			var err error
-			next, computed, err = versions.ComputeTaskRunStarts(ctx, tx, cursor, artifactID, plans, size, passOver)
+			next, computed, err = versions.ComputeTaskRunStarts(ctx, tx, cursor, artifactID, documents, f.readSize, passOver)
 			return err
-		}); err != nil {
+		})
+		if err != nil {
 			return taskRunStartsBatch{}, fmt.Errorf("fill task run starts after version %d of document %q: %w", cursor.Number, cursor.ArtifactID, err)
 		}
+		slowest = max(slowest, took)
 		values, cursor = append(values, computed...), next
 		if next.ArtifactID == "" {
 			break
@@ -411,11 +498,7 @@ func (f *taskRunStartsFiller) fillRows(ctx context.Context, tx pgx.Tx, after ver
 	if err != nil {
 		return taskRunStartsBatch{}, err
 	}
-	return taskRunStartsBatch{cursor: cursor, filled: filled, unreadable: recorded}, nil
-}
-
-func unreadableTaskRunStartsClass(err error) string {
-	return cmp.Or(pmdoc.RefusalClass(err), err.Error())
+	return taskRunStartsBatch{cursor: cursor, filled: filled, unreadable: recorded, readSize: f.grown(slowest)}, nil
 }
 
 func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unreadableTaskRunStarts) ([]unreadableTaskRunStarts, error) {
@@ -424,36 +507,28 @@ func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unrea
 	}
 	artifacts, numbers, classes := make([]string, len(found)), make([]int, len(found)), make([]string, len(found))
 	for i, version := range found {
-		artifacts[i], numbers[i], classes[i] = version.version.ArtifactID, version.version.Number, unreadableTaskRunStartsClass(version.err)
+		artifacts[i], numbers[i], classes[i] = version.version.ArtifactID, version.version.Number, version.class
 	}
 	rows, err := tx.Query(ctx, `
-		insert into public.task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
-		select v.id, v.artifact_id, v.number, found.error
-		from unnest($1::uuid[], $2::integer[], $3::text[]) as found (artifact_id, number, error)
-		join artifact_versions v on v.artifact_id = found.artifact_id and v.number = found.number
-		on conflict (version_id) do nothing
-		returning artifact_id::text, number`, artifacts, numbers, classes)
+		with recorded as (
+			insert into public.task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
+			select v.id, v.artifact_id, v.number, found.error
+			from unnest($1::uuid[], $2::integer[], $3::text[]) as found (artifact_id, number, error)
+			join artifact_versions v on v.artifact_id = found.artifact_id and v.number = found.number
+			on conflict (version_id) do nothing
+			returning artifact_id, number, error
+		)
+		select artifact_id::text, number, error from recorded order by artifact_id, number`, artifacts, numbers, classes)
 	if err != nil {
 		return nil, fmt.Errorf("record the versions whose task run starts cannot be read: %w", err)
 	}
-	type key struct {
-		artifactID string
-		number     int
-	}
-	inserted := map[key]bool{}
-	var artifactID string
-	var number int
-	if _, err := pgx.ForEachRow(rows, []any{&artifactID, &number}, func() error {
-		inserted[key{artifactID, number}] = true
-		return nil
-	}); err != nil {
+	recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unreadableTaskRunStarts, error) {
+		var version unreadableTaskRunStarts
+		err := row.Scan(&version.version.ArtifactID, &version.version.Number, &version.class)
+		return version, err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("record the versions whose task run starts cannot be read: %w", err)
-	}
-	var recorded []unreadableTaskRunStarts
-	for _, version := range found {
-		if inserted[key{version.version.ArtifactID, version.version.Number}] {
-			recorded = append(recorded, version)
-		}
 	}
 	return recorded, nil
 }
@@ -465,7 +540,7 @@ func (f *taskRunStartsFiller) committed(batch taskRunStartsBatch) {
 	for _, version := range batch.unreadable {
 		if version.version.ArtifactID != f.reported {
 			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.version.ArtifactID,
-				"version", version.version.Number, "error", unreadableTaskRunStartsClass(version.err))
+				"version", version.version.Number, "error", version.class)
 			f.reported = version.version.ArtifactID
 		}
 	}

@@ -189,7 +189,7 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 	var after dispatchversions.TaskRunStartsCursor
 	for {
 		var unreadablePrefix []int
-		deferUnreadable := func(version dispatchversions.TaskRunStartsCursor, _ error) {
+		deferUnreadable := func(version dispatchversions.TaskRunStartsCursor, _ string) {
 			if version.Number < first {
 				unreadablePrefix = append(unreadablePrefix, version.Number)
 			}
