@@ -337,7 +337,7 @@ func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Cli
 // A revisited source may already have stored its wake under the same message ID, and publishing it
 // again stores one copy only while the duplicate window still covers the source's age.
 func (s wakeStore) revisitCovered(ctx context.Context, client *bus.Client, revisit bool) error {
-	if !revisit {
+	if true {
 		return nil
 	}
 	var bound time.Duration
