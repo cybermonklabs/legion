@@ -67,7 +67,8 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
   Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
 - Take deployment resource identifiers from configuration.
-  Use example values in local test rigs.
+  For example, require the broker writer's service account as an input and supply an example account in the local test rig.
+  Comments and documentation may describe deployment resources within the privacy rule above.
 
 - Do not add comments except documentation comments on exported names and tool directives.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.

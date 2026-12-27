@@ -16,7 +16,7 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release the fixture pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use the fixture's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
@@ -125,7 +125,7 @@ It holds:
 
 - `model.txt`;
 
-- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
+- `listener.txt`: both pins, the fixture's listener image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
 
@@ -202,13 +202,14 @@ To reproduce a deployment's listener and its grants, get the inputs from that de
 4. Use the deployed infrastructure package version as `PinnedGrantsRelease`, with the `envoy-infra-v` prefix, and resolve its tag to `PinnedGrantsRevision` with `gh api repos/cybermonklabs/legion/git/ref/tags/<tag>`.
 
 5. Read the session-age setting again whenever the pins move.
-   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that production's listener uses.
+   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that the target deployment's listener uses.
    If no setting exists, read `session_max_age` from the running listener's `/healthz`.
    This value is the session bucket's actual age.
    Do not use `session.BucketMaxAge` at `PinnedRevision` alone.
    A session bucket that already exists keeps its age until the setting changes it.
 
-Update `pinned.go` and `rigSessionAge` together when changing the fixture's target deployment or versions.
+Before each rig proof, re-read both pins and the session age from the target deployment's operator.
+If any value has changed, update `pinned.go` and `rigSessionAge` together in a separate pull request.
 `lib/live-rig.sh` reads the pins from `pinned.go` and requires full commit revisions.
 The checked-in fixture uses a 2-hour session age.
 The smoke prints both pins in `listener.txt` and in its first step's note.

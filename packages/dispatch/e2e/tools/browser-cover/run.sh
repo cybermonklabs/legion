@@ -42,7 +42,7 @@ trap '
   if m delete job "$job" --ignore-not-found --wait=false > /dev/null 2>&1; then
     note "deleted Job $job on the manager"
   else
-    note "could not delete Job $job: $(printf "kubectl --context %q -n %q delete job %q" "$mctx" "$NS" "$job")"
+    note "could not delete Job $job. Use the same KUBECONFIG and manager context $mctx, namespace $NS. Verify the Job identity before retrying cleanup."
   fi
   note "the manifest and the pod log stay in $work"
 ' EXIT

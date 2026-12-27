@@ -29,7 +29,13 @@ case "$context:$*" in
   'worker-read:get pods '*) echo coverage-pod ;;
   'worker-read:get pod coverage-pod '*) echo terminated ;;
   'worker-read:logs '*) [[ -z ${BS_LOG_PROJECT:-} ]] || exit 1; cat "$HOME/report" ;;
-  'manager:delete job coverage '*) touch "$HOME/deleted" ;;
+  'manager:delete job coverage '*)
+    if [[ -n ${REFUSE_DELETE:-} ]]; then
+      [[ ${KUBECONFIG:-} == "$HOME/selected config" ]] || exit 95
+      touch "$HOME/refused"
+      exit 1
+    fi
+    touch "$HOME/deleted" ;;
   *) exit 94 ;;
 esac
 SH
@@ -90,5 +96,21 @@ for project in '' example-logs; do
   cmp "$work/out.json" "$work/result-stub-1.json"
   [[ -f $work/deleted ]] || fail 'missing manager cleanup'
   if [[ -n $project ]]; then [[ -f $work/cloud ]]; else [[ ! -f $work/cloud ]]; fi
+done
+export KUBECONFIG="$work/default config"
+for worker in worker other; do
+  rm -f "$work/refused"
+  rc=0
+  KUBECONFIG="$work/selected config" REFUSE_DELETE=1 BS_WORKER_CONTEXTS="{\"$worker\":\"worker-read\"}" shard || rc=$?
+  [[ -e $work/refused ]] || fail 'delete did not use the original kubeconfig'
+  if [[ $worker == worker ]]; then
+    [[ $rc == 0 ]] || fail 'delete refusal lost successful result'
+    cmp "$work/out.json" "$work/result-stub-1.json"
+  else
+    [[ $rc == 2 ]] || fail 'delete refusal lost worker failure'
+  fi
+  grep -Fq 'same KUBECONFIG' "$work/output" || fail 'cleanup omitted the original kubeconfig requirement'
+  grep -Fq 'context manager, namespace off' "$work/output" || fail 'cleanup omitted its target'
+  ! grep -qE 'kubectl .*delete|selected config|default config' "$work/output" || fail 'cleanup printed a bare delete or kubeconfig path'
 done
 echo 'PASS: admission, placement, assembled row and both log transports, cleanup and failed shards'
