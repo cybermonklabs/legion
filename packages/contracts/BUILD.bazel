@@ -284,15 +284,6 @@ exports_files(
 )
 
 filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//visibility:private"],
-)
-
-filegroup(
     name = "all_files",
     srcs = glob(
         ["**"],

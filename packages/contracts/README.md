@@ -1,8 +1,7 @@
 # @legion/contracts
 
-This package has no release of its own, so nothing renders its changelog entries:
-each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
-`CHANGELOG.md` is the history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries.
+`CHANGELOG.md` is history.
 
 ## Browser imports
 
