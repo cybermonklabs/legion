@@ -11,12 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/people",
 	Auth:    authAny,
-<<<<<<< 05a4f6ee
 	Sight:   sightOpenOnly,
-||||||| d853902591c6066fe414bd7f2036c97f2a665487
-=======
-	Sight:   sightUntilPrivate,
->>>>>>> origin/legion/i19-e812
 	Description: fmt.Sprintf("List signed-in people as [{name, email}], sorted by email. Any authenticated "+
 		"credential permitted to read the present can use this directory. Name is null until a sign-in "+
 		"supplies a name claim. A stored name keeps at most %d Unicode code points (peoplestore.MaxPersonNameRunes) "+

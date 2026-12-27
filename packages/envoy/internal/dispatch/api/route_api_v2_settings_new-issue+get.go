@@ -10,17 +10,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/settings/new-issue", Auth: authAny, Versions: onlyV2,
-<<<<<<< 05a4f6ee
-		Sight:      sightDeployment,
-		Read:       declaredRead("GET /api/v1/settings/new-issue"),
+		Sight:      sightFiltered,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsNewIssueSettings},
-||||||| d853902591c6066fe414bd7f2036c97f2a665487
-		Sight: sightDeployment,
-		Read:  declaredRead("GET /api/v1/settings/new-issue"),
-=======
-		Sight: sightFiltered,
-		Read:  declaredRead("GET /api/v1/settings/new-issue"),
->>>>>>> origin/legion/i19-e812
+		Read:       declaredRead("GET /api/v1/settings/new-issue"),
 		Description: "What the dashboard's search bar files a person's unmatched typed words as: " +
 			"the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, " +
 			"DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, " +

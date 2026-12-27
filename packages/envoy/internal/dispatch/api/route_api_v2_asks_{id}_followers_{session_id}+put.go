@@ -25,19 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.AskFollower{}},
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
 		IDs: v2AskIDs(),
-<<<<<<< 05a4f6ee
-		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
-			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
-		},
-||||||| d853902591c6066fe414bd7f2036c97f2a665487
-		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
-		},
-=======
 		Refusals: envoyListenerRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followerSessionUnseenRefusal, followOfAnotherSessionRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followerSessionUnseenRefusal, followOfAnotherSessionRefusal, sessionOutsideProjectRefusal,
 		),
->>>>>>> origin/legion/i19-e812
 	}
 })
