@@ -930,8 +930,10 @@ export function createLegionTool(deps: {
         "On `SIGNOFF_CHILD_OPEN`, resolve the named children.\n" +
         "\n#### Children\n\n" +
         "- To end a child you own before its work merges, write the status in Dispatch. " +
-        "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work, a fold or work no longer needed. " +
-        "For a fold, name the issue that takes the work. " +
+        "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work or work no longer needed. " +
+        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
+        "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker first: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +

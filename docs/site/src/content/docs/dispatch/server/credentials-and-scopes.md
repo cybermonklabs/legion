@@ -431,7 +431,12 @@ Dispatch reads it as the proof of the daemon's own token on each write of an iss
 `isIssueDaemon` is the check each of those writes makes of its writer, and two writes ask more: a handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`), and where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in every project.
+With `proven_sessions` enabled, moving Legion work to `triage`, `icebox`, `backlog` or `done`, or changing its parent, generally requires a person or the project's proven controller.
+A proven managing architect can park an active child, resume its own eligible park, or move work within its own Legion tree.
+The daemon's status writes follow the parent-status rule.
+That rule also covers child status and root backlog moves in listed projects. [Statuses](/legion/dispatch/issues-and-projects/#statuses)
+Other issue writes follow the project's normal permissions.
 
 ## Project scope
 

@@ -271,6 +271,9 @@ func newBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *bro
 func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *brokerTokenRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
+	options = append([]func(*ciphertoken.Options){func(opts *ciphertoken.Options) {
+		opts.Origins = slices.Concat(opts.Origins, serving.servedOrigins)
+	}}, options...)
 	serving.brokerTokens = stubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := newRegisteredTestServer(t, serving)
 	return &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}

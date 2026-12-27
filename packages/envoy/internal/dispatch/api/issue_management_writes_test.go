@@ -1,0 +1,725 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type managementProject struct {
+	name    string
+	serving testServerOptions
+}
+
+var (
+	listedProject = managementProject{name: "a project the parent-status rule lists, with issue-create enforcement off",
+		serving: testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, issueCreateScope: false}}
+	unlistedProject = managementProject{name: "a project the parent-status rule does not list, with issue-create enforcement off",
+		serving: testServerOptions{issueCreateScope: false}}
+	managementProjects = []managementProject{listedProject, unlistedProject}
+)
+
+type managementWriter struct {
+	name    string
+	as      legionCredential
+	allowed bool
+}
+
+func unprovenArchitect(rig *legionStatusRig) managementWriter {
+	return managementWriter{name: "an unproven session naming the architect on the shared token",
+		as: legionCredential{send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": childStatusArchitect})}}
+}
+
+const (
+	implementerOfTheRoot       = "ses-implementer-of-the-root"
+	taskHolderOfTheChild       = "ses-task-holder-of-the-child"
+	architectOfAnotherTree     = "ses-architect-of-another-tree"
+	controllerOfAnotherProject = "the controller of another project"
+)
+
+func managementWriters(t *testing.T, rig *legionStatusRig) []managementWriter {
+	t.Helper()
+	return baseWriters(t, rig, false)
+}
+
+func baseWriters(t *testing.T, rig *legionStatusRig, managingArchitect bool) []managementWriter {
+	t.Helper()
+	return []managementWriter{
+		unprovenArchitect(rig),
+		{name: "the proven managing architect", as: rig.provenSession(t, childStatusArchitect), allowed: managingArchitect},
+		{name: "a person", as: rig.credential(t, "a personal token holding person"), allowed: true},
+		{name: "the project's controller", as: rig.provenSession(t, childStatusController), allowed: true},
+	}
+}
+
+func treeWriters(t *testing.T, rig *legionStatusRig, managingArchitect bool) []managementWriter {
+	t.Helper()
+	return append(baseWriters(t, rig, managingArchitect),
+		managementWriter{name: "the proven architect of another tree", as: rig.provenSession(t, architectOfAnotherTree)},
+		managementWriter{name: "a proven implementer published on the root, no architect", as: rig.provenSession(t, implementerOfTheRoot)},
+		managementWriter{name: "the proven holder of the child's task, by claim and works_step alone", as: rig.provenSession(t, taskHolderOfTheChild)},
+		managementWriter{name: controllerOfAnotherProject, as: rig.brokerCredential(t, controllerOfAnotherProject, func(answer *ciphertoken.Introspection) {
+			answer.Session = childStatusController
+			answer.Projects = []string{legionOtherProject}
+		})},
+	)
+}
+
+type managedTree struct {
+	root, child, sibling, other string
+}
+
+func (tree managedTree) keys() []string {
+	return slices.DeleteFunc([]string{tree.root, tree.child, tree.sibling, tree.other}, func(key string) bool { return key == "" })
+}
+
+type treeShape struct {
+	child           string
+	whole           bool
+	sharedArchitect bool
+}
+
+var (
+	rootOnly               = treeShape{}
+	workingChild           = treeShape{child: "in_progress"}
+	closedChild            = treeShape{child: "done"}
+	wholeTree              = treeShape{child: "in_progress", whole: true}
+	twoTreesOfOneArchitect = treeShape{child: "in_progress", whole: true, sharedArchitect: true}
+)
+
+func (rig *legionStatusRig) managedTree(t *testing.T, shape treeShape) managedTree {
+	t.Helper()
+	tree := managedTree{root: rig.issue(t, []string{"legion"}, "", "in_progress")}
+	rootHolders := []issueRoleHolder{architectOf(childStatusArchitect)}
+	if shape.whole {
+		rootHolders = append(rootHolders, issueRoleHolder{Role: "implementer", Session: implementerOfTheRoot})
+	}
+	rig.publishRoles(t, tree.root, rootHolders...)
+	if shape.child != "" {
+		tree.child = rig.issue(t, nil, tree.root, shape.child)
+	}
+	if shape.whole {
+		requireTaken(t, "the daemon publishes the child's task holder", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+			"/api/v2/issues/"+tree.child+"/role-holder-session-set", map[string]any{"holders": []issueRoleHolderSetEntry{
+				{Role: "implementer", Session: taskHolderOfTheChild, Claim: claimTokenOf(tree.child, "implementer"), WorksStep: true},
+			}}), http.StatusOK)
+		tree.sibling = rig.issue(t, nil, tree.root, "todo")
+		tree.other = rig.issue(t, []string{"legion"}, "", "in_progress")
+		otherArchitect := architectOfAnotherTree
+		if shape.sharedArchitect {
+			otherArchitect = childStatusArchitect
+		}
+		rig.publishRoles(t, tree.other, architectOf(otherArchitect))
+	}
+	return tree
+}
+
+type loadHold struct {
+	holding atomic.Pointer[string]
+	reached chan struct{}
+	let     func()
+}
+
+func holdIssueLoad(t *testing.T, serving *testServerOptions) *loadHold {
+	t.Helper()
+	release, let := heldUntilReleased(t)
+	hold := &loadHold{reached: make(chan struct{}), let: let}
+	reach := sync.OnceFunc(func() { close(hold.reached) })
+	serving.testHooks = true
+	serving.afterIssueLoad = func(ctx context.Context, key string) {
+		held := hold.holding.Load()
+		if held == nil || *held != key || !hold.holding.CompareAndSwap(held, nil) {
+			return
+		}
+		reach()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	return hold
+}
+
+func (hold *loadHold) on(key string) { hold.holding.Store(&key) }
+
+func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *legionStatusRig, pid uint32, what string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	return testwait.UntilPolling(t, 5*time.Millisecond, what+" (what was last read)", func() (*httptest.ResponseRecorder, bool) {
+		select {
+		case answer := <-answered:
+			return answer, true
+		default:
+		}
+		var queued bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select exists (
+				select 1 from pg_stat_activity a
+				where a.datname = current_database() and a.application_name = $2 and a.pid = any(pg_blocking_pids($1::int))
+			)`, int64(pid), IssuePatchApplicationName).Scan(&queued); err != nil {
+			t.Fatalf("read what blocks backend %d: %v", pid, err)
+		}
+		return nil, queued
+	})
+}
+
+type managementSend func(t *testing.T, rig *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder
+
+type managementWrite struct {
+	name  string
+	shape treeShape
+	send  managementSend
+	after func(t *testing.T, read ruleRig, tree managedTree)
+}
+
+type rigCase struct {
+	name string
+	run  func(t *testing.T, rig *legionStatusRig)
+}
+
+func requireManagementWrites(t *testing.T, project managementProject, writers func(*testing.T, *legionStatusRig) []managementWriter, writes []managementWrite, also ...rigCase) {
+	t.Helper()
+	t.Run(project.name, func(t *testing.T) {
+		t.Parallel()
+		rig := provenSessionsRigOn(t, project.serving)
+		for _, extra := range also {
+			t.Run(extra.name, func(t *testing.T) { extra.run(t, rig) })
+		}
+		each := writers(t, rig)
+		for _, write := range writes {
+			for _, writer := range each {
+				t.Run(write.name+"/"+writer.name, func(t *testing.T) {
+					tree := rig.managedTree(t, write.shape)
+					before := childStatusSnapshotOf(t, rig, tree.keys()...)
+					response := write.send(t, rig, writer.as, tree)
+					if !writer.allowed {
+						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+						requireChildStatusUnchanged(t, rig, before, tree.keys()...)
+						return
+					}
+					requireTaken(t, write.name+" by "+writer.name, response, http.StatusOK)
+					write.after(t, ruleRig{database: rig.database}, tree)
+				})
+			}
+		}
+	})
+}
+
+// TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree (R38, v-boundaries): in
+// a project whose proven sessions are on, listed under the parent-status rule or not, and whatever
+// the issue-create setting, an unproven session naming the managing architect on the shared token,
+// the proven managing architect, the proven architect of another tree, a proven implementer
+// published on the root (no architect role), the proven holder of the child's task (claim and
+// works_step alone) and the controller of another project are each refused 403
+// STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they clear a Legion child's parent
+// on either PATCH route, unlink the open children of a Legion root through either status-change
+// route, move the child under the root of another Legion tree, or move it under the root of
+// another tree the same architect manages; a person and the project's proven controller make each
+// write.
+func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t *testing.T) {
+	t.Parallel()
+	clearParent := func(version string) managementSend {
+		return func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+			return as.send(t, http.MethodPatch, "/api/"+version+"/issues/"+tree.child, map[string]any{"parent": nil})
+		}
+	}
+	away := func(version string) managementSend {
+		return func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+			return as.send(t, http.MethodPatch, "/api/"+version+"/issues/"+tree.child, map[string]any{"parent": tree.other})
+		}
+	}
+	cleared := func(t *testing.T, read ruleRig, tree managedTree) {
+		t.Helper()
+		read.requireIssue(t, tree.child, "in_progress", "")
+		read.requireIssue(t, tree.sibling, "todo", tree.root)
+	}
+	unlinked := func(t *testing.T, read ruleRig, tree managedTree) {
+		t.Helper()
+		read.requireIssue(t, tree.child, "in_progress", "")
+		read.requireIssue(t, tree.sibling, "todo", "")
+		read.requireIssue(t, tree.root, "in_progress", "")
+	}
+	movedAway := func(t *testing.T, read ruleRig, tree managedTree) {
+		t.Helper()
+		read.requireIssue(t, tree.child, "in_progress", tree.other)
+	}
+	writes := []managementWrite{
+		{name: "clear on PATCH /api/v1", shape: wholeTree, send: clearParent("v1"), after: cleared},
+		{name: "clear on PATCH /api/v2", shape: wholeTree, send: clearParent("v2"), after: cleared},
+		{name: "unlink_children on POST /api/v1 status-change", shape: wholeTree, after: unlinked,
+			send: func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+				return as.send(t, http.MethodPost, legionStatusChangePath(tree.root), map[string]any{"status": "in_progress", "unlink_children": true})
+			}},
+		{name: "unlink_children on PATCH /api/v2", shape: wholeTree, after: unlinked,
+			send: func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+				return as.send(t, http.MethodPatch, "/api/v2/issues/"+tree.root, map[string]any{"status": "in_progress", "unlink_children": true})
+			}},
+		{name: "transfer away on PATCH /api/v1", shape: wholeTree, send: away("v1"), after: movedAway},
+		{name: "transfer away on PATCH /api/v2", shape: wholeTree, send: away("v2"), after: movedAway},
+		{name: "transfer to another tree of the same architect on PATCH /api/v2", shape: twoTreesOfOneArchitect, send: away("v2"), after: movedAway},
+	}
+	projects := append(slices.Clone(managementProjects), managementProject{
+		name: "a project the parent-status rule does not list, with issue-create enforcement on", serving: testServerOptions{issueCreateScope: true},
+	})
+	for _, project := range projects {
+		requireManagementWrites(t, project, func(t *testing.T, rig *legionStatusRig) []managementWriter {
+			return treeWriters(t, rig, false)
+		}, writes)
+	}
+}
+
+func statusManagementWrites(shape treeShape, what string, target func(managedTree) string, status string, after func(t *testing.T, read ruleRig, tree managedTree, route childStatusRoute)) []managementWrite {
+	writes := make([]managementWrite, 0, len(childStatusRoutes))
+	for _, route := range childStatusRoutes {
+		writes = append(writes, managementWrite{
+			name:  status + " of " + what + " on the " + route.name,
+			shape: shape,
+			send: func(t *testing.T, rig *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+				return route.write(t, rig, as, target(tree), status, false)
+			},
+			after: func(t *testing.T, read ruleRig, tree managedTree) { after(t, read, tree, route) },
+		})
+	}
+	return writes
+}
+
+func managedChild(tree managedTree) string { return tree.child }
+
+func managedRoot(tree managedTree) string { return tree.root }
+
+func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
+	t.Helper()
+	for _, route := range childStatusRoutes {
+		if route.name == name {
+			return route
+		}
+	}
+	t.Fatalf("no status route is named %q", name)
+	return childStatusRoute{}
+}
+
+// TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork (R38, v-boundaries): in a project
+// whose proven sessions are on, listed under the parent-status rule or not, an unproven session
+// naming the managing architect on the shared token and the proven architect of the Legion root are
+// each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status route
+// (both PATCH routes, both cascades and both marked writes) when they move a working Legion child to
+// icebox or triage, or the architect's own Legion root to triage or backlog; a person and the
+// project's proven controller make each move.
+func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing.T) {
+	t.Parallel()
+	moved := func(status string) func(*testing.T, ruleRig, managedTree, childStatusRoute) {
+		return func(t *testing.T, read ruleRig, tree managedTree, _ childStatusRoute) {
+			t.Helper()
+			read.requireIssue(t, tree.child, status, tree.root)
+			read.requireIssue(t, tree.root, "in_progress", "")
+		}
+	}
+	rootMoved := func(status string) func(*testing.T, ruleRig, managedTree, childStatusRoute) {
+		return func(t *testing.T, read ruleRig, tree managedTree, _ childStatusRoute) {
+			t.Helper()
+			read.requireIssue(t, tree.root, status, "")
+		}
+	}
+	parked := func(t *testing.T, read ruleRig, tree managedTree, route childStatusRoute) {
+		t.Helper()
+		read.requireIssue(t, tree.root, "backlog", "")
+		child := "in_progress"
+		if route.cascade {
+			child = "backlog"
+		}
+		read.requireIssue(t, tree.child, child, tree.root)
+	}
+	for _, project := range managementProjects {
+		var writes []managementWrite
+		writes = append(writes, statusManagementWrites(workingChild, "the working child", managedChild, "icebox", moved("icebox"))...)
+		writes = append(writes, statusManagementWrites(workingChild, "the working child", managedChild, model.IssueStatusTriage, moved(model.IssueStatusTriage))...)
+		writes = append(writes, statusManagementWrites(rootOnly, "the root", managedRoot, model.IssueStatusTriage, rootMoved(model.IssueStatusTriage))...)
+		writes = append(writes, statusManagementWrites(workingChild, "the root", managedRoot, "backlog", parked)...)
+		requireManagementWrites(t, project, managementWriters, writes)
+	}
+}
+
+// TestWithProvenSessionsOnlyAPersonOrTheControllerMarksUnfinishedLegionWorkDone (R38, v-boundaries):
+// in a project whose proven sessions are on, listed under the parent-status rule or not, an unproven
+// session naming the managing architect on the shared token and the proven architect of the Legion
+// root are each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status
+// route when they close a working Legion child or the architect's own working Legion root; a person
+// and the project's proven controller close each. The daemon's own close of the working child on its
+// marked write still writes.
+func TestWithProvenSessionsOnlyAPersonOrTheControllerMarksUnfinishedLegionWorkDone(t *testing.T) {
+	t.Parallel()
+	closed := func(t *testing.T, read ruleRig, tree managedTree, _ childStatusRoute) {
+		t.Helper()
+		read.requireIssue(t, tree.child, "done", tree.root)
+	}
+	rootClosed := func(t *testing.T, read ruleRig, tree managedTree, _ childStatusRoute) {
+		t.Helper()
+		read.requireIssue(t, tree.root, "done", "")
+	}
+	for _, project := range managementProjects {
+		writes := statusManagementWrites(workingChild, "the working child", managedChild, "done", closed)
+		writes = append(writes, statusManagementWrites(rootOnly, "the root", managedRoot, "done", rootClosed)...)
+		requireManagementWrites(t, project, managementWriters, writes, rigCase{name: "the daemon's completion", run: func(t *testing.T, rig *legionStatusRig) {
+			tree := rig.managedTree(t, workingChild)
+			marked := childStatusRouteNamed(t, "v2 marked write")
+			requireTaken(t, "the daemon closes the working child", marked.write(t, rig, rig.credential(t, legionDaemonToken), tree.child, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, tree.child, "done", tree.root)
+		}})
+	}
+}
+
+// TestWithProvenSessionsOnlyAPersonOrTheControllerReopensAClosedLegionChildIntoAPark (R38): in a
+// project whose proven sessions are on, listed under the parent-status rule or not, an unproven
+// session naming the managing architect on the shared token and the proven managing architect are
+// each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they move a closed
+// Legion child to icebox or backlog; a person and the project's proven controller move it.
+func TestWithProvenSessionsOnlyAPersonOrTheControllerReopensAClosedLegionChildIntoAPark(t *testing.T) {
+	t.Parallel()
+	reopened := func(status string) func(*testing.T, ruleRig, managedTree) {
+		return func(t *testing.T, read ruleRig, tree managedTree) {
+			t.Helper()
+			read.requireIssue(t, tree.child, status, tree.root)
+		}
+	}
+	reopen := func(version, status string) managementWrite {
+		return managementWrite{name: status + " of a closed child on PATCH /api/" + version, shape: closedChild, after: reopened(status),
+			send: func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+				return as.send(t, http.MethodPatch, "/api/"+version+"/issues/"+tree.child, map[string]any{"status": status})
+			}}
+	}
+	for _, project := range managementProjects {
+		requireManagementWrites(t, project, managementWriters, []managementWrite{reopen("v1", "backlog"), reopen("v2", "icebox")})
+	}
+}
+
+// TestWithProvenSessionsTheManagingArchitectParksItsWorkingChild (R35, and R38 names no backlog): in
+// a project whose proven sessions are on and that the parent-status rule does not list, the proven
+// managing architect moves its working child to backlog; the same move is refused 403
+// STATUS_WRITE_NOT_PERMITTED, changing no issue or event, to an unproven session naming that
+// architect on the shared token, to the proven architect of another Legion tree, to a proven
+// implementer published on the root (no architect role), to the proven holder of the child's task
+// (task custody alone) and to the controller of another project; a person and the project's proven
+// controller make it.
+func TestWithProvenSessionsTheManagingArchitectParksItsWorkingChild(t *testing.T) {
+	t.Parallel()
+	park := managementWrite{name: "backlog of the working child on PATCH /api/v2", shape: wholeTree,
+		send: func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+			return as.send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{"status": "backlog"})
+		},
+		after: func(t *testing.T, read ruleRig, tree managedTree) {
+			t.Helper()
+			read.requireIssue(t, tree.child, "backlog", tree.root)
+		}}
+	requireManagementWrites(t, unlistedProject, func(t *testing.T, rig *legionStatusRig) []managementWriter {
+		return treeWriters(t, rig, true)
+	}, []managementWrite{park})
+}
+
+// TestWithProvenSessionsTheDaemonStillMakesTheControllersPark (R38: controllers keep their rights):
+// the controller's and the operator's set_status reaches Dispatch as the project's daemon on PATCH
+// /api/v1/issues/{key}. In a project whose proven sessions are on, the daemon's move of a working
+// Legion root to icebox writes, listed under the parent-status rule or not, and so does its move to
+// backlog in a project the rule does not list.
+func TestWithProvenSessionsTheDaemonStillMakesTheControllersPark(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		project  managementProject
+		statuses []string
+	}{{listedProject, []string{"icebox"}}, {unlistedProject, []string{"icebox", "backlog"}}} {
+		t.Run(row.project.name, func(t *testing.T) {
+			t.Parallel()
+			rig := provenSessionsRigOn(t, row.project.serving)
+			for _, status := range row.statuses {
+				t.Run(status, func(t *testing.T) {
+					tree := rig.managedTree(t, rootOnly)
+					requireTaken(t, "the daemon's "+status+" of the root", rig.credential(t, legionDaemonToken).send(t, http.MethodPatch,
+						"/api/v1/issues/"+tree.root, map[string]any{"status": status}), http.StatusOK)
+					(ruleRig{database: rig.database}).requireIssue(t, tree.root, status, "")
+				})
+			}
+		})
+	}
+}
+
+// TestWithProvenSessionsAManagingArchitectMovesWorkOnlyInsideItsOwnTree (R38, v-boundaries, the
+// architect's exception granted only on proof): in a project whose proven sessions are on, listed
+// under the parent-status rule or not, the proven managing architect moves its working child under
+// another child of its own Legion root; the same move is refused 403 STATUS_WRITE_NOT_PERMITTED,
+// changing no issue or event, to an unproven session naming that architect on the shared token, to
+// the proven architect of another Legion tree, to a proven implementer published on the root, to the
+// proven holder of the child's task and to the controller of another project; a person and the
+// project's proven controller make it. The managing architect also takes an issue that is no Legion
+// work under its tree.
+func TestWithProvenSessionsAManagingArchitectMovesWorkOnlyInsideItsOwnTree(t *testing.T) {
+	t.Parallel()
+	inside := managementWrite{name: "a move under another child of the root on PATCH /api/v2", shape: wholeTree,
+		send: func(t *testing.T, _ *legionStatusRig, as legionCredential, tree managedTree) *httptest.ResponseRecorder {
+			return as.send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{"parent": tree.sibling})
+		},
+		after: func(t *testing.T, read ruleRig, tree managedTree) {
+			t.Helper()
+			read.requireIssue(t, tree.child, "in_progress", tree.sibling)
+		}}
+	for _, project := range managementProjects {
+		requireManagementWrites(t, project, func(t *testing.T, rig *legionStatusRig) []managementWriter {
+			return treeWriters(t, rig, true)
+		}, []managementWrite{inside}, rigCase{name: "the managing architect takes work that is no Legion work", run: func(t *testing.T, rig *legionStatusRig) {
+			tree := rig.managedTree(t, wholeTree)
+			outside := rig.issue(t, nil, "", "todo")
+			requireTaken(t, "the architect's take of an issue that is no Legion work", rig.provenSession(t, childStatusArchitect).send(t, http.MethodPatch,
+				"/api/v2/issues/"+outside, map[string]any{"parent": tree.sibling}), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, outside, "todo", tree.sibling)
+		}})
+	}
+}
+
+// TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits (R38: custody at commit): in a
+// project whose proven sessions are on and that the parent-status rule does not list, the managing
+// architect's move of a grandchild under another child of its root is held once it has read the
+// grandchild under its locks, and the daemon's publication of a new architect for the root is sent
+// beside it on a backend of its own (oneConnectionHandler): that backend must queue behind the
+// move's own transaction, and the publication must not answer, until the move is released. The
+// move then commits on the architect's custody and the publication follows. The wait ends on the
+// publication's answer, which fails the row, or on its backend queueing behind the move; no clock
+// bounds it.
+func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing.T) {
+	t.Parallel()
+	serving := unlistedProject.serving
+	hold := holdIssueLoad(t, &serving)
+	rig := provenSessionsRigOn(t, serving)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	middle := rig.issue(t, nil, root, "todo")
+	grandchild := rig.issue(t, nil, middle, "in_progress")
+	sibling := rig.issue(t, nil, root, "todo")
+	architect := rig.provenSession(t, childStatusArchitect)
+	publisher, pid := oneConnectionHandler(t, rig.deps)
+	caller := newBrokerCaller(t)
+	const daemonToken = "the-daemon-token-on-its-own-backend"
+	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	var running sync.WaitGroup
+	testcleanup.Add(t, func() {
+		hold.let()
+		running.Wait()
+	})
+	hold.on(grandchild)
+	moved := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		moved <- architect.send(t, http.MethodPatch, "/api/v2/issues/"+grandchild, map[string]any{"parent": sibling})
+	})
+	testwait.Receive(t, "the architect's move to reach its hold, once it has read the grandchild under its locks", hold.reached)
+	published := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		response := httptest.NewRecorder()
+		publisher.ServeHTTP(response, caller.presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+			daemonToken, map[string]any{"holders": []issueRoleHolder{architectOf("ses-new-managing-architect")}}))
+		published <- response
+	})
+	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the publication's backend to queue behind the architect's move, or the publication to answer", published)
+	if early != nil {
+		t.Errorf("the publication of a new architect for %s answered %d before its backend queued behind the move, while the architect's move of %s was held after its locks: the move does not hold the root it takes its authority from",
+			root, early.Code, grandchild)
+	}
+	hold.let()
+	requireTaken(t, "the architect's move inside its tree", testwait.Receive(t, "the architect's move to answer once released", moved), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, grandchild, "in_progress", sibling)
+	second := early
+	if second == nil {
+		second = testwait.Receive(t, "the publication to answer once the move committed", published)
+	}
+	requireTaken(t, "the publication of the new architect", second, http.StatusOK)
+}
+
+// TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee (R38): a Legion child
+// in a project whose proven sessions are on has its parent in a private project. A broker token
+// naming only the child's project reads the child without its parent and cannot read the parent;
+// its parent clear on either PATCH route is refused 403 STATUS_WRITE_NOT_PERMITTED with an answer
+// that does not hold the parent's key, and the child keeps its parent.
+func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "Private parent", nil)
+	rig.makePrivate(t)
+	requireTaken(t, "require proven sessions", rig.asPerson(t, http.MethodPut,
+		"/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+	if hidden := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil); hidden.Code == http.StatusOK {
+		t.Fatalf("the scoped caller reads the private parent %s: %s", parent, hidden.Body)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			child := rig.issue(t, brokerTestProject, "Legion child "+version, map[string]any{"parent": parent, "labels": []string{"legion"}})
+			read := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil)
+			requireTaken(t, "the scoped caller reads the child", read, http.StatusOK)
+			if got := decodeBody[model.Issue](t, read); got.Parent != nil {
+				t.Fatalf("the scoped caller reads %s's parent %s", child, *got.Parent)
+			}
+			response := rig.send(t, scopedToken, http.MethodPatch, "/api/"+version+"/issues/"+child, map[string]any{"parent": nil})
+			requireRefused(t, response, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+			if strings.Contains(response.Body.String(), parent) {
+				t.Errorf("the refusal names the private parent %s: %s", parent, response.Body)
+			}
+			(ruleRig{database: rig.database}).requireIssue(t, child, model.IssueStatusTriage, parent)
+		})
+	}
+}
+
+// TestTurningOnProvenSessionsWaitsForAWriteJudgedWithProofOff (R38: the caller is judged at
+// commit): in a project that the parent-status rule does not list and whose proven sessions are
+// off, an unproven session naming the managing architect on the shared token clears a Legion
+// child's parent and is held once it has read the child under its locks. A person's turn-on of
+// proven sessions through the v2 project PATCH, sent on a backend of its own, must queue behind
+// that transaction and not answer until the clear is released. (The turn-off test drives the v1
+// route.) The clear then commits, the turn-on follows, and the same clear of
+// a second child is refused 403 STATUS_WRITE_NOT_PERMITTED. The wait ends on the turn-on's answer,
+// which fails the row, or on its backend queueing behind the clear; no clock bounds it.
+func TestTurningOnProvenSessionsWaitsForAWriteJudgedWithProofOff(t *testing.T) {
+	t.Parallel()
+	serving := unlistedProject.serving
+	serving.settle = time.Hour
+	hold := holdIssueLoad(t, &serving)
+	rig := newLegionStatusRigOn(t, serving)
+	tree := rig.managedTree(t, workingChild)
+	second := rig.managedTree(t, workingChild)
+	shared := unprovenArchitect(rig).as
+	enabler, pid := oneConnectionHandler(t, rig.deps)
+	var running sync.WaitGroup
+	testcleanup.Add(t, func() {
+		hold.let()
+		running.Wait()
+	})
+	hold.on(tree.child)
+	cleared := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		cleared <- shared.send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{"parent": nil})
+	})
+	testwait.Receive(t, "the clear to reach its hold, once it has read the child under its locks", hold.reached)
+	enabled := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		enabled <- dispatchRequest(t, enabler, http.MethodPatch, "/api/v2/projects/"+brokerTestProject, map[string]any{"proven_sessions": true}, brokerTestPerson)
+	})
+	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the turn-on's backend to queue behind the clear, or the turn-on to answer", enabled)
+	if early != nil {
+		t.Errorf("the turn-on of proven sessions answered %d before its backend queued behind the held clear of %s: a write judged with proof off can commit after proof is on",
+			early.Code, tree.child)
+	}
+	hold.let()
+	requireTaken(t, "the clear judged with proof off", testwait.Receive(t, "the clear to answer once released", cleared), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, tree.child, "in_progress", "")
+	turnedOn := early
+	if turnedOn == nil {
+		turnedOn = testwait.Receive(t, "the turn-on to answer once the clear committed", enabled)
+	}
+	requireTaken(t, "the turn-on of proven sessions", turnedOn, http.StatusOK)
+	before := childStatusSnapshotOf(t, rig, second.keys()...)
+	requireChildStatusRefusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+second.child, map[string]any{"parent": nil}),
+		"STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+	requireChildStatusUnchanged(t, rig, before, second.keys()...)
+}
+
+// TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn (R38: one setting for the whole
+// judgement): in a project that the parent-status rule does not list, the shared token publishes
+// the managing architect on a Legion root while proven sessions are off, and a person then turns
+// them on, so that holder is no longer eligible. The architect's park of its working child is held
+// once it has read the child under its locks. A person's turn-off, sent on a backend of its own,
+// must queue behind the park and not answer until it is released; the released park is judged with
+// proof on, by the guard and by both role reads, and is refused 403 STATUS_WRITE_NOT_PERMITTED,
+// changing nothing; then the turn-off answers. The wait ends on the turn-off's answer, which fails
+// the row, or on its backend queueing behind the park; no clock bounds it.
+func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
+	t.Parallel()
+	serving := unlistedProject.serving
+	serving.settle = time.Hour
+	hold := holdIssueLoad(t, &serving)
+	rig := newLegionStatusRigOn(t, serving)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.issue(t, nil, root, "in_progress")
+	requireTaken(t, "the shared token publishes the architect while proven sessions are off", rig.credential(t, legionSharedToken).send(t, http.MethodPut,
+		"/api/v2/issues/"+root+"/role-holder-session-set", map[string]any{
+			"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolderSetEntry{{Role: "architect", Session: childStatusArchitect}},
+		}), http.StatusOK)
+	provenSessions := "/api/v1/projects/" + brokerTestProject + "/proven-sessions"
+	requireTaken(t, "turn proven sessions on", rig.asPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
+	architect := rig.provenSession(t, childStatusArchitect)
+	disabler, pid := oneConnectionHandler(t, rig.deps)
+	var running sync.WaitGroup
+	testcleanup.Add(t, func() {
+		hold.let()
+		running.Wait()
+	})
+	before := childStatusSnapshotOf(t, rig, root, child)
+	hold.on(child)
+	parked := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		parked <- architect.send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "backlog"})
+	})
+	testwait.Receive(t, "the park to reach its hold, once it has read the child under its locks", hold.reached)
+	disabled := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		disabled <- dispatchRequest(t, disabler, http.MethodDelete, provenSessions, nil, brokerTestPerson)
+	})
+	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the turn-off's backend to queue behind the park, or the turn-off to answer", disabled)
+	if early != nil {
+		t.Errorf("the turn-off of proven sessions answered %d before its backend queued behind the held park of %s", early.Code, child)
+	}
+	hold.let()
+	requireChildStatusRefusal(t, testwait.Receive(t, "the park to answer once released", parked), "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+	turnedOff := early
+	if turnedOff == nil {
+		turnedOff = testwait.Receive(t, "the turn-off to answer once the park was refused", disabled)
+	}
+	requireTaken(t, "the turn-off of proven sessions", turnedOff, http.StatusOK)
+}
+
+// TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree (R38's setting lock is its own key): in a
+// project that the parent-status rule does not list and whose proven sessions are off, a person's
+// status write of a Legion child is held once it has read the child under its locks. A person's
+// issue create in the same project, sent on a backend of its own, must answer while the write is
+// held: the write's lock on the proven-sessions setting is not the project's owner lock, which the
+// create takes for its number. The wait ends on the create's answer or on its backend queueing
+// behind the write, which fails the row; no clock bounds it.
+func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
+	t.Parallel()
+	serving := unlistedProject.serving
+	serving.settle = time.Hour
+	hold := holdIssueLoad(t, &serving)
+	rig := newLegionStatusRigOn(t, serving)
+	tree := rig.managedTree(t, workingChild)
+	creator, pid := oneConnectionHandler(t, rig.deps)
+	var running sync.WaitGroup
+	testcleanup.Add(t, func() {
+		hold.let()
+		running.Wait()
+	})
+	hold.on(tree.child)
+	written := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		written <- rig.credential(t, "a personal token holding person").send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{"status": "testing"})
+	})
+	testwait.Receive(t, "the status write to reach its hold, once it has read the child under its locks", hold.reached)
+	created := make(chan *httptest.ResponseRecorder, 1)
+	running.Go(func() {
+		created <- dispatchRequest(t, creator, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "Created beside a held status write", "force": true}, brokerTestPerson)
+	})
+	answer := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the create to answer, or its backend to queue behind the held status write", created)
+	if answer == nil {
+		t.Errorf("the issue create queued behind the held status write of %s: a status write holds the project's owner lock", tree.child)
+	} else {
+		requireTaken(t, "the create beside a held status write", answer, http.StatusCreated)
+	}
+	hold.let()
+	requireTaken(t, "the held status write", testwait.Receive(t, "the status write to answer once released", written), http.StatusOK)
+	if answer == nil {
+		requireTaken(t, "the create once the status write committed", testwait.Receive(t, "the create to answer", created), http.StatusCreated)
+	}
+}

@@ -544,7 +544,10 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	branch := "retained-work"
 	base := f.gitHome.Commit(t, branch, map[string]string{"prior.txt": "standing work\n"}, "Retain the earlier work")
-	verdict := f.report(checked, report.Facts{Summary: "Original standing verdict", Commit: base, Verdict: "pass", Body: `{}`})
+	verdict := f.submitWorkerReport(checked, composedWorkerReportInput{
+		Facts:              report.Facts{Summary: "Original standing verdict", Commit: base, Verdict: "pass", Body: `{}`},
+		ExpectClosedStream: separate,
+	})
 	f.completed("prior-verdict", source.Key, checked, verdict)
 	f.assertStandingVerdict("prior-verdict-stands", source.Key, verdict)
 	if separate {
@@ -631,8 +634,9 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		composedCapture(t, f.name+"-source-stop.json", stopped)
 	}
 	input := composedWorkerReportInput{
-		Facts:  report.Facts{Summary: "Original worker completes after handover", Commit: head, Body: `{}`},
-		Replay: separate,
+		Facts:              report.Facts{Summary: "Original worker completes after handover", Commit: head, Body: `{}`},
+		Replay:             separate,
+		ExpectClosedStream: !separate,
 	}
 	if !separate {
 		other := f.registerRole(f.home, "composed-handover-unbound-"+uuid.NewString(), 1)

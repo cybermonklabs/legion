@@ -191,6 +191,15 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
+	var foldErr error
+	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
+		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
+		if err != nil {
+			foldErr = err
+		} else {
+			foldErr = q.work.applyCommittedTaskFold(ctx, recorded, snapshot.Revision)
+		}
+	}
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject {
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
@@ -252,15 +261,19 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.wakeOutsideIssue(source)
 		}
 	}
-	return q.apply(ctx, snapshot, hint)
+	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	q.work.engine.UseTaskSynchronize()
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	spec.DispatchGap = q.requestRoster
+	spec.DispatchGap = func() {
+		q.requestRoster()
+		q.work.wakeIssueRelist()
+	}
 }
+
 
 func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
 	hint := intake.IssueHint{Issue: issue, Reload: true}
@@ -843,6 +856,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	records := q.work.records
 	var changed []string
+	var stoppedBeforeBind []store.SavedTaskLaunch
 	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
@@ -859,6 +873,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		if stop {
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
+			stoppedBeforeBind = nil
+			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
+				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
+			}
 		} else if resumeStopped {
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
@@ -869,6 +887,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
 	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err
+	}
+	if len(stoppedBeforeBind) != 0 {
+		if err := q.work.releaseUnstartedOutsideTasks(ctx, q.client, hint.Issue, stoppedBeforeBind); err != nil {
+			return false, err
+		}
 	}
 	for _, key := range changed {
 		for _, source := range stoppedSources[key] {
@@ -1348,6 +1371,11 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
+	taskSlots := snapshot.Tasks
+	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
+	if releasingPlan {
+		taskSlots = slices.Concat(taskSlots, []dispatch.WorkflowTaskSlot{*snapshot.PlanTask})
+	}
 	origin := snapshot.OpeningGitHubReference
 	facts := taskgraph.Issue{
 		Runnable:       snapshot.Open && !stopped && !closed && snapshot.Status != "todo" && snapshot.Status != "triage",
@@ -1356,9 +1384,9 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
+		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
 		TeamRun:        team,
-		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
+		Slots:          make([]taskgraph.Slot, 0, len(taskSlots)),
 		SelectedWork:   selectedTaskWork(snapshot),
 		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
 			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
@@ -1374,15 +1402,16 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			definitions[task.ID] = task
 		}
 	}
-	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
-	for _, slot := range snapshot.Tasks {
+	slots := make(map[string]dispatch.WorkflowTaskSlot, len(taskSlots))
+	for _, slot := range taskSlots {
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
 		task := definitions[slot.ID]
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
 	}

@@ -26,6 +26,7 @@ type TaskSlot struct {
 	Attempt                string                 `json:"attempt,omitempty"`
 	TeamRun                string                 `json:"team_run,omitempty"`
 	ReleaseID              string                 `json:"release_id,omitempty"`
+	ReleaseRequired        bool                   `json:"release_required,omitempty"`
 	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
@@ -72,8 +73,11 @@ type AttemptLaunch struct {
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
+	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReviewBase        string            `json:"-"`
+	BindingID         string            `json:"binding_id,omitempty"`
+	bindingID         string
 }
 
 type TaskAttempt struct {
@@ -89,6 +93,7 @@ type TaskAttempt struct {
 	Definition            PlanTask               `json:"definition"`
 	RoleType              string                 `json:"role_type,omitempty"`
 	Previous              string                 `json:"previous_attempt,omitempty"`
+	CustodyPrevious       *string                `json:"custody_previous,omitempty"`
 	StartedAt             *time.Time             `json:"started_at,omitempty"`
 	FixCheck              string                 `json:"fix_check,omitempty"`
 	Inputs                []AttemptInput         `json:"inputs" nullable:"false"`
@@ -111,7 +116,10 @@ type TaskAttempt struct {
 	pullRequestID         int64
 	identityChecked       bool
 	failureRound          string
+	custodyPrevious       *string
+	custodyReleased       bool
 	launchRoleTypes       map[int64]string
+	revokedByFold         bool
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -249,6 +257,7 @@ type TaskWorkflow struct {
 	CIFailures             []TaskCIFailure               `json:"ci_failures" nullable:"false"`
 	Plan                   *Plan                         `json:"-"`
 	OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	cancelledClose         bool
 	byAttempt              map[string]int
 	byTaskKey              map[string]int
 	bySlug                 map[string]int
@@ -320,8 +329,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
 		held.Current = w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled
-		w.PlanCustody.TeamRun = held.TeamRun
-		w.PlanCustody.LaunchReady = w.LaunchAllowed(held)
+		w.deriveHeldTaskSlot(w.PlanCustody, held)
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
@@ -333,8 +341,14 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
+		       case when i.closed_at is null then false else coalesce((
+		           select (e.payload->>'closed_at')::timestamptz = i.closed_at
+		                  and e.payload->'close'->>'disposition' = $2
+		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
+		           order by e.seq desc limit 1), false) end,
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy); err != nil {
+		from issues i where i.key = $1`, issue, model.IssueCloseCancelled).
+		Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose, &w.blockedBy); err != nil {
 		return nil, err
 	}
 	var err error
@@ -352,6 +366,16 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	}
 	if err := w.readTaskAttempts(ctx, q); err != nil {
 		return nil, err
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.TeamIssue == "" || a.TeamIssue == w.Issue {
+			continue
+		}
+		a.CustodyPrevious = new("")
+		if prior := w.outsideCustodyPredecessor(a); prior != nil {
+			a.CustodyPrevious = &prior.ID
+		}
 	}
 	if !w.Plan.TaskForm() {
 		steps, err := IssueSteps(ctx, q, issue)
@@ -403,9 +427,23 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
 			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
+			attempt.CustodyPrevious = nil
 			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
 				slot.TeamRun = ""
 			}
+		}
+	}
+}
+
+func (w *TaskWorkflow) ExposeOutsideLaunchBindings(ownsProject func(string) bool) {
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if attempt.TeamProject == "" || attempt.TeamIssue == "" || attempt.TeamIssue == w.Issue || !ownsProject(attempt.TeamProject) {
+			continue
+		}
+		for j := range attempt.Launches {
+			launch := &attempt.Launches[j]
+			launch.BindingID = launch.bindingID
 		}
 	}
 }
@@ -494,6 +532,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		          select r.id::text from workflow_run_reports r
 		          where r.issue_key = a.issue_key and r.run_id = a.previous_attempt and r.state = 'historical'
 		          order by r.seq
+		       ), exists (
+		          select 1 from workflow_task_failure_rounds released
+		          where released.issue_key = a.issue_key and a.id = any(released.released)
 		       )
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
@@ -501,11 +542,13 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings); err != nil {
+			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings, &a.custodyReleased); err != nil {
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = stored.PlanTask, stored.TaskAuthority, stored.TeamIssue
+		a.custodyPrevious = stored.CustodyPrevious
 		a.launchRoleTypes = stored.LaunchRoleTypes
+		a.revokedByFold = stored.RevokedByFold
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
@@ -626,12 +669,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
-		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, coalesce(review_base, '')
+		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, (scope_end->>'at')::timestamptz,
+		       coalesce(review_base, ''), coalesce(binding_id::text, '')
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase); err != nil {
+			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt, &launch.ReviewBase, &launch.bindingID); err != nil {
 			return err
 		}
 		if a := w.Attempt(id); a != nil {
@@ -1234,8 +1278,7 @@ func (w *TaskWorkflow) derive() {
 			continue
 		}
 		if a := w.Attempt(slot.Attempt); a != nil {
-			slot.TeamRun = a.TeamRun
-			slot.LaunchReady = w.LaunchAllowed(a)
+			w.deriveHeldTaskSlot(slot, a)
 		}
 		if dependency, ok := w.dependencies[slot.Key]; ok {
 			slot.DependencyInputs = slices.Clone(dependency.inputs)
@@ -1246,9 +1289,15 @@ func (w *TaskWorkflow) derive() {
 		}
 		if task := w.PlanTask(slot.ID); task != nil {
 			slot.Role = task.Role
-			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && w.ReadyToTake(slot, *task)
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
 	}
+}
+
+func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
+	slot.TeamRun = held.TeamRun
+	slot.LaunchReady = w.LaunchAllowed(held)
+	slot.ReleaseRequired = held.revokedByFold
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {

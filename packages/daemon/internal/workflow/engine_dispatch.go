@@ -71,6 +71,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Status == record.DoneStatus &&
+		fact.FoldedCloseSeq > 0 && fact.FoldedCloseSeq <= fact.Seq {
+		if issue.Outdates(record.EventSeq, fact.FoldedCloseSeq) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if fact.LinksKnown {
+			if _, err := e.takeLinks(ctx, tx, *issue, fact.Links); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
+	}
 	if cancelled && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
 		if err := e.leaveCancelledChild(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
@@ -244,7 +256,7 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 	return e.enqueue(ctx, tx, issue, record.MessagePost{Body: body.String()})
 }
 
-// labelRemoved stops an issue whose legion label a person removed. Dispatch sends the issue with
+// labelRemoved stops an issue whose legion label a person or its controller removed. Dispatch sends the issue with
 // handed_over false where it stood handed over, and the issue is still in the workflow, so the
 // removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
 // status, which reaches the members and the trees beneath and releases each agent's process.
@@ -253,7 +265,10 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
 // one to the admission would leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) {
+	if fact.PersonActor == "" && !controllerStatusWrite(fact) && fact.LabelSetter != string(claim.RoleController) {
+		return false, nil
+	}
+	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {
 		return false, nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {

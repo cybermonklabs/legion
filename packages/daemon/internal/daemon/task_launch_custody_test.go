@@ -8,16 +8,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const custodyTestIssue = "LEGION-209"
@@ -31,6 +37,68 @@ func taskCustodyTestStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func TestFoldCleanupWaitsForALiveTaskAndAccountsForTheGoneLocator(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	lifecycle, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, machine, _ := readyExecutionWorker(t, r, lifecycle.Epoch, "fold-outbox-worker")
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	id := claim.TaskLaunch{Issue: custodyTestIssue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 1}
+	launch, err := st.ReserveTaskLaunch(ctx, id, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := machine.View().Claim
+	if held.Locator == nil {
+		t.Fatalf("the registered worker %s has no locator", worker)
+	}
+	if err := st.BindTaskProcess(ctx, launch, held.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskSession(ctx, launch, held.Session); err != nil {
+		t.Fatal(err)
+	}
+
+	var woken []string
+	runner := &outbox{supervisor: r.sup, wakeFoldTasks: func(issue string) { woken = append(woken, issue) }}
+	if err := runner.waitForFoldTaskRelease(ctx, custodyTestIssue); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("fold cleanup with a live process answered %v, want a wait", err)
+	}
+	if !reflect.DeepEqual(woken, []string{custodyTestIssue}) || len(r.rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("live custody woke %v and made %d stops, want reconciliation of the owning issue and no stop", woken, len(r.rt.CallsOf("Stop")))
+	}
+
+	if err := r.rt.Stop(ctx, *held.Locator); err != nil {
+		t.Fatal(err)
+	}
+	stillOwed, err := st.ReadTaskLaunch(ctx, id, take.TeamRun)
+	if err != nil || stillOwed.EndedAt != nil {
+		t.Fatalf("the gone process's local launch is %+v, error %v, want no end yet", stillOwed, err)
+	}
+	if err := runner.waitForFoldTaskRelease(ctx, custodyTestIssue); err != nil {
+		t.Fatalf("fold cleanup with an observed gone process answered %v, want the old custody settled", err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, id, take.TeamRun)
+	if err != nil || ended.EndedAt == nil || ended.TaskLaunchProof != stillOwed.TaskLaunchProof ||
+		!reflect.DeepEqual(ended.ProcessLocator, held.Locator) || len(woken) != 1 || len(r.rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("fold cleanup changed the binding or tried to stop the absent process: launch %+v, error %v, wakes %v, stops %d",
+			ended, err, woken, len(r.rt.CallsOf("Stop")))
+	}
+	assertExecutionCount(t, st, 1)
 }
 
 type lostTakeResponse struct {
@@ -116,7 +184,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
@@ -173,7 +241,7 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
 		store:                      st, runtime: r.rt,
 	}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
@@ -204,7 +272,7 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	w = &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("observe the stopped process after restart: %v", err)
 	}
@@ -218,6 +286,166 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 	}
 	if client.opened {
 		t.Fatal("ordinary reconciliation opened the task after recording its process end without an authorized Open")
+	}
+}
+
+func TestOutsideTaskDoesNotOpenAfterLegacyCloseOmitsARetiredLaunch(t *testing.T) {
+	t.Parallel()
+	const issue, task = "LEGION-210", "build"
+	closedAt := time.Now()
+	var opens atomic.Int32
+	var upgraded atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+			// The former Close counted a date-only retired launch as already ended.
+			body := map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": closedAt, "launches": []any{}}
+			if upgraded.Load() {
+				body["scope_end_census"] = true
+			}
+			writeOutsideTaskTestJSON(t, w, body)
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+			opens.Add(1)
+			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{}
+	tryOpen := func() error {
+		closed, owned, err := closeOwnedOutsideTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{
+			Key: task, Attempt: custodyTestAttempt, TeamRun: "older-team",
+		}, custodyTestRelease)
+		if err != nil || !owned {
+			return err
+		}
+		return work.openEndedTaskGrant(t.Context(), client, issue, "older-team", closed)
+	}
+	if err := tryOpen(); err == nil || opens.Load() != 0 {
+		t.Fatalf("legacy Close permitted %d Open requests: %v", opens.Load(), err)
+	}
+	upgraded.Store(true)
+	if err := tryOpen(); err != nil || opens.Load() != 1 {
+		t.Fatalf("the confirmed empty census did not permit exactly one Open: %d requests, %v", opens.Load(), err)
+	}
+}
+
+func TestOutsideTaskOpenRetriesTheExactExecutionEndAfterLosingTheReply(t *testing.T) {
+	t.Parallel()
+	t.Run("active", func(t *testing.T) { checkOutsideTaskOpenAfterLosingExecutionEndReply(t, false) })
+	t.Run("retired", func(t *testing.T) { checkOutsideTaskOpenAfterLosingExecutionEndReply(t, true) })
+}
+
+func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool) {
+	t.Helper()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	team, err := st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.NewToken("legion", custodyTestIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: "legion",
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	const source = "LEGION-210"
+	key := claim.TaskLaunch{Issue: source, Task: "build", Attempt: custodyTestAttempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = $2 where binding_id = $1::uuid`,
+		saved.BindingID, parkedAt); err != nil {
+		t.Fatal(err)
+	}
+	closed := dispatch.TaskRelease{Task: key.Task, ReleaseID: custodyTestRelease, ClosedAt: &parkedAt,
+		Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}
+	var wantOpen []dispatch.TaskLaunchEnd
+	census := []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch}}
+	if retired {
+		closed.RetiredWithoutEnd = census
+	} else {
+		closed.Launches = census
+		wantOpen = []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch, BindingID: saved.BindingID}}
+	}
+	var mu sync.Mutex
+	var puts, opens int
+	var published *report.TaskScopeEnd
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "PUT /api/v2/issues/" + source + "/runs/" + custodyTestAttempt + "/launches/1/execution":
+			var input report.LaunchExecution
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.TeamRun != team.TeamRun ||
+				input.BindingID != saved.BindingID || input.EndedAt != nil || input.ExecutionModel != nil ||
+				input.ScopeEnd == nil || input.ScopeEnd.Kind != report.TaskScopeNotStarted || input.ScopeEnd.Generation != 0 ||
+				input.ScopeEnd.Session != "" || input.ScopeEnd.At.Before(parkedAt) {
+				t.Errorf("scope end = %+v, %v, want the exact parked no-start proof", input, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			puts++
+			if published == nil {
+				published = input.ScopeEnd
+			} else if published.Kind != input.ScopeEnd.Kind || !published.At.Equal(input.ScopeEnd.At) {
+				t.Errorf("scope proof changed on replay: %+v to %+v", published, input.ScopeEnd)
+			}
+			if puts == 2 {
+				writeOutsideTaskTestJSON(t, w, struct{}{})
+				return
+			}
+			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
+		case "POST /api/v2/issues/" + source + "/tasks/build/release/open":
+			opens++
+			var input dispatch.TaskReleaseOpen
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || puts != 3 || input.TeamRun != team.TeamRun ||
+				input.ReleaseID != custodyTestRelease || input.Ended == nil || !slices.Equal(input.Ended, wantOpen) {
+				t.Errorf("Open after %d execution writes = %+v, %v", puts, input, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: key.Task, ReleaseID: custodyTestRelease})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	loss := &lostTakeResponse{RoundTripper: server.Client().Transport}
+	first := dispatch.New(server.URL, 1, loss)
+	work := &workflowRuntime{bootStore: st, dispatch: first}
+	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
+		t.Fatalf("Open with a lost execution end response returned %v", err)
+	}
+	after, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
+	if err != nil || after.ScopeEnd == nil || after.ScopeEnd.Kind != report.TaskScopeNotStarted || after.ScopeEnd.At.Before(parkedAt) ||
+		after.ExecutionEndedAt == nil || !after.ExecutionEndedAt.Equal(parkedAt) {
+		t.Fatalf("read the distinct durable no-start proof after response loss: %+v, %v", after, err)
+	}
+	retry := dispatch.New(server.URL, 1, server.Client().Transport)
+	restarted := &workflowRuntime{bootStore: st, dispatch: retry}
+	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed)
+	mu.Lock()
+	prematureOpens := opens
+	mu.Unlock()
+	if err == nil || prematureOpens != 0 {
+		t.Fatalf("the old server's empty reply permitted %d Open requests: %v", prematureOpens, err)
+	}
+	if err := restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed); err != nil {
+		t.Fatalf("replay the original execution end and Open after restart: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if puts != 3 || opens != 1 {
+		t.Fatalf("Dispatch received %d execution writes and %d Opens, want 3 and 1", puts, opens)
 	}
 }
 

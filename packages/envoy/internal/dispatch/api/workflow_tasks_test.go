@@ -625,6 +625,218 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 		map[string]any{"release_id": muted.ID, "ended": []any{}}), http.StatusOK)
 }
 
+func manualOutsideTask(t *testing.T) (taskWorkflowRig, taskWorkflowRig, string, func() string) {
+	t.Helper()
+	source := newTaskWorkflowRig(t)
+	source.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), "acme/source")
+	setIssueStatus(t, source.handler, source.issue.Key, "backlog")
+	taker, team := activeTaskTeam(t, source.routeTour)
+	take := func() string {
+		t.Helper()
+		body := outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "work"), "acme/source", "implementer")
+		grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the task from its backlog source",
+			source.call(t, http.MethodPost, "/tasks/work/take", taker.daemon, body), http.StatusOK))
+		return grant.Attempt
+	}
+	return source, taker, team, take
+}
+
+func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	wantStatus(t, "prepare the original launch before a worker registers",
+		rig.call(t, http.MethodPut, launch, taker.daemon, map[string]any{
+			"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+		}), http.StatusOK)
+	person := tourPerson("alice")
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the prepared attempt",
+		rig.call(t, http.MethodPost, "/tasks/work/release/close", person,
+			map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	if closed.ClosedAt == nil || !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1}}) {
+		t.Fatalf("manual Close did not hold the prepared launch: %+v", closed)
+	}
+	open := map[string]any{
+		"team_run": team, "release_id": closed.ReleaseID, "ended": closed.Launches, "verified_team_stop": true,
+	}
+	wantStatus(t, "manual Open cannot release the still-prepared launch", rig.call(t, http.MethodPost,
+		"/tasks/work/release/open", person, open), http.StatusConflict)
+	held := taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work")
+	if held.Attempt != attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+		t.Fatalf("the refused Open changed the closed grant: %+v", held)
+	}
+	ended := closed.ClosedAt.Add(time.Second)
+	wantStatus(t, "the executing daemon records the exact prepared launch end",
+		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
+			stoppedOutsideExecution(team, binding, "", ended)), http.StatusOK)
+	wantStatus(t, "the person can reopen the ended grant using the original census",
+		rig.call(t, http.MethodPost, "/tasks/work/release/open", person, open), http.StatusOK)
+	next := take()
+	if next == attempt {
+		t.Fatalf("the same team got the ended attempt %s instead of a fresh one", attempt)
+	}
+	worker := taker.worker(t, "session-fresh-after-manual-open")
+	wantStatus(t, "confirm the fresh attempt under the executing team",
+		rig.call(t, http.MethodPut, "/runs/"+next+"/launches/1", taker.daemon, map[string]any{
+			"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"readiness_revision": rig.launchRevision(t, next),
+		}), http.StatusOK)
+	wantStatus(t, "the new worker can get its own launch", rig.call(t, http.MethodGet,
+		"/runs/"+next+"/launches/1?task=work", worker, nil), http.StatusOK)
+}
+
+func TestOutsideRetirementResultDoesNotProveScopeEnd(t *testing.T) {
+	for _, result := range []string{report.CheckoutMismatch, "retained_result"} {
+		t.Run(result, func(t *testing.T) {
+			rig, taker, team, take := manualOutsideTask(t)
+			attempt := take()
+			binding := uuid.NewString()
+			launch := "/runs/" + attempt + "/launches/1"
+			wantStatus(t, "prepare without a registered worker", rig.call(t, http.MethodPut, launch, taker.daemon,
+				map[string]any{"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt)}), http.StatusOK)
+			wantStatus(t, "retire without recording scope end", rig.call(t, http.MethodDelete, launch, taker.daemon, nil), http.StatusOK)
+			seedExec(t, rig.database, "restore a retirement result with no scope observation",
+				`update workflow_run_launches set end_result=$3
+				 where issue_key=$1 and run_id=$2::uuid and launch=1 and retired and ended_at is null`,
+				rig.issue.Key, attempt, result)
+			const release = "/tasks/work/release/"
+			person := tourPerson("alice")
+			closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the person closes the retired grant",
+				rig.call(t, http.MethodPost, release+"close", person, map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK))
+			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []any{}}
+			wantStatus(t, "result text cannot establish an exact stop",
+				rig.call(t, http.MethodPost, release+"open", taker.daemon, open), http.StatusConflict)
+			open["verified_team_stop"] = true
+			wantStatus(t, "person attestation without the exact retired binding cannot reopen",
+				rig.call(t, http.MethodPost, release+"open", person, open), http.StatusConflict)
+			want := []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}
+			if !slices.Equal(closed.StopProofLaunches, want) {
+				t.Fatalf("Close did not return the exact retired launch to verify: %+v", closed.StopProofLaunches)
+			}
+			open["ended"] = closed.StopProofLaunches
+			wantStatus(t, "verified stop of that binding opens the grant without the daemon",
+				rig.call(t, http.MethodPost, release+"open", person, open), http.StatusOK)
+		})
+	}
+}
+
+func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepared := map[string]any{"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt)}
+	wantStatus(t, "prepare before any worker registers", rig.call(t, http.MethodPut, launch, taker.daemon, prepared), http.StatusOK)
+	person := tourPerson("alice")
+	for _, reader := range []struct {
+		name   string
+		caller tourCaller
+		want   string
+	}{{"executing daemon", taker.daemon, binding}, {"source daemon", rig.daemon, ""}, {"person", person, ""}} {
+		show := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the prepared launch",
+			rig.call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK))
+		shown := slices.IndexFunc(show.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
+		if shown < 0 || len(show.TaskWorkflow.Attempts[shown].Launches) != 1 ||
+			show.TaskWorkflow.Attempts[shown].Launches[0].BindingID != reader.want {
+			t.Fatalf("workflow read has incorrect launch binding scope for the %s", reader.name)
+		}
+	}
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the person closes the prepared launch",
+		rig.call(t, http.MethodPost, "/tasks/work/release/close", person, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	if closed.ClosedAt == nil || len(closed.Launches) != 1 || closed.Launches[0].Attempt != attempt {
+		t.Fatalf("Close did not identify the exact launch: %+v", closed)
+	}
+	if !slices.Equal(closed.StopProofLaunches, []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}) {
+		t.Fatalf("the authorized Close omitted the binding to verify: %+v", closed.StopProofLaunches)
+	}
+	openPath := "/tasks/work/release/open"
+	ends := []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: uuid.NewString()}}
+	open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": ends, "verified_team_stop": true}
+	wantStatus(t, "independent stop must provide the exact binding", rig.call(t, http.MethodPost, openPath, person, open), http.StatusConflict)
+	ends[0] = closed.StopProofLaunches[0]
+	wantStatus(t, "a daemon cannot impersonate the person who verified the stop",
+		rig.call(t, http.MethodPost, openPath, taker.daemon, open), http.StatusConflict)
+	withoutAttestation := withFields(open, map[string]any{"verified_team_stop": false})
+	wantStatus(t, "an exact binding alone is not stop evidence", rig.call(t, http.MethodPost, openPath, person, withoutAttestation), http.StatusConflict)
+	held := taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work")
+	if held.Attempt != attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+		t.Fatalf("refusing inexact proof changed the stopped grant: %+v", held)
+	}
+	// The authorized person obtained the scope's exact identity independently.
+	// The old daemon sends no execution end or other write after this point.
+	wantStatus(t, "the authorized person reopens the stopped launch with exact proof",
+		rig.call(t, http.MethodPost, openPath, person, open), http.StatusOK)
+	snapshot := readDependencyWorkflow(t, rig)
+	predecessor := slices.IndexFunc(snapshot.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
+	if predecessor < 0 || len(snapshot.TaskWorkflow.Attempts[predecessor].Launches) != 1 {
+		t.Fatal("Open lost the prepared launch")
+	}
+	stopped := snapshot.TaskWorkflow.Attempts[predecessor].Launches[0]
+	if stopped.EndedAt == nil || stopped.EndedAt.Before(*closed.ClosedAt) || !stopped.Retired {
+		t.Fatalf("the person did not durably end and retire the exact launch: %+v", stopped)
+	}
+	wantStatus(t, "replay the verified release",
+		rig.call(t, http.MethodPost, openPath, person, open), http.StatusOK)
+	takeRequest := outsideTaskTakeBody(taker.issue.Key, team, rig.revision(t, "work"), "acme/source", "implementer")
+	newGrant := func() string {
+		return decodeBody[taskTakeResult](t, wantStatus(t, "take the newly open task",
+			rig.call(t, http.MethodPost, "/tasks/work/take", taker.daemon, takeRequest), http.StatusOK)).Attempt
+	}
+	next := newGrant()
+	if next == attempt || newGrant() != next {
+		t.Fatalf("release did not permit exactly one fresh grant: previous %s, next %s", attempt, next)
+	}
+	wantStatus(t, "late confirmation cannot restart the stopped launch",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepared), http.StatusConflict)
+	snapshot = readDependencyWorkflow(t, rig)
+	if got := taskSlotIn(t, *snapshot.TaskWorkflow, "work").Attempt; got != next {
+		t.Fatalf("late confirmation changed the holder to %s, want %s", got, next)
+	}
+}
+
+func TestRegisteredTaskLaunchCannotBePreparedAgainWithoutItsSession(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	worker := taker.worker(t, "session-registered-before-stale-prepare")
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepare := map[string]any{
+		"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+	}
+	prepare["session"] = worker.Token
+	wantStatus(t, "confirm the registered worker of the executing team",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+	delete(prepare, "session")
+	wantStatus(t, "a sessionless prepare cannot start a registered launch again",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+	prepare["session"] = worker.Token
+	wantStatus(t, "the bound worker's exact confirmation can still be retried",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+}
+
+func TestEndedUnregisteredTaskLaunchCannotBePreparedAgain(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepare := map[string]any{
+		"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+	}
+	wantStatus(t, "prepare the task before a worker registers",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+	ended := time.Now().UTC().Truncate(time.Microsecond)
+	wantStatus(t, "the exact launch ends while the task still has custody",
+		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
+			stoppedOutsideExecution(team, binding, "", ended)), http.StatusOK)
+	wantStatus(t, "recorded end prevents a delayed prepare from regaining spawn authority",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+	prepare["session"] = taker.worker(t, "session-arrived-after-exact-end").Token
+	wantStatus(t, "a late registration cannot attach to an ended launch",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+}
+
 func TestTaskReleaseRequiresPersonProofAfterOrdinaryLaunchRetirement(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})

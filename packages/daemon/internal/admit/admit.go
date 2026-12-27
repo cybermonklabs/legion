@@ -1293,7 +1293,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0
+	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus &&
+		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0)
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
@@ -3621,7 +3622,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
 		}
-		if child.Status != "todo" || child.Phase != phase.Done {
+		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

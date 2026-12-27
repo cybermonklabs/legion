@@ -14,6 +14,7 @@ type StatusChange struct {
 	Actor             dispatch.Actor
 	DaemonActor       bool
 	CancelledCloseSeq int64
+	FoldedCloseSeq    int64
 }
 
 func (c StatusChange) Person() string {
@@ -48,6 +49,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.Changed = statusChanged(event.Type, issue.Changed)
 	change.CancelledCloseSeq = event.cancelledCloseSeq(issue.Status, issue.Close)
+	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
 	return change, nil
 }
 

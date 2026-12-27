@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -122,7 +123,52 @@ func assertPlanDependencyRefusal(t *testing.T, response *httptest.ResponseRecord
 	}
 }
 
+//nolint:paralleltest // Each phase installs a process-wide document writer schema.
+func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
+	tour := newRouteTour(t)
+	producer := newDependencyPlanIssue(t, tour, "work")
+	consumer := newDependencyPlanIssue(t, tour, "work")
+	candidate := uuid.NewString()
+	task := graphTask("work", producer.need("work"))
+	withWriter := func(t *testing.T, version int) {
+		t.Helper()
+		restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(restore)
+	}
+
+	t.Run("staged need at version 25", func(t *testing.T) {
+		withWriter(t, 25)
+		got := tour.serve(consumer.selection(t, candidate, 2, task))
+		assertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
+		consumer.assertSelected(t, consumer.plan)
+	})
+	t.Run("enabled need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
+		wantStatus(t, "select the same qualified need", tour.serve(consumer.selection(t, candidate, 2, task)), http.StatusOK)
+		consumer.assertSelected(t, candidate)
+	})
+	t.Run("retained need at version 25", func(t *testing.T) {
+		withWriter(t, 25)
+		consumer.plan = candidate
+		editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
+			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
+		})
+		wantStatus(t, "select a later version retaining the same need",
+			tour.serve(consumer.versionSelection(t, candidate, 2, 2, task)), http.StatusOK)
+		consumer.assertSelectedVersion(t, 2)
+	})
+}
+
+func useQualifiedPlanWriter(t *testing.T) {
+	t.Helper()
+	t.Cleanup(pmdoc.CreateStagedForTest())
+}
+
 func TestPlanDependencyConcurrentSelections(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	a := newDependencyPlanIssue(t, tour, "work")
 	b := newDependencyPlanIssue(t, tour, "work", "independent")
@@ -145,6 +191,7 @@ func TestPlanDependencyConcurrentSelections(t *testing.T) {
 }
 
 func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, planFirst := range []bool{true, false} {
 		name := "blocker first"
 		if planFirst {
@@ -181,6 +228,7 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 }
 
 func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	target := newDependencyPlanIssue(t, tour, "work")
@@ -224,6 +272,7 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 }
 
 func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, removalFirst := range []bool{true, false} {
 		name := "register first"
 		if removalFirst {
@@ -276,6 +325,7 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 }
 
 func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, test := range []struct {
 		name              string
 		privateDependency bool
@@ -405,6 +455,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 }
 
 func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, example := range []struct {
 		name           string
 		makePrivate    bool
@@ -484,6 +535,7 @@ func makeDependencyNoticeProjectPrivate(t *testing.T, tour *routeTour, project s
 }
 
 func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, planFirst := range []bool{true, false} {
 		name := "parent first"
 		if planFirst {
@@ -523,6 +575,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 }
 
 func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "first", "second")
 	consumer := newDependencyPlanIssue(t, tour, "work")
@@ -540,6 +593,7 @@ func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 }
 
 func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work", "independent")
@@ -659,6 +713,7 @@ func TestDelegatedPlanTaskUsesExistingChild(t *testing.T) {
 }
 
 func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	child := newDependencyPlanIssue(t, tour, "work")
 	blocked := newDependencyPlanIssue(t, tour, "work")
@@ -772,6 +827,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 }
 
 func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	const repository = "acme/widgets"
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "first", "second")
@@ -911,6 +967,7 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 }
 
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	source := newDependencyPlanIssue(t, tour, "work")
 	kept := newDependencyPlanIssue(t, tour, "wait")
@@ -943,6 +1000,7 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 }
 
 func TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work", "check")
 	consumer := newDependencyPlanIssue(t, tour, "work")

@@ -4,6 +4,9 @@
     "agent_key": {
       "type": "string"
     },
+    "binding_id": {
+      "type": "string"
+    },
     "ended_at": {
       "format": "date-time",
       "type": [
@@ -38,6 +41,10 @@
       "type": "boolean"
     },
     "role_type": {
+      "type": "string"
+    },
+    "scope_ended_at": {
+      "format": "date-time",
       "type": "string"
     },
     "session": {

@@ -95,6 +95,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
 		return lockExternalIssueCreation(ctx, tx, "acme/widgets#47")
 	}
+	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return lockProvenSessions(ctx, tx, "WAIT") }
+	provenSessionsShared := func(ctx context.Context, tx pgx.Tx) error { return lockProvenSessionsShared(ctx, tx, "WAIT") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -113,6 +115,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
 		{Name: "a GitHub reference during issue creation (lockExternalIssueCreation)", Hold: externalCreate, Wait: externalCreate},
+		{Name: "a project's proven-sessions setting, exclusive (lockProvenSessions)", Hold: provenSessions, Wait: provenSessions},
+		{Name: "a project's proven-sessions setting, shared behind its writer (lockProvenSessionsShared)", Hold: provenSessions, Wait: provenSessionsShared},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {

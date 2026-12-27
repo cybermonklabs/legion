@@ -106,14 +106,22 @@ it, at any depth and in any project. The deployment lists those projects
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
-The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
-Repeating Todo on a child already in Todo does not start another run.
-Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
-Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
-The controller can do this without permission to set priority P0.
-The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
-Removing the `legion` label from any issue also needs a person or the project's controller.
+A child runs in Legion if it or a same-project ancestor carries the `legion` label.
+In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
+Only a person or the project's proven controller can move a Legion root to Backlog there.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
+
+In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
+A child still waiting in Todo holds no admission, so its managing architect cannot park it; a person or the project's proven controller moves that child.
+The same architect can move it back to Todo when its parent is unchanged and its dependencies are done.
+Repeating the request does not launch the child again.
+A person or the project's proven controller can stop the child while it is already in Backlog.
+Only a person or the controller can resume a child after that stop or when Dispatch cannot verify the managing architect's earlier park.
+
+Removing the `legion` label needs a person or the project's proven controller.
+With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
+The managing architect can still park its active child and move work under another issue of its own tree.
+The daemon's status writes still follow the rules for listed projects.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 

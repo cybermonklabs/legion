@@ -473,3 +473,89 @@ func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
 		})
 	}
 }
+
+func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
+	t.Parallel()
+	writer := model.Actor{Kind: "session", ID: "session-private-document-writer", Project: new("PRIV"), Proven: true}
+	sourceAuthor := model.Actor{Kind: "session", ID: "session-source-document-writer", Project: new("PUB"), Proven: true}
+	initial := model.Version{Number: 1, Authors: []model.Actor{writer}, CreatedAt: payloadCreated}
+	revision := model.Version{
+		Number: 2, Named: true, Summary: new("Revised the plan."),
+		Authors: []model.Actor{writer, sourceAuthor}, CreatedAt: payloadCreated,
+	}
+	artifact := model.Artifact{
+		ID: documentID, IssueKey: new("PUB-1"), Project: "PUB", RefKey: "PUB-1/plan-md",
+		Slug: "plan-md", Name: "plan.md", Kind: "doc", Role: model.ArtifactRolePlan,
+		CreatedBy: writer, CreatedAt: payloadCreated, Versions: []model.Version{initial},
+	}
+	for _, fixture := range []struct {
+		kind           string
+		payload        map[string]any
+		version        model.Version
+		limitedAuthors []model.Actor
+	}{
+		{"artifact.created", map[string]any{"artifact": artifact}, initial, nil},
+		{"artifact.renamed", map[string]any{"artifact": artifact, "previous_name": "old-plan.md"}, initial, nil},
+		{"artifact.removed", map[string]any{"artifact": artifact}, initial, nil},
+		{"artifact.version", map[string]any{"artifact_id": documentID, "name": artifact.Name, "version": revision},
+			revision, []model.Actor{sourceAuthor}},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			event := issueEvent("PUB", fixture.kind, fixture.payload)
+			event.Actor = writer
+			subject := contracts.DispatchIssueSubject("PUB", "PUB-1", fixture.kind)
+			data := routed(t, event, subject, "")
+			for _, reader := range []struct {
+				name     string
+				projects []string
+				actor    model.Actor
+				authors  []model.Actor
+			}{
+				{"has private project", []string{"PUB", "PRIV"}, writer, fixture.version.Authors},
+				{"has source project only", []string{"PUB"}, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, fixture.limitedAuthors},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					verdict := edgeFrameVerdict(nil, payloadSession, reader.projects, subject, data)
+					if verdict.action != framePass {
+						t.Fatalf("public document event was withheld: %+v", verdict)
+					}
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(verdict.data(data), &envelope); err != nil {
+						t.Fatal(err)
+					}
+					var read struct {
+						model.Event
+						Payload struct {
+							ArtifactID string         `json:"artifact_id"`
+							Version    model.Version  `json:"version"`
+							Artifact   model.Artifact `json:"artifact"`
+						} `json:"payload"`
+					}
+					if err := json.Unmarshal([]byte(envelope.Payload), &read); err != nil {
+						t.Fatal(err)
+					}
+					id, version := read.Payload.ArtifactID, read.Payload.Version
+					if fixture.kind != "artifact.version" {
+						if len(read.Payload.Artifact.Versions) != 1 {
+							t.Fatalf("%s lost its artifact version: %s", fixture.kind, envelope.Payload)
+						}
+						id, version = read.Payload.Artifact.ID, read.Payload.Artifact.Versions[0]
+						if !reflect.DeepEqual(read.Payload.Artifact.CreatedBy, reader.actor) {
+							t.Errorf("artifact creator = %+v, want %+v", read.Payload.Artifact.CreatedBy, reader.actor)
+						}
+					}
+					if read.ID != event.ID || read.Type != fixture.kind || id != documentID ||
+						version.Number != fixture.version.Number || !reflect.DeepEqual(version.Summary, fixture.version.Summary) {
+						t.Fatalf("the public document event changed: %s", envelope.Payload)
+					}
+					if !reflect.DeepEqual(read.Actor, reader.actor) {
+						t.Errorf("event actor = %+v, want %+v", read.Actor, reader.actor)
+					}
+					if !slices.EqualFunc(version.Authors, reader.authors, func(got, want model.Actor) bool { return reflect.DeepEqual(got, want) }) {
+						t.Errorf("version authors = %+v, want %+v", version.Authors, reader.authors)
+					}
+				})
+			}
+		})
+	}
+}

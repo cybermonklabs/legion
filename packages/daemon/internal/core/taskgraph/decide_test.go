@@ -84,6 +84,26 @@ func TestGeneratedRolesUseTheirCanonicalSlots(t *testing.T) {
 	}
 }
 
+func TestAHeldRetroKeepsAnOrdinaryCloseAndReleasesACancelledGrant(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Closed: true, TeamRun: "owner", Slots: []Slot{
+		{Key: "retro-for-A", Role: "retro", TeamRun: "owner", Attempt: "retro-run", LaunchReady: true},
+	}}
+	want := []Action{{Kind: Launch, Task: "retro-for-A", Attempt: "retro-run"}}
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordinary close decisions = %+v, want %+v", got, want)
+	}
+	issue.Slots[0].Releasing = true
+	want[0].Kind = Release
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fold decisions = %+v, want %+v", got, want)
+	}
+	issue.Closed, issue.Runnable, issue.Admitted, issue.Selected = false, true, true, true
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reopened issue's decisions = %+v, want %+v for the still-selected cancelled grant", got, want)
+	}
+}
+
 func TestAnOpeningPullRequestDefaultOmitsImplementation(t *testing.T) {
 	t.Parallel()
 	tester := Role{Name: "tester", Type: "testing"}

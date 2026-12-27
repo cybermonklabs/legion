@@ -88,6 +88,7 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 }
 
 func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	a := newDependencyPlanIssue(t, tour, "work")
 	b := newDependencyPlanIssue(t, tour, "work")

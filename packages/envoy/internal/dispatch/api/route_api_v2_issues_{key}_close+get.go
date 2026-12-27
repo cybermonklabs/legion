@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -25,9 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the close. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
-			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), " +
-			"and null for an open one. Request is the record of the issue's newest close request, or null if it has none. A cancelled " +
-			"request records the parent's reason. A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
+			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
+			"A cancelled fold returns its close_sequence and, for a readable receiving issue, folded_into and reason. " +
+			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
+			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
@@ -70,13 +72,17 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			answer.Revision = int64(issue.LastSeq)
 			if issue.Status == "done" {
 				answer.State = "closed"
-				disposition := model.IssueCloseOrdinary
-				err := tx.QueryRow(ctx, `select coalesce(payload->'close'->>'disposition', $2) from events
-					where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, key, model.IssueCloseOrdinary).Scan(&disposition)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				mark, seq, err := readCommittedCloseMark(ctx, tx, key)
+				if err != nil {
 					return err
 				}
-				answer.Disposition = &disposition
+				answer.Disposition = &mark.Disposition
+				if mark.Disposition == model.IssueCloseCancelled {
+					answer.CloseSequence = seq
+					if project, ok := contracts.IssueProject(mark.FoldedInto); ok && sees(project) {
+						answer.FoldedInto, answer.Reason = mark.FoldedInto, mark.Reason
+					}
+				}
 			} else {
 				answer.State = "open"
 				blocks, err := s.verifiedCloseBlockers(ctx, tx, issue, read, sees, nil)

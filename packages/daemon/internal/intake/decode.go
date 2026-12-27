@@ -358,16 +358,39 @@ func (e dispatchEvent) daemonActor() bool {
 
 type issueCloseDisposition struct {
 	Disposition string `json:"disposition"`
-	RequestID   string `json:"request_id"`
+	RequestID   json.RawMessage `json:"request_id"`
 	Reason      string `json:"reason"`
+	FoldedInto  string `json:"folded_into"`
+	Actor       dispatch.Actor `json:"actor"`
 }
 
 func (e dispatchEvent) cancelledCloseSeq(status string, close issueCloseDisposition) int64 {
 	if e.Type == "issue.closed" && status == record.DoneStatus && close.Disposition == "cancelled" &&
-		close.RequestID != "" && strings.TrimSpace(close.Reason) != "" {
+		close.requestID() != "" && strings.TrimSpace(close.Reason) != "" {
 		return e.Seq
 	}
 	return 0
+}
+
+func (close issueCloseDisposition) requestID() string {
+	var id string
+	_ = json.Unmarshal(close.RequestID, &id)
+	return id
+}
+
+func (e dispatchEvent) foldedCloseSeq(status string, close issueCloseDisposition) int64 {
+	if e.Type != "issue.closed" || status != record.DoneStatus || e.Seq <= 0 {
+		return 0
+	}
+	// Dispatch omits the target and reason together for a reader who cannot see the target.
+	if close.Disposition != "cancelled" || close.Actor.Kind != "session" || close.Actor.ID == "" || string(close.RequestID) != "null" {
+		return 0
+	}
+	if (close.FoldedInto != "" || close.Reason != "") &&
+		(!claim.IsIssueKey(close.FoldedInto) || close.FoldedInto == e.IssueKey || strings.TrimSpace(close.Reason) == "") {
+		return 0
+	}
+	return e.Seq
 }
 
 type dispatchDecoded struct {
@@ -422,6 +445,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"check.state_changed",
 	report.Event,
 	"result.recorded", "result.retracted", "result.superseded",
+	StopReachedEventType,
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -449,6 +473,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ClosedAt          *time.Time                 `json:"closed_at"`
 			Close             issueCloseDisposition      `json:"close"`
 			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
+			StatusRole        string                     `json:"status_role"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -476,12 +501,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			actorSession = event.Actor.ID
 		}
 		personActor := personOf(dispatch.Actor(event.Actor))
+		labelSetter := ""
+		if actorSession != "" && issue.StatusRole == string(claim.RoleController) &&
+			slices.Contains(issue.Changed, "labels") && !dispatch.CarriesLegionLabel(issue.Labels) {
+			labelSetter = issue.StatusRole
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		var verifiedCloseAt *time.Time
 		if (parent == "" || daemonActor || personActor != "") &&
 			event.Type == "issue.closed" && issue.Status == record.DoneStatus &&
-			issue.Close.Disposition == "verified" && uuid.Validate(issue.Close.RequestID) == nil &&
+			issue.Close.Disposition == "verified" && uuid.Validate(issue.Close.requestID()) == nil &&
 			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
 			verifiedCloseAt = issue.ClosedAt
 		}
@@ -494,9 +524,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
+			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter}, nil
 	}
 	switch event.Type {
+	case StopReachedEventType:
+		return decodeStopReached(event)
 	case report.Event:
 		var wake report.Wake
 		if err := json.Unmarshal(event.Payload, &wake); err != nil {

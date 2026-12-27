@@ -490,6 +490,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
 					fact.CancelledCloseSeq = change.CancelledCloseSeq
+					fact.FoldedCloseSeq = change.FoldedCloseSeq
 					if change.Actor.Person() {
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}

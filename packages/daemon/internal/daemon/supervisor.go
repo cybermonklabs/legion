@@ -721,7 +721,7 @@ func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, 
 		if err := verifier.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
 			return err
 		}
-		if err := s.store.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+		if err := s.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
 			Locator: loc, Kind: runtime.Gone, At: s.deps.Clock.Now(),
 		}); err != nil {
 			return err

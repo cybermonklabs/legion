@@ -65,9 +65,23 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
+	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
 	for _, member := range append(record.Beneath(issue, members), issue) {
-		if err := e.everyClaim(ctx, tx, member, "issue_close", true, reason); err != nil {
+		if err := e.superviseIssueClaims(ctx, tx, member, request); err != nil {
 			return err
+		}
+	}
+	if fact.FoldedCloseSeq > 0 {
+		root, err := e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root != nil {
+			if err := e.replacePendingSuspension(ctx, tx, issue.Key, record.IssueSuspend{
+				Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return e.dropUnreadRows(ctx, tx, left.Key, left.Status)
@@ -79,8 +93,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
 			return err
 		}
-	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
-		return err
 	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -1060,6 +1072,18 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, nil
 	}
 	if !record.InWorkflow(*issue) {
+		return intake.Result{}, nil
+	}
+	if fact.BySeq <= 0 {
+		return intake.Result{}, fmt.Errorf("the stop of %s by %s carries no Dispatch sequence of %s's own event", fact.Issue, fact.By, fact.By)
+	}
+	claimed, err := e.store.ClaimStopSeen(ctx, tx, fact.Issue, fact.By, fact.BySeq, e.now())
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !claimed {
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue already applied to this one",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	status := labelRemovedLeave

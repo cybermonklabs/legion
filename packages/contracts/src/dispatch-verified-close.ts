@@ -69,18 +69,24 @@ export const VerifiedCloseStateSchema = z.object({
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
   disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
+  close_sequence: revision.optional(),
+  folded_into: key.optional(),
+  reason: z.string().optional(),
   request: VerifiedCloseRecordSchema.nullable(),
 });
 
 /**
  * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
  * close. A parent cancellation records the same reason as the close request.
+ * A fold records the revision its original request used in `expected_sequence`.
  */
 export const IssueClosedDispositionSchema = z.object({
   disposition: z.enum(["verified", "ordinary", "cancelled"]),
   request_id: z.uuid().nullable(),
   actor,
+  folded_into: key.optional(),
   reason: z.string().min(1).optional(),
+  expected_sequence: z.number().int().positive().optional(),
 });
 
 /**
