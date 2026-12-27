@@ -316,6 +316,13 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		fields["approval_followers"], _ = json.Marshal(event.ApprovalFollowers)
 	}
 	changed := false
+	if !reader.viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
+		for field, none := range unreadPriorities {
+			if raw, present := fields[field]; present && string(raw) != none {
+				fields[field], changed = json.RawMessage(none), true
+			}
+		}
+	}
 	if controller {
 		for _, field := range [...]string{"session", "previous_session"} {
 			raw, present := fields[field]

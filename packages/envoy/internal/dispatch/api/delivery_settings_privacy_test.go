@@ -389,7 +389,8 @@ func TestAnOutsiderSavesTheDeliverySettingsAsTheyRead(t *testing.T) {
 	f.makePrivate(t, "PUTHIDE")
 	wantStatus(t, "list limited reader on visible project", f.send(t, http.MethodPut,
 		"/api/v2/projects/PUTOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
-	repo, workflow := "acme/widgets-"+hidden, ".github/workflows/"+hidden+".yml"
+	// The route stores a repository's name in lower case, so only that spelling can come back as it was typed.
+	repo, workflow := strings.ToLower("acme/widgets-"+hidden), ".github/workflows/"+hidden+".yml"
 	github.installations[repo] = "read"
 	github.workflows[workflow] = workflow
 	names := map[string]any{
@@ -431,13 +432,13 @@ func TestAnOutsiderSavesTheDeliverySettingsAsTheyRead(t *testing.T) {
 			t.Errorf("after the outsider saved what %s gave them, the settings hold %v, want %v", route, got, names)
 		}
 	}
-	cut := repo
+	cut := workflow
 	outsider := withHeldViewer(t.Context(), model.Viewer{Person: accessFull, Open: true, AnyPrivate: true, Sees: []string{"PUTOPEN"}})
 	if err := directServer(f.deps).projectRelationshipText(outsider, f.database.Pool, &cut); err != nil {
 		t.Fatal(err)
 	}
-	if cut == repo {
-		t.Errorf("control: the outsider's cut leaves %q whole, so a cut name would pass this test", repo)
+	if cut == workflow {
+		t.Errorf("control: the outsider's cut leaves %q whole, so a cut name would pass this test", workflow)
 	}
 }
 

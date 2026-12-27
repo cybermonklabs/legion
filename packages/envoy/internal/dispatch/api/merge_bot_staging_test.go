@@ -65,7 +65,7 @@ func botDayJSON(t *testing.T, handler http.Handler, route, login, query string) 
 	return answer
 }
 
-func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
+func TestMergeBotStagingRouteHidesAStagingOfAnUnseenPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice", "bob")
@@ -79,13 +79,17 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	seedExec(t, db, "told member", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
 	for _, login := range []string{"alice", "bob"} {
 		report := botDayJSON(t, handler, "staging", login, "repo=Acme/Widgets&day=2026-12-07")
-		staging := report["stagings"].([]any)[0].(map[string]any)
+		stagings := report["stagings"].([]any)
 		if login == "bob" {
-			if len(staging["members"].([]any)) != 0 || len(staging["left"].([]any)) != 0 || len(staging["retried"].([]any)) != 0 {
-				t.Fatalf("hidden member identities leaked: %+v", staging)
+			if len(stagings) != 0 {
+				t.Fatalf("a staging that lists a hidden pull request is shown: %+v", stagings)
 			}
 			continue
 		}
+		if len(stagings) != 1 {
+			t.Fatalf("a caller who sees the member's project reads the stagings %+v, want one", stagings)
+		}
+		staging := stagings[0].(map[string]any)
 		rank := staging["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
 		left := staging["left"].([]any)[0].(map[string]any)
 		if left["told"] != true || left["reason"] != "own_failure" || left["run"] != float64(41) {

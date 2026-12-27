@@ -158,7 +158,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair, readiness.PassDeliveryRelationships} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

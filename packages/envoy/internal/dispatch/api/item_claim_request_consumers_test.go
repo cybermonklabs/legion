@@ -49,66 +49,88 @@ func newItemConsumerFixtureOn(t *testing.T, options testServerOptions) itemConsu
 	wantStatus(t, "list the limited reader on visible work", f.send(t, http.MethodPut,
 		"/api/v2/projects/ITEMOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
 	for _, number := range itemConsumerNumbers {
-		source, branch := "external_link", "work"
+		source := "external_link"
 		if number == 7101 {
-			source, branch = "branch", "legion/"+rig.visible
+			source = "branch"
 		}
 		seedExec(t, f.database, "store a visibly attributed pull request", `insert into pull_request_heads
 			(repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source,attribution_complete,title,url,event_at,checked_at)
 			values($1,$2,$3,$4,'main','open',$5,$6,true,'Visible work',$7,$8,$8)`,
-			itemConsumerRepo, number, fmt.Sprintf("%040d", number), branch, rig.visible, source,
+			itemConsumerRepo, number, fmt.Sprintf("%040d", number), rig.branch(number), rig.visible, source,
 			fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number), rig.at)
 		seedExec(t, f.database, "link visible work to its pull request", `insert into issue_external_links(issue_key,url,kind) values($1,$2,'url')`,
 			rig.visible, fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number))
-		pr := delivery.DeliveryPullRequest{Repo: itemConsumerRepo, Number: number, Title: "Visible work",
-			URL: fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number), Author: "octocat", IssueKey: &rig.visible}
-		if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, pr); err != nil {
-			t.Fatal(err)
-		}
-		if number != 7104 {
-			body, commit := "", "Complete commit without an issue key"
-			if number == 7102 {
-				body = "Closes https://github.com/acme/widgets/issues/60."
-			}
-			if number == 7103 {
-				commit = "Complete commit for " + rig.hidden
-			}
-			parsed := attributiontext.ReadBody(itemConsumerRepo, body)
-			inputs := delivery.AttributionInputs{
-				TitleOnlyKeys: attributiontext.Keys(pr.Title), TitleKeys: attributiontext.Keys(pr.Title, body),
-				CitedIssues: parsed.Cites, BranchKeys: attributiontext.Keys(strings.ToUpper(branch)),
-				CommitKeys: attributiontext.Keys(commit), BodyTrailerKeys: attributiontext.TrailerKeys(parsed.Trailers...),
-				CommitTrailerKeys: []string{}, HeadRepo: new(itemConsumerRepo),
-			}
-			var listed time.Time
-			if err := f.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo=$1 and number=$2`,
-				itemConsumerRepo, number).Scan(&listed); err != nil {
-				t.Fatal(err)
-			}
-			if err := delivery.StoreAttributionInputs(t.Context(), f.database.Pool, itemConsumerRepo, number, listed, inputs, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
+		rig.deliver(t, delivery.DeliveryPullRequest{Number: number, Title: "Visible work"})
 	}
 	for _, address := range []string{"https://github.com/acme/widgets/pull/7105/files", "https://github.com/acme/widgets/issues/60"} {
 		seedExec(t, f.database, "store an additional hidden claim", `insert into issue_external_links(issue_key,url,kind) values($1,$2,'url')`, rig.hidden, address)
 	}
-	group := mergebot.Group{Repo: itemConsumerRepo, ID: uuid.Must(uuid.NewV7()), PassAt: rig.at,
-		Judgement: storetest.Judgement(t, f.database.Pool, rig.at), BaseSHA: "base", Size: len(itemConsumerNumbers), Mode: mergebot.ModePrint}
-	for _, number := range itemConsumerNumbers {
+	rig.recordGroup(t, rig.at, itemConsumerNumbers...)
+	return rig
+}
+
+func (f itemConsumerFixture) branch(number int) string {
+	if number == 7101 {
+		return "legion/" + f.visible
+	}
+	return "work"
+}
+
+// deliver stores the delivery row of pr and, for each pull request but #7104, the words that Dispatch read of it. The
+// store forgets those words where a row takes a new title without them.
+func (f itemConsumerFixture) deliver(t *testing.T, pr delivery.DeliveryPullRequest) {
+	t.Helper()
+	pr.Repo, pr.Author, pr.IssueKey = itemConsumerRepo, "octocat", &f.visible
+	pr.URL = fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, pr.Number)
+	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Number == 7104 {
+		return
+	}
+	body, commit := "", "Complete commit without an issue key"
+	if pr.Number == 7102 {
+		body = "Closes https://github.com/acme/widgets/issues/60."
+	}
+	if pr.Number == 7103 {
+		commit = "Complete commit for " + f.hidden
+	}
+	parsed := attributiontext.ReadBody(itemConsumerRepo, body)
+	inputs := delivery.AttributionInputs{
+		TitleOnlyKeys: attributiontext.Keys(pr.Title), TitleKeys: attributiontext.Keys(pr.Title, body),
+		CitedIssues: parsed.Cites, BranchKeys: attributiontext.Keys(strings.ToUpper(f.branch(pr.Number))),
+		CommitKeys: attributiontext.Keys(commit), BodyTrailerKeys: attributiontext.TrailerKeys(parsed.Trailers...),
+		CommitTrailerKeys: []string{}, HeadRepo: new(itemConsumerRepo),
+	}
+	var listed time.Time
+	if err := f.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo=$1 and number=$2`,
+		itemConsumerRepo, pr.Number).Scan(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), f.database.Pool, itemConsumerRepo, pr.Number, listed, inputs, pr.Sessions); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f itemConsumerFixture) recordGroup(t *testing.T, at time.Time, numbers ...int) {
+	t.Helper()
+	group := mergebot.Group{Repo: itemConsumerRepo, ID: uuid.Must(uuid.NewV7()), PassAt: at,
+		Judgement: storetest.Judgement(t, f.database.Pool, at), BaseSHA: "base", Size: len(itemConsumerNumbers), Mode: mergebot.ModePrint}
+	for _, number := range numbers {
 		group.Members = append(group.Members, mergebot.Member{Number: number, Head: fmt.Sprintf("%040d", number),
-			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: rig.visible, Project: "ITEMOPEN"}})
+			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: f.visible, Project: "ITEMOPEN"}})
 	}
 	if recorded, err := mergebotstore.New(f.database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
 		t.Fatalf("record real merge-bot group: %t, %v", recorded, err)
 	}
-	return rig
 }
 
-func (f itemConsumerFixture) checkIssueReaders(t *testing.T, login string, want []int) {
+// checkIssueReaders takes the pull requests whose stored heads the reader may read as credited, and those that Dispatch
+// admits from their present claims as evidence.
+func (f itemConsumerFixture) checkIssueReaders(t *testing.T, login string, credited, evidence []int) {
 	t.Helper()
 	var revision string
-	for offset := 0; offset <= len(want); offset++ {
+	for offset := 0; offset <= len(credited); offset++ {
 		target := fmt.Sprintf("/api/v2/issues/%s/pull-requests?limit=1&offset=%d", f.visible, offset)
 		response := f.send(t, http.MethodGet, target, nil, login)
 		requireTaken(t, "read item-filtered credited page", response, http.StatusOK)
@@ -117,9 +139,9 @@ func (f itemConsumerFixture) checkIssueReaders(t *testing.T, login string, want 
 		for _, item := range answer.Items {
 			numbers = append(numbers, item.Number)
 		}
-		expected := want[offset:min(offset+1, len(want))]
-		if answer.Total != len(want) || !slices.Equal(numbers, expected) || answer.Revision == "" {
-			t.Errorf("credited page as %s offset %d = %s; want total %d and %v", login, offset, response.Body, len(want), expected)
+		expected := credited[offset:min(offset+1, len(credited))]
+		if answer.Total != len(credited) || !slices.Equal(numbers, expected) || answer.Revision == "" {
+			t.Errorf("credited page as %s offset %d = %s; want total %d and %v", login, offset, response.Body, len(credited), expected)
 		}
 		if offset == 0 {
 			revision = answer.Revision
@@ -140,15 +162,24 @@ func (f itemConsumerFixture) checkIssueReaders(t *testing.T, login string, want 
 				PullRequests []issueBlockerPull `json:"pull_requests"`
 			} `json:"blocker_evidence"`
 		}](t, response)
-		if version == "v1" && (answer.PullRequest == nil || answer.PullRequest.Number != want[len(want)-1]) {
-			t.Errorf("primary pull request as %s on %s = %+v; want #%d", login, version, answer.PullRequest, want[len(want)-1])
+		if version == "v1" {
+			primary, expected := 0, 0
+			if answer.PullRequest != nil {
+				primary = answer.PullRequest.Number
+			}
+			if len(credited) != 0 {
+				expected = credited[len(credited)-1]
+			}
+			if primary != expected {
+				t.Errorf("primary pull request as %s on %s = #%d; want #%d, where 0 is none", login, version, primary, expected)
+			}
 		}
 		var numbers []int
 		for _, pull := range answer.Evidence.PullRequests {
 			numbers = append(numbers, pull.Number)
 		}
-		if version == "v2" && !slices.Equal(numbers, want) {
-			t.Errorf("blocker evidence as %s on %s = %v; want %v", login, version, numbers, want)
+		if version == "v2" && !slices.Equal(numbers, evidence) {
+			t.Errorf("blocker evidence as %s on %s = %v; want %v", login, version, numbers, evidence)
 		}
 	}
 	response := f.send(t, http.MethodGet, "/api/v2/issues/"+f.visible+"/pull-requests?limit=0", nil, login)
@@ -209,9 +240,11 @@ func (f itemConsumerFixture) checkGoingWriter(t *testing.T, login string, want [
 func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
+	f.recordGroup(t, f.at.Add(time.Minute), 7101)
+	bothGroups := append(slices.Clone(itemConsumerNumbers), 7101)
 	t.Run("no private projects", func(t *testing.T) {
-		f.checkIssueReaders(t, accessFull, itemConsumerNumbers)
-		f.checkMergeBot(t, accessFull, itemConsumerNumbers)
+		f.checkIssueReaders(t, accessFull, itemConsumerNumbers, itemConsumerNumbers)
+		f.checkMergeBot(t, accessFull, bothGroups)
 		f.checkGoingWriter(t, accessFull, itemConsumerNumbers)
 	})
 	f.makePrivate(t, "ITEMHIDE")
@@ -228,15 +261,25 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 				update pull_request_heads set target_project_keys=null,target_owner_required=null,target_parties=null where repo='acme/widgets';
 				alter table pull_request_heads enable trigger user`)
 		}
+		// Full members alone read a head whose keys are not filled.
+		limited := []int{7101}
+		if phase == "before fill" {
+			limited = nil
+		}
 		t.Run(phase, func(t *testing.T) {
 			for _, reader := range []struct {
-				login string
-				want  []int
-			}{{accessFull, []int{7101}}, {accessRestricted, []int{7101}}, {accessOwner, itemConsumerNumbers}} {
+				login                       string
+				credited, admitted, grouped []int
+			}{
+				// The group of all five lists hidden pull requests, so it is hidden whole; the group of #7101 is not.
+				{accessFull, []int{7101}, []int{7101}, []int{7101}},
+				{accessRestricted, limited, []int{7101}, nil},
+				{accessOwner, itemConsumerNumbers, itemConsumerNumbers, bothGroups},
+			} {
 				t.Run(reader.login, func(t *testing.T) {
-					f.checkIssueReaders(t, reader.login, reader.want)
-					f.checkMergeBot(t, reader.login, reader.want)
-					f.checkGoingWriter(t, reader.login, reader.want)
+					f.checkIssueReaders(t, reader.login, reader.credited, reader.admitted)
+					f.checkMergeBot(t, reader.login, reader.grouped)
+					f.checkGoingWriter(t, reader.login, reader.admitted)
 				})
 			}
 		})
@@ -297,13 +340,8 @@ func TestDeliveryLiveReadersOmitAdditionalHiddenPullRequestClaims(t *testing.T) 
 	}
 	for _, number := range itemConsumerNumbers {
 		merged := f.at.Add(-2 * time.Hour)
-		if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
-			Repo: itemConsumerRepo, Number: number, Title: fmt.Sprintf("Delivery %d", number),
-			URL: fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number), Author: "octocat",
-			CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, FirstCommitAt: new(merged.Add(-time.Hour)), IssueKey: &f.visible,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		f.deliver(t, delivery.DeliveryPullRequest{Number: number, Title: fmt.Sprintf("Delivery %d", number),
+			CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, FirstCommitAt: new(merged.Add(-time.Hour))})
 		started := f.at.Add(-time.Hour)
 		seedPipelineRun(t, f.database.Pool, delivery.DeliveryRun{RunID: int64(number), PRNumber: new(number),
 			Kind: delivery.DeliveryRunKindPRChecks, StartedAt: started, CreatedAt: &started,

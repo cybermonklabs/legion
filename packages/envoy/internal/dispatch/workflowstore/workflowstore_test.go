@@ -712,11 +712,8 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair[0])
 		}
-		protection := protectionColumns(t, pair[1])
-		workflow.columns = slices.DeleteFunc(workflow.columns, func(column string) bool {
-			name, _, _ := strings.Cut(column, " ")
-			return slices.Contains(protection, name)
-		})
+		priority.columns = withoutProtection(t, pair[0], priority.columns)
+		workflow.columns = withoutProtection(t, pair[1], workflow.columns)
 		if !slices.Equal(workflow.columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
@@ -1004,18 +1001,21 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 	}
 }
 
-// protectionColumns are the columns that row security adds to table. The priority tables hold none.
-func protectionColumns(t *testing.T, table string) []string {
+// withoutProtection leaves out the columns that row security adds to table, which each family keeps by its own class.
+func withoutProtection(t *testing.T, table string, columns []string) []string {
 	t.Helper()
 	metadata, err := store.RowSecurityMetadataFor(store.RowSecurityClasses, table)
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := slices.Clone(metadata.CopyColumns)
+	protection := slices.Clone(metadata.CopyColumns)
 	for _, column := range metadata.Columns {
-		names = append(names, column.Name)
+		protection = append(protection, column.Name)
 	}
-	return names
+	return slices.DeleteFunc(columns, func(column string) bool {
+		name, _, _ := strings.Cut(column, " ")
+		return slices.Contains(protection, name) || strings.HasPrefix(name, "writer_") || strings.HasPrefix(name, "recipient_")
+	})
 }
 
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {

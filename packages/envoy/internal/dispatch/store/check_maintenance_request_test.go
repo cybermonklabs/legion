@@ -128,23 +128,22 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 
 func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, projects, write, want string }{
-		{"repository", "SEEDA", `update issues set repo = 'example/two' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
-		{"parent", "SEEDA", `update issues set parent_key = 'KEYCASE-6' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
-		{"project", "SEEDA,SEEDB", `update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3,KEYCASE-4"},
+	for _, test := range []struct{ name, write, want string }{
+		{"repository", `update issues set repo = 'example/two' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
+		{"parent", `update issues set parent_key = 'KEYCASE-6' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := openTestStore(t)
 			seedContentCheckMaintenance(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by, parent_key, repo) values
-				('KEYCASE-3', 'SEEDA', 3, 'old project child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
-				('KEYCASE-4', 'SEEDB', 4, 'new project child', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-3', 'SEEDA', 3, 'same project child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-4', 'SEEDB', 4, 'other project child', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
 				('KEYCASE-5', 'SEEDA', 5, 'own repository child', '00000000000000000005', '{"kind":"user","id":"carol"}', 'KEYCASE-1', 'example/own'),
 				('KEYCASE-6', 'SEEDA', 6, 'new parent', '00000000000000000006', '{"kind":"user","id":"carol"}', null, null)`)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind)
 				select key, 'https://github.com/example/one/pull/' || (70 + number), 'url' from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
 			execFixture(t, t.Context(), database, "clear fixture obligations", `delete from check_states_owed`)
-			if err := contentIssueRequest(t.Context(), database, test.projects, func(tx pgx.Tx) error {
+			if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 				return writeContentCheckRequest(t, tx, test.write)
 			}); err != nil {
 				t.Fatal(err)

@@ -60,6 +60,7 @@ func keptSourceCalled() []string {
 	return []string{
 		"dispatch_graph_node_recorded(text, text)", "dispatch_privacy_active()", "dispatch_viewer_open()",
 		"dispatch_viewer_parties()", "dispatch_viewer_person()", "dispatch_viewer_projects()",
+		"dispatch_viewer_sees_every_project()",
 	}
 }
 
@@ -94,6 +95,8 @@ func keptSourceVisibility(kind, id, parties string) string {
 			visible = strings.ReplaceAll(visible, rowSecurity(table, alias), keptSourcePolicy(table, alias, parties))
 		}
 	}
+	// The flag is stored for every reader, so it reads neither the role nor the viewer of the transaction that writes it.
+	visible = strings.ReplaceAll(visible, " or "+viewerSeesEveryProject, "")
 	return strings.ReplaceAll(visible, "current_user <> 'dispatch_app'", "false")
 }
 

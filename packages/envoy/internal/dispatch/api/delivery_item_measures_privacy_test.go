@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -31,13 +30,8 @@ func TestDeliveryLiveMeasuresExcludeHiddenItemClaimsFromDerivedValues(t *testing
 		{7105, 300, true},
 	} {
 		created := merged.Add(-time.Duration(row.minutes) * time.Minute)
-		if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
-			Repo: itemConsumerRepo, Number: row.number, Title: "Measured work",
-			URL: fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, row.number), Author: "octocat",
-			CreatedAt: &created, MergedAt: &merged, FirstCommitAt: &created, IssueKey: &f.visible, Rework: row.rework,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		f.deliver(t, delivery.DeliveryPullRequest{Number: row.number, Title: "Measured work",
+			CreatedAt: &created, MergedAt: &merged, FirstCommitAt: &created, Rework: row.rework})
 	}
 	from, to := f.at.Add(-24*time.Hour), f.at.Add(time.Hour)
 	for _, phase := range []struct {

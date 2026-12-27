@@ -97,7 +97,19 @@ func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displa
 	return projection.apply(ctx, q, false)
 }
 
+// unreadPriorities are the members of an issue that name priorities, as a limited member reads them: a priority belongs
+// to no project.
+var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": `0`}
+
+func hidesPriorities(ctx context.Context) bool {
+	viewer, held := viewerFrom(ctx)
+	return held && !viewer.Open
+}
+
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
+	if hidesPriorities(ctx) {
+		issue.Advances, issue.AdvancesRevision = []model.IssueAdvance{}, 0
+	}
 	var projection issueKeyProjection
 	projection.issue(issue)
 	projection.apply(ctx, q, true)

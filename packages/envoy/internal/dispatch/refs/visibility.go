@@ -553,8 +553,7 @@ func VisibleRow(alias, param string) string {
 // the reader may not see, gone or not, with the 404 every read answers it.
 func VisibleGoneRow(alias, param string) string {
 	return GoneOrStaleRow(alias) + ` and ` +
-		VisibilityMarker + `the row's own kind */(` + sourceVisibility(alias+`.kind`, alias+`.id`) + ` and ` +
-		visibleHeldRow(alias, authorIsOfRow(alias, param)) + `)`
+		VisibilityMarker + `the row's own kind */` + visibleHeldRow(alias, authorIsOfRow(alias, param))
 }
 
 // VisibleKindRow is one node kind's predicate over a `graph_nodes` row a read already holds:
@@ -590,6 +589,17 @@ func MayBeRefusedRow(kind, alias string) string {
 		return "true"
 	}
 	return `(current_user = 'dispatch_app' or ` + VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `')`
+}
+
+// MayBeRefusedRowSeeingAll is MayBeRefusedRow for a caller who sees every row, which the caller's code establishes in Go
+// before it renders the statement: for anybody else it leaves out the nodes that stored protection hides. The choice
+// cannot be a condition on the role in SQL, since Postgres reads the partial index graph_nodes_hidden only where the
+// statement states the index's own predicate.
+func MayBeRefusedRowSeeingAll(kind, alias string) string {
+	if !rowAloneRefuses(kind) {
+		return "true"
+	}
+	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
 }
 
 func unhiddenKind(kind, address, param string) string {
@@ -638,7 +648,7 @@ func visibleWhere(kindExpr, address, authorIs string) string {
 	return `(` + sourceVisibility(kindExpr, address) + ` and coalesce((select ` + visibleHeldRow("visible_node", authorIs) + `
 		from (select (` + kindExpr + `)::text as kind, (` + address + `)::text as id offset 0) visible_key
 		join graph_nodes visible_node on visible_node.kind = visible_key.kind and visible_node.id = visible_key.id),
-		(current_user <> 'dispatch_app' or (` + projectionKind(kindExpr) + `
+		(current_user <> 'dispatch_app' or ((` + viewerSeesEveryProject + ` or ` + projectionKind(kindExpr) + `)
 			and not public.dispatch_graph_node_recorded(` + kindExpr + `, ` + address + `)))))`
 }
 

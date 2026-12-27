@@ -720,13 +720,15 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
-		var seen bool
-		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
-			return model.GraphNode{}, err
-		}
-		if !seen {
-			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		if viewerHidesRows(ctx) {
+			var seen bool
+			if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
+				query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+				return model.GraphNode{}, err
+			}
+			if !seen {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+			}
 		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
@@ -889,14 +891,16 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 		}
 		return node, nil
 	}
-	var seen bool
-	if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
-		query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
-		return model.GraphNode{}, err
-	}
-	if !seen {
-		return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
-			fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
+	if viewerHidesRows(ctx) {
+		var seen bool
+		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+			return model.GraphNode{}, err
+		}
+		if !seen {
+			return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
+				fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
+		}
 	}
 	return pinnedItemBlockNode(ctx, pool, who, item, node, current, query.ID, ref)
 }

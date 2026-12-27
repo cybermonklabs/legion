@@ -48,7 +48,6 @@ const (
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
-	deliveryRelationshipsReleasePass
 	dashboardReleasePass
 )
 
@@ -150,15 +149,6 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
-		},
-	},
-	deliveryRelationshipsReleasePass: {
-		Name: readiness.PassDeliveryRelationships,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if _, err := env.Database.FillDeliveryRelationships(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDeliveryRelationships, env.Build)
 		},
 	},
 	dashboardReleasePass: {

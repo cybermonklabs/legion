@@ -6,9 +6,22 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
+
+// deliveryReader is alice as a live subscription carries her. A read under no viewer admits no session group, and no
+// subscription reads under none.
+func deliveryReader(t *testing.T, served *server) model.Actor {
+	t.Helper()
+	reader := model.BrowserActor("alice")
+	viewer, err := served.viewerOf(t.Context(), reader)
+	if err != nil {
+		t.Fatalf("read what the subscriber of a delivery view sees: %v", err)
+	}
+	reader.Viewer = &viewer
+	return reader
+}
 
 func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) json.RawMessage {
 	t.Helper()
@@ -32,9 +45,11 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 		values.Del("from")
 		values.Del("to")
 	}
-	hub := newDeliveryHub(directServer(Deps{Store: database}), t.Context(), now)
+	served := directServer(Deps{Store: database})
+	hub := newDeliveryHub(served, t.Context(), now)
+	ctx := served.requestContext(socketReaderContext(t.Context(), deliveryReader(t, served)))
 	var read deliveryViewRead
-	body, err := spec.classes().read(hub, poolguard.WithTransactionTracking(t.Context()), spec, now.Now(), &read)
+	body, err := spec.classes().read(hub, ctx, spec, now.Now(), &read)
 	if err != nil {
 		t.Fatalf("read the %s view of %q: %v", kind, query, err)
 	}

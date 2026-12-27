@@ -277,6 +277,7 @@ func TestACheckOfARepositoryNoProjectNamesIsJudgedForAFullMemberAlone(t *testing
 	pass := f.pass(t, f.visible, afterMergeC1)
 	seedExec(t, f.database, "place the pass's commit in the repository",
 		`update check_results set commit_repo = $1 where id = $2::uuid`, standingVault, pass)
+	f.settleClaims(t)
 	f.makePrivate(t, "CHKHIDE")
 	for _, version := range []string{"v1", "v2"} {
 		check, body := f.read(t, version, f.visible, accessFull)
@@ -321,6 +322,10 @@ func TestACloseRefusedByACheckThatDoesNotCountIsCounted(t *testing.T) {
 	writeKnownMergeOnBase(t, f.database, standingRepo, 103, headCommit, failing, "main", afterMergeM)
 	uploadDocument(t, f.handler, "/api/v1/issues/"+f.visible, "verification.md", standingVaultLive)
 	writeKnownMergeOnBase(t, f.database, standingRepo, 104, afterMergeC2, f.visible, "main", afterMergeM)
+	// The check reads the vault, so a pass there counts only past a merge of the issue there.
+	writeKnownMergeOnBase(t, f.database, standingVault, 9, headCommit, "", "main", afterMergeM)
+	seedExec(t, f.database, "link the hidden repository's merged pull request", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, $2, 'url')`, f.visible, "https://github.com/"+standingVault+"/pull/9")
 	f.deploy(t, standingVault, afterMergeC1)
 	pass := f.pass(t, f.visible, afterMergeC1)
 	seedExec(t, f.database, "place the pass's commit in the hidden repository",
@@ -397,6 +402,7 @@ func TestACheckProvedByHiddenCIStandsAndNamesNoRun(t *testing.T) {
 	}
 	read(t, accessFull, true)
 	writeHeadOnBase(t, f.database, itemConsumerRepo, 7106, fmt.Sprintf("%040d", 7101), "open", f.hidden, "main")
+	f.settleClaims(t)
 	read(t, accessFull, false)
 	read(t, accessOwner, true)
 }
@@ -457,6 +463,7 @@ func TestLegacyCIDecidedByAHiddenChecksMapNamesNoRun(t *testing.T) {
 	}
 	read(t, accessFull, true)
 	writeHeadOnBase(t, f.database, itemConsumerRepo, 7106, ciMapCommit, "open", f.hidden, "main")
+	f.settleClaims(t)
 	read(t, accessFull, false)
 	read(t, accessOwner, true)
 }

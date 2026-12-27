@@ -72,9 +72,14 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := database.FillDeliveryRelationships(ctx); err != nil || n != 1 {
-		t.Fatalf("fill migrated attribution = %d, %v; want one", n, err)
+	checkCopied := func() {
+		t.Helper()
+		var left int64
+		if err := pool.QueryRow(ctx, `select delivery_fill_deploys(500)`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%d attributions are left to copy (%v), want none", left, err)
+		}
 	}
+	checkCopied()
 	checkDeploy := func(number int, id int64, sha string, at time.Time) {
 		t.Helper()
 		var equal bool
@@ -131,9 +136,7 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	exec(`insert into pull_request_deploys(repo,number,merge_sha,deploy_id,attributed_at) values($1,8,'earlier-insert',9801,$2)`, repo, t0)
 	exec(`insert into delivery_pull_requests(repo,number,title,url,author) values($1,8,'arrived later','https://github.com/acme/rolling/pull/8','author')`, repo)
 	checkDeploy(8, 9801, "earlier-insert", t0)
-	if n, err := database.FillDeliveryRelationships(ctx); err != nil || n != 0 {
-		t.Fatalf("repeated attribution fill = %d, %v; want no rewrite", n, err)
-	}
+	checkCopied()
 	var title string
 	if err := pool.QueryRow(ctx, `select title from delivery_pull_requests where repo=$1 and number=7`, repo).Scan(&title); err != nil || title != "kept title" {
 		t.Fatalf("unrelated title = %q, %v; want kept title", title, err)

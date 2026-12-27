@@ -81,6 +81,15 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 	}
 }
 
+// settleClaims derives the claims of the pull requests that a seed's own SQL changed, as the worker of a running server
+// does. Until then such a row, and each row that copies its keys, holds the keys that it had before.
+func (f accessFixture) settleClaims(t *testing.T) {
+	t.Helper()
+	if err := f.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f accessFixture) makeRestricted(t *testing.T, email string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+email+" restricted", func(tx pgx.Tx) error {

@@ -80,6 +80,7 @@ func TestItemClaimMarksPrivateCommittedSuccessIsBoundedAndDrainsAfterRelease(t *
 	seedExec(t, f.database, "store a linked head with unread words", `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
 		values ($1, 91, 'marked-head', 'work', 'main', 'open', $2, 'external_link')`, repo, visible)
+	f.settleClaims(t)
 	requestPool := storetest.Request(t, f.database).Pool
 	outsider := store.WithViewer(t.Context(), store.Viewer{Person: accessFull, Sees: []string{"MARKOPEN"}, Open: true})
 	read := func() int {

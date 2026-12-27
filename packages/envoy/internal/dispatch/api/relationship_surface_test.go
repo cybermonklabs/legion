@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -118,7 +119,9 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 					}
 				}
 			}
-			if route.Method != http.MethodGet || relationshipServiceOnly(route) {
+			// These two refuse every person: the sight walk reads them as the run's signed worker.
+			readsRunReport := name == latestReportReadRow || name == receiptReportReadRow
+			if route.Method != http.MethodGet || relationshipServiceOnly(route) || readsRunReport {
 				return
 			}
 			positive := requireKnownGlobalSightPositive(t, route)
@@ -527,6 +530,8 @@ func relationshipRouteWriteGenerated(route apiRoute) []string {
 		"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set",
 		"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v2/issues/{key}/plans/{id}":
 		return []string{"made_at", "changed_at"}
+	case "PUT /api/v2/issues/{key}/runs/{run}/report":
+		return []string{"id", "handoff_id"}
 	case "PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 		"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
 		return []string{"written_at"}
@@ -1362,6 +1367,10 @@ func relationshipStoredGenerated(test relationshipSurfaceCase, table string, row
 			paths = append(paths, "payload.claim.at")
 		case "result.recorded":
 			paths = append(paths, "payload.result_id")
+		case "handoff.recorded":
+			paths = append(paths, "payload.handoff_id")
+		case report.Event:
+			paths = append(paths, "payload.receipt")
 		case "settings.architecture_source.updated":
 			paths = append(paths, "payload.source.created_at")
 		}
@@ -1372,6 +1381,8 @@ func relationshipStoredGenerated(test relationshipSurfaceCase, table string, row
 		return []string{"made_at"}
 	case "graph_tuples", "workflow_tuples", "priority_tuples":
 		return []string{"at"}
+	case "workflow_run_reports":
+		return []string{"id", "handoff_id"}
 	case "comment_block_refs", "refs":
 		return []string{"created_at"}
 	case "delivery_changes":

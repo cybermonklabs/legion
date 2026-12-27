@@ -366,3 +366,5 @@ begin
     || pg_get_viewdef('public.graph_edges'::regclass, true);
 end
 $$;
+
+drop function public.dispatch_viewer_reads_every_project();

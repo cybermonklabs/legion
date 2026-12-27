@@ -41,12 +41,77 @@ func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 			WriteOld:          relationshipImmovableOldWrites,
 			Verify:            relationshipVerifyImmovableKeys,
 		},
+		{
+			Name:              "issue-lists-and-run-states",
+			Tables:            listedIssueTables,
+			Seed:              seedListedIssue,
+			MoveNotApplicable: listedIssueStays,
+			WriteOld:          writeListedIssue,
+			Verify:            verifyListedIssue(listedIssueTables),
+		},
+		{
+			Name:                  "unappended-issues-and-run-seals",
+			Tables:                markedIssueTables,
+			Seed:                  seedListedIssue,
+			MoveNotApplicable:     listedIssueStays,
+			WriteOldNotApplicable: "every build inserts and deletes a row of these tables whole, and none updates one",
+			Verify:                verifyListedIssue(markedIssueTables),
+		},
 		repositoryRowsKeyCase(t),
 	}
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())
 	}
 	return cases
+}
+
+const listedIssueStays = "each row is its issue's, whose project never changes"
+
+var (
+	listedIssueTables = []string{"issue_folds", "issue_last_event", "workflow_run_launches", "workflow_run_reports"}
+	markedIssueTables = []string{"issues_never_appended", "workflow_run_launch_seals"}
+)
+
+func seedListedIssue(t *testing.T, database *Store) {
+	t.Helper()
+	fillRowSecurityKeys(t, database)
+	graphRelationshipExec(t, database.Pool, `
+		insert into projects (key, name, default_assignee) values ('SURFACE', 'Surface endpoint', 'surface@example.com');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SURFACE-901', 'SURFACE', 901, 'Listed issue', '{"kind":"user","id":"surface@example.com"}', 'U');
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('SURFACE-901', 1, 'issue.updated', '{"kind":"user","id":"surface@example.com"}', '{}', false);
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('SURFACE-901', '00000000-0000-4000-8000-000000000911', 1, 'a', 'step', 1, 1, 'run-session', '00000000-0000-4000-8000-000000000912');
+		insert into workflow_run_launch_seals (issue_key, run_id, launch)
+		values ('SURFACE-901', '00000000-0000-4000-8000-000000000911', 2);
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('SURFACE-901', '00000000-0000-4000-8000-000000000911', 1, 'Run words', 'passed', '', '{}');
+	`)
+}
+
+func writeListedIssue(t *testing.T, database *Store) {
+	t.Helper()
+	graphRelationshipExec(t, database.Pool, `
+		update issues set title = 'Renamed issue' where key = 'SURFACE-901';
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('SURFACE-901', 2, 'issue.updated', '{"kind":"user","id":"surface@example.com"}', '{}', false);
+		update workflow_run_launches set retired = true;
+		update workflow_run_reports set state = 'applied';
+	`)
+}
+
+func verifyListedIssue(tables []string) func(*testing.T, *Store, string) {
+	return func(t *testing.T, database *Store, phase string) {
+		t.Helper()
+		for _, table := range tables {
+			var projects []string
+			if err := database.Pool.QueryRow(t.Context(), `select array_agg(coalesce(project_key, 'no project')) from `+
+				pgx.Identifier{"public", table}.Sanitize()).Scan(&projects); err != nil || !slices.Equal(projects, []string{"SURFACE"}) {
+				t.Errorf("%s: %s holds the projects %v (%v), want SURFACE alone", phase, table, projects, err)
+			}
+		}
+	}
 }
 
 func relationshipKeySeed(t *testing.T, database *Store) {

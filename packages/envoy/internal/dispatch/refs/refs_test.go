@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -881,5 +882,71 @@ func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplace
 	}
 	if !reflect.DeepEqual(changes.Targets, want) {
 		t.Fatalf("document ask changes = %#v, want %#v", changes.Targets, want)
+	}
+}
+
+// The rows of the release before this one have no keys until the fill reaches them, and the events that cite them stay.
+func TestCountedChangesOfUnfilledRowsNameTheProjectThatTheirKeysWould(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	spec, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	runbook, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
+	var file, fileKey string
+	if err := tx.QueryRow(ctx, `insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('session-1', 'shot-png', 'shot.png', 'image', '{"kind":"session","id":"session-1"}')
+		returning id::text, ref_key`).Scan(&file, &fileKey); err != nil {
+		t.Fatal(err)
+	}
+	onIssue, onDocument := uuid.NewString(), uuid.NewString()
+	insertItemWithID(t, tx, ItemAsk, onIssue, "CORE-1")
+	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, onDocument, runbook); err != nil {
+		t.Fatal(err)
+	}
+	targets := []Target{
+		{Kind: "artifact", ID: specKey}, {Kind: "block", ID: specKey + "#b1"}, {Kind: "artifact", ID: runbookKey},
+		{Kind: "artifact", ID: fileKey}, {Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument},
+	}
+	filled, err := CountedChanges(ctx, tx, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`set local session_replication_role = replica`,
+		`update asks set project_key = null, owner = null, parties = null`,
+		`update artifacts set subject_project = null, owner = null, parties = null`,
+		`set local session_replication_role = origin`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	unfilled, err := CountedChanges(ctx, tx, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unfilled, filled) {
+		t.Errorf("the changes without keys = %#v, want those with keys, %#v", unfilled, filled)
+	}
+	named := map[string]string{}
+	for _, reference := range unfilled.Targets {
+		if reference.Project == nil {
+			t.Fatalf("%s %s records no project", reference.Kind, reference.ID)
+		}
+		named[reference.ID] = *reference.Project
+	}
+	// The file of a conversation is the control: it belongs to no project, with keys or without.
+	if want := map[string]string{
+		spec: "CORE", specKey + "#b1": "CORE", runbook: "CORE", file: "", onIssue: "CORE", onDocument: "CORE", "CORE-1": "CORE",
+	}; !maps.Equal(named, want) {
+		t.Errorf("the projects named without keys = %v, want %v", named, want)
 	}
 }

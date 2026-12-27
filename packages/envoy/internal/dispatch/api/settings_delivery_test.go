@@ -457,11 +457,17 @@ func TestDeliverySettingsRoutesKeepVisibilityAndWriteAuthorization(t *testing.T)
 			wantStatus(t, "full member writes operational settings", written, http.StatusOK)
 			for _, login := range []string{accessFull, accessRestricted} {
 				read := f.send(t, http.MethodGet, path, nil, login)
-				wantStatus(t, "authenticated settings reader "+login, read, http.StatusOK)
-				got := decodeBody[delivery.DeliverySettings](t, read)
-				if got.DeployRepo != "acme/widgets" || got.DeployWorkflowPath != ".github/workflows/deploy.yml" ||
-					got.PRChecksWorkflowPath != ".github/workflows/pr-checks.yml" {
-					t.Fatalf("settings as %s = %+v, want the saved operational configuration", login, got)
+				if login == accessRestricted {
+					if read.Code != http.StatusForbidden || gateRefusalOf(read).Code != "RESTRICTED_MEMBER" {
+						t.Fatalf("settings as a limited member = %d %s, want 403 RESTRICTED_MEMBER", read.Code, read.Body)
+					}
+				} else {
+					wantStatus(t, "authenticated settings reader "+login, read, http.StatusOK)
+					got := decodeBody[delivery.DeliverySettings](t, read)
+					if got.DeployRepo != "acme/widgets" || got.DeployWorkflowPath != ".github/workflows/deploy.yml" ||
+						got.PRChecksWorkflowPath != ".github/workflows/pr-checks.yml" {
+						t.Fatalf("settings as %s = %+v, want the saved operational configuration", login, got)
+					}
 				}
 				private := f.send(t, http.MethodGet, prefix+"/issues/"+hidden, nil, login)
 				wantStatus(t, "settings grant does not reveal a private issue", private, http.StatusNotFound)

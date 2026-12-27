@@ -144,6 +144,10 @@ func TestCitedBlocksKeepBothInboundLookupKeys(t *testing.T) {
 func TestCanonicalSourceExpressionsKeepTheirLookupKeys(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	// A reader who sees every project passes without any source lookup, so one project stays out of this reader's sight.
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('UNSEEN', 'Unseen', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
 	request := storetest.Request(t, database)
 	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true})
 	observed, statements := storetest.WithOwnRequestStatements(ctx)

@@ -80,6 +80,10 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 		default:
 			t.Fatalf("%s timeline frame arrived without an observed waiting-list query", phase)
 		}
+		// The gate keeps one ended rollback, and the next read's rollback waits until that one is taken.
+		if err := testwait.Receive(t, "the "+phase+" timeline read's transaction to end", gate.RolledBack()); err != nil {
+			t.Fatalf("end the %s timeline read's transaction: %v", phase, err)
+		}
 	}
 
 	client := rig.dialBuild(t, "dev", asUser(bob))

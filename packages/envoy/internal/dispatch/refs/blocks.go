@@ -2074,7 +2074,7 @@ func BlockTargets(
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
 			access.DocumentClause("a", "$3") + ` and ` +
-			VisibleKind("issue", "i.key", "$4") + ` and ` +
+			`(a.issue_key is null or ` + VisibleKind("issue", "i.key", "$4") + `) and ` +
 			VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
 			VisibleKind("block", "d.node_id", "$4") + `
 					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)

@@ -1,3 +1,19 @@
+-- A reader from whom no project is hidden loses nothing to a missing endpoint, so an edge to something that does not
+-- exist stays listed to them. Every login reads the view, and PostgreSQL checks EXECUTE on each function that its plan
+-- names, so the view asks through a function that every login may call.
+create function public.dispatch_viewer_reads_every_project() returns boolean
+language plpgsql stable parallel safe security invoker
+set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  if current_user <> 'dispatch_app' then
+    return false;
+  end if;
+  return public.dispatch_viewer_sees_every_project();
+end
+$$;
+grant execute on function public.dispatch_viewer_reads_every_project() to public;
+
 -- The caller's own row security decides each stored endpoint, so the view repeats no part of that rule and an edge that
 -- ends at the shared catalogue stands wherever its endpoint does.
 -- Computing lookup keys behind OFFSET 0 leaves only plain-column comparisons below each row-security barrier.
@@ -199,7 +215,8 @@ create or replace view public.graph_edges
   join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
   where finding.asserted and node.state <> 'gone') g
 where
-  (current_user <> 'dispatch_app' or case (case g.from_kind when 'lens_block' then 'block' else g.from_kind end)
+  (current_user <> 'dispatch_app' or (select public.dispatch_viewer_reads_every_project())
+    or case (case g.from_kind when 'lens_block' then 'block' else g.from_kind end)
     when 'issue' then exists (
       select 1 from (select g.from_id as key offset 0) source_key
       join issues source_row on source_row.key = source_key.key offset 0)
@@ -279,9 +296,10 @@ where
         else g.from_id end as id offset 0
   ) endpoint_key join graph_nodes endpoint on endpoint.kind = endpoint_key.kind and endpoint.id = endpoint_key.id),
     current_user <> 'dispatch_app' or (
-      (case g.from_kind when 'lens_block' then 'block' else g.from_kind end) in
-        ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',
-         'ask_block', 'comment_block', 'message_block', 'project', 'handoff', 'block')
+      ((select public.dispatch_viewer_reads_every_project())
+        or (case g.from_kind when 'lens_block' then 'block' else g.from_kind end) in
+          ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',
+           'ask_block', 'comment_block', 'message_block', 'project', 'handoff', 'block'))
       and not public.dispatch_viewer_graph_node_recorded(
         (case g.from_kind when 'lens_block' then 'block' else g.from_kind end),
         case g.from_kind when 'artifact' then coalesce(
@@ -294,7 +312,8 @@ where
             from (select g.from_id as address offset 0) raw offset 0
           ) artifact_key join artifacts store_artifact on store_artifact.id = artifact_key.id))
           else g.from_id end)))
-  and (current_user <> 'dispatch_app' or case (case g.to_kind when 'lens_block' then 'block' else g.to_kind end)
+  and (current_user <> 'dispatch_app' or (select public.dispatch_viewer_reads_every_project())
+    or case (case g.to_kind when 'lens_block' then 'block' else g.to_kind end)
     when 'issue' then exists (
       select 1 from (select g.to_id as key offset 0) source_key
       join issues source_row on source_row.key = source_key.key offset 0)
@@ -356,8 +375,9 @@ where
     select (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) as kind, g.to_id as id offset 0
   ) endpoint_key join graph_nodes endpoint on endpoint.kind = endpoint_key.kind and endpoint.id = endpoint_key.id),
     current_user <> 'dispatch_app' or (
-      (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) in
-        ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',
-         'ask_block', 'comment_block', 'message_block', 'project', 'handoff', 'block')
+      ((select public.dispatch_viewer_reads_every_project())
+        or (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) in
+          ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',
+           'ask_block', 'comment_block', 'message_block', 'project', 'handoff', 'block'))
       and not public.dispatch_viewer_graph_node_recorded(
         (case g.to_kind when 'lens_block' then 'block' else g.to_kind end), g.to_id)));

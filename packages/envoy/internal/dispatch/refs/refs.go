@@ -548,6 +548,8 @@ func resolveIssueTargets(ctx context.Context, q store.Queryer, keys []string) (m
 	return found, nil
 }
 
+// The event that names the ask is stored, and the key fill repairs no payload. So a row the fill has not reached
+// takes its project from its issue or document.
 func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	addressable := uuidsOf(ids)
@@ -555,10 +557,12 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text,
-		       case when reader_person is not null then '' else coalesce(project_key, '') end
-		from asks
-		where id = any($1)
+		select a.id::text, a.issue_key, a.artifact_id::text,
+		       case when a.reader_person is not null then '' else coalesce(a.project_key, i.project_key, d.project_key, '') end
+		from asks a
+		left join issues i on i.key = a.issue_key
+		left join artifacts d on d.id = a.artifact_id
+		where a.id = any($1)
 	`, addressable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed ask references: %w", err)
@@ -617,7 +621,7 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 	}
 	rows, err := q.Query(ctx, `
 		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary,
-		       coalesce(subject_project, '')
+		       coalesce(subject_project, project_key, '')
 		from artifacts
 		where ref_key = any($1)
 	`, refKeys)
