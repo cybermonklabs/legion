@@ -1357,7 +1357,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | issueStateRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | issueStateRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

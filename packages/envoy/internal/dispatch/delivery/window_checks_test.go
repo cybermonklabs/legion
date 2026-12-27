@@ -271,7 +271,7 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 				t.Fatalf("load current heads with a malformed %s settlement: %v", row.name, err)
 			}
 			if snapshot.EventCIEvidence == row.legacyMode {
-				t.Errorf("snapshot took its CI evidence from events: %t, want %t", snapshot.EventCIEvidence, !row.legacyMode)
+				t.Errorf("the snapshot reads event evidence: %t, want %t", snapshot.EventCIEvidence, !row.legacyMode)
 			}
 			want := []struct {
 				number     int

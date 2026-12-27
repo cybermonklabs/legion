@@ -64,6 +64,13 @@ The three share one module, which pins their dependency versions, and one image;
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
   The deployment enables it only after every serving replica handles invocations.
 
+- A Legion launch has one initial report receipt.
+  A correction names its returned predecessor and has its own receipt.
+  Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
+  An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
+  A proven worker session may submit its bound report while its daemon is unavailable.
+  Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.

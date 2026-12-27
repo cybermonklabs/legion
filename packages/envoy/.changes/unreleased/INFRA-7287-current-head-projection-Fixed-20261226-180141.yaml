@@ -3,4 +3,4 @@ body: |-
   Merge-window snapshots produce the selected CI projection once per query, after restricting raw candidates to this repository's current open heads. Malformed unselected or historical evidence no longer breaks valid heads; malformed selected current evidence still returns its database error. Missing and stale evidence remain unread, without a fallback to legacy checks.
 time: 2026-12-26T18:01:41Z
 custom:
-  Issue: INFRA-7287
+  Issue: INFRA-7369
