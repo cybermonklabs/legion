@@ -184,7 +184,7 @@ func withoutBlockMarkers(text string) string {
 func fallbackCandidates(text string) []string {
 	var out []string
 	seen := map[string]bool{}
-	code := dispatchtext.CodeBlockLines(text)
+	code, _ := dispatchtext.CodeBlockLines(text)
 	inFront := false
 	directive := 0
 	for i, line := range strings.Split(text, "\n") {

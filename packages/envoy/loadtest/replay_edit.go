@@ -322,7 +322,7 @@ type mdDoc struct {
 func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
-	code := dispatchtext.CodeBlockLines(text)
+	code, _ := dispatchtext.CodeBlockLines(text)
 	inFront := false
 	directive, start := 0, 0
 	for i, line := range strings.Split(text, "\n") {

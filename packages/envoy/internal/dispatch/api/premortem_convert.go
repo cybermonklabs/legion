@@ -175,7 +175,7 @@ func parsePremortem(markdown string) (premortem, error) {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	normalized := strings.ReplaceAll(unmarked, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
-	code := text.CodeBlockLines(normalized)
+	code, opens := text.CodeBlockLines(normalized)
 	var headings []documentHeading
 	for index, line := range lines {
 		if code[index] {
@@ -208,11 +208,11 @@ func parsePremortem(markdown string) (premortem, error) {
 			return fmt.Errorf("it numbers two risks %d", number)
 		}
 		start, end := bounds(at)
-		earlyWarning, held := listItemText(lines[start:end], code[start:end], premortemEarlyWarningLabel)
+		earlyWarning, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemEarlyWarningLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemEarlyWarningLabel)
 		}
-		prevention, held := listItemText(lines[start:end], code[start:end], premortemPreventionLabel)
+		prevention, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemPreventionLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemPreventionLabel)
 		}
@@ -277,7 +277,7 @@ func sectionText(lines []string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func listItemText(lines []string, code []bool, label string) (string, bool) {
+func listItemText(lines []string, code, opens []bool, label string) (string, bool) {
 	for index, line := range lines {
 		if code[index] {
 			continue
@@ -298,8 +298,10 @@ func listItemText(lines []string, code []bool, label string) (string, bool) {
 		}
 		text := []string{strings.TrimSpace(rest)}
 		for offset, next := range lines[index+1:] {
+			at := index + 1 + offset
 			level, _ := markdownHeading(next)
-			if !code[index+1+offset] && (level > 0 || blankText(next) || premortemListItem.MatchString(next)) {
+			prose, item := !code[at], premortemListItem.MatchString(next)
+			if prose && (level > 0 || blankText(next)) || item && (prose || opens[at]) {
 				break
 			}
 			text = append(text, strings.TrimSpace(next))

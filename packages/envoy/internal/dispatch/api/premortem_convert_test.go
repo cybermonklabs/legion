@@ -124,10 +124,24 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			"- ~~~markdown\n  - **Early warning:** Example only\n  - Another example\n  ~~~\n",
 			"- ```markdown\n  - **Early warning:** Example only\n  - Another example\n  ```\n",
 			"~~~markdown\n- **Early warning:** Example only\n- Another example\n~~~\n\n",
+			"-     **Early warning:** Example only\n",
 		} {
 			read, err := parsePremortem(strings.Replace(capture.Document.Markdown, "- **Early warning:**", code+"- **Early warning:**", 1))
 			if err != nil || !slices.Equal(read.risks, document.risks) {
 				t.Errorf("the document with the example %q reads the risks %+v (%v), want those of the document without it", code, read.risks, err)
+			}
+		}
+	})
+	t.Run("an item that holds only code ends the item before it", func(t *testing.T) {
+		for _, code := range []string{
+			"-     sample\n",
+			"- ~~~\n  Example only\n  ~~~\n",
+			"1. ~~~\n   Example only\n   ~~~\n",
+		} {
+			item := "- **Early warning:** Watch latency.\n" + code
+			read, err := parsePremortem(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+			if err != nil || read.risks[0].earlyWarning != "Watch latency." {
+				t.Errorf("the item before %q reads %q (%v), want %q", code, read.risks[0].earlyWarning, err, "Watch latency.")
 			}
 		}
 	})

@@ -52,15 +52,19 @@ func readCodeRanges(text string, tail LinkTail) []CodeRange {
 	return appendCodeSpans(ranges, &html, at, len(text), breaks, tail)
 }
 
-func CodeBlockLines(body string) []bool {
+func CodeBlockLines(body string) (code, opens []bool) {
 	unmarked, _ := WithoutLeadingMark(body)
 	blocks, _, _ := codeBlocks(unmarked)
-	code := make([]bool, 0, strings.Count(unmarked, "\n")+1)
+	lines := strings.Count(unmarked, "\n") + 1
+	code, opens = make([]bool, 0, lines), make([]bool, 0, lines)
 	for start := 0; ; {
-		code = append(code, InCode(blocks, start))
+		_, first := slices.BinarySearchFunc(blocks, start, func(block CodeRange, line int) int {
+			return cmp.Compare(block.Start, line)
+		})
+		code, opens = append(code, InCode(blocks, start)), append(opens, first)
 		end := strings.IndexByte(unmarked[start:], '\n')
 		if end < 0 {
-			return code
+			return code, opens
 		}
 		start += end + 1
 	}
