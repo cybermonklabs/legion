@@ -250,7 +250,7 @@ def main():
     # The real cli.py is argparse with required flags. The stub refuses exactly what it refuses,
     # so a caller that stops passing one fails here as it does against the real command.
     required = {"plan": ["out", "rules"],
-                "build": ["cases", "census", "out", "plan", "root"],
+                "build": ["cases", "census", "out", "plan"],
                 "observe": ["bep", "commit", "configuration", "out", "plan", "role", "testlogs"],
                 "compare": ["inventory", "observed"]}
     missing = [f"--{f}" for f in required.get(command, []) if f not in flags]

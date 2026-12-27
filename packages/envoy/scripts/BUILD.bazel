@@ -11,6 +11,28 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
+tool_harness_test(
+    name = "daemon_release_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "daemon_release_gate_test",
+    ],
+    data = [
+        "daemon-release-gate.sh",
+        "daemon_release_gate_test.py",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -256,6 +278,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
     "//:go_work",
     "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
+
+# keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
 
 # keep
 go_source_tree(
@@ -522,6 +552,28 @@ lastseqfault_tests(
 )
 
 # keep
+with_tools_test(
+    name = "hooked_copy_path_test",
+    size = "small",
+    args = [
+        "$(rootpath :forced_order_intake_binaries)",
+        "$(rootpath :forced_order_linked_binaries)",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath :lastseqfault_binaries)",
+        "$(rootpath :lastseqfault_listener_binaries)",
+    ],
+    data = [
+        ":forced_order_intake_binaries",
+        ":forced_order_linked_binaries",
+        ":forced_order_v2_10_29_binaries",
+        ":lastseqfault_binaries",
+        ":lastseqfault_listener_binaries",
+    ],
+    test = ":hooked-copy-path.test.sh",
+    tools = ["go_sdk"],
+)
+
+# keep
 go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
@@ -580,6 +632,7 @@ static_binaries(
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",
     "//packages/proof-editor:srcs",

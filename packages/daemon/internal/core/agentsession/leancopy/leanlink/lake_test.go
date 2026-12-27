@@ -41,15 +41,31 @@ func axiomsProject(t *testing.T) string {
 	return axioms
 }
 
+type oneLoad struct{ standard, unproved, primed *Theorems }
+
+var loadAxioms = sync.OnceValue(func() oneLoad {
+	return oneLoad{
+		standard: NewTheorems(axioms, "Axioms", "proved", "classical"),
+		unproved: NewTheorems(axioms, "Axioms", "unproved"),
+		primed:   NewTheorems(axioms, "Axioms", "proved'", "unproved'"),
+	}
+})
+
+func sharedLoad(t *testing.T) oneLoad {
+	t.Helper()
+	axiomsProject(t)
+	return loadAxioms()
+}
+
 func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
-	th := &Theorems{Project: axiomsProject(t), Module: "Axioms", Names: []string{"proved", "classical", "unproved"}}
+	load := sharedLoad(t)
 	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
-		if err := th.Verify(ctx, name); err != nil {
+		if err := load.standard.Verify(ctx, name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := th.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
+	if err := load.unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
 }
@@ -57,7 +73,7 @@ func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
 // Lean prints a name that ends in a prime with the prime inside the quotes, then the closing quote. Each
 // such theorem still answers for its own axioms.
 func TestTheoremsReadsAPrimedName(t *testing.T) {
-	th := &Theorems{Project: axiomsProject(t), Module: "Axioms", Names: []string{"proved'", "unproved'"}}
+	th := sharedLoad(t).primed
 	ctx := testwait.Context(t)
 	if err := th.Verify(ctx, "proved'"); err != nil {
 		t.Errorf("proved': %v", err)
@@ -70,9 +86,8 @@ func TestTheoremsReadsAPrimedName(t *testing.T) {
 // Theorems that NewTheorems made for one project share one lake build and one Lean process, and each
 // still answers for its own theorems.
 func TestNewTheoremsShareOneLoad(t *testing.T) {
-	project := axiomsProject(t)
-	proved := NewTheorems(project, "Axioms", "proved", "classical")
-	unproved := NewTheorems(project, "Axioms", "unproved")
+	load := sharedLoad(t)
+	proved, unproved := load.standard, load.unproved
 	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
 		if err := proved.Verify(ctx, name); err != nil {
@@ -82,7 +97,7 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 	if err := unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
-	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of") {
+	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of the theorems") {
 		t.Errorf("proved answered for another Theorems' name: %v", err)
 	}
 	if proved.batch != unproved.batch || proved.batch.found.names == nil {
@@ -97,8 +112,7 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
 	ctx := testwait.Context(t)
 	project := axiomsProject(t)
-	built := &Theorems{Project: project, Module: "Axioms", Names: []string{"proved"}}
-	if err := built.Verify(ctx, "proved"); err != nil {
+	if err := sharedLoad(t).standard.Verify(ctx, "proved"); err != nil {
 		t.Fatal(err)
 	}
 	lean, err := exec.LookPath("lean")
@@ -156,7 +170,7 @@ func TestUnbuiltFollowsImports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("P/A.lean", "-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
+	write("P/A.lean", "prelude\n-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
 	write("P/B.lean", "import P.C\n")
 	write("P/C.lean", "\n")
 	write(".lake/build/lib/lean/P/A.olean", "")

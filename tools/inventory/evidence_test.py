@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from inventory import compare, evidence
+from inventory.testrun import bazel_report
 
 ROOT = Path(__file__).resolve().parents[2]
 DATABASE_SKIPS = ROOT / "packages/envoy/scripts/database-skips.sh"
@@ -30,6 +31,34 @@ BUN_REPORT = """<?xml version="1.0"?>
     </testsuite>
     <testcase name="(unnamed)" file="" time="0"><skipped/></testcase>
   </testsuite>
+</testsuites>
+"""
+
+
+# Every way a test's binary can end inside it, each case cut from the report that the converter of
+# rules_go 0.65.0, with this repository's patch, wrote for a real test binary that ended that way.
+UNENDED_REPORT = """<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name=".TestExit" timestamp="2026-12-27T08:39:38.651Z">
+		<testcase classname="." name="TestWhole" time="0.000"></testcase>
+		<testcase classname="." name="TestExit" time="">
+			<error message="No pass/skip/fail event found for test" type="">=== RUN   TestExit&#xA;</error>
+		</testcase>
+		<testcase classname="." name="TestGoroutine" time="">
+			<error message="No pass/skip/fail event found for test" type="">=== RUN   TestGoroutine&#xA;panic: broken&#xA;&#xA;goroutine 22 [running]:&#xA;</error>
+		</testcase>
+		<testcase classname="." name="TestTimeout" time="3.000">
+			<error message="Interrupted" type="">=== RUN   TestTimeout&#xA;&#x9;&#x9;TestTimeout (3s)&#xA;</error>
+		</testcase>
+		<testcase classname="." name="TestPanic" time="0.000">
+			<failure message="Failed" type="">=== RUN   TestPanic&#xA;--- FAIL: TestPanic (0.00s)&#xA;panic: broken [recovered, repanicked]&#xA;&#xA;goroutine 8 [running]:&#xA;</failure>
+		</testcase>
+		<testcase classname="." name="TestFail" time="0.000">
+			<failure message="Failed" type="">=== RUN   TestFail&#xA;    p_test.go:43: no&#xA;--- FAIL: TestFail (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="." name="TestLogsPanic" time="0.000">
+			<failure message="Failed" type="">=== RUN   TestLogsPanic&#xA;    p_test.go:45: panic: a word in a log line&#xA;    p_test.go:46: no&#xA;--- FAIL: TestLogsPanic (0.00s)&#xA;</failure>
+		</testcase>
+	</testsuite>
 </testsuites>
 """
 
@@ -112,6 +141,23 @@ class GoReportTests(unittest.TestCase):
             path.write_text('<?xml version="1.0"?><testsuites></testsuites>')
             with self.assertRaises(evidence.Incomplete):
                 evidence.read_go_report(path)
+
+
+class UnendedCaseTests(unittest.TestCase):
+    """A test its binary ended inside. The converter writes `<error>` for it, also where the
+    binary called `os.Exit(0)` and Bazel took the run for a pass. A panic of the test itself gets
+    the `<failure>` of a test that failed, and the panic after the test's `--- FAIL:` line tells
+    the two apart; a test that failed and only logged the word ended."""
+
+    def test_a_test_the_binary_ended_inside_is_no_pass_and_no_failure(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "report.xml"
+            path.write_text(UNENDED_REPORT)
+            read = dict(evidence.read_go_report(path))
+        self.assertEqual(read, {
+            "TestWhole": "pass", "TestExit": "unfinished", "TestGoroutine": "unfinished",
+            "TestTimeout": "unfinished", "TestPanic": "unfinished", "TestFail": "fail",
+            "TestLogsPanic": "fail"})
 
 
 class BunReportTests(unittest.TestCase):
@@ -209,10 +255,10 @@ def metadata(commit):
     return {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {"COMMIT_SHA": commit}}}
 
 
-def result(label, *, locally=False, remotely=False, status="PASSED", shard=1, attempt=1,
+def result(label, *, locally=False, remotely=False, status="PASSED", run=1, shard=1, attempt=1,
            uri="file:///dev/null"):
     return {
-        "id": {"testResult": {"label": label, "run": "1", "shard": str(shard),
+        "id": {"testResult": {"label": label, "run": str(run), "shard": str(shard),
                               "attempt": str(attempt)}},
         "testResult": {"status": status, "cachedLocally": locally,
                        "executionInfo": {"cachedRemotely": remotely},
@@ -220,8 +266,14 @@ def result(label, *, locally=False, remotely=False, status="PASSED", shard=1, at
     }
 
 
-def summary(label, status="PASSED"):
-    return {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}}
+def summary(label, status="PASSED", *, runs=1, shards=1, attempts=1, results=None):
+    """Bazel's own count of the target's results. It writes no count of shards for a target it
+    does not split."""
+    counts = {"overallStatus": status, "runCount": runs, "attemptCount": attempts,
+              "totalRunCount": attempts if results is None else results}
+    if shards > 1:
+        counts["shardCount"] = shards
+    return {"id": {"testSummary": {"label": label}}, "testSummary": counts}
 
 
 def events(path, *given):
@@ -346,7 +398,8 @@ class BuildEventTests(unittest.TestCase):
             read = evidence.read_bep(path)
         self.assertEqual(read["invocation"], "inv-1")
         self.assertEqual(read["commit"], "c0ffee")
-        self.assertEqual(read["summaries"], {"//p:one": "PASSED"})
+        self.assertEqual(read["summaries"], {"//p:one": {
+            "status": "PASSED", "runs": 1, "shards": 1, "attempts": 1, "results": 1}})
         self.assertEqual([(row["label"], row["cached"]) for row in read["results"]],
                          [("//p:one", False), ("//p:two", True)])
 
@@ -598,13 +651,20 @@ class ObserveTests(unittest.TestCase):
     def test_each_result_names_the_test_action_that_reported_it(self):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
-            uri = staged(testlogs, "//p:t", ONE_CASE, where="shard_2_of_4/test.xml")
-            path = self.rewrite(path, result("//p:t", shard=2, attempt=3, uri=uri),
-                                summary("//p:t"))
+            given = []
+            for shard, attempt, where in ((1, 1, "shard_1_of_2/test.xml"),
+                                          (2, 1, "shard_2_of_2/test_attempts/attempt_1.xml"),
+                                          (2, 2, "shard_2_of_2/test.xml")):
+                uri = staged(testlogs, "//p:t", ONE_CASE.replace("TestA", f"Test{shard}{attempt}"),
+                             where=where)
+                given.append(result("//p:t", shard=shard, attempt=attempt, uri=uri))
+            path = self.rewrite(path, *given, summary("//p:t", shards=2, attempts=2, results=3))
             document = self.observe(path, testlogs)
         self.assertEqual(document["unknown"], [])
-        row, = document["targets"][0]["tests"]
-        self.assertEqual(row["attempt"], {"run": 1, "shard": 2, "attempt": 3})
+        self.assertEqual({row["name"]: row["attempt"] for row in document["targets"][0]["tests"]},
+                         {"Test11": {"run": 1, "shard": 1, "attempt": 1},
+                          "Test21": {"run": 1, "shard": 2, "attempt": 1},
+                          "Test22": {"run": 1, "shard": 2, "attempt": 2}})
 
     def test_a_report_no_test_action_claims_is_unknown(self):
         with TemporaryDirectory() as temp:
@@ -623,12 +683,30 @@ class ObserveTests(unittest.TestCase):
             path, testlogs = self.scene(temp)
             last = staged(testlogs, "//p:t", ONE_CASE)
             first = staged(testlogs, "//p:t", ONE_CASE, where="test_attempts/attempt_1.xml")
-            path = self.rewrite(path, result("//p:t", attempt=1, uri=first),
-                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", attempt=1, uri=first, status="FAILED"),
+                                result("//p:t", attempt=2, uri=last),
+                                summary("//p:t", "FLAKY", attempts=2))
             document = self.observe(path, testlogs)
         self.assertEqual(document["unknown"], [])
         self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
                          [2, 1])
+
+    def test_the_run_numbers_a_target_had_are_named(self):
+        """`--runs_per_test` gives a target more than one run number, and the comparison holds
+        each of them to every expected name. A count of them would say that a target had two
+        runs and leave a reader to guess which; the observation names them."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            first = staged(testlogs, "//p:t", ONE_CASE, where="run_1_of_2/test.xml")
+            second = staged(testlogs, "//p:t", ONE_CASE, where="run_2_of_2/test.xml")
+            path = self.rewrite(path, result("//p:t", run=1, uri=first),
+                                result("//p:t", run=2, uri=second),
+                                summary("//p:t", runs=2, results=2))
+            document = self.observe(path, testlogs)
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual([action["run"] for action in document["targets"][0]["actions"]], [1, 2])
+        self.assertEqual([row["attempt"]["run"] for row in document["targets"][0]["tests"]],
+                         [1, 2])
 
     def test_a_test_action_whose_report_this_tree_does_not_hold_is_unknown(self):
         """A run's events name an attempt whose report was never gathered: what that attempt ran
@@ -639,7 +717,8 @@ class ObserveTests(unittest.TestCase):
             path = self.rewrite(path,
                                 result("//p:t", attempt=1,
                                        uri="file:///x/testlogs/p/t/test_attempts/attempt_1.xml"),
-                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
+                                result("//p:t", attempt=2, uri=last),
+                                summary("//p:t", attempts=2))
             document = self.observe(path, testlogs)
         self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]], [2])
         line, = document["unknown"]
@@ -784,12 +863,15 @@ class ObserveTests(unittest.TestCase):
             last = staged(testlogs, "//p:t", ONE_CASE, where="shard_1_of_2/test.xml")
             first = staged(testlogs, "//p:t", ONE_CASE,
                            where="shard_1_of_2/test_attempts/attempt_1.xml")
-            path = self.rewrite(path, result("//p:t", attempt=1, uri=first),
-                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            other = staged(testlogs, "//p:t", ONE_CASE, where="shard_2_of_2/test.xml")
+            path = self.rewrite(path, result("//p:t", attempt=1, uri=first, status="FAILED"),
+                                result("//p:t", attempt=2, uri=last),
+                                result("//p:t", shard=2, uri=other),
+                                summary("//p:t", "FLAKY", shards=2, attempts=2, results=3))
             document = self.observe(path, testlogs)
         self.assertEqual(document["unknown"], [])
-        self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
-                         [2, 1])
+        self.assertEqual([(row["attempt"]["shard"], row["attempt"]["attempt"])
+                          for row in document["targets"][0]["tests"]], [(1, 2), (1, 1), (2, 1)])
 
     def test_a_report_under_the_attempts_directory_that_no_action_claims_is_named(self):
         """Bazel writes no `test_attempts/test.xml`, so one in a gathered tree came from
@@ -857,18 +939,80 @@ class ObserveTests(unittest.TestCase):
                          if "the gatherer of this run" in line])
 
 
-BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="{name}" tests="1" failures="0" errors="0">
-    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
-      <system-out>
-Generated test.log (if the file is not UTF-8, then this may be unreadable):
-<![CDATA[Executing tests from //p:shell_test
-]]>
-      </system-out>
-  </testsuite>
-</testsuites>
-"""
+class ActionTests(unittest.TestCase):
+    """What the events say of a target's test actions beside its reports: how many results Bazel
+    counted, and how each action ended. A shard whose result was lost leaves no report that a
+    reader could find missing, so the counts alone name it."""
+
+    def lines(self, *results, counted, report=ONE_CASE):
+        """The unread items of a run of `//p:t` that holds these results and this summary."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            given = []
+            for held in results:
+                where = "r{run}s{shard}a{attempt}/test.xml".format(**held["id"]["testResult"])
+                uri = staged(root / "testlogs", "//p:t", report, where=where)
+                held["testResult"]["testActionOutput"][0]["uri"] = uri
+                given.append(held)
+            path = events(root / "bep.json", *given, *([] if counted is None else [counted]))
+            (_, lines), = evidence.read_targets(evidence.read_bep(path),
+                                                root / "testlogs").values()
+        return lines
+
+    def test_results_that_are_all_counted_leave_nothing_unread(self):
+        self.assertEqual(self.lines(result("//p:t", shard=1), result("//p:t", shard=2),
+                                    counted=summary("//p:t", shards=2, results=2)), [])
+
+    def test_a_result_the_counts_hold_and_the_events_do_not_is_named(self):
+        for held, counted, said in (
+                ([result("//p:t")], summary("//p:t", shards=2, results=2),
+                 "hold no result of run 1 shard 2"),
+                ([result("//p:t")], summary("//p:t", runs=2, results=2),
+                 "hold no result of run 2 shard 1"),
+                ([result("//p:t", attempt=2)], summary("//p:t", attempts=2),
+                 "hold results of the attempts [2] of run 1 shard 1"),
+                ([result("//p:t"), result("//p:t", run=2, attempt=0)],
+                 summary("//p:t", runs=2, results=2),
+                 "hold results of the attempts [0] of run 2 shard 1"),
+                ([result("//p:t")], summary("//p:t", attempts=2),
+                 "count 2 attempts and the last one they hold is 1"),
+                ([result("//p:t", shard=2)], summary("//p:t"),
+                 "hold a result of run 1 shard 2")):
+            with self.subTest(said=said):
+                lines = self.lines(*held, counted=counted)
+                self.assertTrue([line for line in lines if said in line], lines)
+
+    def test_the_last_attempt_of_one_shard_is_counted_where_another_shard_had_as_many(self):
+        """Both shards were run twice and the second result of shard 1 is lost. The attempts still
+        run from 1 to 2, so the count of results alone sees it."""
+        lines = self.lines(result("//p:t", shard=1), result("//p:t", shard=2),
+                           result("//p:t", shard=2, attempt=2),
+                           counted=summary("//p:t", shards=2, attempts=2, results=4))
+        self.assertEqual(lines, ["//p:t: the events count 4 results of it and hold 3"])
+
+    def test_a_target_whose_results_nothing_counts_is_named(self):
+        for counted in (None, summary("//p:t")):
+            if counted:
+                del counted["testSummary"]["totalRunCount"]
+            with self.subTest(counted=counted):
+                line, = self.lines(result("//p:t"), counted=counted)
+                self.assertIn("no event counts its runs, shards, attempts and results", line)
+
+    def test_an_action_that_ended_in_no_pass_and_no_failure_is_named(self):
+        for status in ("TIMEOUT", "INCOMPLETE", None):
+            with self.subTest(status=status):
+                line, = self.lines(result("//p:t", status=status), counted=summary("//p:t"))
+                self.assertIn(f"ended {status or 'NO_STATUS'}", line)
+
+    def test_an_action_that_failed_with_no_failed_test_in_its_report_is_named(self):
+        """Each test passed and the binary failed: what failed is in no report."""
+        line, = self.lines(result("//p:t", status="FAILED"), counted=summary("//p:t"))
+        self.assertIn("failed and its report names no failed test", line)
+        self.assertEqual(self.lines(
+            result("//p:t", status="FAILED"), counted=summary("//p:t"),
+            report=ONE_CASE.replace('<testcase name="TestA"/>',
+                                    '<testcase name="TestA"><failure/></testcase>')), [])
+
 
 TEST_WROTE = """<testsuites>
 	<testsuite errors="0" failures="0" skipped="0" tests="2" time="12.782" name="github.com/sjawhar/legion/daemon/internal/daemon.TestComposedWorkflowsLive" timestamp="2026-12-26T21:01:03.281Z">
@@ -887,10 +1031,11 @@ class ReportWriterTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "test.xml"
             path.write_text(text)
-            return evidence.report_writer(path)
+            return evidence.read_report(path)[1]
 
     def test_bazels_own_report_is_bazels(self):
-        self.assertEqual(self.writer(BAZEL_WROTE.format(name="p/shell_test")), "bazel")
+        for code in (0, 1):
+            self.assertEqual(self.writer(bazel_report("p/shell_test", code)), "bazel")
 
     def test_a_report_the_test_wrote_is_the_tests(self):
         self.assertEqual(self.writer(TEST_WROTE), "test")
