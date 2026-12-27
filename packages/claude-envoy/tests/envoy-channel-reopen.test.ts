@@ -8,10 +8,10 @@ import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity
 import { waitFor } from "./channel-session-harness"
 import {
   count,
-  PROCESS_WAIT_MS,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   sessionBroker,
   startReopenServer,
   startSessionMod,
@@ -169,10 +169,7 @@ test(
     const registered = run.deliveries.length
 
     server.kill("SIGTERM")
-    const exited = await Promise.race([
-      server.exited,
-      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running"),
-    ])
+    const exited = await serverExit(run, "the server's exit after SIGTERM")
     expect(exited).toBe(0)
     await run.stderrEnded
 

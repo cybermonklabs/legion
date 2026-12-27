@@ -114,23 +114,17 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
 	deleted := time.Now()
-	deadline := time.Now().Add(35 * time.Second)
-	for {
+	testwait.Until(t, "/healthz to name the deleted session bucket", func() (string, bool) {
 		code, status, missing := healthzMissing(t, listener.port)
-		if code == http.StatusOK && status == "degraded" && slices.Contains(missing, bus.SessionBucket) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz never named the deleted session bucket: last %d %q %v", code, status, missing)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d %q %v", code, status, missing),
+			code == http.StatusOK && status == "degraded" && slices.Contains(missing, bus.SessionBucket)
+	})
 	if code, answer := callListener(t, listener.port, http.MethodPost, "/v1/interests/subscribe", registration); code != http.StatusServiceUnavailable {
 		t.Fatalf("a registration while the session bucket is missing answered %d %s, want 503", code, answer)
 	}
 
 	observed := 0
-	testwait.Eventually(t, "four missing-bucket self-health probes while the listener stays up", func() bool {
+	testwait.Until(t, "four missing-bucket self-health probes while the listener stays up", func() (int, bool) {
 		select {
 		case <-listener.Exited:
 			t.Fatalf("the listener exited %s after the session bucket was deleted, want it serving on:\n%s", time.Since(deleted).Round(time.Second), listener.Output.String())
@@ -150,7 +144,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 			requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
 			observed = probes
 		}
-		return probes >= 4
+		return probes, probes >= 4
 	})
 	output := listener.Output.String()
 	if !strings.Contains(output, missingBucketLine) {

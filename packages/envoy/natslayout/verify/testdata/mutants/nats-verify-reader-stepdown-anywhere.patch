@@ -1,0 +1,22 @@
+# nats-verify-reader-stepdown-anywhere: reader-account takes the step-down patterns in every reader account, not only in the notification stream's reader.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-stepdown-elsewhere
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -368,7 +368,6 @@
+ 		}
+ 	}
+ 	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
+-	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
+ 	readers := j.readerAccounts()
+ 	names := make([]string, 0, len(readers))
+ 	for name := range readers {
+@@ -382,8 +381,6 @@
+ 			switch {
+ 			case i.Alias != "":
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader imports it under %s: no reader import carries a mapping", i.Alias)
+-			case slices.Contains(stepDowns, i.Subject) && name != notificationsReader:
+-				j.refuse(RuleReaderAccount, name, i.Subject, "a step-down pattern in a reader other than %s", notificationsReader)
+ 			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a pattern outside the reader's read and step-down patterns")
+ 			}

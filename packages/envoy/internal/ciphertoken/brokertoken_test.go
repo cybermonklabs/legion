@@ -1456,7 +1456,7 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
 	})
@@ -1473,9 +1473,6 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	rig.broker.Says(shortToken, shortAnswer)
 
 	longReq := caller.at(resourcePath, longToken)
-	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil before any lookup = %v, want zero", got)
-	}
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
@@ -1483,11 +1480,8 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	rig.clock.advance(moved)
 	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
 	wantLong := start.Add(longValidity)
-	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
-		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
-	}
-	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) {
-		t.Fatalf("LiveKeptUntil on cached long token = %v, %v; want %v", got, err, wantLong)
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
+		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)
 	}
 
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "unknown-spends-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
@@ -1498,13 +1492,11 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
 		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
 	}
-	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
-		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
-	}
 
 	rig.clock.advance(longValidity - moved)
-	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
+	asked := rig.broker.Count()
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong.Add(longValidity)) || rig.broker.Count() != asked+1 {
+		t.Fatalf("LiveKeptUntil at the answer's deadline = %v, %v after %d introspections; want %v from a fresh introspection", got, err, rig.broker.Count()-asked, wantLong.Add(longValidity))
 	}
 }
 
