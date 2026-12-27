@@ -557,8 +557,10 @@ A SIGKILLed process runs no deregister, so its registry row would stay for the p
 `//packages/dispatch:e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
 `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
 Only the three-loss case ages the dead process's model run, by 17 seconds, and only while no draft stream is open that could claim the run: the server takes a run as stopped after 15 seconds without a heartbeat, so a machine that needs longer than that to reconnect cannot change which attempt is aged.
-That case pauses the browser clock before the first kill, and kills a process only when no completion read is out: a read left at a killed process stays open until the page's own 30-second deadline, because the proxy sends it again to the process's kept socket.
-After each kill it moves the browser clock one second at a time, only until the popover asks for its new draft stream. A longer move would make the popover drop that new stream as quiet, which it does after 15 seconds without a draft.
+That case pauses the browser clock before the first kill, so the page starts no completion read by itself.
+The single-loss case runs on real time, and moves its pin to the surviving process before the kill, so a new completion read goes there.
+Each kills a process only when no completion read is out at it: a read left at a killed process stays open until the page's own 30-second deadline, because the proxy sends it again to the process's kept socket.
+After each kill the three-loss case moves the browser clock one second at a time, only until the popover asks for its new draft stream. A longer move would make the popover drop that new stream as quiet, which it does after 15 seconds without a draft.
 It charges the pause's 10 seconds and, for each kill, the larger of the two moves, the run's and the browser's, to its end-to-end bound.
 To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.

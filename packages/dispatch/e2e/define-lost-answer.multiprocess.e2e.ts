@@ -87,10 +87,12 @@ for (const stops of [1, 3]) {
       let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;
+      await expect
+        .poll(async () => (await proxiedStreams()).some((read) => read.upstream === "a"), {
+          message: "the popover's first draft stream reaches the process about to be killed",
+        })
+        .toBe(true);
       if (stops === 3) {
-        await expect
-          .poll(async () => (await proxiedStreams()).some((read) => read.upstream === "a"))
-          .toBe(true);
         await page.clock.pauseAt(Date.now() + pauseAheadMs);
         advancedMs += pauseAheadMs;
       }
@@ -106,13 +108,14 @@ for (const stops of [1, 3]) {
         if (stopped !== undefined) await startProcess(stopped);
         const forwardedBefore = stops === 3 ? (await proxiedStreams()).length : 0;
         const openedBefore = subscriptions.length;
-        if (stops === 3) {
-          await expect
-            .poll(() => completionReads.size, {
-              message: "no completion read is out at the process about to be killed",
-            })
-            .toBe(0);
+        if (stops === 1) {
+          await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "b" }]);
         }
+        await expect
+          .poll(() => completionReads.size, {
+            message: "no completion read is out at the process about to be killed",
+          })
+          .toBe(0);
         await killProcess(owner);
         await deregisterKilledProcess(owner);
         stopped = owner;

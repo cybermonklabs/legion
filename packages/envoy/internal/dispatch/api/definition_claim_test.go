@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,19 @@ func (rig *rewriteRig) stoppedDefinition() string {
 		rig.t.Fatalf("stop definition %s's run: %v", defined.ID, err)
 	}
 	return defined.ID
+}
+
+func (rig *rewriteRig) heldDefinition(id string) pgx.Tx {
+	rig.t.Helper()
+	holder, err := rig.database.Pool.Begin(rig.t.Context())
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	testcleanup.Add(rig.t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(rig.t.Context(), `select 1 from definitions where id = $1::uuid for update`, id); err != nil {
+		rig.t.Fatalf("hold definition %s: %v", id, err)
+	}
+	return holder
 }
 
 func (rig *rewriteRig) definitionAttempts(id string) int64 {
@@ -157,14 +172,7 @@ func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.
 	id := rig.stoppedDefinition()
 	other := directServer(rig.served.deps)
 	testcleanup.Add(t, func() { testwait.Returns(t, "the other process's run to end", other.detached.Wait) })
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(t.Context(), `select 1 from definitions where id = $1::uuid for update`, id); err != nil {
-		t.Fatalf("hold the stopped definition: %v", err)
-	}
+	holder := rig.heldDefinition(id)
 	claims := make(chan error, 2)
 	for _, process := range []*server{rig.served, other} {
 		go func() { claims <- process.resumeDefinition(t.Context(), id, "alice") }()
@@ -190,6 +198,77 @@ func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.
 	testwait.Returns(t, "the first process's runs to end", rig.served.detached.Wait)
 	if attempts, calls := rig.definitionAttempts(id), rig.defineCalls(); attempts != 2 || calls != 2 {
 		t.Fatalf("%d attempts and %d model calls, want the first run's and one recovered run's", attempts, calls)
+	}
+}
+
+func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
+	id := rig.stoppedDefinition()
+	holder := rig.heldDefinition(id)
+	fake := clocktest.New(time.Now())
+	deps := rig.served.deps
+	deps.Clock = fake
+	served := directServer(deps)
+	claimed := make(chan error, 1)
+	go func() { claimed <- served.resumeDefinition(t.Context(), id, "alice") }()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	limit := fake.Now().Add(definitionClaimWait)
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
+		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
+	}
+	fake.Advance(definitionClaimWait)
+	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
+	}
+	testwait.Until(t, "the database to drop the ended claim (the waiting claims last read)", func() (int, bool) {
+		waiting, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 0
+	})
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("free the definition: %v", err)
+	}
+	testwait.Returns(t, "a run that should not have started", served.detached.Wait)
+	if attempts := rig.definitionAttempts(id); attempts != 1 {
+		t.Fatalf("a claim that ended at its limit counted attempt %d", attempts)
+	}
+}
+
+func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
+	id := rig.stoppedDefinition()
+	const draft = "The first run's draft."
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set heartbeat_at = now() + interval '1 hour', draft = jsonb_build_object('definitions',
+			jsonb_build_array(jsonb_build_object('words', 'store', 'meaning', $2::text))) where id = $1::uuid`,
+		id, draft); err != nil {
+		t.Fatalf("give the run a live heartbeat and a draft: %v", err)
+	}
+	stream := &definitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), onFirstFrame: func() {
+		if attempts := rig.definitionAttempts(id); attempts != 1 {
+			t.Fatalf("the stream took attempt %d while the run was live", attempts)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update definitions set heartbeat_at = started_at where id = $1::uuid`, id); err != nil {
+			t.Fatalf("stop the run once the stream has sent its draft: %v", err)
+		}
+	}}
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v1/definitions/"+id+"/stream", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	rig.handler.ServeHTTP(stream, request)
+
+	if body := stream.Body.String(); !strings.Contains(body, draft) || !strings.Contains(body, "event: end") {
+		t.Fatalf("the open stream sent %q, want the first run's draft and then its end", body)
+	}
+	if attempts, calls := rig.definitionAttempts(id), rig.defineCalls(); attempts != 2 || calls != 2 {
+		t.Fatalf("%d attempts and %d model calls after the open stream ended, want the first run's and the recovered run's", attempts, calls)
+	}
+	if read := rig.completedDefinition("alice", definitionRead{ID: id, State: definitionDefining}); read.State != definitionDefined {
+		t.Fatalf("the definition after the open stream ended = %+v, want defined", read)
 	}
 }
 
