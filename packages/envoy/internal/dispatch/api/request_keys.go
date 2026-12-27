@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type keyedRoute struct {
 	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	declaresActor          bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -233,6 +235,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
 		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
 	}
+	declaresActor := requestDeclaresActor(reflect.TypeOf(mounted.Shape.Request))
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -250,6 +253,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				route = selected
 			}
 		}
+		route.declaresActor = declaresActor
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
@@ -1069,8 +1073,12 @@ func (s *server) answerHeldKey(
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		route.replay(w, r, held, stored)
+		noteReplayedSession(r, route)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
+		if held.status != nil && *held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices {
+			noteReplayedSession(r, route)
+		}
 	case keyInFlight:
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
@@ -1079,6 +1087,56 @@ func (s *server) answerHeldKey(
 		return false
 	}
 	return true
+}
+
+// noteReplayedSession charges a replayed success to the session its request names, the body's actor
+// where the route declares one (the decoder on /api/v2, the route's input type on /api/v1) and else
+// the session parameter, because the key's digest holds that query and body, so they are the ones
+// the run it replays accepted the session from.
+func noteReplayedSession(r *http.Request, route keyedRoute) {
+	session := ""
+	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
+		session = actorSessionOf(bytes.NewReader(decoded.raw))
+	} else if prepared := preparedKeyedRequestOf(r); route.declaresActor && prepared != nil && prepared.body != nil && !prepared.bodiless {
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mediaType == "application/json" {
+			if body, err := prepared.body.reader(); err == nil {
+				session = actorSessionOf(body)
+			}
+		}
+	}
+	if session == "" {
+		session = requestSession(r)
+	}
+	if session != "" {
+		accesslog.NoteActingSession(r.Context(), session)
+	}
+}
+
+func actorSessionOf(body io.Reader) string {
+	var named struct {
+		Actor *model.Actor `json:"actor"`
+	}
+	if json.NewDecoder(body).Decode(&named) != nil {
+		return ""
+	}
+	return bodySession(named.Actor)
+}
+
+func requestDeclaresActor(input reflect.Type) bool {
+	for input != nil && input.Kind() == reflect.Pointer {
+		input = input.Elem()
+	}
+	if input == nil || input.Kind() != reflect.Struct {
+		return false
+	}
+	for index := range input.NumField() {
+		field := input.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "actor" || field.Anonymous && name == "" && requestDeclaresActor(field.Type) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {

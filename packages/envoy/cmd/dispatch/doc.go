@@ -876,7 +876,9 @@
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
 // for a token that names no person. A personal token's request that names its session on a route
 // that acts for the token's person is logged as that session with credential=token:<owner>
-// (accesslog.NoteActingSession).
+// (accesslog.NoteActingSession), and so is the replay of such a keyed request that succeeded and an
+// unchanged repeat of such an answer or decline. A direct-conversation read by the shared token or
+// by a token without the person scope is logged as the session it reads the conversation as.
 //
 // accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
 // origin, which its answerer's search records carry. They match the access-log line's caller

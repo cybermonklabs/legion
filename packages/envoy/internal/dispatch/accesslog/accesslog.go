@@ -744,23 +744,30 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 	rec.mu.Unlock()
 }
 
-// NoteActingSession is NoteBrokerToken's session for a token credential that NoteToken noted and
-// that proved no session of its own, where the request names the session the token acts for, on a
-// route that resolves the token's person (api's actingPersonOf reads its session parameter,
-// actSessionFromBody its body's actor): the access line writes caller_kind=session
+// NoteActingSession is NoteBrokerToken's session for a credential that proved no session of its
+// own, where the server accepts the session the request names for it (api's actingPersonOf for its
+// session parameter, actSessionFromBody and the unchanged repeat of a v2 answer or decline for its
+// body's actor, readableThreadAs for the reader of a direct conversation, and the keyed layer for a
+// replayed success). For a token that NoteToken noted, the access line writes caller_kind=session
 // caller=<session> credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges
 // the session, while Caller keeps returning the token's kind and id, so a search record and a
-// command run's origin keep the token's person. A later Note replaces the caller, as it replaces
-// any. On a request whose caller is no such token (a person, a session, a broker token, the shared
-// token or no credential) it changes nothing.
+// command run's origin keep the token's person. For the shared token it notes the session as
+// Note(KindSession, session) does. A later Note replaces the caller, as it replaces any. On a
+// request whose caller is no such credential (a person, a session, a broker token or no credential)
+// it changes nothing.
 func NoteActingSession(ctx context.Context, session string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	if rec.caller.kind == KindToken || rec.caller.kind == KindService {
+	switch rec.caller.kind {
+	case KindToken, KindService:
 		rec.caller.actingSession = session
+	case KindSharedToken:
+		rec.caller.credential = KindSharedToken
+		rec.caller.kind, rec.caller.id = KindSession, session
+		rec.caller.tokenID, rec.caller.actingSession = "", ""
 	}
 	rec.mu.Unlock()
 }
