@@ -38,6 +38,7 @@ go_test(
     size = "small",
     srcs = [
         "corpus_test.go",
+        "forcing_row451_test.go",
         "inputs_test.go",
     ],
     args = [
