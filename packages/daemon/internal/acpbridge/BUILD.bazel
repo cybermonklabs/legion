@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "acpbridge",
+    srcs = ["program.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/acpbridge",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/acpclient",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
