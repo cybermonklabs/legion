@@ -122,10 +122,6 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 	})
 }
 
-// The start refuses a response threshold R at Q + 2S + D + 1 minute, S being the contracts'
-// ClockSkewBound of 5 minutes, naming the three settings, and takes one a second above it, and an
-// R as long as a Go duration holds, since R has no bound above. The defaults pass: 5m + 2 × 5m +
-// 5m + 1m is 21m, below R's 30m.
 func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ := validSettings(t)
 	environ[catchup.MaxQueueAgeSetting] = "2m"
@@ -144,11 +140,6 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ[catchup.ResponseThresholdSetting] = "17m1s"
 	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 17*time.Minute+time.Second {
 		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 17m1s", values, err)
-	}
-
-	environ[catchup.ResponseThresholdSetting] = pastEveryWindow
-	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold.String() != pastEveryWindow {
-		t.Errorf("the settings with R %s read as %+v (%v), want that R", pastEveryWindow, values, err)
 	}
 
 	values, err := catchup.ReadSettings(environList(validSettings(t)))
@@ -387,5 +378,37 @@ func TestTheNatsliveBuildKeepsTheOneSecondReadBound(t *testing.T) {
 	_, status := p.exited(t, "SIGTERM after accepting test read bound 1s")
 	if status.ExitStatus() != 0 {
 		t.Fatalf("natslive with read bound 1s exited %v:\n%s", status, p.Output.String())
+	}
+}
+
+func TestTheProductionResponseThresholdIsAtMostOneHour(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	for _, row := range []struct{ queue, reads, threshold string }{
+		{"5m", "5m", "1h1s"},
+		{"50m", "20m", "90m"},
+	} {
+		t.Run("refuses_"+row.threshold, func(t *testing.T) {
+			environ := validSettings(t)
+			environ[catchup.MaxQueueAgeSetting] = row.queue
+			environ[catchup.ReadBoundSetting] = row.reads
+			environ[catchup.ResponseThresholdSetting] = row.threshold
+			code, logged := runProgram(t, binary, environList(environ))
+			if code != 2 || !errorNames(t, logged, catchup.ResponseThresholdSetting) {
+				t.Fatalf("production with Q %s, D %s and R %s exited %d, logging:\n%s\nwant settings exit 2 naming %s", row.queue, row.reads, row.threshold, code, logged, catchup.ResponseThresholdSetting)
+			}
+		})
+	}
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Hour})
+	catchuptest.CreateStores(t, cluster)
+	p := startProgram(t, binary, catchuptest.Environ(t, cluster, catchup.ResponseThresholdSetting+"=1h"))
+	health, running := p.waitHealth(t, name+" under R 1h to become healthy or refuse to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+	})
+	if !running || health.Status != listenerwire.HealthHealthy {
+		t.Fatalf("production with R 1h and the defaults ended or reports %+v, logging:\n%s\nwant it healthy", health, p.Output.String())
+	}
+	p.signal(t, syscall.SIGTERM)
+	if _, status := p.exited(t, "SIGTERM after accepting R 1h"); !status.Exited() || status.ExitStatus() != 0 {
+		t.Errorf("production with R 1h ended %v after SIGTERM, logging:\n%s\nwant exit 0", status, p.Output.String())
 	}
 }

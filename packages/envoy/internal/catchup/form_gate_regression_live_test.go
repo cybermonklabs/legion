@@ -100,7 +100,7 @@ func TestABadConfirmationClosesPermissionBeforeEitherLoggerReturns(t *testing.T)
 			finished := make(chan error, 1)
 			go func() { finished <- s.confirmationTry(testwait.Context(t), time.Now(), time.Minute, time.Minute) }()
 			testwait.Receive(t, "the blocked refusal logger", log.entered)
-			if !s.recordFormRefused() || !errors.Is(s.storePermission(), errStoresHeld) || !errors.Is(s.replyPermission(), errStoresHeld) {
+			if !s.recordFormRefused() || !errors.Is(s.storePermission(), errStoresHeld) {
 				t.Fatal("the bad record left a handoff permission open while its logger waited")
 			}
 			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
@@ -131,12 +131,9 @@ func TestABadConfirmationClosesPermissionBeforeEitherLoggerReturns(t *testing.T)
 
 func TestACancelledContextChangeSendsNoReplyAfterBadFormButHealthyDrainAnswers(t *testing.T) {
 	t.Parallel()
-	for _, bad := range []bool{false, true} {
-		name := "healthy drain"
-		if bad {
-			name = "bad form"
-		}
+	for _, name := range []string{"healthy drain", "bad form", "refused hub"} {
 		t.Run(name, func(t *testing.T) {
+			bad, refused := name == "bad form", name == "refused hub"
 			_, uri := testnats.Start(t)
 			s := newFormGateService(t, uri, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			noEnv := func(string) (string, bool) { return "", false }
@@ -145,7 +142,17 @@ func TestACancelledContextChangeSendsNoReplyAfterBadFormButHealthyDrainAnswers(t
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			service, err := client.AddService(bus.ServiceConfig{Name: "formgate", Version: "1.0.0", ReplyGate: s.replyPermission})
+			s.store, s.answer = client, client
+			s.gate.notHolding[servingRecordForm] = false
+			s.gate.notHolding[servingHubCheck] = false
+			s.hubGate = func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+				rule := natsversion.HubRule{}
+				if refused {
+					rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "refused"}}}
+				}
+				return bus.NewHubGateForTest(t, service, rule, clients...)
+			}
+			service, err := client.AddService(bus.ServiceConfig{Name: "formgate", Version: "1.0.0", ReplyGate: s.storePermission})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,10 +197,10 @@ func TestACancelledContextChangeSendsNoReplyAfterBadFormButHealthyDrainAnswers(t
 				t.Fatal(err)
 			}
 			err = testwait.Receive(t, "the cancelled context handler", answered)
-			if bad && !errors.Is(err, errStoresHeld) || !bad && err != nil {
-				t.Fatalf("the cancelled context handler answered %v, bad form %t", err, bad)
+			if (bad || refused) && !errors.Is(err, errStoresHeld) || !bad && !refused && err != nil {
+				t.Fatalf("the cancelled context handler answered %v under %s", err, name)
 			}
-			if bad {
+			if bad || refused {
 				if err := client.Send(bus.SubjectWrite{Subject: "gate.context.reply", Data: []byte("marker")}); err != nil {
 					t.Fatal(err)
 				}
@@ -205,9 +212,9 @@ func TestACancelledContextChangeSendsNoReplyAfterBadFormButHealthyDrainAnswers(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bad {
+			if bad || refused {
 				if string(msg.Data) != "marker" {
-					t.Fatalf("a cancelled handler sent a new reply after bad form before the marker: %q (%v)", msg.Data, msg.Header)
+					t.Fatalf("a cancelled handler sent a reply under %s before the marker: %q (%v)", name, msg.Data, msg.Header)
 				}
 			} else if refusal, err := native.DecodeContextRefusal(msg.Data); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
 				t.Fatalf("healthy drain answered %q (%v), want unavailable", msg.Data, err)

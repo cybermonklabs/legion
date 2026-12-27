@@ -24,8 +24,8 @@ func ConnectLegacyRelayRetirementReader(urls []string, options ...ConnectOption)
 	return &LegacyRelayRetirementReader{client: client}, nil
 }
 
-// Read accepts only a canonical put with the writer's stored expectation and no source header.
-// Server-injected replies lack that expectation or retain direct-get headers that the parser rejects.
+// Read accepts a canonical put with a stored expectation and no source header.
+// These headers do not authenticate the writer.
 func (r *LegacyRelayRetirementReader) Read(ctx context.Context) (listenerwire.LegacyRelayRetirementRecord, bool, error) {
 	answer, err := r.client.RequestCore(ctx, listenerwire.LegacyRelayRetirementDirectGetSubject(), r.client.Connection().NewInbox(), nil)
 	if err != nil {

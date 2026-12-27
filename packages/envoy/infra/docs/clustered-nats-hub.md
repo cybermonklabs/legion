@@ -249,7 +249,7 @@ input:
   service alone admits a token, or holding whitespace or a control character anywhere, as the
   listener's is refused, an empty `identity`, one that the role chain's builder refuses, as `envoy-catchup` does at its start, or one that no `BROKER_NATS_SERVICES` entry can name, since it holds `/` or `=` or is `-`, a `contextCap` below 2 or above 64, a
   `readBound` that is not a Go duration above `20s`, a `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
-  `1s`, a `pageBytes` below 1, a `landingWait` below `1ms`, above `10s` (the component renders no request time, and the program refuses a landing wait that, beside the stored read's 30-second wait, passes the request time's 40-second default) or not a Go duration, a sender limit refused as the listener's is, a `senderMessageBurst` that refills in more than 1,000,000,000 seconds,
+  `1s`, a `responseThreshold` above `ENVOY_CATCHUP_REQUESTS`'s one-hour `MaxAge`, a `pageBytes` below 1, a `landingWait` below `1ms`, above `10s` (the component renders no request time, and the program refuses a landing wait that, beside the stored read's 30-second wait, passes the request time's 40-second default) or not a Go duration, a sender limit refused as the listener's is, a `senderMessageBurst` that refills in more than 1,000,000,000 seconds,
   and a `dispatchHealthUrl` that is not an absolute http or https URL with a nonempty hostname and no user,
   or whose port is outside 1 to 65535, which the refusal does not quote;
 - no `users` without a session listener, and a user refused as
@@ -613,6 +613,8 @@ The default stays `5m`.
 `dispatchHealthUrl` renders `ENVOY_CATCHUP_DISPATCH_HEALTH_URL` only when supplied; unset, the program's start check takes Dispatch's native removal step as off and the replica serves nothing.
 Dispatch's app Service `<hostname>` listens on port 8766 in Dispatch's namespace, `dispatch` by default, so the address is `http://<hostname>.dispatch.svc.cluster.local:8766/healthz`, and Dispatch's NetworkPolicy admits that port only from the namespaces its `allowedNamespaces` lists, which must hold `namespace`.
 `responseThreshold` is the session export's response threshold, so it is the value the store account's export is rendered with.
+The component and program refuse a value above `ENVOY_CATCHUP_REQUESTS`'s one-hour `MaxAge`, naming `catchup.responseThreshold` and `ENVOY_CATCHUP_RESPONSE_THRESHOLD`, respectively.
+One hour is accepted with the defaults.
 The program refuses to start, naming the setting, unless `maxQueueAge` + 2 × S + `readBound` + 1 minute is below `responseThreshold`, each at its default where it is unset, where S is the program's 5-minute clock-skew bound, a constant and no input, so a refused combination leaves the new pods unready and the old ones serving.
 `identity` is the catch-up identity that the deployed grant of `catchup-answer` names: the answering connection takes the answers to its own requests, among them the ping through which the replicas share the rate slots, under `_INBOX_envoy.catchup.<identity>`, the one inbox family that grant lets it subscribe, and a replica whose identity the grant does not name serves nothing and logs the identity it tried, so the pull request that first deploys catch-up gives it the identity its deployed grant names.
 

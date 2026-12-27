@@ -357,6 +357,35 @@ func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
 	}
 }
 
+func TestAFailedOldestOwedReadLeavesTheAgeItHad(t *testing.T) {
+	t.Parallel()
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	first := v.own()
+	v.r.apart(first)
+	v.own()
+	at := v.r.storedAt(first).Add(time.Hour)
+	clock.set(at)
+	v.c.tail()
+	want := ageAt(at, v.r.storedAt(first))
+	if got := owedAge(t, v.a.service); got != want || want == 0 {
+		t.Fatalf("before the fault the oldest-owed age is %d s, want %d s", got, want)
+	}
+	clock.set(at.Add(time.Second))
+	open := blockUnreadable(t, v.a, native.MailboxStream, first, false, passedEvery)
+	before := mailboxMisses(t, v.a.service)
+	v.c.tail()
+	testwait.Until(t, "the failed observation to end", func() (int64, bool) {
+		n, _ := catchup.OwedObservationsRunning(v.a.service)
+		return n, n == 0
+	})
+	requireMisses(t, "the failed oldest-owed read", v.a.service, before, linkMisses{persisting: 1})
+	if got := owedAge(t, v.a.service); got != want {
+		t.Errorf("after a read that failed the oldest-owed age is %d s, want the %d s it had: a failed read records no age", got, want)
+	}
+	open()
+}
+
 // After activation, once N's position says activated under its registration in force, the oldest-owed
 // age follows N's own mailbox after mailbox_seq: the first outstanding own data copy counts, not the
 // copy at mailbox_seq, not an older copy of another mailbox that the merged view would hold after
