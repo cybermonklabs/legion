@@ -136,7 +136,9 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	s.storeNode(storedFinding, finding, "ACME", s.at(72))
 	s.storeTuple(storedFinding, finding, graphstore.TuplePartOf, graphstore.KindLens, riskLens, s.at(72))
 	s.mention(graphstore.KindLensBlock, finding, "ACME-14", s.at(72))
+	probes := s.probeHolders([]probeHolder{{"5611", "ACME-111/rehomed-md#b1"}, {"5661", "ACME-61/reused-md#b1"}, {"5663", "ACME-64/left-md#b1"}, {"5671", "ACME-71/reused-md#b1"}}, "ACME-63/other-md#b1", 300)
 	s.commit()
+	logProbes(t, database, probes)
 
 	cases := []partsCase{
 		{"three risks on a reused address, a readable block and an address a reserved document reuses", "ACME-6"},
