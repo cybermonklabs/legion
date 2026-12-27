@@ -59,7 +59,7 @@ func TestAHeldCopyWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 	if got := claimant.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("the fallback pass sent %s %v while the live unnamed mention, which its sender can pin to this very claimant, is still being sent: the mention would land beside the copy under %s",
 			holder, keysOf(got),
-			contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, live, "steer")))
+			contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, live, "steer", 1)))
 	}
 	row := readHeldCopy(t, rig.database, commentID, contracts.LegacyAgentSubject(holder))
 	if row.settled || row.published || row.attempts != 0 {

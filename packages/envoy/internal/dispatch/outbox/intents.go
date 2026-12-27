@@ -99,7 +99,8 @@ func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
 }
 
 // newerPendingIntentOf is D2's newest rule over the delivery_intents row named row: a newer
-// pending intent of the same (post_kind, post_id, target, dedupe_id) exists, so this one is held
+// pending intent of the same (post_kind, post_id, target) exists, and of the same dedupe_id for a
+// message or a broadcast copy, whose modes are deliveries of their own, so this one is held
 // behind it. The batch reads it to leave an older attempt out of its event's destinations
 // (loadEventIntents), and the pass to skip it (loadDuePassIntents) and to let an earlier intent
 // it holds hold back no lane (earlierUnreadIntentSQL); each reads it here so none can come to a
@@ -110,7 +111,7 @@ func newerPendingIntentOf(row string) string {
 		      where newer.post_kind = ` + row + `.post_kind
 		        and newer.post_id = ` + row + `.post_id
 		        and newer.target = ` + row + `.target
-		        and newer.dedupe_id = ` + row + `.dedupe_id
+		        and (newer.post_kind = 'comment' or newer.dedupe_id = ` + row + `.dedupe_id)
 		        and newer.state = 'pending'
 		        and newer.attempt > ` + row + `.attempt
 		  )`

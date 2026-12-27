@@ -80,7 +80,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -743,6 +743,16 @@ test("a mention its session answered with an error is pointed at a new comment, 
           target: "session:reviewer",
         }),
       ]),
+      mentioned("comment-3", "writer", [
+        mentionAttempt({
+          comment_id: "comment-3",
+          duplicate: true,
+          error: null,
+          session_id: "writer",
+          state: "sent",
+          target: "session:writer",
+        }),
+      ]),
     ],
   });
   const queryClient = newQueryClient();
@@ -760,6 +770,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
         `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
       )
     );
+    screen.getByText(new RegExp(duplicateText));
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     view.unmount();
 
