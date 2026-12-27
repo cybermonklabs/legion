@@ -144,6 +144,12 @@ var walkRows = []walkRow{
 	{name: "a registration finishes another process's delete of the ended session's consumer", modes: []walkMode{walkFresh}, events: []string{
 		"the session ends", theChangeIsHeard, "another process reserves the consumer's delete and stops", "a registration creates, and that is answered",
 	}},
+	{name: "a replacement does not explain the consumer that it set out to replace", modes: []walkMode{walkFixed}, events: []string{
+		theBindingIsLost, theOtherReplaces, "a pass replaces the consumer, and its delete gets no answer and has not landed", thePassLooks,
+	}},
+	{name: "a replacement of a consumer that no look found leaves the one before it", modes: []walkMode{walkFixed}, events: []string{
+		thePassReplaces + "refused", thePassLooks, theOtherMakes, theBindingIsLost, "a pass replaces the consumer, and its delete gets no answer and has not landed", thePassLooks,
+	}},
 	{name: "a relay starts after the next one began, which never starts", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassKeeps, thePassLooks, theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears, theOtherReplaces, "a registration finds the consumer",
 		"the stopped run's pass starts the relay", theOldRunEnds,

@@ -650,7 +650,7 @@ func TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo(t *testing.T) {
 				t.Fatalf("the plant did not take: the relay's restart = %+v, want relayRetry, and no pull only where it took the consumer that the registration made", restart)
 			}
 			if restart.pull != nil {
-				restart.pull.Stop()
+				r.takes(t, restart.pull)
 			}
 			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
 				t.Fatalf("the registration was answered %d", code)

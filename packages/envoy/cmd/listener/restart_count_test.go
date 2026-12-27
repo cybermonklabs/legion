@@ -160,12 +160,18 @@ func (r *restartRig) starts(t *testing.T) landedRestart {
 	if next.pull == nil {
 		t.Fatalf("the relay's start = %+v, want a pull", next)
 	}
+	r.takes(t, next.pull)
+	return next
+}
+
+func (r *restartRig) takes(t *testing.T, pull *bus.SessionPull) {
+	t.Helper()
 	taking, stop := context.WithCancel(testwait.Context(t))
 	defer stop()
 	ended := make(chan error, 1)
 	go func() {
 		for {
-			msg, err := next.pull.Next(taking)
+			msg, err := pull.Next(taking)
 			if err == nil {
 				err = msg.Ack()
 			}
@@ -186,9 +192,8 @@ func (r *restartRig) starts(t *testing.T) landedRestart {
 	})
 	stop()
 	testwait.Receive(t, "the start's messages to be taken no longer", ended)
-	next.pull.Stop()
+	pull.Stop()
 	testwait.Until(t, "the start's pull request to end", func() (int, bool) { waiting := r.info(t).NumWaiting; return waiting, waiting == 0 })
-	return next
 }
 
 func (r *restartRig) holdsMessage(t *testing.T) {
