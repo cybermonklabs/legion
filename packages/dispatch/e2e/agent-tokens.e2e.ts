@@ -1179,6 +1179,7 @@ test("in a 1,024 px window with a mouse alone a token's card keeps its space abo
   const minted = await mintSevenNames();
   await page.setViewportSize({ height: 900, width: 1024 });
   await page.goto("/settings");
+  await setSettingsColumn(page, 700);
   await expect(tokenCard(page, minted[0].name)).toHaveCount(1);
   expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(false);
   for (const token of minted) {
