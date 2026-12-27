@@ -113,6 +113,17 @@ func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
 	fake.AwaitArmedAt(t, "the end of the listener's stream pass", due.Add(presenceInterval))
 	stop()
 	testwait.Receive(t, "the listener's stream passes to stop", done)
+	r.awaitSearches(t)
+}
+
+func (r *expiryRig) awaitSearches(t testing.TB) {
+	t.Helper()
+	searches := &r.relays.expiry.searches
+	testwait.Eventually(t, "the listener's searches to end", func() bool {
+		searches.mu.Lock()
+		defer searches.mu.Unlock()
+		return len(searches.running) == 0 && !searches.round
+	})
 }
 
 func (r *expiryRig) inbox() string { return contracts.LegacyAgentSubject(r.sessionID) }
@@ -138,6 +149,7 @@ func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 
 func (r *expiryRig) ageOut(t *testing.T, through uint64) {
 	t.Helper()
+	r.awaitSearches(t)
 	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
 	}
@@ -210,6 +222,8 @@ func expiryAnswerOf(t *testing.T, recorder *httptest.ResponseRecorder) expiryAns
 
 func (r *expiryRig) comeBack(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
+	r.awaitSearches(t)
+	defer r.awaitSearches(t)
 	return expiryAnswerOf(t, r.send(t, r.registration(t, back)))
 }
 
@@ -245,23 +259,56 @@ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) 
 func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lost uint64) *lossKey {
 	t.Helper()
 	back.confirms = true
-	want := lossKey{StreamID: r.streamID(t), Sequence: lost}
 	answer := r.comeBack(t, back)
-	if !answer.gap || answer.key == nil || *answer.key != want {
-		t.Fatalf("%s: the answer tells no gap named %+v: %s", when, want, answer.raw)
+	if !answer.gap || answer.key == nil {
+		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
 	}
+	r.requireReported(t, when, *answer.key, r.lossKeys(t, lost)...)
 	return answer.key
 }
 
-// requireFront requires the notice that the stream's front tells, gone being the last sequence before it.
+func (r *expiryRig) lossKeys(t *testing.T, lost uint64) []session.ExpiryKey {
+	t.Helper()
+	streamID := r.streamID(t)
+	return []session.ExpiryKey{{StreamID: streamID, Sequence: lost}, {StreamID: session.AfterKeyStream(streamID), Sequence: lost}}
+}
+
+func (r *expiryRig) frontKey(t *testing.T, gone uint64) session.ExpiryKey {
+	t.Helper()
+	return session.ExpiryKey{StreamID: session.FrontKeyStream(r.streamID(t)), Sequence: gone}
+}
+
+func (r *expiryRig) requireReported(t *testing.T, when string, key lossKey, want ...session.ExpiryKey) {
+	t.Helper()
+	named := r.reported(t, r.sessionID, key)
+	if !slices.ContainsFunc(want, func(want session.ExpiryKey) bool { return slices.Contains(named, want) }) {
+		t.Fatalf("%s: the notice %+v names %+v, want one of %+v", when, key, named, want)
+	}
+}
+
+func (r *expiryRig) reported(t *testing.T, sessionID string, key lossKey) []session.ExpiryKey {
+	t.Helper()
+	r.awaitSearches(t)
+	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
+	if err != nil || !found || record.Expiry == nil {
+		return nil
+	}
+	for _, report := range record.Expiry.Reports {
+		if report.Key == session.ExpiryKey(key) {
+			return slices.Concat(report.Losses, report.Notices)
+		}
+	}
+	return nil
+}
+
 func (r *expiryRig) requireFront(t *testing.T, when string, back expiryReturn, gone uint64) *lossKey {
 	t.Helper()
 	back.confirms = true
-	want := lossKey{StreamID: "front:" + r.streamID(t), Sequence: gone}
 	answer := r.comeBack(t, back)
-	if !answer.gap || answer.key == nil || *answer.key != want {
-		t.Fatalf("%s: the answer tells no gap of the stream's front named %+v: %s", when, want, answer.raw)
+	if !answer.gap || answer.key == nil {
+		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
 	}
+	r.requireReported(t, when, *answer.key, r.frontKey(t, gone))
 	return answer.key
 }
 
@@ -293,6 +340,7 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 
 func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
 	t.Helper()
+	r.awaitSearches(t)
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
 		t.Fatalf("read what %s is owed: found %t, recorded %t, %v", sessionID, found, record.Expiry != nil, err)
@@ -308,14 +356,16 @@ func expirySequences(candidates []session.ExpiryCandidate) []uint64 {
 	return sequences
 }
 
-func requireFrameLoss(t *testing.T, frame relayedFrame, want lossKey) {
+func (r *expiryRig) requireFrameNames(t *testing.T, frame relayedFrame, want ...session.ExpiryKey) lossKey {
 	t.Helper()
 	header := frame.msg.Header
 	sequence, err := strconv.ParseUint(header.Get("Envoy-Gap-Stream-Seq"), 10, 64)
-	got := lossKey{StreamID: header.Get("Envoy-Gap-Stream-Id"), Sequence: sequence}
-	if header.Get(bus.RelayHeaderGap) != "true" || err != nil || got != want {
-		t.Fatalf("the frame of stream sequence %d carries the headers %v, want the gap named %+v", frame.seq, header, want)
+	if header.Get(bus.RelayHeaderGap) != "true" || err != nil {
+		t.Fatalf("the frame of stream sequence %d carries the headers %v, want a gap with a key", frame.seq, header)
 	}
+	key := lossKey{StreamID: header.Get("Envoy-Gap-Stream-Id"), Sequence: sequence}
+	r.requireReported(t, fmt.Sprintf("by the frame of stream sequence %d", frame.seq), key, want...)
+	return key
 }
 
 func TestASecondLossAfterAToldOneIsTold(t *testing.T) {
@@ -523,13 +573,18 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		t.Parallel()
 		rig := newExpiryRig(t)
 		back := expiryReturn{resume: &rig.resume}
-		told := rig.requireLoss(t, "after the loss", back, lose(t, rig))
+		lost := lose(t, rig)
+		told := rig.requireLoss(t, "after the loss", back, lost)
 		standIn := rig.attach(t, answerDone)
 		next := rig.store(t, rig.inbox())
-		requireFrameLoss(t, standIn.receive(t, 1)[0], *told)
+		if again := rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...); again != *told {
+			t.Fatalf("the frame tells the loss under %+v, want the answer's %+v", again, *told)
+		}
 		awaitAcked(t, rig.consumers, rig.sessionID, next)
 		back.epoch = "epoch-2"
-		rig.requireLoss(t, "after the client restarted", back, told.Sequence)
+		if again := rig.requireLoss(t, "after the client restarted", back, lost); *again != *told {
+			t.Fatalf("the answer after the restart tells the loss under %+v, want the first one's %+v", *again, *told)
+		}
 		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		rig.requireNoLoss(t, "at the next registration", back)
 		standIn.close()
@@ -543,7 +598,7 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		lost := lose(t, rig)
 		standIn := rig.attach(t, answerDone)
 		rig.store(t, rig.inbox())
-		requireFrameLoss(t, standIn.receive(t, 1)[0], lossKey{StreamID: rig.streamID(t), Sequence: lost})
+		rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
 		rig.requireLoss(t, "after the frame told it", back, lost)
 	})
 	t.Run("but once where an older client replaces it", func(t *testing.T) {
@@ -918,7 +973,7 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 				recorded++
 			}
 		}
-		if place := rig.readPlace(t).Through; recorded < before+expiryWalkReadAhead || (place >= message) != (recorded == followers) {
+		if place := rig.readPlace(t).Through; recorded < min(before+expiryWalkReadAhead, followers) || (place >= message) != (recorded == followers) {
 			t.Fatalf("cycle %d recorded the message at %d for %d of its %d followers, after %d in the cycle before, and stands at %d; want at least the %d whose floors it reads at once, and the place past the message once it is recorded for all",
 				cycle, message, recorded, followers, before, place, expiryWalkReadAhead)
 		}
@@ -938,7 +993,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		var reached atomic.Bool
 		probe.beforeSend = func(_, key string) error {
 			if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
-				rig.relays.settleExpiry(rig.sessionID, settled)
+				rig.relays.settleAnswered(rig.sessionID, settled)
 			}
 			return nil
 		}
@@ -996,6 +1051,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 				t.Fatal("UNKNOWN: the first message's settling write was not refused")
 			}
 			rig.leave(t)
+			rig.awaitSearches(t)
 			if row.refuses {
 				if !unrecorded.Load() {
 					t.Fatal("the stop saved the position and the next message in one write, so reads that outlast the delete's budget would lose both")
@@ -1014,7 +1070,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		rig.pass(t, walkedAge)
 		rig.leave(t)
 		position := session.ExpirySettled{StreamID: rig.streamID(t), FirstSequence: settled, Sequence: settled}
-		if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession) error {
+		if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 			record.Expiry.KeepSettled(position)
 			return nil
 		}); err != nil {

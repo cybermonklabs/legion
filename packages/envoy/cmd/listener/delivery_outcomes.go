@@ -18,6 +18,7 @@ const (
 	presenceBacklogMetric    = "envoy_session_delivery_presence_backlog"
 	expiryPlaceAgeMetric     = "envoy_expiry_walk_place_age_seconds"
 	expiryKnownFromAgeMetric = "envoy_expiry_walk_known_from_age_seconds"
+	expiryFrontOverdueMetric = "envoy_expiry_front_overdue_seconds"
 )
 
 const (
@@ -94,11 +95,14 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
 		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
 	met.NewFixedGaugeFunc(expiryPlaceAgeMetric,
-		"Age in seconds of the oldest stored message the expiry walk has not passed, as this listener last read it; 0 when the walk has passed every stored message or the stream has no age limit",
+		"Age in seconds of the oldest stored message the expiry walk has not passed, as this listener last read it, and in front of a message that the server cannot load, that of the last one it has passed; 0 when the walk has passed every stored message or the stream has no age limit",
 		func(...string) float64 { return o.relays.Load().expiryPlaceAgeSeconds() })
 	met.NewFixedGaugeFunc(expiryKnownFromAgeMetric,
 		"Seconds since the expiry walk last took its known_from sequence: at its first walk of the stream, or when messages can have left the stream before it read them; 0 until the walk has a place",
 		func(...string) float64 { return o.relays.Load().expiryKnownFromAgeSeconds() })
+	met.NewFixedGaugeFunc(expiryFrontOverdueMetric,
+		"Seconds for which this listener has seen one message stand as the stream's first with no time or over the stream's age limit, which a message that the server cannot load does; 0 otherwise",
+		func(...string) float64 { return o.relays.Load().expiryFrontOverdueSeconds() })
 	return o
 }
 

@@ -27,8 +27,6 @@ const pastEveryMessage = uint64(1) << 62
 
 const storedReads = "$JS.API.STREAM.MSG.GET." + bus.Stream
 
-// missedRead changes what a read of sequence asks the server for, so the server itself gives the answer it gives
-// for a message it cannot load: none, or a later one.
 type missedRead struct {
 	sequence uint64
 	exact    bool
@@ -120,7 +118,7 @@ func missedReadsRig(t *testing.T, options ...session.KnownSessionsOption) (*expi
 func (r *expiryRig) saveSettled(t *testing.T, first, through uint64) {
 	t.Helper()
 	position := session.ExpirySettled{StreamID: r.streamID(t), FirstSequence: first, Sequence: through}
-	if err := r.deps.known.UpdateExpiry(testwait.Context(t), r.sessionID, func(record *session.KnownSession) error {
+	if err := r.deps.known.UpdateExpiry(testwait.Context(t), r.sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: position.StreamID}
 		}
@@ -129,6 +127,7 @@ func (r *expiryRig) saveSettled(t *testing.T, first, through uint64) {
 	}); err != nil {
 		t.Fatalf("save the position of %s: %v", r.sessionID, err)
 	}
+	r.relays.searchBeside(r.sessionID)
 }
 
 func (r *expiryRig) requireOwed(t *testing.T, when string, want ...uint64) {
@@ -225,7 +224,7 @@ func TestAnOwedMessageThatItsReadsMissIsNoLossWhileTheFrontIsBeforeIt(t *testing
 
 func TestTheWalkWaitsBeforeAMessageTheServerCannotLoad(t *testing.T) {
 	t.Parallel()
-	const warned = "the server holds a message that it cannot load; the expiry walk waits before it until the server loads it or it expires"
+	const warned = "the server holds a message that it cannot load, and does not remove by its age either: once the message is the stream's first one, the front stands still and mail that expires can go untold for every session, until another server with a good copy leads the stream or a purge goes through the message"
 	for _, row := range []struct {
 		name    string
 		later   bool
@@ -381,18 +380,20 @@ func TestARefillKeepsItsPlaceAtAMessageTheServerCannotLoad(t *testing.T) {
 			settled, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 			rig.pass(t, walkedAge)
 			misses.add(missedRead{sequence: next, subject: rig.inbox(), asks: pastEveryMessage, times: math.MaxInt})
-			rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+			rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
 			held := rig.readExpiry(t, rig.sessionID)
-			if len(held.Owed)+len(held.Lost) != 0 || len(held.Refill) != 1 || held.Refill[0].From != next {
-				t.Fatalf("a search that met a message the server cannot load left owed %v, lost %v and the places %+v, want only the place %d",
-					expirySequences(held.Owed), expirySequences(held.Lost), held.Refill, next)
+			if len(held.Owed)+len(held.Lost) != 0 || len(held.Open) != 1 || held.Open[0].Sequence != settled {
+				t.Fatalf("a search that met a message the server cannot load left owed %v, lost %v and the open sets %+v, want only one set, at the place %d",
+					expirySequences(held.Owed), expirySequences(held.Lost), held.Open, settled)
 			}
 			if loads {
 				misses.clear()
 				rig.requireNoLoss(t, "while the message is stored", expiryReturn{})
+				rig.pass(t, walkedAge+time.Hour)
 				rig.requireOwed(t, "once the server loads it", next)
 			}
 			rig.ageOut(t, next)
+			rig.pass(t, walkedAge+2*time.Hour)
 			rig.requireLoss(t, "after it expired unread", expiryReturn{}, next)
 		})
 	}
@@ -405,7 +406,8 @@ func TestARefillAsksAgainBeforeAMissEndsItsSearch(t *testing.T) {
 	settled, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	misses.add(missedRead{sequence: next, subject: rig.inbox(), asks: pastEveryMessage, times: 1})
-	rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	rig.awaitSearches(t)
 	misses.requireMet(t)
 	rig.requireOwed(t, "after the first message is settled", next)
 	rig.ageOut(t, next)
@@ -417,7 +419,7 @@ func TestMailThatExpiredBehindASettledMessageIsALossUnlessASavedPositionCoversIt
 	done := func(times int) func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 		return func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 			for range times {
-				rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+				rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
 			}
 		}
 	}
@@ -465,7 +467,7 @@ func TestALossKnownOnlyByTheMessageBeforeItSharesNoKeyWithAnother(t *testing.T) 
 	rig.requireOwed(t, "after the walk", settled, forbidden)
 	access.makePrivate(t, "PRIV")
 	rig.ageOut(t, forbidden)
-	rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
 	back := expiryReturn{confirms: true}
 	first := rig.comeBack(t, back)
 	if first.key == nil {
@@ -516,42 +518,6 @@ func TestAMessageAnsweredBesideASettlingWriteIsNoLoss(t *testing.T) {
 			probe.beforeSend = nil
 			rig.ageOut(t, second)
 			rig.requireNoLoss(t, "after both messages were answered and expired", expiryReturn{})
-		})
-	}
-}
-
-func TestARefillAtItsBoundKeepsItsPlaceAndRecordsNoEvidence(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		first bool
-	}{{"the search goes on", false}, {"the front passes the place first", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			relay := expiryRelay(t)
-			relay.relays.clock = clocktest.New(time.Now())
-			rig := expiryRigOn(t, relay)
-			rig.join(t, expirySession)
-			subjects := slices.Repeat([]string{rig.inbox()}, expiryRefillReads+3)
-			messages := storeExpiryReadAheadMail(t, rig, subjects)
-			settled, bound, next := messages[0], messages[expiryRefillReads+1], messages[expiryRefillReads+2]
-			rig.saveSettled(t, messages[1], bound)
-			rig.pass(t, walkedAge)
-			rig.requireOwed(t, "after the walk", settled)
-			rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
-			held := rig.readExpiry(t, rig.sessionID)
-			if len(held.Owed)+len(held.Lost) != 0 || len(held.Refill) == 0 || held.Refill[0].From != bound {
-				t.Fatalf("a refill that read %d settled messages left owed %v, lost %v and the places %+v, want only the place %d",
-					expiryRefillReads, expirySequences(held.Owed), expirySequences(held.Lost), held.Refill, bound)
-			}
-			lost := bound
-			if !row.first {
-				rig.requireNoLoss(t, "while the next message is stored", expiryReturn{})
-				rig.requireOwed(t, "after the search went on", next)
-				lost = next
-			}
-			rig.ageOut(t, next)
-			rig.requireLoss(t, "after the next message is lost", expiryReturn{}, lost)
 		})
 	}
 }

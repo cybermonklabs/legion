@@ -2142,9 +2142,11 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindReply)
 	}
-	if frame.gapKey != nil && !m.expiryNoticeHolds(run.sessionID, *frame.gapKey) {
+	if frame.gapKey != nil && !m.expiryFrameCarries(run.sessionID, *frame.gapKey) {
 		frame.gapKey, frame.noticeGap = nil, false
-		frame.gap = frame.gapMark != ""
+		if frame.gap = frame.gapMark != ""; frame.gap {
+			frame.gapReason = bus.RelayGapRepositoryWithheld
+		}
 	}
 	notice := owed != "" && owed != frame.gapMark
 	if owed != "" {
@@ -2334,8 +2336,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		m.endGiveBacks(sessionID, verdict)
 		msg.Data = verdict.data(msg.Data)
-		if notice != nil && !m.expiryNoticeHolds(sessionID, notice.key) {
-			// The report of a host that confirms holds the front's gap too, so without the report that gap is confirmed.
+		if notice != nil && !m.expiryFrameCarries(sessionID, notice.key) {
 			front := notice.front && !notice.confirms
 			gap, gapReason = front || owed != "", bus.RelayGapRetention
 			if !front && owed != "" {
@@ -2849,13 +2850,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case receipt.identity != nil:
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
-	settles := reply == bus.RelayReplyDone && m.owesExpiry(sessionID, completed)
+	settles := reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed)
 	if settles {
 		m.lines.Add()
 	}
 	settle := func() {
 		defer m.lines.Done()
-		m.settleExpiry(sessionID, completed)
+		m.settleAnswered(sessionID, completed)
 	}
 	if !live {
 		m.framesMu.Unlock()

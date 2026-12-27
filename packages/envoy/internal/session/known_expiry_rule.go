@@ -45,7 +45,7 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 		e.Lose(owed)
 		if owed.StreamID == read.StreamID {
 			open := e.open(owed.StreamID, owed.AccessFacts, read.First-1)
-			open.Sequence, open.Told = read.First-1, true
+			open.Sequence, open.Told = max(open.Sequence, read.First-1), true
 		}
 		return true
 	})
@@ -58,26 +58,30 @@ func (e *KnownExpiry) Withhold(key ExpiryKey) {
 	}
 }
 
-// Answer records that the session has answered the message under key, first being the stream's first sequence. What
-// leaves the stream after a notice joins it only until the session's next answer, so the answer ends that for each open
-// set, and moves the set's place to the last sequence before first. A loss that is recorded stays, whatever message it
-// names: it can stand for others.
-func (e *KnownExpiry) Answer(key ExpiryKey, first uint64) {
+// Answer records that the session has answered the message under key, first being the first sequence of the stream at
+// streamID. What leaves the stream after a notice joins it only until the session's next answer, so the answer ends
+// that for each open set, and moves the set's place up to the last sequence before first, where no search has read
+// further. A loss that is recorded stays, whatever message it names: it can stand for others.
+func (e *KnownExpiry) Answer(key ExpiryKey, streamID string, first uint64) {
 	if e == nil {
 		return
 	}
-	for i := range e.Open {
-		if e.Open[i].Told {
-			e.Open[i].Sequence, e.Open[i].Told = first-1, false
+	for i, open := range e.Open {
+		if open.Told && open.StreamID == streamID {
+			e.Open[i].Sequence, e.Open[i].Told = max(open.Sequence, max(first, 1)-1), false
 		}
 	}
 	e.Withhold(key)
 }
 
+// Owes reports whether the session is owed the message under key.
+func (e *KnownExpiry) Owes(key ExpiryKey) bool {
+	return e != nil && slices.ContainsFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key })
+}
+
 // AnswerCounts reports whether the session's answer to the message under key can change the record.
 func (e *KnownExpiry) AnswerCounts(key ExpiryKey) bool {
-	return e != nil && (slices.ContainsFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key }) ||
-		slices.ContainsFunc(e.Open, func(open ExpiryOpenSet) bool { return open.Told }))
+	return e.Owes(key) || e != nil && slices.ContainsFunc(e.Open, func(open ExpiryOpenSet) bool { return open.Told })
 }
 
 func (e *KnownExpiry) takeSettled() {
@@ -89,12 +93,13 @@ func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
 		if !read(owed) {
 			return false
 		}
-		open := e.open(owed.StreamID, owed.AccessFacts, owed.Sequence)
-		open.Sequence = min(open.Sequence, owed.Sequence)
+		e.open(owed.StreamID, owed.AccessFacts, owed.Sequence)
 		return true
 	})
 }
 
+// open returns the open set of facts, and opens it after a sequence where it is closed. What an open set is accounted
+// for through stays so: no event takes its place back, or mail that a search has read counts once more.
 func (e *KnownExpiry) open(streamID string, facts ExpiryAccessFacts, after uint64) *ExpiryOpenSet {
 	for i := range e.Open {
 		if e.Open[i].StreamID == streamID && e.Open[i].AccessFacts.Equal(facts) {
@@ -408,21 +413,36 @@ func (e *KnownExpiry) stands(report ExpiryReport, permits func(ExpiryAccessFacts
 	})
 }
 
-// Stands reports whether the session is still owed the notice under key, permits being what its access is now.
-func (e *KnownExpiry) Stands(key ExpiryKey, permits func(ExpiryAccessFacts) bool) bool {
+// Carries reports whether a frame may tell the session of the report under key, permits being what its access is now.
+// A frame changes no record, and the session's confirmation clears each loss of the report, so a frame carries it only
+// while the session may read all of them.
+func (e *KnownExpiry) Carries(key ExpiryKey, permits func(ExpiryAccessFacts) bool) bool {
 	return e != nil && slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool {
-		return report.Key == key && e.stands(report, permits)
+		return report.Key == key && len(e.forbidden(report, permits)) == 0
 	})
+}
+
+func (e *KnownExpiry) forbidden(report ExpiryReport, permits func(ExpiryAccessFacts) bool) []ExpiryKey {
+	var forbidden []ExpiryKey
+	for _, lost := range e.Lost {
+		if slices.Contains(report.Losses, lost.Key()) && !permits(lost.AccessFacts) {
+			forbidden = append(forbidden, lost.Key())
+		}
+	}
+	return forbidden
 }
 
 // Report returns the notice that the session is told now, nil for none, and whether it is a new one, which goes out
 // under key: one that no report of the session ever had, since a host shows nothing for a key that it has confirmed. A
-// report that was given keeps its key and its losses until it is confirmed. While the session may read none of them it
-// is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was told last
-// goes on.
+// report that was given keeps its key until it is confirmed, and of its losses those that the session may read now: its
+// confirmation clears what it holds, so the others go back and are told by a later one. While the session may read none
+// of them it is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was
+// told last goes on.
 func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
 	for i, held := range slices.Backward(e.Reports) {
 		if e.stands(held, permits) {
+			forbidden := e.forbidden(held, permits)
+			held.Losses = slices.DeleteFunc(slices.Clone(held.Losses), func(loss ExpiryKey) bool { return slices.Contains(forbidden, loss) })
 			e.Reports = append(slices.Delete(e.Reports, i, i+1), held)
 			return &held, false
 		}

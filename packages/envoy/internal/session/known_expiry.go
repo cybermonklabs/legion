@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -93,8 +94,8 @@ func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
 
 // ExpiryOpenSet is a set of access facts whose next stored message is still to be found. Sequence is its place, the
 // last sequence accounted for: a message that was read, the last to leave the stream where a loss is told, or the last
-// that a search has read through. Told says that a loss of the set has been recorded since it was opened, so what
-// leaves the stream unseen until the search ends joins that notice.
+// that a search has read through. Told says that a loss of the set has been recorded since the session's last answer, so
+// what leaves the stream until the next one joins that notice.
 type ExpiryOpenSet struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
@@ -107,6 +108,17 @@ type ExpiryReport struct {
 	Key     ExpiryKey   `json:"key"`
 	Losses  []ExpiryKey `json:"losses,omitempty"`
 	Notices []ExpiryKey `json:"notices,omitempty"`
+}
+
+// NamesMessage reports whether the report knows of a loss from a message itself, and not only from the front that moved.
+func (r ExpiryReport) NamesMessage() bool {
+	return slices.ContainsFunc(r.Losses, func(lost ExpiryKey) bool { return !strings.HasPrefix(lost.StreamID, afterKeyPrefix) })
+}
+
+// ExpiryReportKey is the key of a report that is written over the record at revision. One write lands there, so no
+// other report of the session has it.
+func ExpiryReportKey(revision uint64) ExpiryKey {
+	return ExpiryKey{StreamID: "report", Sequence: revision}
 }
 
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
@@ -213,6 +225,7 @@ func headRecord(sessionID string, stored bus.LeaderEntry) KnownSession {
 		return KnownSession{}
 	}
 	record.SessionID = sessionID
+	record.keepUnknownHolder(stored.Value)
 	return record
 }
 
@@ -232,15 +245,15 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 	if stored.Kind != bus.LeaderPut {
 		return knownPrior{revision: stored.Revision, origin: stored.Revision}, nil
 	}
-	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
+	if errors.Is(err, errKnownUndecodable) {
+		return knownPrior{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
+	}
 	if err != nil {
 		return knownPrior{}, err
 	}
-	prior := knownPrior{layout: layout, revision: revision, origin: revision}
-	if prior.unknown, err = store.DecodeKeeping(value, &prior.record, knownSessionKeys); err != nil {
-		return knownPrior{}, fmt.Errorf("%w: decode the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
-	}
-	prior.record.SessionID = sessionID
+	record.SessionID = sessionID
+	prior := knownPrior{record: record, unknown: unknown, layout: layout, revision: revision, origin: revision}
 	var written knownExpiryWrite
 	if revision == stored.Revision && json.Unmarshal(prior.unknown[knownExpiryWriteKey], &written) == nil &&
 		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
@@ -251,10 +264,11 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 	return prior, nil
 }
 
-// UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed, and
-// runs it again on the newer record where another write landed first. A session with no record is
-// left without one.
-func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, change func(record *KnownSession) error) error {
+// UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over
+// the revision that change is given. It runs change again on the newer record where another write
+// landed first. A session with no record is left without one. The listener's copy then holds the
+// record as it was read or written, also where nothing changed.
+func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, change func(record *KnownSession, revision uint64) error) error {
 	if s == nil || !s.Opened() {
 		return ErrKnownSessionsUnavailable
 	}
@@ -286,7 +300,7 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 			return err
 		}
 		next := prior.record
-		if err := change(&next); err != nil {
+		if err := change(&next, prior.revision); err != nil {
 			return err
 		}
 		value, err := store.EncodeKeeping(next, prior.unknown)
@@ -294,6 +308,11 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 			return err
 		}
 		if bytes.Equal(value, before) {
+			s.mu.Lock()
+			if s.records.Put(watcher, epoch, sessionID, newKnownRow(prior.record, prior.layout), prior.revision) == kvwatch.Applied {
+				s.keepUnknown(sessionID, prior.unknown)
+			}
+			s.mu.Unlock()
 			return nil
 		}
 		if sameKnownSource(before, value) {

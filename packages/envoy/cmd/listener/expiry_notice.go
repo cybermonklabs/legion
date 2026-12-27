@@ -1,10 +1,8 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -18,10 +16,6 @@ func (m *sessionRelays) expiryWalkOf(streamID string) (session.ExpiryWalk, bool)
 	return walk, placed && walk.StreamID == streamID
 }
 
-// frontGap reports whether a session that has read the stream at streamID through position is told a gap because the
-// next message lies before first, the stream's first sequence. The front says only that mail left the stream, not
-// whose it was, so it says nothing where the expiry walk has seen each message after position: what the walk recorded
-// for the session speaks instead.
 func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uint64, confirming *session.ExpiryKey) bool {
 	var record session.KnownSession
 	held := false
@@ -40,14 +34,28 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
 }
 
-// expiryNoticeHolds reports whether the session is still owed the notice under key, which its access can have ended
-// since the notice was judged.
-func (m *sessionRelays) expiryNoticeHolds(sessionID string, key session.ExpiryKey) bool {
-	record, held := m.cfg.known.Get(sessionID)
-	return held && record.Expiry != nil && record.Expiry.Report != nil && record.Expiry.Report.Key == key && m.reportStands(sessionID, record.Expiry)
+func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, told *session.ToldResumePoint) bool {
+	if told == nil || *told != point {
+		return false
+	}
+	if m == nil || m.cfg.known == nil || !subscribeDelivery(body).ConfirmsGap {
+		return true
+	}
+	record, held := m.cfg.known.Get(body.SessionID)
+	return !held || record.Expiry.FrontNoticed(point.StreamID, point.Seq)
 }
 
-// expiryNotice is one notice of missing mail. front says that the stream's front tells the session a gap besides.
+func (m *sessionRelays) expiryFrameCarries(sessionID string, key session.ExpiryKey) bool {
+	record, held := m.cfg.known.Get(sessionID)
+	return held && record.Expiry.Carries(key, m.permitsExpiry(sessionID))
+}
+
+func (m *sessionRelays) permitsExpiry(sessionID string) func(session.ExpiryAccessFacts) bool {
+	return func(facts session.ExpiryAccessFacts) bool {
+		return m.expiryVerdict(sessionID, facts).action == framePass
+	}
+}
+
 type expiryNotice struct {
 	key      session.ExpiryKey
 	confirms bool
@@ -55,12 +63,9 @@ type expiryNotice struct {
 }
 
 func expiryPending(expiry *session.KnownExpiry) bool {
-	return expiry != nil && (expiry.Report != nil || len(expiry.Owed)+len(expiry.Lost)+len(expiry.Notices)+len(expiry.Refill) > 0)
+	return expiry != nil && len(expiry.Reports)+len(expiry.Owed)+len(expiry.Lost)+len(expiry.Notices) > 0
 }
 
-// expiryNotice records what the session has confirmed and lost, and returns the notice that it is owed. gone is the
-// front's key where the front itself tells the session a gap: the last sequence before it, under
-// session.FrontKeyStream. Only a host that confirms its gaps has that notice kept until it does.
 func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID string, confirmed, gone *session.ExpiryKey) (*expiryNotice, error) {
 	if m.cfg.known == nil {
 		return nil, nil
@@ -69,9 +74,9 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 		return nil, nil
 	}
 	var notice *expiryNotice
-	fresh := false
-	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
-		notice, fresh = nil, false
+	var told *session.ExpiryReport
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
+		notice, told = nil, nil
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
 		}
@@ -82,54 +87,45 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 		if gone != nil && expiry.ConfirmsGap {
 			expiry.Notice(*gone)
 		}
-		if err := m.reconcileExpiry(ctx, record, streamID, nil); err != nil {
+		if err := m.reconcileExpiry(ctx, record, streamID); err != nil {
 			return err
 		}
-		if expiry.Report == nil {
-			report := session.ExpiryReport{Notices: slices.Clone(expiry.Notices)}
-			for _, lost := range expiry.Lost {
-				if m.expiryVerdict(sessionID, lost.AccessFacts).action == framePass {
-					report.Losses = append(report.Losses, lost.Key())
-				}
-			}
-			keys := slices.Concat(report.Losses, report.Notices)
-			if len(keys) == 0 {
-				return nil
-			}
-			report.Key = slices.MinFunc(keys, func(a, b session.ExpiryKey) int {
-				return cmp.Or(cmp.Compare(a.Sequence, b.Sequence), cmp.Compare(a.StreamID, b.StreamID))
-			})
-			expiry.Report, fresh = &report, true
+		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision))
+		if report == nil {
+			return nil
 		}
-		// A report whose losses the session may not read now stays as it is, and is silent. Dropped, a later loss of
-		// the same set would join the old one under a key that the host has already saved.
-		if m.reportStands(sessionID, expiry) {
-			notice = &expiryNotice{key: expiry.Report.Key, confirms: expiry.ConfirmsGap}
-		} else if gone != nil {
-			// The front's gap goes out now with no key, so it must not wait behind that report to be told again.
-			expiry.Notices = slices.DeleteFunc(expiry.Notices, func(waiting session.ExpiryKey) bool { return waiting.StreamID == gone.StreamID })
+		notice = &expiryNotice{key: report.Key, confirms: expiry.ConfirmsGap}
+		if fresh {
+			told = report
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if fresh && gone == nil {
-		m.gaps.count()
+	m.searchBeside(sessionID)
+	if told != nil {
+		m.noteExpiryTold(sessionID, streamID, *told, gone != nil)
 	}
 	return notice, nil
 }
 
-func (m *sessionRelays) reportStands(sessionID string, expiry *session.KnownExpiry) bool {
-	return len(expiry.Report.Notices) > 0 || slices.ContainsFunc(expiry.Lost, func(lost session.ExpiryCandidate) bool {
-		return slices.Contains(expiry.Report.Losses, lost.Key()) && m.expiryVerdict(sessionID, lost.AccessFacts).action == framePass
-	})
+func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, front bool) {
+	if !front {
+		m.gaps.count()
+	}
+	knownBy := "front"
+	if report.NamesMessage() {
+		knownBy = "message"
+	}
+	m.logger.Info("listener tells a session of missing messages",
+		slog.String("session_id", sessionID), slog.String("stream_id", streamID), slog.String("known_by", knownBy))
 }
 
 func (m *sessionRelays) expiryTold(ctx context.Context, sessionID string, key session.ExpiryKey) {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
+	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry != nil && !record.Expiry.ConfirmsGap {
 			record.Expiry.Confirm(key)
 		}
@@ -157,14 +153,12 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 		return
 	}
 	streamID, first, floor, found, err := m.consumers.SettledPosition(ctx, sessionID)
-	owesSettled := false
 	if err == nil && found {
-		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
+		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: streamID}
 			}
 			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: streamID, FirstSequence: first, Sequence: floor})
-			owesSettled = record.Expiry.OwesSettled() || len(record.Expiry.Refill) > 0
 			return nil
 		})
 	}
@@ -173,18 +167,7 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return
 	}
-	if !owesSettled {
-		return
-	}
-	// The consumer's delete shares ctx's budget, and a refill can read hundreds of messages.
-	refill, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout/2)
-	defer cancel()
-	if err := relays.updateExpiry(refill, sessionID, func(record *session.KnownSession) error {
-		return relays.reconcileExpiry(refill, record, streamID, nil)
-	}); err != nil {
-		m.logger.Warn("listener could not record the next message a stopping session is owed; if it expires before the walk or a registration of the session records it, the session is not told",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
+	relays.searchBeside(sessionID)
 }
 
 func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {
@@ -220,10 +203,14 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		logger.Warn("listener could not judge a session's expired mail; its next registration asks again",
 			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 	}
+	delivery := *answer.Delivery
+	if err != nil && gone != nil && subscribeDelivery(body).ConfirmsGap {
+		delivery.Gap = new(false)
+		answer.Delivery = &delivery
+	}
 	if notice == nil {
 		return nil
 	}
-	delivery := *answer.Delivery
 	delivery.Gap = new(true)
 	answer.Delivery = &delivery
 	if notice.confirms {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,10 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 )
-
-const expiryRefillReads = 512
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
 	if bus.ListenerOwnLaneOf(stored.Subject) != "" || stored.EndsBefore(maxAge) {
@@ -41,10 +35,7 @@ func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Durati
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {
-	return session.ExpiryCandidate{
-		StreamID: streamID, Sequence: stored.Sequence, Subject: stored.Subject, StoredAt: stored.Time.UnixMilli(),
-		AccessFacts: m.expiryAccessFacts(sessionID, stored),
-	}
+	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, AccessFacts: m.expiryAccessFacts(sessionID, stored)}
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
@@ -59,11 +50,28 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if err != nil {
 		return false, err
 	}
-	var unread, owed, passed []expiryRecipient
+	passes := func(recipient expiryRecipient) bool {
+		return m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence
+	}
+	reaches := func(recipient expiryRecipient) bool {
+		return expiryReachOf(recipient.record).takes(c.walk.StreamID, c.next)
+	}
+	owe := func(owed []expiryRecipient) (bool, error) {
+		for i, recipient := range owed {
+			if i > 0 && spent() {
+				return false, nil
+			}
+			if err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	var unread, passed []expiryRecipient
 	for _, recipient := range recipients {
-		if m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence {
+		if passes(recipient) {
 			passed = append(passed, recipient)
-		} else if expiryReaches(recipient.record, c.walk.StreamID, c.next) {
+		} else if reaches(recipient) {
 			unread = append(unread, recipient)
 		}
 	}
@@ -71,58 +79,44 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		if spent() {
 			return false, nil
 		}
-		if err := m.readExpiryFloors(ctx, window); err != nil {
+		if err := m.readExpiryFloors(ctx, c.next.Sequence, window); err != nil {
 			return false, err
 		}
+		var owed []expiryRecipient
 		for _, recipient := range window {
-			if m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence {
+			if passes(recipient) {
 				passed = append(passed, recipient)
 			} else {
 				owed = append(owed, recipient)
 			}
 		}
+		if done, err := owe(owed); !done {
+			return false, err
+		}
 	}
-	// A floor settles the message only if the message was still stored after the floor was read, which the
-	// message's own read shows where it was sent after the floor's answer.
 	unproven := slices.DeleteFunc(passed, func(recipient expiryRecipient) bool {
 		return m.expiry.floors[recipient.record.SessionID].order < c.nextOrder
 	})
-	if len(unproven) > 0 {
-		exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
-		if err != nil {
-			return false, err
-		}
-		if !exists {
-			owed = append(owed, slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool {
-				return !expiryReaches(recipient.record, c.walk.StreamID, c.next)
-			})...)
-		}
+	if len(unproven) == 0 {
+		return true, nil
 	}
-	for _, recipient := range owed {
-		if spent() {
-			return false, nil
-		}
-		if err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed); err != nil {
-			return false, err
-		}
+	exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
+	if err != nil || exists {
+		return exists, err
 	}
-	return true, nil
+	return owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) }))
 }
 
-func (m *sessionRelays) readExpiryFloors(ctx context.Context, recipients []expiryRecipient) error {
+func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, recipients []expiryRecipient) error {
 	reads := make([]expiryFloorRead, len(recipients))
 	errs := make([]error, len(recipients))
-	var wg sync.WaitGroup
-	for i, recipient := range recipients {
-		wg.Go(func() {
-			reads[i].floor, errs[i] = m.expiryFloor(ctx, recipient.record.SessionID)
-			reads[i].order = m.expiry.order.Load()
-		})
-	}
-	wg.Wait()
+	sideBySide(len(recipients), func(i int) {
+		reads[i].floor, errs[i] = m.expiryFloor(ctx, recipients[i].record.SessionID)
+		reads[i].order = m.expiry.order.Load()
+	})
 	for i, recipient := range recipients {
 		if errs[i] != nil {
-			return errs[i]
+			return fmt.Errorf("read the position of %s for the message at %d: %w", recipient.record.SessionID, sequence, errs[i])
 		}
 		m.expiry.floors[recipient.record.SessionID] = reads[i]
 	}
@@ -176,40 +170,48 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 	return recipients, nil
 }
 
-func expiryReaches(record session.KnownSession, streamID string, stored bus.StoredMessage) bool {
-	var topics []string
-	for _, topic := range record.Topics {
-		if !record.Expiry.Followed(streamID, topic, stored.Sequence) {
-			continue
+type expiryReach struct {
+	record session.KnownSession
+	forms  [][][]string
+}
+
+func expiryReachOf(record session.KnownSession) expiryReach {
+	reach := expiryReach{record: record, forms: make([][][]string, len(record.Topics))}
+	for i, topic := range record.Topics {
+		for _, form := range contracts.TopicForms(topic) {
+			reach.forms[i] = append(reach.forms[i], strings.Split(form, "."))
 		}
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return bus.SubjectContains(form, stored.Subject) }) {
+	}
+	return reach
+}
+
+func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
+	subject := strings.Split(stored.Subject, ".")
+	var topics []string
+	for i, topic := range r.record.Topics {
+		if slices.ContainsFunc(r.forms[i], func(form []string) bool { return bus.TokensContain(form, subject) }) &&
+			r.record.Expiry.Followed(streamID, topic, stored.Sequence) {
 			topics = append(topics, topic)
 		}
 	}
-	filters := bus.SessionConsumerFilters(sessionConsumerFilter(record.SessionID, topics))
+	filters := bus.SessionConsumerFilters(sessionConsumerFilter(r.record.SessionID, topics))
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
-	return m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
+	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: next.StreamID}
 		}
-		expiry := record.Expiry
-		if expiry.Covers(next) {
-			return nil
-		}
-		if expiry.OwesSettled() || len(expiry.Refill) > 0 {
-			if err := m.reconcileExpiry(ctx, record, next.StreamID, nil); err != nil {
-				return err
-			}
-		}
-		expiry.Owe(next)
+		record.Expiry.Pass(next)
 		return nil
-	})
+	}); err != nil {
+		return fmt.Errorf("record that %s is owed the message at %d: %w", sessionID, next.Sequence, err)
+	}
+	return nil
 }
 
-func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, change func(record *session.KnownSession) error) error {
+func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, change func(record *session.KnownSession, revision uint64) error) error {
 	err := m.cfg.known.UpdateExpiry(ctx, sessionID, change)
 	if errors.Is(err, kvchunk.ErrDamaged) {
 		m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
@@ -228,8 +230,8 @@ func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string) e
 		if entry, state := m.sessions.Lookup(sessionID); state != session.Live || entry.MachineID != m.machineID {
 			continue
 		}
-		if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
-			return m.reconcileExpiry(ctx, record, streamID, nil)
+		if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+			return m.reconcileExpiry(ctx, record, streamID)
 		}); err != nil {
 			failed = append(failed, fmt.Errorf("reconcile what %s is owed: %w", sessionID, err))
 		}
@@ -237,181 +239,98 @@ func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string) e
 	return errors.Join(failed...)
 }
 
-func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.KnownSession, streamID string, done *session.ExpiryKey) error {
-	expiry := record.Expiry
-	if expiry == nil || len(expiry.Owed)+len(expiry.Refill) == 0 {
+func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.KnownSession, streamID string) error {
+	if record.Expiry == nil || len(record.Expiry.Owed) == 0 {
 		return nil
 	}
 	floor, err := m.expiryFloor(ctx, record.SessionID)
 	if err != nil {
 		return err
 	}
-	var kept, cleared, lost []session.ExpiryCandidate
-	for _, owed := range expiry.Owed {
-		if (done != nil && owed.Key() == *done) || expiry.Settles(owed.StreamID, owed.Sequence, owed.Sequence) {
-			cleared = append(cleared, owed)
-			continue
-		}
-		ended, err := m.expiryEnded(ctx, streamID, owed)
-		if err != nil {
-			return err
-		}
-		switch {
-		case ended:
-			cleared, lost = append(cleared, owed), append(lost, owed)
-		case floor >= owed.Sequence:
-			cleared = append(cleared, owed)
-		default:
-			kept = append(kept, owed)
-		}
-	}
-	if len(cleared)+len(expiry.Refill) == 0 {
-		return nil
-	}
-	expiry.Owed = kept
-	if err := m.refillExpiry(ctx, record, streamID, floor, cleared); err != nil {
+	read := session.ExpiryRead{StreamID: streamID, Floor: floor, Answered: m.answeredExpiry(record.SessionID, streamID)}
+	if err := m.readExpiryMisses(ctx, &read, record.Expiry.Owed); err != nil {
 		return err
 	}
-	for _, owed := range lost {
-		expiry.Lose(owed)
-	}
+	record.Expiry.Reconcile(read)
 	return nil
 }
 
-// expiryEnded reports whether owed has left the stream at streamID by its age. A miss alone does not show it, so
-// the stream's front is read after the miss, and a message at or behind the front is asked for once more.
-func (m *sessionRelays) expiryEnded(ctx context.Context, streamID string, owed session.ExpiryCandidate) (bool, error) {
-	if owed.StreamID != streamID {
-		return true, nil
+func (m *sessionRelays) readExpiryMisses(ctx context.Context, read *session.ExpiryRead, owed []session.ExpiryCandidate) error {
+	missing := map[uint64]bool{}
+	read.Missing = func(sequence uint64) bool { return missing[sequence] }
+	var asked []uint64
+	for _, message := range owed {
+		if message.StreamID == read.StreamID {
+			asked = append(asked, message.Sequence)
+		}
 	}
 	for range 2 {
-		exists, err := m.cfg.client.StoredMessageExists(ctx, owed.Sequence)
-		if err != nil || exists {
-			return false, err
+		exists, errs := make([]bool, len(asked)), make([]error, len(asked))
+		sideBySide(len(asked), func(i int) { exists[i], errs[i] = m.cfg.client.StoredMessageExists(ctx, asked[i]) })
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
+		for i, sequence := range asked {
+			missing[sequence] = !exists[i]
+		}
+		asked = slices.DeleteFunc(asked, func(sequence uint64) bool { return !missing[sequence] })
+		if len(asked) == 0 {
+			return nil
 		}
 		stream, err := m.cfg.client.ExpiryStream(ctx)
 		if err != nil {
-			return false, err
+			return err
 		}
-		if stream.StreamID != streamID || stream.First > owed.Sequence {
-			return true, nil
+		if stream.StreamID != read.StreamID {
+			read.StreamID = stream.StreamID
+			return nil
 		}
-	}
-	return false, nil
-}
-
-// refillExpiry records the next message still stored of each cleared set, and goes on with the searches that an
-// earlier refill left unfinished: at its bound, or at a message that the server cannot load. A set's Sequence is the last one accounted for. What left the stream between
-// it and the front was read by nobody, so it is a loss of that set unless a saved position covers it: a floor
-// moves past expired mail too, and shows nothing of it.
-func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownSession, streamID string, floor uint64, cleared []session.ExpiryCandidate) error {
-	expiry := record.Expiry
-	ofStream := func(set session.ExpiryCandidate) bool { return set.StreamID == streamID }
-	var searches []session.ExpiryRefill
-	var sets []session.ExpiryCandidate
-	for _, left := range expiry.Refill {
-		if left.StreamID == streamID {
-			searches, sets = append(searches, left), append(sets, left.Sets...)
-		}
-	}
-	expiry.Refill = nil
-	if open := slices.DeleteFunc(slices.Clone(cleared), func(set session.ExpiryCandidate) bool { return !ofStream(set) }); len(open) > 0 {
-		oldest := slices.MinFunc(open, func(a, b session.ExpiryCandidate) int { return cmp.Compare(a.Sequence, b.Sequence) })
-		for _, filter := range bus.SessionConsumerFilters(sessionConsumerFilter(record.SessionID, record.Topics)) {
-			searches = append(searches, session.ExpiryRefill{StreamID: streamID, Filter: filter, From: oldest.Sequence + 1, Sets: open})
-		}
-		sets = append(sets, open...)
-	}
-	if len(sets) == 0 {
-		return nil
-	}
-	stream, err := m.cfg.client.ExpiryStream(ctx)
-	if err != nil || stream.StreamID != streamID {
-		return err
-	}
-	owner := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, record.SessionID)
-	reads := 0
-	for _, search := range searches {
-		unfilled := slices.Clone(search.Sets)
-		for sequence := max(search.From, floor+1); sequence <= stream.Last && len(unfilled) > 0; {
-			stored, err := m.cfg.client.NextStoredMessage(owner, search.Filter, sequence)
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				break
-			}
-			unreadable := errors.Is(err, bus.ErrUnreadableSubject)
-			if unreadable {
-				stored.Sequence = sequence
-			} else if err != nil {
-				return err
-			}
-			if stored.Sequence > stream.Last {
-				break
-			}
-			if unreadable || reads == expiryRefillReads {
-				for i := range unfilled {
-					unfilled[i].Sequence = stored.Sequence - 1
-				}
-				expiry.Refill = append(expiry.Refill, session.ExpiryRefill{StreamID: streamID, Filter: search.Filter, From: stored.Sequence, Sets: unfilled})
-				break
-			}
-			reads++
-			sequence = stored.Sequence + 1
-			if m.expirySkips(stored, stream.MaxAge) || !expiryReaches(*record, streamID, stored) ||
-				expiry.Settles(streamID, stored.Sequence, stored.Sequence) {
-				continue
-			}
-			next := m.expiryCandidate(record.SessionID, streamID, stored)
-			expiry.Owe(next)
-			unfilled = slices.DeleteFunc(unfilled, func(set session.ExpiryCandidate) bool { return set.AccessFacts.Equal(next.AccessFacts) })
-		}
-	}
-	front, err := m.cfg.client.ExpiryStream(ctx)
-	if err != nil || front.StreamID != streamID {
-		return err
-	}
-	for _, set := range sets {
-		if first := set.Sequence + 1; front.First > first && !expiry.Settles(streamID, first, front.First-1) {
-			set.Sequence = first
-			expiry.Lose(set)
-		}
+		read.First = stream.First
+		asked = slices.DeleteFunc(asked, func(sequence uint64) bool { return sequence < read.First })
 	}
 	return nil
-}
-
-func (m *sessionRelays) owesExpiry(sessionID string, key session.ExpiryKey) bool {
-	record, held := m.cfg.known.Get(sessionID)
-	return held && record.Expiry.Holds(key)
 }
 
 func (m *sessionRelays) settleWithheld(sessionID, streamID string, sequence uint64) {
 	key := session.ExpiryKey{StreamID: streamID, Sequence: sequence}
-	if m.owesExpiry(sessionID, key) {
-		m.settleExpiry(sessionID, key)
-	}
-}
-
-func (m *sessionRelays) settleExpiry(sessionID string, key session.ExpiryKey) {
-	walk, placed := m.cfg.known.CachedExpiryWalk()
-	if !placed {
+	record, held := m.cfg.known.Get(sessionID)
+	if !held || !record.Expiry.Owes(key) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
-	defer cancel()
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
-		expiry := record.Expiry
-		if !expiry.Holds(key) {
+	m.settleExpiry(sessionID, key, func(_ context.Context, expiry *session.KnownExpiry) error {
+		expiry.Withhold(key)
+		return nil
+	})
+}
+
+func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryKey) bool {
+	record, held := m.cfg.known.Get(sessionID)
+	return held && record.Expiry.AnswerCounts(key)
+}
+
+func (m *sessionRelays) settleAnswered(sessionID string, key session.ExpiryKey) {
+	m.settleExpiry(sessionID, key, func(ctx context.Context, expiry *session.KnownExpiry) error {
+		if !expiry.AnswerCounts(key) {
 			return nil
 		}
-		expiry.Lost = slices.DeleteFunc(expiry.Lost, func(lost session.ExpiryCandidate) bool { return lost.Key() == key })
-		if expiry.Report != nil {
-			expiry.Report.Losses = slices.DeleteFunc(expiry.Report.Losses, func(lost session.ExpiryKey) bool { return lost == key })
-			if len(expiry.Report.Losses)+len(expiry.Report.Notices) == 0 {
-				expiry.Report = nil
-			}
+		stream, err := m.cfg.client.ExpiryStream(ctx)
+		if err != nil {
+			return err
 		}
-		return m.reconcileExpiry(ctx, record, walk.StreamID, &key)
+		expiry.Answer(key, stream.StreamID, stream.First)
+		return nil
+	})
+}
+
+func (m *sessionRelays) settleExpiry(sessionID string, key session.ExpiryKey, settle func(ctx context.Context, expiry *session.KnownExpiry) error) {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
+	defer cancel()
+	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+		return settle(ctx, record.Expiry)
 	}); err != nil {
-		m.logger.Warn("session relay could not record a settled message; if it expires, the session can be told that messages may be missing",
+		m.logger.Warn("session relay could not record a settled message; if it expires, the session can be told that messages may be missing, and a later loss can go untold until the session's next answer",
 			slog.String("session_id", sessionID), slog.Uint64("stream_seq", key.Sequence), slog.String("error", err.Error()))
+		return
 	}
+	m.searchBeside(sessionID)
 }

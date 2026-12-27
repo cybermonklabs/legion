@@ -47,8 +47,6 @@ func storeExpiryReadAheadMail(t *testing.T, rig *expiryRig, subjects []string) [
 	return sequences
 }
 
-// Three production minutes hold 4,316 messages, and a read takes 10 ms there. A tenth of the messages at ten times the
-// round trip leaves a cycle as many waits for each message, with a tenth of the work that a slow machine adds to them.
 const (
 	threeProductionMinutes = 432
 	readRoundTrip          = 100 * time.Millisecond

@@ -17,7 +17,9 @@ import (
 type ExpiryStreamState struct {
 	StreamID  string
 	First     uint64
+	FirstTime time.Time
 	Last      uint64
+	Messages  uint64
 	Deleted   int
 	MaxAge    time.Duration
 	EarlyDrop bool
@@ -69,11 +71,13 @@ func (c *Client) ExpiryStream(ctx context.Context) (ExpiryStreamState, error) {
 		return ExpiryStreamState{}, err
 	}
 	state := ExpiryStreamState{
-		StreamID: info.Config.Metadata[StreamIDMetadataKey],
-		First:    info.State.FirstSeq,
-		Last:     info.State.LastSeq,
-		Deleted:  info.State.NumDeleted,
-		MaxAge:   info.Config.MaxAge,
+		StreamID:  info.Config.Metadata[StreamIDMetadataKey],
+		First:     info.State.FirstSeq,
+		FirstTime: info.State.FirstTime,
+		Last:      info.State.LastSeq,
+		Messages:  info.State.Msgs,
+		Deleted:   info.State.NumDeleted,
+		MaxAge:    info.Config.MaxAge,
 	}
 	if state.StreamID == "" {
 		return ExpiryStreamState{}, ErrNoStreamID

@@ -26,12 +26,8 @@ func (r *expiryRig) writePlace(t *testing.T, change func(walk *session.ExpiryWal
 	}
 }
 
-func requireFrameGapNamed(t *testing.T, frame relayedFrame, want *lossKey) {
+func requireFrameWithoutGap(t *testing.T, frame relayedFrame) {
 	t.Helper()
-	if want != nil {
-		requireFrameLoss(t, frame, *want)
-		return
-	}
 	for _, header := range []string{bus.RelayHeaderGap, bus.RelayHeaderGapStreamID, bus.RelayHeaderGapStreamSeq} {
 		if value := frame.msg.Header.Get(header); value != "" {
 			t.Fatalf("the frame of stream sequence %d carries %s %q, want no gap", frame.seq, header, value)
@@ -211,7 +207,7 @@ func TestTheStreamsFrontSpeaksUnlessTheWalkHasSeenEachMessage(t *testing.T) {
 				registeredAfter: 5, position: 20, first: 40}
 			row.change(&s)
 			rig.writePlace(t, func(walk *session.ExpiryWalk) { *walk = s.walk })
-			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession) error {
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 				record.Expiry = &session.KnownExpiry{StreamID: streamID, RegisteredAfter: s.registeredAfter, Confirmed: s.confirmed}
 				return nil
 			}); err != nil {
@@ -273,11 +269,12 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			}
 			standIn := rig.attach(t, answerDone)
 			rig.store(t, rig.inbox())
-			var want *lossKey
+			frame := standIn.receive(t, 1)[0]
 			if told {
-				want = &lossKey{StreamID: "front:" + rig.streamID(t), Sequence: gone}
+				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
+			} else {
+				requireFrameWithoutGap(t, frame)
 			}
-			requireFrameGapNamed(t, standIn.receive(t, 1)[0], want)
 		}},
 	} {
 		for _, walked := range []bool{false, true} {

@@ -1,28 +1,35 @@
 package session
 
 import (
+	"cmp"
 	"fmt"
+	"hash/maphash"
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-const ordersStream = "s"
+const (
+	ordersStream = "s"
+	ordersMost   = 4
+	ordersEnd    = math.MaxUint8
+)
 
-// The messages of one order: one of set a on each of the session's two filters, one of set b on the first, and one of
-// another session.
 const (
 	orderSetA uint8 = iota
 	orderSetAOther
 	orderSetB
+	orderSetBOther
 	orderNotOurs
 )
 
 var (
-	orderKindNames = [...]string{"a", "a on the other filter", "b", "of another session"}
-	orderSets      = [...]int{0, 0, 1, 0}
-	orderFilters   = [...]int{0, 1, 0, 0}
+	orderKindNames = [...]string{"a", "a on the other filter", "b", "b on the other filter", "of another session"}
+	orderSets      = [...]int{0, 0, 1, 1, 0}
+	orderFilters   = [...]int{0, 1, 0, 1, 0}
 	orderFacts     = [...]ExpiryAccessFacts{{Projects: []string{"A"}}, {Projects: []string{"B"}}}
 )
 
@@ -32,61 +39,246 @@ func orderKey(sequence uint8) ExpiryKey {
 	return ExpiryKey{StreamID: ordersStream, Sequence: uint64(sequence)}
 }
 
+func orderCandidate(set int, sequence uint8) ExpiryCandidate {
+	return ExpiryCandidate{StreamID: ordersStream, Sequence: uint64(sequence), AccessFacts: orderFacts[set]}
+}
+
+type orderRecord struct {
+	owed    [2]uint8
+	open    [2]uint8
+	told    [2]bool
+	lost    [6]uint8
+	by      [6]uint8
+	reports uint8
+	settled [2]uint8
+}
+
+const (
+	orderLossSet   = 1 << 6
+	orderLossAfter = 1 << 5
+)
+
+func orderLossKey(loss uint8) ExpiryKey {
+	key := orderKey(loss &^ (orderLossSet | orderLossAfter))
+	if loss&orderLossAfter != 0 {
+		key.StreamID = AfterKeyStream(ordersStream)
+	}
+	return key
+}
+
+func orderReportKey(report uint8) ExpiryKey {
+	return ExpiryKey{StreamID: "report", Sequence: uint64(report)}
+}
+
+func (r *orderRecord) expand() *KnownExpiry {
+	e := &KnownExpiry{StreamID: ordersStream}
+	for set := range r.owed {
+		if r.owed[set] != 0 {
+			e.Owed = append(e.Owed, orderCandidate(set, r.owed[set]))
+		}
+		if r.open[set] != 0 {
+			e.Open = append(e.Open, ExpiryOpenSet{StreamID: ordersStream, Sequence: uint64(r.open[set]) - 1, Told: r.told[set], AccessFacts: orderFacts[set]})
+		}
+	}
+	for report := range r.reports {
+		e.Reports = append(e.Reports, ExpiryReport{Key: orderReportKey(report + 1)})
+	}
+	for i, loss := range r.lost {
+		if loss == 0 {
+			break
+		}
+		key := orderLossKey(loss)
+		e.Lost = append(e.Lost, ExpiryCandidate{StreamID: key.StreamID, Sequence: key.Sequence, AccessFacts: orderFacts[loss/orderLossSet]})
+		if by := r.by[i]; by != 0 {
+			e.Reports[by-1].Losses = append(e.Reports[by-1].Losses, key)
+		}
+	}
+	if r.settled[1] != 0 {
+		e.Settled = []ExpirySettled{{StreamID: ordersStream, FirstSequence: uint64(r.settled[0]), Sequence: uint64(r.settled[1])}}
+	}
+	return e
+}
+
+func (w orderWalk) keep(s *orderState, e *KnownExpiry, first uint8) {
+	var r orderRecord
+	for _, owed := range e.Owed {
+		r.owed[orderSetOf(owed.AccessFacts)] = uint8(owed.Sequence)
+	}
+	for _, open := range e.Open {
+		set := orderSetOf(open.AccessFacts)
+		r.open[set], r.told[set] = uint8(open.Sequence)+1, open.Told
+	}
+	losses := slices.Clone(e.Lost)
+	code := func(lost ExpiryCandidate) uint8 {
+		loss := uint8(orderSetOf(lost.AccessFacts))*orderLossSet | uint8(lost.Sequence)
+		if lost.StreamID != ordersStream {
+			loss |= orderLossAfter
+		}
+		return loss
+	}
+	slices.SortFunc(losses, func(a, b ExpiryCandidate) int { return cmp.Compare(code(a), code(b)) })
+	notice, shown := uint8(0), uint8(0)
+	var keys [3]uint8
+	for at, report := range e.Reports {
+		number := uint8(report.Key.Sequence)
+		if !w.rule.ownKeys {
+			if keys[at] = s.keys[number-1]; number > s.record.reports {
+				keys[at] = oldestOrderLoss(report)
+			}
+		}
+		if number == s.notice {
+			notice = uint8(at + 1)
+		}
+		if s.shown&(1<<number) != 0 {
+			shown |= 1 << (at + 1)
+		}
+	}
+	var causes [6]uint8
+	for i, lost := range losses {
+		r.lost[i] = code(lost)
+		if at := slices.Index(s.record.lost[:], r.lost[i]); at >= 0 {
+			causes[i] = s.causes[at]
+		} else if lost.StreamID != ordersStream {
+			causes[i] = w.cause(s, orderSetOf(lost.AccessFacts), first)
+		}
+		r.by[i] = uint8(slices.IndexFunc(e.Reports, func(report ExpiryReport) bool { return slices.Contains(report.Losses, lost.Key()) }) + 1)
+	}
+	r.reports = uint8(len(e.Reports))
+	for _, settled := range e.Settled {
+		r.settled = [2]uint8{uint8(settled.FirstSequence), uint8(settled.Sequence)}
+	}
+	s.record, s.causes, s.notice, s.shown, s.keys = r, causes, notice, shown, keys
+}
+
+func oldestOrderLoss(report ExpiryReport) uint8 {
+	oldest := slices.MinFunc(report.Losses, func(a, b ExpiryKey) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	if oldest.StreamID != ordersStream {
+		return uint8(oldest.Sequence) | orderLossAfter
+	}
+	return uint8(oldest.Sequence)
+}
+
+const (
+	causeNone    = ordersMost + 1
+	causeLooking = ordersMost + 2
+)
+
+func (w orderWalk) cause(s *orderState, set int, first uint8) uint8 {
+	truth := &s.sets[set]
+	from, may := int(truth.open)-1, truth.may
+	truth.may = false
+	if from < 0 || from >= int(first)-1 {
+		return causeNone
+	}
+	late := -1
+	for i := from; i < int(first)-1; i++ {
+		m := s.messages[i]
+		if !w.ours(i) || w.set(i) != set || m.notice == noticeNone || m.taken || w.names(s, i) || slices.Contains(s.causes[:], uint8(i+1)) {
+			continue
+		}
+		if !m.has {
+			return uint8(i + 1)
+		}
+		late = i
+	}
+	switch {
+	case late >= 0:
+		return uint8(late + 1)
+	case may:
+		return causeLooking
+	}
+	return causeNone
+}
+
 const (
 	answerNone uint8 = iota
 	answerHeard
 	answerAcked
 )
 
-// orderMessage is the truth of one message. has says that the host took it, answer how far the listener is with that
-// answer, and heard that the listener's memory still holds it. named says that a write has named the message as owed,
-// and counted that a write has met its answer. forgotten is an answer that a restart took, and missed one that the
-// listener's copy of the record did not ask for. covered says that a notice which stands for the message was shown,
-// told that one was since it left, and called that one named it. spare is, for each set, where the stream began as the
-// answer left it open with no loss told, 0 for none: what leaves from there on can be told once as a loss that is none.
-// unmet is a message that the walk has passed since the last reconciliation: a day lies between that and the message's
-// end, so it cannot leave yet.
+const (
+	noticeNone uint8 = iota
+	noticeJoined
+	noticeDue
+)
+
 type orderMessage struct {
-	kind      uint8
-	answer    uint8
-	spare     [2]uint8
-	left      bool
-	has       bool
-	heard     bool
-	named     bool
-	counted   bool
-	forgotten bool
-	missed    bool
-	covered   bool
-	told      bool
-	called    bool
-	unmet     bool
+	answer  uint8
+	notice  uint8
+	has     bool
+	heard   bool
+	taken   bool
+	covered bool
+	unmet   bool
 }
 
-func (m orderMessage) ours() bool { return m.kind != orderNotOurs }
-
-func (m orderMessage) lost() bool { return m.ours() && m.left && !m.has }
-
-// orderSetTruth is the truth of one set. open is a set whose next message is still to be found. given says that a
-// notice of the set was shown since the session's last answer: it covers what the set loses until the next. An answer
-// counts once the listener has recorded it. late counts the answers that came after their message had left: each of
-// them can lead to one notice of no loss.
 type orderSetTruth struct {
-	open  bool
+	open  uint8
+	may   bool
 	given bool
-	late  uint8
 }
 
 type orderSearch struct {
-	try  ExpirySearch
-	from uint64
-	read [2]uint64
+	from   uint8
+	front  uint8
+	stored uint8
+	heard  uint8
+	place  [2]uint8
+}
+
+type orderFound struct {
+	read [2]uint8
 	seen uint8
 }
 
-func (s *orderSearch) whole() bool {
-	enough := s.try.Enough()
-	return s.read[0] >= enough && s.read[1] >= enough
+func (f orderFound) arg() uint16 {
+	through := func(read uint8) uint16 { return uint16(min(read, 7)) }
+	return uint16(f.seen) | through(f.read[0])<<4 | through(f.read[1])<<7
+}
+
+func orderFoundOf(arg uint16) orderFound {
+	through := func(read uint16) uint8 {
+		if read == 7 {
+			return ordersEnd
+		}
+		return uint8(read)
+	}
+	return orderFound{seen: uint8(arg & 15), read: [2]uint8{through(arg >> 4 & 7), through(arg >> 7 & 7)}}
+}
+
+func (w orderWalk) try(s *orderState, found orderFound) *ExpirySearch {
+	try := &ExpirySearch{Through: math.MaxUint64, streamID: ordersStream}
+	for set, place := range s.search.place {
+		if place != 0 {
+			try.sets = append(try.sets, ExpiryOpenSet{StreamID: ordersStream, Sequence: uint64(place) - 1, AccessFacts: orderFacts[set]})
+			try.next = append(try.next, ExpiryCandidate{})
+		}
+	}
+	for i := range w.layout {
+		if found.seen&(1<<i) != 0 {
+			try.Find(orderCandidate(w.set(i), uint8(i+1)))
+		}
+	}
+	return try
+}
+
+func (w orderWalk) enough(s *orderState, found orderFound) uint8 {
+	enough := uint8(0)
+	for set, place := range s.search.place {
+		if place != 0 {
+			enough = max(enough, w.next(s, found, set))
+		}
+	}
+	return enough
+}
+
+func (w orderWalk) next(s *orderState, found orderFound, set int) uint8 {
+	for i := int(s.search.place[set]) - 1; i < int(s.stored); i++ {
+		if found.seen&(1<<i) != 0 && w.set(i) == set {
+			return uint8(i + 1)
+		}
+	}
+	return ordersEnd
 }
 
 type orderEvent uint8
@@ -97,7 +289,6 @@ const (
 	eventReadTold
 	eventReadAnswer
 	eventReadSearch
-	eventFilter
 	eventSearch
 	eventReadPass
 	eventPassRead
@@ -108,6 +299,7 @@ const (
 	eventReadRegister
 	eventWalkCopy
 	eventWriteUnheard
+	eventFrame
 	eventReadStop
 	eventForbid
 	eventAnswer
@@ -117,101 +309,115 @@ const (
 	eventRestart
 )
 
-// orderMove is one event. A write is two of them, the read and the write, so that others can come between.
 type orderMove struct {
-	event orderEvent
-	arg   uint8
+	event   orderEvent
+	arg     uint16
+	then    orderEvent
+	thenArg uint8
 }
 
-func (m orderMove) String() string {
-	switch m.event {
+func (w orderWalk) describe(m orderMove) string {
+	what := w.name(m.event, m.arg)
+	switch {
+	case m.then == eventWriteUnheard:
+		return what + ", but its answer is lost"
+	case m.then != eventNone:
+		return what + ". Before it writes, " + w.name(m.then, uint16(m.thenArg))
+	}
+	return what
+}
+
+func (w orderWalk) name(event orderEvent, arg uint16) string {
+	switch event {
 	case eventWrite:
-		return "  and writes"
+		return "  the listener writes what it had read"
 	case eventReadTold:
-		return "the listener reads to record the notice as told"
+		return "the listener records the notice as told"
 	case eventReadAnswer:
-		return fmt.Sprintf("the listener reads to record the answer to %d", m.arg)
+		return fmt.Sprintf("the listener records the answer to %d", arg)
 	case eventReadSearch:
-		return [...]string{"the search has run out of time, and the listener reads to record it", "the search has ended, and the listener reads to record it"}[m.arg]
-	case eventFilter:
-		return fmt.Sprintf("the search reads filter %d", m.arg+1)
+		found := orderFoundOf(arg)
+		return fmt.Sprintf("the listener records the search, which has read the filters through %d (%d is the end) and found the messages %03b", found.read, ordersEnd, found.seen)
 	case eventSearch:
 		return "a search begins"
 	case eventReadPass:
-		return fmt.Sprintf("the listener reads for the walk to pass %d", m.arg)
+		return fmt.Sprintf("the walk records and passes %d", arg)
 	case eventPassRead:
-		return fmt.Sprintf("the walk passes %d, which the session has read", m.arg)
+		return fmt.Sprintf("the walk passes %d, which the session has read", arg)
 	case eventReadReconcile:
-		return "the listener reads to reconcile"
+		return "the listener reconciles"
 	case eventCycle:
 		return "a cycle of the walk begins"
 	case eventPermit:
-		return "the session may read set b again"
+		return fmt.Sprintf("the session may read set %c again", 'a'+arg)
 	case eventReadConfirm:
-		return "the listener reads for a registration that confirms"
+		return "the session registers and confirms"
 	case eventReadRegister:
-		return "the listener reads for a registration"
+		return "the session registers"
 	case eventWalkCopy:
 		return "the walk's copy catches up"
 	case eventWriteUnheard:
-		return "  and writes, but its answer is lost"
+		return "  the listener writes what it had read, but its answer is lost"
+	case eventFrame:
+		return fmt.Sprintf("a frame carries the report %d", arg)
 	case eventReadStop:
-		return "the session stops, and the listener reads its position"
+		return "the session stops, and the listener saves its position"
 	case eventForbid:
-		return "the session may not read set b"
+		return fmt.Sprintf("the session may not read set %c", 'a'+arg)
 	case eventAnswer:
-		return fmt.Sprintf("the host answers %d", m.arg)
+		return fmt.Sprintf("the host answers %d", arg)
 	case eventAnswerMissed:
-		return fmt.Sprintf("the host answers %d, and the listener's copy of the record is too old to say that it counts", m.arg)
+		return fmt.Sprintf("the host answers %d, and the listener's copy of the record is too old to say that it counts", arg)
 	case eventLeave:
-		return fmt.Sprintf("%d leaves the stream", m.arg)
+		return fmt.Sprintf("%d leaves the stream", arg)
 	case eventStore:
-		return "a message is stored: " + orderKindNames[m.arg]
+		return "a message is stored: " + orderKindNames[w.layout[arg-1]]
 	case eventRestart:
 		return "the listener restarts"
 	}
 	return "nothing"
 }
 
-// orderWrite is what a write has read, while it has not written yet.
 type orderWrite struct {
-	orderMove
-	first   uint8
-	floor   uint8
-	place   uint8
-	missing uint8
-	heard   uint8
+	event orderEvent
+	arg   uint16
+	first uint8
+	floor uint8
+	place uint8
+	heard uint8
 }
 
-func (w orderWrite) registers() bool {
-	return w.event == eventReadConfirm || w.event == eventReadRegister
-}
+func (w orderWrite) missing(i int) bool { return i+1 < int(w.first) }
+
+func (w orderWrite) answered(i int) bool { return w.heard&(1<<i) != 0 }
 
 func (w orderWrite) read() ExpiryRead {
-	holds := func(mask uint8) func(uint64) bool {
-		return func(sequence uint64) bool { return mask&(1<<(sequence-1)) != 0 }
+	at := func(holds func(int) bool) func(uint64) bool {
+		return func(sequence uint64) bool { return holds(int(sequence) - 1) }
 	}
-	return ExpiryRead{StreamID: ordersStream, First: uint64(w.first), Floor: uint64(w.floor), Missing: holds(w.missing), Answered: holds(w.heard)}
+	return ExpiryRead{StreamID: ordersStream, First: uint64(w.first), Floor: uint64(w.floor), Missing: at(w.missing), Answered: at(w.answered)}
 }
 
-// orderCopy is what a listener's copy of the record says of the sets: the sequence that each is owed, and whether one
-// is open with a loss told.
 type orderCopy struct {
 	owed [2]uint8
 	told bool
 }
 
-func copyOrderRecord(record *KnownExpiry) orderCopy {
-	var seen orderCopy
-	for _, owed := range record.Owed {
-		seen.owed[orderSetOf(owed.AccessFacts)] = uint8(owed.Sequence)
-	}
-	seen.told = slices.ContainsFunc(record.Open, func(open ExpiryOpenSet) bool { return open.Told })
-	return seen
+func (r *orderRecord) copy() orderCopy {
+	return orderCopy{owed: r.owed, told: r.told[0] || r.told[1]}
 }
 
 type orderState struct {
-	messages  []orderMessage
+	messages  [ordersMost]orderMessage
+	sets      [2]orderSetTruth
+	record    orderRecord
+	causes    [6]uint8
+	search    orderSearch
+	write     orderWrite
+	walked    [2]uint8
+	answering orderCopy
+	stored    uint8
+	unused    uint8
 	front     uint8
 	place     uint8
 	cycle     uint8
@@ -219,132 +425,39 @@ type orderState struct {
 	stops     uint8
 	forbids   uint8
 	stopFloor uint8
-	reports   uint8
+	notice    uint8
+	shown     uint8
+	named     uint64
+	keys      [3]uint8
+	forbidden uint8
 	stopped   bool
-	forbidden bool
 	untold    bool
 	repeats   bool
+	again     uint8
 	searching bool
-	walked    [2]uint8
-	answering orderCopy
-	sets      [2]orderSetTruth
-	search    orderSearch
-	write     orderWrite
-	notice    ExpiryKey
-	shown     []ExpiryKey
-	record    KnownExpiry
 }
 
-func (s *orderState) clone() *orderState {
-	next := *s
-	next.messages = slices.Clone(s.messages)
-	next.shown = slices.Clone(s.shown)
-	next.record.Owed = slices.Clone(s.record.Owed)
-	next.record.Lost = slices.Clone(s.record.Lost)
-	next.record.Open = slices.Clone(s.record.Open)
-	next.record.Settled = slices.Clone(s.record.Settled)
-	next.record.Confirmed = slices.Clone(s.record.Confirmed)
-	next.record.Reports = slices.Clone(s.record.Reports)
-	for i := range next.record.Reports {
-		next.record.Reports[i].Losses = slices.Clone(next.record.Reports[i].Losses)
-	}
-	next.search.try.next = slices.Clone(s.search.try.next)
-	return &next
-}
+func (s *orderState) left(i int) bool { return i < int(s.front)-1 }
 
-func appendOrderFlags(at []byte, values ...bool) []byte {
-	for first := 0; first < len(values); first += 8 {
-		var bits byte
-		for i, value := range values[first:min(len(values), first+8)] {
-			if value {
-				bits |= 1 << i
-			}
-		}
-		at = append(at, bits)
-	}
-	return at
-}
-
-func appendOrderKey(at []byte, key ExpiryKey) []byte {
-	return append(at, byte(len(key.StreamID)<<5)|byte(key.Sequence))
-}
-
-func (s *orderState) key(at []byte) []byte {
-	at = append(at, s.front, s.place, s.cycle, s.restarts<<6|s.stops<<4|s.forbids, s.stopFloor, byte(len(s.messages)), byte(len(s.shown))<<4|s.reports)
-	at = appendOrderFlags(at, s.stopped, s.forbidden, s.untold, s.repeats, s.searching, s.answering.told, s.notice != ExpiryKey{})
-	at = append(at, s.walked[0]<<4|s.walked[1], s.answering.owed[0]<<4|s.answering.owed[1])
-	for _, m := range s.messages {
-		at = append(at, m.kind<<4|m.answer, m.spare[0]<<4|m.spare[1])
-		at = appendOrderFlags(at, m.left, m.has, m.heard, m.named, m.counted, m.forgotten, m.covered, m.unmet, m.missed, m.told, m.called)
-	}
-	for _, truth := range s.sets {
-		at = append(appendOrderFlags(at, truth.open, truth.given), truth.late)
-	}
-	for _, key := range s.shown {
-		at = appendOrderKey(at, key)
-	}
-	at = append(at, byte(len(s.record.Owed)<<4|len(s.record.Lost)), byte(len(s.record.Open)<<4|len(s.record.Confirmed)), byte(len(s.record.Reports)<<4|len(s.record.Settled)))
-	for _, owed := range s.record.Owed {
-		at = append(at, byte(orderSetOf(owed.AccessFacts))<<4|byte(owed.Sequence))
-	}
-	for _, lost := range s.record.Lost {
-		at = appendOrderKey(append(at, byte(orderSetOf(lost.AccessFacts))), lost.Key())
-	}
-	for _, open := range s.record.Open {
-		at = appendOrderFlags(append(at, byte(orderSetOf(open.AccessFacts))<<4|byte(open.Sequence)), open.Told)
-	}
-	for _, settled := range s.record.Settled {
-		at = append(at, byte(settled.FirstSequence)<<4|byte(settled.Sequence))
-	}
-	for _, confirmed := range s.record.Confirmed {
-		at = appendOrderKey(at, confirmed)
-	}
-	for _, report := range s.record.Reports {
-		at = append(appendOrderKey(at, report.Key), byte(len(report.Losses)))
-		for _, lost := range report.Losses {
-			at = appendOrderKey(at, lost)
-		}
-	}
+func (s *orderState) walkable() uint8 {
 	if s.searching {
-		at = append(at, byte(s.search.from), byte(s.search.read[0]), byte(s.search.read[1]), s.search.seen)
-		for i, set := range s.search.try.sets {
-			at = append(at, byte(orderSetOf(set.AccessFacts))<<4|byte(set.Sequence), byte(s.search.try.next[i].Sequence))
-		}
+		return s.search.stored
 	}
-	return appendOrderKey(append(at, byte(s.write.event), s.write.arg, s.write.first<<4|s.write.floor, s.write.place, s.write.missing, s.write.heard), s.notice)
-}
-
-// floor is the consumer's: it passes what was acknowledged and what has left the stream. A stopped session has only
-// the one that its stop saved.
-func (s *orderState) floor() uint8 {
-	if s.stopped {
-		return s.stopFloor
-	}
-	for i, m := range s.messages {
-		if m.ours() && !m.left && m.answer != answerAcked {
-			return uint8(i)
-		}
-	}
-	return uint8(len(s.messages))
-}
-
-func (s *orderState) candidate(sequence uint8) ExpiryCandidate {
-	return ExpiryCandidate{StreamID: ordersStream, Sequence: uint64(sequence), AccessFacts: orderFacts[orderSets[s.messages[sequence-1].kind]]}
+	return s.stored
 }
 
 func (s *orderState) permits(facts ExpiryAccessFacts) bool {
-	return !s.forbidden || orderSetOf(facts) != 1
+	return s.forbidden == 0 || orderSetOf(facts) != int(s.forbidden)-1
 }
 
-// orderRule is the rule under test, each part one that a control can exchange. tellingReads says that an answer after
-// a notice reads a copy at least as new as the write that told it.
 type orderRule struct {
 	reconcile    func(e *KnownExpiry, read ExpiryRead)
-	answer       func(e *KnownExpiry, key ExpiryKey, first uint64)
+	answer       func(e *KnownExpiry, key ExpiryKey, streamID string, first uint64)
 	through      func(first, second uint64) uint64
 	endSearch    func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool
 	report       func(e *KnownExpiry, permits func(ExpiryAccessFacts) bool, key ExpiryKey) (*ExpiryReport, bool)
-	counts       func(seen orderCopy, set int, sequence uint8) bool
+	carries      func(e *KnownExpiry, key ExpiryKey, permits func(ExpiryAccessFacts) bool) bool
+	ownKeys      bool
 	tellingReads bool
 }
 
@@ -355,26 +468,41 @@ func orderRules() orderRule {
 		through:      func(first, second uint64) uint64 { return min(first, second) },
 		endSearch:    (*KnownExpiry).EndSearch,
 		report:       (*KnownExpiry).Report,
-		counts:       func(seen orderCopy, set int, sequence uint8) bool { return seen.owed[set] == sequence || seen.told },
+		carries:      (*KnownExpiry).Carries,
+		ownKeys:      true,
 		tellingReads: true,
 	}
 }
 
 type orderBounds struct {
-	messages                 int
 	restarts, stops, forbids uint8
 }
 
-// orderLayouts are the kinds that count messages can have, one after another. Which set and which filter come first is
-// only a name, and a layout with no message of the session says nothing.
+func (b orderBounds) String() string {
+	var may []string
+	for _, event := range []struct {
+		count uint8
+		name  string
+	}{{b.restarts, "a restart"}, {b.stops, "a stop"}, {b.forbids, "a lost access"}} {
+		if event.count > 0 {
+			may = append(may, event.name)
+		}
+	}
+	return cmp.Or(strings.Join(may, " and "), "no fault")
+}
+
 func orderLayouts(count int) [][]uint8 {
 	layouts := [][]uint8{nil}
 	for range count {
 		var next [][]uint8
 		for _, layout := range layouts {
+			first := slices.IndexFunc(layout, func(kind uint8) bool { return kind != orderNotOurs })
 			kinds := []uint8{orderSetA, orderNotOurs}
-			if slices.ContainsFunc(layout, func(kind uint8) bool { return kind != orderNotOurs }) {
-				kinds = []uint8{orderSetA, orderSetAOther, orderSetB, orderNotOurs}
+			if first >= 0 {
+				kinds = []uint8{orderSetA, orderSetB, orderNotOurs}
+			}
+			if first >= 0 && slices.ContainsFunc(layout[first+1:], func(kind uint8) bool { return kind != orderNotOurs }) {
+				kinds = append(kinds, orderSetAOther, orderSetBOther)
 			}
 			for _, kind := range kinds {
 				next = append(next, append(slices.Clone(layout), kind))
@@ -391,172 +519,456 @@ type orderWalk struct {
 	rule     orderRule
 	bounds   orderBounds
 	layout   []uint8
+	begun    []orderMove
 	confirms bool
 }
 
+func (w orderWalk) ours(i int) bool { return w.layout[i] != orderNotOurs }
+
+func (w orderWalk) set(i int) int { return orderSets[w.layout[i]] }
+
+func (w orderWalk) lost(s *orderState, i int) bool {
+	return w.ours(i) && s.left(i) && !s.messages[i].has
+}
+
+func (w orderWalk) floor(s *orderState) uint8 {
+	if s.stopped {
+		return s.stopFloor
+	}
+	for i := range int(s.stored) {
+		if w.ours(i) && !s.left(i) && s.messages[i].answer != answerAcked {
+			return uint8(i)
+		}
+	}
+	return s.stored
+}
+
+func (w orderWalk) counts(seen orderCopy, i int) bool {
+	return seen.told || seen.owed[w.set(i)] == uint8(i+1)
+}
+
 func (w orderWalk) moves(s *orderState, moves []orderMove) []orderMove {
-	add := func(event orderEvent, arg uint8) { moves = append(moves, orderMove{event, arg}) }
-	stored := uint8(len(s.messages))
+	moves = w.overtaking(s, moves)
+	overtaking := len(moves)
+	add := func(event orderEvent, arg uint16) { moves = append(moves, orderMove{event: event, arg: arg}) }
 	if s.write.event != eventNone {
+		moves = slices.DeleteFunc(moves, func(then orderMove) bool { return !w.ages(s, s.write.event, s.write.arg, then) })
 		add(eventWrite, 0)
-		if s.write.registers() {
+		if s.write.event == eventReadConfirm || s.write.event == eventReadRegister {
 			add(eventWriteUnheard, 0)
 		}
-	} else {
-		if s.untold {
-			add(eventReadTold, 0)
-		}
-		for i, m := range s.messages {
-			if m.answer == answerHeard {
-				add(eventReadAnswer, uint8(i+1))
+		return moves
+	}
+	write := func(event orderEvent, arg uint16) {
+		add(event, arg)
+		for _, then := range moves[:overtaking] {
+			if w.ages(s, event, arg, then) {
+				moves = append(moves, orderMove{event: event, arg: arg, then: then.event, thenArg: uint8(then.arg)})
 			}
 		}
-		if s.searching {
-			add(eventReadSearch, map[bool]uint8{true: 1}[s.search.whole()])
-		}
-		if s.place < s.cycle {
-			if s.floor() > s.place {
-				add(eventPassRead, s.place+1)
-			} else {
-				add(eventReadPass, s.place+1)
-			}
-		}
-		if s.owesEnded() || slices.ContainsFunc(s.messages, func(m orderMessage) bool { return m.unmet }) {
-			add(eventReadReconcile, 0)
-		}
-		if !s.untold {
-			if s.notice != (ExpiryKey{}) && w.confirms {
-				add(eventReadConfirm, 0)
-			}
-			if s.owesEnded() || len(s.record.Lost) > 0 || s.notice != (ExpiryKey{}) || s.stopped {
-				add(eventReadRegister, 0)
-			}
-		}
-		if !s.stopped && s.stops < w.bounds.stops && s.place > 0 {
-			add(eventReadStop, 0)
-		}
-	}
-	if s.searching && s.write.event != eventReadSearch {
-		for filter := range s.search.read {
-			if s.search.read[filter] < s.search.try.Enough() {
-				add(eventFilter, uint8(filter))
-			}
-		}
-	}
-	if !s.searching && len(s.record.Open) > 0 {
-		add(eventSearch, 0)
-	}
-	if s.place < stored && s.cycle < stored {
-		add(eventCycle, 0)
-	}
-	current := copyOrderRecord(&s.record)
-	if s.place < s.cycle && s.walked != current.owed {
-		add(eventWalkCopy, 0)
-	}
-	if !s.stopped {
-		for i, m := range s.messages {
-			if !m.ours() || m.answer != answerNone || m.left && m.has {
-				continue
-			}
-			add(eventAnswer, uint8(i+1))
-			if set := orderSets[m.kind]; w.rule.counts(current, set, uint8(i+1)) && !w.rule.counts(s.answering, set, uint8(i+1)) {
-				add(eventAnswerMissed, uint8(i+1))
-			}
-		}
-	}
-	if s.front <= s.place && s.front <= stored && !s.messages[s.front-1].unmet {
-		add(eventLeave, s.front)
-	}
-	if len(s.messages) < len(w.layout) {
-		add(eventStore, w.layout[len(s.messages)])
-	}
-	if s.forbidden {
-		add(eventPermit, 0)
-	} else if s.forbids < w.bounds.forbids {
-		add(eventForbid, 0)
 	}
 	if s.restarts < w.bounds.restarts {
 		add(eventRestart, 0)
 	}
+	if s.untold {
+		add(eventReadTold, 0)
+	}
+	unmet := false
+	for i, m := range s.messages[:s.stored] {
+		unmet = unmet || m.unmet
+		if m.answer == answerHeard {
+			write(eventReadAnswer, uint16(i+1))
+		}
+	}
+	if s.searching {
+		w.eachFound(s, func(found orderFound) { write(eventReadSearch, found.arg()) })
+	} else if s.record.open != [2]uint8{} {
+		add(eventSearch, 0)
+	}
+	if s.place < s.cycle {
+		if w.floor(s) > s.place {
+			add(eventPassRead, uint16(s.place+1))
+		} else {
+			add(eventReadPass, uint16(s.place+1))
+		}
+		for set, walked := range s.walked {
+			if w.passes(s, set) && walked != s.record.owed[set] {
+				add(eventWalkCopy, 0)
+				break
+			}
+		}
+	}
+	if walkable := s.walkable(); s.place < walkable && s.cycle < walkable {
+		add(eventCycle, 0)
+	}
+	ended := w.owesEnded(s)
+	if ended || unmet {
+		write(eventReadReconcile, 0)
+	}
+	if !s.untold {
+		if s.notice != 0 && w.confirms {
+			write(eventReadConfirm, 0)
+			moves = append(moves, orderMove{event: eventReadConfirm, then: eventWriteUnheard})
+		}
+		if ended || s.record.lost[0] != 0 || s.stopped {
+			write(eventReadRegister, 0)
+			moves = append(moves, orderMove{event: eventReadRegister, then: eventWriteUnheard})
+		}
+		if !s.stopped && s.record.reports > 0 {
+			expiry := s.record.expand()
+			for report := range s.record.reports {
+				if number := report + 1; (number != s.notice || s.shown&(1<<number) == 0) && w.rule.carries(expiry, orderReportKey(number), s.permits) {
+					add(eventFrame, uint16(number))
+				}
+			}
+		}
+	}
+	if !s.stopped && s.stops < w.bounds.stops && s.place > 0 {
+		write(eventReadStop, 0)
+	}
+	if int(s.stored) < len(w.layout) {
+		add(eventStore, uint16(s.stored+1))
+	}
+	if s.forbidden != 0 {
+		add(eventPermit, uint16(s.forbidden-1))
+	} else if s.forbids < w.bounds.forbids {
+		for set := range s.sets {
+			if slices.ContainsFunc(w.layout, func(kind uint8) bool { return kind != orderNotOurs && orderSets[kind] == set }) {
+				add(eventForbid, uint16(set))
+			}
+		}
+	}
+	if s.unused == 0 {
+		return moves
+	}
+	return slices.DeleteFunc(moves, func(move orderMove) bool {
+		switch move.event {
+		case eventStore, eventCycle, eventSearch, eventReadSearch, eventReadStop:
+			return false
+		case eventAnswer:
+			return move.arg <= uint16(s.stored-s.unused)
+		}
+		return true
+	})
+}
+
+func (w orderWalk) ages(s *orderState, event orderEvent, arg uint16, then orderMove) bool {
+	i := int(then.arg) - 1
+	owed := s.record.owed[w.set(i)] == uint8(i+1)
+	leaves := then.event == eventLeave
+	switch event {
+	case eventReadAnswer:
+		return leaves && (s.record.told[0] || s.record.told[1])
+	case eventReadSearch:
+		return leaves || orderFoundOf(arg).seen&(1<<i) != 0
+	case eventReadReconcile, eventReadConfirm, eventReadRegister:
+		return owed || leaves && slices.ContainsFunc(s.record.owed[:], func(owed uint8) bool { return owed != 0 && s.left(int(owed)-1) })
+	}
+	return true
+}
+
+func (w orderWalk) overtaking(s *orderState, moves []orderMove) []orderMove {
+	add := func(event orderEvent, arg int) { moves = append(moves, orderMove{event: event, arg: uint16(arg)}) }
+	if !s.stopped {
+		current := s.record.copy()
+		for i := range int(s.stored) {
+			if !w.ours(i) || s.messages[i].answer != answerNone || s.left(i) && s.messages[i].has {
+				continue
+			}
+			add(eventAnswer, i+1)
+			if w.counts(current, i) && !w.counts(s.answering, i) {
+				add(eventAnswerMissed, i+1)
+			}
+		}
+	}
+	if s.front <= s.place && !s.messages[s.front-1].unmet {
+		add(eventLeave, int(s.front))
+	}
 	return moves
+}
+
+func (w orderWalk) eachFound(s *orderState, visit func(found orderFound)) {
+	type part struct{ before, read, seen uint8 }
+	var parts [2][]part
+	for filter := range parts {
+		var follow func(i int, before, read, seen uint8)
+		follow = func(i int, before, read, seen uint8) {
+			for i < int(s.stored) && (!w.ours(i) || orderFilters[w.layout[i]] != filter || i+1 < int(s.search.front)) {
+				i++
+			}
+			if i >= int(s.stored) || i >= int(s.search.stored) {
+				parts[filter] = append(parts[filter], part{read, ordersEnd, seen})
+			}
+			if i >= int(s.stored) {
+				return
+			}
+			sequence, was := uint8(i+1), uint8(1)<<i
+			if s.left(i) {
+				follow(i+1, before, read, seen)
+			}
+			settled := sequence >= s.record.settled[0] && sequence <= s.record.settled[1]
+			if s.messages[i].heard || s.search.heard&was != 0 || settled {
+				parts[filter] = append(parts[filter], part{read, sequence, seen})
+				follow(i+1, read, sequence, seen)
+			}
+			if (!s.messages[i].heard || s.search.heard&was == 0) && !settled {
+				parts[filter] = append(parts[filter], part{read, sequence, seen | was})
+				follow(i+1, read, sequence, seen|was)
+			}
+		}
+		parts[filter] = append(parts[filter], part{0, s.search.from, 0})
+		follow(int(s.search.from), 0, s.search.from, 0)
+	}
+	for _, first := range parts[0] {
+		for _, second := range parts[1] {
+			found := orderFound{read: [2]uint8{first.read, second.read}, seen: first.seen | second.seen}
+			if max(first.before, second.before) < w.enough(s, found) {
+				visit(found)
+			}
+		}
+	}
+}
+
+func (w orderWalk) step(s *orderState) orderFound {
+	found := orderFound{read: [2]uint8{ordersEnd, ordersEnd}}
+	for filter := range found.read {
+		for i := int(max(s.search.from, s.front-1)); i < int(s.stored); i++ {
+			if w.ours(i) && orderFilters[w.layout[i]] == filter {
+				found.read[filter] = uint8(i + 1)
+				if !s.messages[i].heard && (uint8(i+1) < s.record.settled[0] || uint8(i+1) > s.record.settled[1]) {
+					found.seen |= 1 << i
+				}
+				break
+			}
+		}
+	}
+	return found
+}
+
+func (w orderWalk) owesEnded(s *orderState) bool {
+	return slices.ContainsFunc(s.record.owed[:], func(owed uint8) bool {
+		return owed != 0 && (s.left(int(owed)-1) || s.messages[owed-1].heard || w.floor(s) >= owed)
+	})
 }
 
 type orderExcuse int
 
 const (
 	excusedLate orderExcuse = iota
-	excusedUnfinished
-	excusedMissed
+	excusedLooking
 	excusedForgotten
 	excusedRepeated
+	excusedAgain
+	excusedUnwritten
 	orderExcuses
 )
 
 func (e orderExcuse) String() string {
 	return [...]string{
-		"an answer came after its message had left", "a search was not finished", "the copy missed an answer",
-		"a restart took an answer", "a restart took the record of a notice",
+		"whose last answer came only after the message expired",
+		"for whose unread mail the listener is still looking",
+		"whose last answer was lost",
+		"told again after a restart, since its host does not confirm",
+		"told a second time, since its confirmation was lost and its access went and came back",
+		"with a second loss right at an answer, untold",
 	}[e]
 }
 
 func (w orderWalk) apply(s *orderState, move orderMove) (excused [orderExcuses]bool, fault string) {
+	if move.event != eventStore {
+		s.unused = 0
+	}
 	switch move.event {
 	case eventWrite, eventWriteUnheard:
-		return w.commit(s, move.event == eventWrite)
+		excused, fault = w.commit(s, move.event == eventWrite)
 	case eventReadTold, eventReadAnswer, eventReadSearch, eventReadPass, eventReadReconcile, eventReadConfirm, eventReadRegister, eventReadStop:
-		s.write = orderWrite{orderMove: move, first: s.front, floor: s.floor(), place: s.place}
+		s.write = w.reads(s, move)
+		if move.then == eventNone || move.then == eventWriteUnheard {
+			excused, fault = w.commit(s, move.then == eventNone)
+		} else {
+			return w.apply(s, orderMove{event: move.then, arg: uint16(move.thenArg)})
+		}
+	case eventSearch:
+		from := max(uint8(s.record.expand().Search(ordersStream).From()), w.floor(s))
+		s.searching = true
+		s.search = orderSearch{from: from, front: max(s.front, from+1), stored: s.stored, place: s.record.open}
 		for i, m := range s.messages {
-			if m.left {
-				s.write.missing |= 1 << i
-			}
 			if m.heard {
-				s.write.heard |= 1 << i
+				s.search.heard |= 1 << i
 			}
 		}
-	case eventFilter:
-		s.readFilter(int(move.arg))
-	case eventSearch:
-		s.searching = true
-		s.search = orderSearch{try: *s.record.Search(ordersStream)}
-		s.search.from = max(s.search.try.From(), uint64(s.floor()))
-		s.search.read = [2]uint64{s.search.from, s.search.from}
 	case eventPassRead:
 		s.place++
-		s.passCovered()
+		w.passCovered(s)
 	case eventCycle:
-		s.cycle, s.walked = uint8(len(s.messages)), copyOrderRecord(&s.record).owed
-		s.passCovered()
+		s.cycle, s.walked = s.walkable(), s.record.owed
+		w.passCovered(s)
 	case eventWalkCopy:
-		s.walked = copyOrderRecord(&s.record).owed
-		s.passCovered()
+		s.walked = s.record.owed
+		w.passCovered(s)
 	case eventForbid:
-		s.forbidden, s.sets[1].given = true, false
+		s.forbidden = uint8(move.arg) + 1
 		s.forbids++
 	case eventPermit:
-		s.forbidden = false
+		s.forbidden = 0
 	case eventAnswer:
-		m := s.messages[move.arg-1]
-		s.hear(move.arg, w.rule.counts(copyOrderRecord(&s.record), orderSets[m.kind], move.arg))
+		w.hear(s, int(move.arg)-1, w.counts(s.record.copy(), int(move.arg)-1))
 	case eventAnswerMissed:
-		s.hear(move.arg, false)
+		w.hear(s, int(move.arg)-1, false)
 	case eventLeave:
-		s.leave()
+		excused[excusedUnwritten] = w.leave(s)
 	case eventStore:
-		s.messages = append(s.messages, orderMessage{kind: move.arg})
+		s.stored++
+		s.unused++
 	case eventRestart:
 		s.restarts++
 		s.repeats = s.repeats || s.untold
-		s.searching, s.search, s.write, s.untold, s.cycle, s.walked = false, orderSearch{}, orderWrite{}, false, 0, [2]uint8{}
-		s.forget()
+		s.searching, s.search, s.write, s.untold = false, orderSearch{}, orderWrite{}, false
+		s.cycle, s.walked = 0, [2]uint8{}
+		w.forget(s)
+	case eventFrame:
+		s.answering = s.record.copy()
+		expiry := s.record.expand()
+		excused, fault = w.tell(s, &expiry.Reports[move.arg-1])
 	}
-	return excused, ""
+	w.normal(s)
+	return excused, fault
 }
 
-// forget takes away what only the listener's memory held.
-func (s *orderState) forget() {
-	for i := range s.messages {
+func (w orderWalk) reads(s *orderState, move orderMove) orderWrite {
+	write := orderWrite{event: move.event, arg: move.arg}
+	switch move.event {
+	case eventReadTold, eventReadPass:
+		return write
+	}
+	write.first = s.front
+	switch move.event {
+	case eventReadReconcile, eventReadConfirm, eventReadRegister:
+		write.floor, write.place = w.floor(s), s.place
+	case eventReadStop:
+		write.floor = w.floor(s)
+		return write
+	case eventReadAnswer:
+		return write
+	}
+	for i, m := range s.messages {
+		if m.heard {
+			write.heard |= 1 << i
+		}
+	}
+	return write
+}
+
+func (w orderWalk) normal(s *orderState) {
+	pending := s.write.event != eventNone
+	if s.place >= s.cycle {
+		s.cycle = 0
+	}
+	for set := range s.walked {
+		if !w.passes(s, set) {
+			s.walked[set] = 0
+		}
+	}
+	floor := w.floor(s)
+	for i := range w.layout {
 		m := &s.messages[i]
-		m.forgotten = m.forgotten || m.heard && !m.counted
+		if !w.ours(i) {
+			*m = orderMessage{}
+			continue
+		}
+		if !s.left(i) {
+			if m.answer == answerAcked && i < int(floor) && s.record.owed[w.set(i)] != uint8(i+1) && !s.searching && !pending {
+				m.heard = false
+			}
+			continue
+		}
+		m.unmet = false
+		if m.answer == answerAcked {
+			m.answer = answerNone
+		}
+		found := w.canName(s, i)
+		m.heard = m.heard && found
+		if m.has {
+			m.covered = false
+			if !found && !w.names(s, i) && !w.follows(s, i) {
+				m.notice, m.taken = noticeNone, false
+			}
+		} else if m.covered && !found && !w.names(s, i) && !w.follows(s, i) {
+			m.notice = noticeNone
+		}
+	}
+	for set := range s.sets {
+		truth := &s.sets[set]
+		if truth.open != 0 && !truth.may && !pending {
+			truth.open = max(truth.open, s.front)
+		}
+		ahead := false
+		for i := int(s.front) - 1; i < len(w.layout); i++ {
+			ahead = ahead || w.ours(i) && w.set(i) == set
+		}
+		truth.given = truth.given && ahead
+	}
+	if s.again != 0 && !slices.ContainsFunc(s.record.lost[:], func(loss uint8) bool { return loss != 0 && loss/orderLossSet == s.again-1 }) {
+		s.again = 0
+	}
+	s.repeats = s.repeats && s.shown != 0
+	if s.stopped {
+		s.stopFloor = max(s.stopFloor, s.front-1)
+	}
+	if s.record.settled[1] < s.front-1 && !pending {
+		s.record.settled = [2]uint8{}
+	}
+	if !s.searching {
+		return
+	}
+	for int(s.search.front) < int(s.front) && !w.finds(s, int(s.search.front)-1) {
+		s.search.front++
+	}
+	s.search.from = max(s.search.from, s.search.front-1)
+	for int(s.search.stored) < int(s.stored) && !w.ours(int(s.search.stored)) {
+		s.search.stored++
+	}
+	for i := range w.layout {
+		if !w.finds(s, i) || i+1 < int(s.search.front) {
+			s.search.heard &^= 1 << i
+		}
+	}
+}
+
+func (w orderWalk) passes(s *orderState, set int) bool {
+	for i := int(s.place); i < int(s.cycle); i++ {
+		if w.ours(i) && w.set(i) == set {
+			return true
+		}
+	}
+	return false
+}
+
+func (w orderWalk) finds(s *orderState, i int) bool {
+	place := s.search.place[w.set(i)]
+	return s.searching && w.ours(i) && place != 0 && int(place) <= i+1
+}
+
+func (w orderWalk) canName(s *orderState, i int) bool {
+	return w.finds(s, i) || s.record.owed[w.set(i)] == uint8(i+1)
+}
+
+func (w orderWalk) names(s *orderState, i int) bool {
+	return slices.Contains(s.record.lost[:], uint8(w.set(i))*orderLossSet|uint8(i+1))
+}
+
+func (w orderWalk) follows(s *orderState, i int) bool {
+	set := w.set(i)
+	open, owed := s.record.open[set], s.record.owed[set]
+	return open != 0 && int(open) <= i+1 || owed != 0 && int(owed) <= i || slices.Contains(s.causes[:], uint8(i+1))
+}
+
+func (w orderWalk) forget(s *orderState) {
+	for i := range w.layout {
+		m := &s.messages[i]
+		if w.ours(i) && s.left(i) && m.has && m.heard && w.canName(s, i) {
+			m.notice, m.taken = noticeDue, true
+		}
 		m.heard = false
 		if m.answer == answerHeard {
 			m.answer = answerNone
@@ -564,45 +976,8 @@ func (s *orderState) forget() {
 	}
 }
 
-func (s *orderState) hear(sequence uint8, counts bool) {
-	m := &s.messages[sequence-1]
-	if m.left {
-		s.sets[orderSets[m.kind]].late++
-	}
-	m.has, m.heard, m.forgotten, m.answer = true, true, false, answerAcked
-	if counts {
-		m.answer = answerHeard
-		return
-	}
-	m.missed = m.named && !m.counted
-	s.sets[0].given, s.sets[1].given = false, false
-}
-
-func (s *orderState) leave() {
-	left := &s.messages[s.front-1]
-	left.left = true
-	s.front++
-	if left.lost() {
-		left.covered = s.sets[orderSets[left.kind]].given
-	}
-}
-
-// passCovered passes what the walk's own copy of the record leaves to an older message of the set.
-func (s *orderState) passCovered() {
-	for s.place < s.cycle {
-		m := &s.messages[s.place]
-		if older := s.walked[orderSets[m.kind]]; m.ours() && (older == 0 || older > s.place+1) {
-			return
-		}
-		m.unmet = m.ours()
-		s.place++
-	}
-}
-
-// ageCopy leaves in the copy that an answer reads only what each version of the record since the last notice says: that
-// is the oldest that it can be.
 func (s *orderState) ageCopy() {
-	current := copyOrderRecord(&s.record)
+	current := s.record.copy()
 	s.answering.told = s.answering.told && current.told
 	for set, owed := range current.owed {
 		if s.answering.owed[set] != owed {
@@ -611,240 +986,298 @@ func (s *orderState) ageCopy() {
 	}
 }
 
-func (s *orderState) readFilter(filter int) {
-	for i := int(s.search.read[filter]); i < len(s.messages); i++ {
-		m := s.messages[i]
-		if m.left || !m.ours() || orderFilters[m.kind] != filter {
-			continue
-		}
-		s.search.read[filter] = uint64(i + 1)
-		if !m.heard && !s.record.Settles(ordersStream, uint64(i+1), uint64(i+1)) {
-			s.search.seen |= 1 << i
-			s.search.try.Find(s.candidate(uint8(i + 1)))
-		}
+func (w orderWalk) hear(s *orderState, i int, counts bool) {
+	m := &s.messages[i]
+	m.has, m.heard, m.answer = true, true, answerAcked
+	if counts {
+		m.answer = answerHeard
 		return
 	}
-	s.search.read[filter] = math.MaxUint64
+	s.sets[0].given, s.sets[1].given = false, false
+}
+
+func (w orderWalk) leave(s *orderState) (untold bool) {
+	i := int(s.front) - 1
+	s.front++
+	m := &s.messages[i]
+	switch {
+	case w.lost(s, i):
+		m.notice, m.covered = noticeDue, s.sets[w.set(i)].given
+		return m.covered && slices.ContainsFunc(s.messages[:], func(m orderMessage) bool { return m.answer == answerHeard })
+	case w.ours(i) && !m.heard && w.canName(s, i):
+		m.notice, m.taken = noticeDue, true
+	}
+	return false
+}
+
+func (w orderWalk) passCovered(s *orderState) {
+	for s.place < s.cycle {
+		i := int(s.place)
+		if w.ours(i) {
+			if older := s.walked[w.set(i)]; older == 0 || older > s.place+1 {
+				return
+			}
+			s.messages[i].unmet = true
+		}
+		s.place++
+	}
 }
 
 func (w orderWalk) commit(s *orderState, reaches bool) (excused [orderExcuses]bool, fault string) {
+	before := *s
+	excused, fault = w.write(s, reaches)
+	if fault == "" {
+		fault = w.placeFault(&before, s)
+	}
+	return excused, fault
+}
+
+func (w orderWalk) placeFault(before, s *orderState) string {
+	for set, place := range s.record.open {
+		if place != 0 && place < before.record.open[set] {
+			return fmt.Sprintf("the place of the open set %c went back from %d to %d", 'a'+set, before.record.open[set]-1, place-1)
+		}
+	}
+	if before.write.event != eventReadSearch {
+		return ""
+	}
+	found, stays, searched := orderFoundOf(before.write.arg), uint8(ordersEnd), uint8(ordersEnd)
+	for set, place := range before.search.place {
+		if place == 0 || place != before.record.open[set] {
+			return ""
+		}
+		searched = min(searched, place)
+		if s.record.open[set] != 0 {
+			stays = min(stays, s.record.open[set])
+		}
+	}
+	if min(found.read[0], found.read[1]) > searched-1 && stays <= searched {
+		return fmt.Sprintf("a try read each filter through %d and left the lowest place of an open set at %d, so no number of tries ends", found.read, stays-1)
+	}
+	return ""
+}
+
+func (w orderWalk) write(s *orderState, reaches bool) (excused [orderExcuses]bool, fault string) {
 	defer s.ageCopy()
 	write := s.write
 	s.write = orderWrite{}
+	i, sequence := int(write.arg)-1, uint8(write.arg)
+	expiry := s.record.expand()
 	switch write.event {
 	case eventReadPass:
-		m := &s.messages[write.arg-1]
-		m.named, m.unmet = true, true
-		s.record.Pass(s.candidate(write.arg))
-		s.place = write.arg
-		s.passCovered()
+		s.messages[i].unmet = true
+		expiry.Pass(orderCandidate(w.set(i), sequence))
+		s.place = sequence
+		defer w.passCovered(s)
 	case eventReadReconcile:
-		s.reconcile(w.rule, write)
+		w.reconcile(s, expiry, write)
 	case eventReadAnswer:
-		m := &s.messages[write.arg-1]
-		s.sets[0].given, s.sets[1].given = false, false
-		if m.named && !m.counted {
-			s.takes(m, write.arg)
-		}
+		s.messages[i].answer = answerAcked
 		for set := range s.sets {
-			if s.sets[set].open && m.spare[set] == 0 {
-				m.spare[set] = write.first
+			truth := &s.sets[set]
+			truth.given = false
+			if truth.open != 0 && !truth.may {
+				truth.open, truth.may = max(truth.open, write.first), true
 			}
 		}
-		w.rule.answer(&s.record, orderKey(write.arg), uint64(write.first))
-		m.answer, m.counted = answerAcked, true
+		w.ends(s, i, write.first, false)
+		w.rule.answer(expiry, orderKey(sequence), ordersStream, uint64(write.first))
 	case eventReadSearch:
-		s.searched(write)
-		s.search.try.Through = w.rule.through(s.search.read[0], s.search.read[1])
-		w.rule.endSearch(&s.record, &s.search.try, write.read())
+		found, before := orderFoundOf(write.arg), *s
+		try := w.try(s, found)
+		try.Through = w.rule.through(orderThrough(found.read[0]), orderThrough(found.read[1]))
+		w.rule.endSearch(expiry, try, write.read())
+		w.keep(s, expiry, write.first)
+		w.searched(s, &before, write, found)
 		s.searching, s.search = false, orderSearch{}
+		return excused, ""
 	case eventReadTold:
-		s.record.Confirm(s.notice)
-		s.untold, s.notice = false, ExpiryKey{}
+		expiry.Confirm(orderReportKey(s.notice))
+		s.untold, s.notice = false, 0
 	case eventReadStop:
 		s.stops++
 		s.stopped, s.stopFloor = true, write.floor
-		s.record.KeepSettled(ExpirySettled{StreamID: ordersStream, FirstSequence: uint64(write.first), Sequence: uint64(write.floor)})
-		s.forget()
+		for owed := range write.floor {
+			w.ends(s, int(owed), write.first, false)
+		}
+		expiry.KeepSettled(ExpirySettled{StreamID: ordersStream, FirstSequence: uint64(write.first), Sequence: uint64(write.floor)})
+		w.forget(s)
 		for i := int(write.floor); i < len(s.messages); i++ {
 			s.messages[i].answer = answerNone
 		}
 	case eventReadConfirm, eventReadRegister:
-		return w.register(s, write, reaches)
+		return w.register(s, expiry, write, reaches)
 	}
+	w.keep(s, expiry, write.first)
 	return excused, ""
 }
 
-// takes opens the set of m, which the record owes and the session has read, with no loss told.
-func (s *orderState) takes(m *orderMessage, sequence uint8) {
-	set := orderSets[m.kind]
-	s.sets[set].open, m.spare[set] = true, sequence+1
+func orderThrough(read uint8) uint64 {
+	if read == ordersEnd {
+		return math.MaxUint64
+	}
+	return uint64(read)
 }
 
-// loses opens set with a loss told, which ends what its earlier openings and answers can still lead to.
-func (s *orderState) loses(set int) {
-	s.sets[set].open = true
-	s.spend(set)
-}
-
-func (s *orderState) spend(set int) {
-	for i := range s.messages {
-		if spare := &s.messages[i].spare[set]; !s.moved(set, *spare) {
-			*spare = 0
-		}
+func (w orderWalk) ends(s *orderState, i int, first uint8, lost bool) {
+	set := w.set(i)
+	if !w.ours(i) || s.record.owed[set] != uint8(i+1) {
+		return
+	}
+	truth := &s.sets[set]
+	switch after := uint8(i + 2); {
+	case lost:
+		truth.open, truth.may = max(truth.open, first), false
+	case truth.open == 0:
+		truth.open, truth.may = after, true
 	}
 }
 
-// moved says whether anything has left the stream since it began at front, other than a loss of set that no notice was
-// shown for.
-func (s *orderState) moved(set int, front uint8) bool {
-	return front != 0 && front < s.front && slices.ContainsFunc(s.messages[front-1:s.front-1], func(m orderMessage) bool {
-		return !m.lost() || m.told || orderSets[m.kind] != set
-	})
-}
-
-// reconcile takes what a reconciliation meets into the truth. A message that was named and is answered opens its set,
-// and one that has left the stream unread opens it with a loss.
-func (s *orderState) reconcile(rule orderRule, write orderWrite) {
-	for i := range s.messages[:s.place] {
+func (w orderWalk) reconcile(s *orderState, expiry *KnownExpiry, write orderWrite) {
+	for i := range w.layout {
 		m := &s.messages[i]
 		m.unmet = m.unmet && i >= int(write.place)
-		if !m.named || m.counted {
-			continue
-		}
-		set := orderSets[m.kind]
 		switch {
-		case write.heard&(1<<i) != 0, write.missing&(1<<i) == 0 && int(write.floor) > i:
-			m.counted, m.forgotten, m.missed = true, false, false
-			s.takes(m, uint8(i+1))
-		case write.missing&(1<<i) != 0:
-			m.counted = true
-			s.loses(set)
+		case write.answered(i), !write.missing(i) && int(write.floor) > i:
+			w.ends(s, i, write.first, false)
+		case write.missing(i):
+			w.ends(s, i, write.first, true)
 		}
 	}
-	rule.reconcile(&s.record, write.read())
+	w.rule.reconcile(expiry, write.read())
 }
 
-// searches says whether the search looks for the next message of set from the place that the record still has.
-func (s *orderState) searches(set int) bool {
-	of := func(open ExpiryOpenSet) bool { return orderSetOf(open.AccessFacts) == set }
-	read, held := slices.IndexFunc(s.search.try.sets, of), slices.IndexFunc(s.record.Open, of)
-	return read >= 0 && held >= 0 && s.search.try.sets[read].Sequence == s.record.Open[held].Sequence
-}
-
-func (s *orderState) searched(write orderWrite) {
+func (w orderWalk) searched(s, before *orderState, write orderWrite, found orderFound) {
+	read := min(found.read[0], found.read[1])
 	for set := range s.sets {
 		truth := &s.sets[set]
-		first := slices.IndexFunc(s.messages, func(m orderMessage) bool { return m.ours() && orderSets[m.kind] == set })
-		for first >= 0 && first < len(s.messages) && (s.search.seen&(1<<first) == 0 || orderSets[s.messages[first].kind] != set) {
-			first++
+		if truth.open == 0 || before.search.place[set] == 0 || before.search.place[set] != before.record.open[set] {
+			continue
 		}
-		if first >= len(s.messages) {
-			first = -1
+		next := w.next(before, found, set)
+		whole := read == ordersEnd || next <= read
+		if next != ordersEnd && !write.answered(int(next)-1) && write.missing(int(next)-1) {
+			truth.may = false
+		} else if whole && (next == ordersEnd || !write.answered(int(next)-1)) {
+			truth.open, truth.may = 0, false
+			continue
 		}
-		switch {
-		case !truth.open || !s.searches(set):
-		case first >= 0 && write.heard&(1<<first) != 0:
-		case first >= 0 && write.missing&(1<<first) != 0:
-			s.messages[first].named, s.messages[first].counted = true, true
-			s.loses(set)
-		default:
-			if first >= 0 {
-				s.messages[first].named = true
-			}
-			if write.arg == 1 {
-				truth.open = false
-				s.spend(set)
-			}
+		through := read
+		if whole {
+			through = next
 		}
+		truth.open = max(truth.open, through+1, write.first)
 	}
 }
 
-func (w orderWalk) register(s *orderState, write orderWrite, reaches bool) (excused [orderExcuses]bool, fault string) {
+func (w orderWalk) register(s *orderState, expiry *KnownExpiry, write orderWrite, reaches bool) (excused [orderExcuses]bool, fault string) {
+	confirmed := uint8(0)
 	if write.event == eventReadConfirm {
-		s.record.Confirm(s.notice)
+		expiry.Confirm(orderReportKey(s.notice))
 		if reaches {
-			s.notice = ExpiryKey{}
+			confirmed = s.notice
 		}
 	}
-	s.stopped = false
-	s.reconcile(w.rule, write)
-	report, fresh := w.rule.report(&s.record, s.permits, ExpiryKey{StreamID: "report", Sequence: uint64(s.reports) + 1})
-	if fresh {
-		s.reports++
+	s.stopped, s.stopFloor = false, 0
+	w.reconcile(s, expiry, write)
+	before := map[ExpiryKey]int{}
+	for _, report := range expiry.Reports {
+		before[report.Key] = len(report.Losses)
+	}
+	report, _ := w.rule.report(expiry, s.permits, orderReportKey(s.record.reports+1))
+	for _, held := range expiry.Reports {
+		if len(held.Losses) < before[held.Key] && s.shown&(1<<held.Key.Sequence) != 0 {
+			s.again = s.forbidden
+		}
+	}
+	if confirmed != 0 {
+		s.notice = 0
 	}
 	if report == nil || !reaches {
 		if report == nil && reaches {
-			s.notice = ExpiryKey{}
+			s.notice = 0
 		}
+		w.keep(s, expiry, write.first)
 		return excused, ""
 	}
+	key := report.Key
+	w.keep(s, expiry, write.first)
 	if w.rule.tellingReads {
-		s.answering = copyOrderRecord(&s.record)
+		s.answering = s.record.copy()
 	}
-	s.notice, s.untold = report.Key, !w.confirms
-	if w.confirms {
-		if slices.Contains(s.shown, report.Key) {
-			return excused, ""
-		}
-		s.shown = append(s.shown, report.Key)
-	}
-	return s.show(report, w.confirms)
+	kept := s.record.expand()
+	return w.tell(s, &kept.Reports[slices.IndexFunc(expiry.Reports, func(held ExpiryReport) bool { return held.Key == key })])
 }
 
-// show judges a notice that the host shows. It is right where it names a lost message for the first time, or where one
-// was lost since the last notice.
-func (s *orderState) show(report *ExpiryReport, confirms bool) (excused [orderExcuses]bool, fault string) {
-	var told [2]bool
-	for _, lost := range s.record.Lost {
-		if slices.Contains(report.Losses, lost.Key()) && s.permits(lost.AccessFacts) {
-			told[orderSetOf(lost.AccessFacts)] = true
-		}
-	}
-	right := false
-	unrecorded := -1
-	for i := range s.messages {
-		m := &s.messages[i]
-		if !m.ours() || !m.left || !told[orderSets[m.kind]] {
-			continue
-		}
-		if m.lost() {
-			calls := slices.Contains(report.Losses, orderKey(uint8(i+1)))
-			right = right || !m.told || calls && !m.called
-			m.covered, m.told, m.called = true, true, m.called || calls
-		} else if (m.forgotten || m.missed) && !m.told && unrecorded < 0 {
-			unrecorded = i
-		}
-	}
-	late := slices.IndexFunc(s.sets[:], func(truth orderSetTruth) bool { return truth.late > 0 })
-	if late == 0 && !told[0] {
-		late = 1
-	}
-	var spare *uint8
-	for i := range s.messages {
-		for set := range told {
-			if told[set] && s.moved(set, s.messages[i].spare[set]) {
-				spare = &s.messages[i].spare[set]
+func (w orderWalk) tell(s *orderState, report *ExpiryReport) (excused [orderExcuses]bool, fault string) {
+	s.notice, s.untold = uint8(report.Key.Sequence), !w.confirms
+	again := s.shown&(1<<s.notice) != 0
+	if w.confirms {
+		if !w.rule.ownKeys {
+			key := s.keys[s.notice-1]
+			known := s.named&(1<<key) != 0
+			s.named |= 1 << key
+			if known && !again {
+				return excused, ""
 			}
 		}
+		if again {
+			return excused, ""
+		}
 	}
-	switch {
-	case right:
-	case late >= 0 && told[late] && s.sets[late].late > 0:
-		s.sets[late].late--
-		excused[excusedLate] = true
-	case spare != nil:
-		*spare = 0
-		excused[excusedUnfinished] = true
-	case unrecorded >= 0:
-		m := &s.messages[unrecorded]
-		m.told = true
-		excused[excusedMissed], excused[excusedForgotten] = m.missed, !m.missed
-	case s.repeats && !confirms:
-		s.repeats = false
-		excused[excusedRepeated] = true
-	default:
-		return excused, fmt.Sprintf("the host shows a notice for the losses %v, and nothing was lost that it had not been told", report.Losses)
+	s.shown |= 1 << s.notice
+	return w.show(s, report, again && !w.confirms)
+}
+
+func (w orderWalk) show(s *orderState, report *ExpiryReport, again bool) (excused [orderExcuses]bool, fault string) {
+	var told [2]bool
+	due := false
+	for at, loss := range s.record.lost {
+		if loss == 0 || !slices.Contains(report.Losses, orderLossKey(loss)) || !s.permits(orderFacts[loss/orderLossSet]) {
+			continue
+		}
+		told[loss/orderLossSet] = true
+		names := loss % orderLossAfter
+		if loss&orderLossAfter != 0 {
+			names = s.causes[at]
+		}
+		if names > ordersMost {
+			excused[excusedLooking] = excused[excusedLooking] || names == causeLooking
+			continue
+		}
+		switch m := &s.messages[names-1]; {
+		case m.notice == noticeNone:
+		case !m.has:
+			due = true
+		case m.taken:
+			excused[excusedForgotten] = true
+		default:
+			excused[excusedLate] = true
+		}
+		s.messages[names-1].notice = noticeNone
+	}
+	for i := range int(s.front) - 1 {
+		m := &s.messages[i]
+		if !w.lost(s, i) || !told[w.set(i)] {
+			continue
+		}
+		due = due || m.notice == noticeDue
+		m.covered, m.notice = true, min(m.notice, noticeJoined)
+	}
+	returned := s.again != 0 && told[s.again-1]
+	if returned {
+		s.again = 0
+	}
+	if again && s.repeats {
+		clear(excused[:])
+		s.repeats, excused[excusedRepeated] = false, true
+	} else if due {
+		clear(excused[:])
+	} else if excused == [orderExcuses]bool{} {
+		if !returned {
+			return excused, fmt.Sprintf("the host shows a notice for the losses %v, and nothing was lost that it had not been told", report.Losses)
+		}
+		excused[excusedAgain] = true
 	}
 	for set, told := range told {
 		s.sets[set].given = s.sets[set].given || told
@@ -852,64 +1285,60 @@ func (s *orderState) show(report *ExpiryReport, confirms bool) (excused [orderEx
 	return excused, ""
 }
 
-func (s *orderState) owesEnded() bool {
-	return slices.ContainsFunc(s.record.Owed, func(owed ExpiryCandidate) bool {
-		m := s.messages[owed.Sequence-1]
-		return m.left || m.heard || uint64(s.floor()) >= owed.Sequence
-	})
-}
-
-// settling is the event that brings what has begun nearer to its end, eventNone where nothing is left to do. A search
-// then reads each filter once and runs out of time, so only a place that moves on brings it to its end.
 func (w orderWalk) settling(s *orderState, moves []orderMove) orderMove {
+	var step uint16
+	if s.searching {
+		step = w.step(s).arg()
+	}
 	best := orderMove{}
 	for _, move := range moves {
+		if move.then != eventNone || move.event >= eventWalkCopy || best.event != eventNone && best.event <= move.event {
+			continue
+		}
 		switch move.event {
-		case eventFilter:
-			if s.search.read[move.arg] > s.search.from {
-				continue
-			}
 		case eventReadSearch:
-			if move.arg == 0 && slices.ContainsFunc(s.search.read[:], func(read uint64) bool { return read == s.search.from && read < s.search.try.Enough() }) {
+			if move.arg != step {
 				continue
 			}
 		case eventReadReconcile:
-			if !s.owesEnded() {
+			if !w.owesEnded(s) {
 				continue
 			}
 		case eventReadRegister:
-			if len(s.record.Lost) == 0 && s.notice == (ExpiryKey{}) && !s.stopped {
+			if s.record.lost[0] == 0 && !s.stopped {
 				continue
 			}
 		}
-		if move.event < eventWalkCopy && (best.event == eventNone || move.event < best.event) {
-			best = move
-		}
+		best = move
 	}
 	return best
 }
 
-func (s *orderState) restFault() string {
-	if len(s.record.Open) > 0 {
-		return fmt.Sprintf("nothing is left to do, and the record holds the open sets %+v", s.record.Open)
+func (w orderWalk) restFault(s *orderState) string {
+	expiry := s.record.expand()
+	if len(expiry.Open) > 0 {
+		return fmt.Sprintf("nothing is left to do, and the record holds the open sets %+v", expiry.Open)
 	}
-	for i, m := range s.messages {
-		if !m.ours() || m.has {
+	for i := range int(s.stored) {
+		if !w.ours(i) || s.messages[i].has {
 			continue
 		}
-		if m.left && !m.covered {
+		if s.left(i) && !s.messages[i].covered {
 			return fmt.Sprintf("the message at %d left the stream unread, and no notice that the host shows tells of it", i+1)
 		}
-		if !m.left && !s.record.Covers(s.candidate(uint8(i+1))) {
+		if !s.left(i) && s.place > uint8(i) && !expiry.Covers(orderCandidate(w.set(i), uint8(i+1))) {
 			return fmt.Sprintf("the message at %d is stored unread, and the record names nothing for it", i+1)
 		}
 	}
 	return ""
 }
 
+type orderPath [ordersMost + 3]orderMove
+
 type orderNode struct {
-	parent int32
-	move   orderMove
+	parent  int32
+	settles int32
+	path    orderPath
 }
 
 type orderResult struct {
@@ -921,45 +1350,57 @@ type orderResult struct {
 }
 
 func (w orderWalk) all(most int) orderResult {
-	first := &orderState{front: 1, record: KnownExpiry{StreamID: ordersStream}}
-	at := first.key(nil)
-	seen := map[string]int32{string(at): 0}
-	nodes := []orderNode{{parent: -1}}
-	queue := []*orderState{first}
-	rests := []bool{false}
-	var result orderResult
-	fails := func(node int32, fault string, last ...orderMove) orderResult {
-		slices.Reverse(last)
-		for ; nodes[node].parent >= 0; node = nodes[node].parent {
-			last = append(last, nodes[node].move)
+	seed := maphash.MakeSeed()
+	first := orderState{front: 1}
+	for _, move := range w.begun {
+		if !slices.Contains(w.moves(&first, nil), move) {
+			return orderResult{cut: true, fault: "UNKNOWN: no order begins so: " + w.describe(move)}
 		}
-		slices.Reverse(last)
-		for _, move := range last {
-			result.order = append(result.order, move.String())
+		w.apply(&first, move)
+	}
+	seen := map[uint64]int32{maphash.Comparable(seed, first): 0}
+	nodes := []orderNode{{parent: -1, settles: -1}}
+	var result orderResult
+	fails := func(node int32, fault string, last orderPath) orderResult {
+		paths := []orderPath{last}
+		for ; nodes[node].parent >= 0; node = nodes[node].parent {
+			paths = append(paths, nodes[node].path)
+		}
+		for _, move := range w.begun {
+			result.order = append(result.order, w.describe(move))
+		}
+		for _, path := range slices.Backward(paths) {
+			for _, move := range path {
+				if move.event != eventNone {
+					result.order = append(result.order, w.describe(move))
+				}
+			}
 		}
 		result.fault, result.states = fault, len(nodes)
 		return result
 	}
-	var moves []orderMove
-	for node := int32(0); int(node) < len(queue); node++ {
-		if most > 0 && len(nodes) >= most {
-			result.cut = true
-			break
-		}
-		s := queue[node]
-		queue[node] = nil
-		if fault, order := w.comesToRest(s, node, seen, rests); fault != "" {
-			return fails(node, fault, order...)
-		}
-		moves = w.moves(s, moves[:0])
-		for _, move := range moves {
-			next := s.clone()
-			excused, fault := w.apply(next, move)
+	var follow func(node int32, from *orderState, path orderPath, at int, before [orderExcuses]bool, settling orderMove) string
+	var deeper []orderState
+	var failed orderPath
+	buffers := make([][]orderMove, len(orderPath{}))
+	follow = func(node int32, from *orderState, path orderPath, at int, before [orderExcuses]bool, settling orderMove) string {
+		for _, move := range buffers[at] {
+			after := *from
+			path[at] = move
+			excused, fault := w.apply(&after, move)
 			if fault != "" {
-				return fails(node, fault, move)
+				failed = path
+				return fault
 			}
-			at = next.key(at[:0])
-			if _, known := seen[string(at)]; known {
+			for i := range excused {
+				excused[i] = excused[i] || before[i]
+			}
+			if after.write.event != eventNone {
+				buffers[at+1] = w.moves(&after, buffers[at+1][:0])
+				if fault := follow(node, &after, path, at+1, excused, orderMove{}); fault != "" {
+					return fault
+				}
+				path[at+1] = orderMove{}
 				continue
 			}
 			for i, excused := range excused {
@@ -967,70 +1408,341 @@ func (w orderWalk) all(most int) orderResult {
 					result.excused[i]++
 				}
 			}
-			seen[string(at)] = int32(len(nodes))
-			nodes = append(nodes, orderNode{parent: node, move: move})
-			rests = append(rests, false)
-			queue = append(queue, next)
+			key := maphash.Comparable(seed, after)
+			to, known := seen[key]
+			if !known {
+				if len(nodes) >= most {
+					result.cut = true
+					continue
+				}
+				to = int32(len(nodes))
+				seen[key] = to
+				nodes, deeper = append(nodes, orderNode{parent: node, settles: -1, path: path}), append(deeper, after)
+			}
+			if at == 0 && move == settling {
+				nodes[node].settles = to
+			}
 		}
+		return ""
+	}
+	level, begins := []orderState{first}, int32(0)
+	for len(level) > 0 {
+		deeper = nil
+		next := int32(len(nodes))
+		for i := range level {
+			node, s := begins+int32(i), &level[i]
+			buffers[0] = w.moves(s, buffers[0][:0])
+			settling := w.settling(s, buffers[0])
+			if settling.event == eventNone {
+				nodes[node].settles = node
+				if fault := w.restFault(s); fault != "" {
+					return fails(node, fault, orderPath{})
+				}
+			}
+			if fault := follow(node, s, orderPath{}, 0, [orderExcuses]bool{}, settling); fault != "" {
+				return fails(node, fault, failed)
+			}
+		}
+		level, begins = deeper, next
 	}
 	result.states = len(nodes)
+	if node := unsettledOrder(nodes); node >= 0 {
+		return fails(node, "the record never comes to rest", orderPath{})
+	}
 	return result
 }
 
-// comesToRest finishes what has begun in s, until a state that is known to end at rest.
-func (w orderWalk) comesToRest(s *orderState, node int32, seen map[string]int32, rests []bool) (string, []orderMove) {
-	if rests[node] {
-		return "", nil
-	}
-	var order []orderMove
-	passed := []int32{node}
-	var at []byte
-	var moves []orderMove
-	s = s.clone()
-	for range 100 {
-		moves = w.moves(s, moves[:0])
-		move := w.settling(s, moves)
-		if move.event == eventNone {
-			if fault := s.restFault(); fault != "" {
-				return fault, order
-			}
-			for _, node := range passed {
-				rests[node] = true
-			}
-			return "", nil
+func unsettledOrder(nodes []orderNode) int32 {
+	followed := make([]int32, len(nodes))
+	for node := range nodes {
+		from, at := int32(node)+1, int32(node)
+		for at >= 0 && followed[at] == 0 && nodes[at].settles != at {
+			at, followed[at] = nodes[at].settles, from
 		}
-		order = append(order, move)
-		if _, fault := w.apply(s, move); fault != "" {
-			return fault, order
-		}
-		at = s.key(at[:0])
-		if node, known := seen[string(at)]; known {
-			if rests[node] {
-				for _, node := range passed {
-					rests[node] = true
-				}
-				return "", nil
-			}
-			passed = append(passed, node)
+		if at >= 0 && followed[at] == from {
+			return int32(node)
 		}
 	}
-	return fmt.Sprintf("the record never comes to rest: it holds the open sets %+v, the losses %+v and owes %+v", s.record.Open, s.record.Lost, s.record.Owed), order
+	return -1
+}
+
+const (
+	orderMessagesEnv = "ENVOY_EXPIRY_ORDER_MESSAGES"
+	orderStatesEnv   = "ENVOY_EXPIRY_ORDER_STATES"
+	orderStates      = 200_000
+)
+
+func orderNumber(t *testing.T, env string, committed int) (number int, asked bool) {
+	t.Helper()
+	value := os.Getenv(env)
+	if value == "" {
+		return committed, false
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil {
+		t.Fatalf("%s=%q: %v", env, value, err)
+	}
+	return number, true
+}
+
+func (w orderWalk) messages() string {
+	names := make([]string, len(w.layout))
+	for i, kind := range w.layout {
+		names[i] = orderKindNames[kind]
+	}
+	return strings.Join(names, ", ")
+}
+
+func (r orderResult) counts() string {
+	counts := make([]string, orderExcuses)
+	for excuse, count := range r.excused {
+		counts[excuse] = fmt.Sprintf("%d %s", count, orderExcuse(excuse))
+	}
+	return strings.Join(counts, ", ")
 }
 
 func TestNoOrderOfEventsLosesALossOrTellsOneTwice(t *testing.T) {
 	t.Parallel()
-	for _, bounds := range []orderBounds{{messages: 3}} {
+	messages, _ := orderNumber(t, orderMessagesEnv, 2)
+	most, bounded := orderNumber(t, orderStatesEnv, orderStates)
+	for _, row := range []struct {
+		bounds orderBounds
+		occur  []orderExcuse
+	}{
+		{orderBounds{restarts: 1}, []orderExcuse{excusedLate, excusedLooking, excusedForgotten, excusedUnwritten}},
+		{orderBounds{stops: 1}, []orderExcuse{excusedLate, excusedLooking, excusedForgotten, excusedUnwritten}},
+		{orderBounds{forbids: 1}, []orderExcuse{excusedLate, excusedLooking, excusedUnwritten}},
+	} {
 		for _, confirms := range []bool{true, false} {
-			for _, layout := range orderLayouts(bounds.messages) {
-				t.Run(fmt.Sprintf("%+v, layout %v, a host that confirms: %t", bounds, layout, confirms), func(t *testing.T) {
-					t.Parallel()
-					result := orderWalk{rule: orderRules(), bounds: bounds, layout: layout, confirms: confirms}.all(3_000_000)
-					t.Logf("walked %d states, cut: %t; notices of no loss: %v", result.states, result.cut, result.excused)
-					if result.fault != "" {
-						t.Fatalf("%s\nafter:\n%s", result.fault, strings.Join(result.order, "\n"))
+			t.Run(fmt.Sprintf("with %s, a host that confirms: %t", row.bounds, confirms), func(t *testing.T) {
+				t.Parallel()
+				layouts := orderLayouts(messages)
+				results := make([]orderResult, len(layouts))
+				t.Run("messages", func(t *testing.T) {
+					for i, layout := range layouts {
+						walk := orderWalk{rule: orderRules(), bounds: row.bounds, layout: layout, confirms: confirms}
+						t.Run(walk.messages(), func(t *testing.T) {
+							t.Parallel()
+							result := walk.all(most)
+							results[i] = result
+							switch {
+							case result.fault != "":
+								t.Errorf("after %d states, %s after:\n%s", result.states, result.fault, strings.Join(result.order, "\n"))
+							case result.cut && !bounded:
+								t.Errorf("the walk is cut at %d states, so it proves nothing for these messages", result.states)
+							case result.cut:
+								t.Logf("CUT at %d states: %s", result.states, result.counts())
+							default:
+								t.Logf("WHOLE, %d states: %s", result.states, result.counts())
+							}
+						})
 					}
 				})
+				var all orderResult
+				for _, result := range results {
+					all.states += result.states
+					for excuse, count := range result.excused {
+						all.excused[excuse] += count
+					}
+				}
+				t.Logf("%d states; sessions told of no new loss, by the kind that the spec allows, and losses untold: %s", all.states, all.counts())
+				for _, excuse := range row.occur {
+					if all.excused[excuse] == 0 {
+						t.Errorf("no order led to a session %q, so what allows it is not tested", excuse)
+					}
+				}
+			})
+		}
+	}
+}
+
+var orderBothLeave = []orderMove{
+	{event: eventStore, arg: 1}, {event: eventStore, arg: 2}, {event: eventCycle}, {event: eventReadPass, arg: 1}, {event: eventReadPass, arg: 2},
+	{event: eventReadReconcile}, {event: eventLeave, arg: 1}, {event: eventLeave, arg: 2},
+}
+
+var orderReadAhead = []orderMove{
+	{event: eventStore, arg: 1}, {event: eventStore, arg: 2}, {event: eventStore, arg: 3}, {event: eventCycle}, {event: eventReadPass, arg: 1},
+	{event: eventAnswer, arg: 1}, {event: eventReadReconcile}, {event: eventSearch}, {event: eventAnswer, arg: 2}, {event: eventAnswer, arg: 3},
+}
+
+var orderControls = []struct {
+	name    string
+	bounds  orderBounds
+	layout  []uint8
+	begun   []orderMove
+	without func(rule *orderRule)
+}{
+	{"a recorded loss does not say that its open set is told", orderBounds{}, nil, nil, func(rule *orderRule) {
+		untold := func(e *KnownExpiry) {
+			for i := range e.Open {
+				e.Open[i].Told = false
 			}
 		}
+		rule.reconcile = func(e *KnownExpiry, read ExpiryRead) {
+			e.Reconcile(read)
+			untold(e)
+		}
+		rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+			defer untold(e)
+			return e.EndSearch(search, read)
+		}
+	}},
+	{"a late answer takes the loss of its message away", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.answer = func(e *KnownExpiry, key ExpiryKey, streamID string, first uint64) {
+			dropOrderLoss(e, key)
+			e.Answer(key, streamID, first)
+		}
+	}},
+	{"a late answer judges the front from its message", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.answer = func(e *KnownExpiry, key ExpiryKey, streamID string, first uint64) {
+			if lost := dropOrderLoss(e, key); lost != nil && first > key.Sequence+1 {
+				e.LoseAfter(ExpiryOpenSet{StreamID: streamID, Sequence: key.Sequence, AccessFacts: lost.AccessFacts})
+			}
+			e.Answer(key, streamID, first)
+		}
+	}},
+	{"an answer takes the place of an open set back to the front", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.answer = func(e *KnownExpiry, key ExpiryKey, streamID string, first uint64) {
+			for i, open := range e.Open {
+				if open.Told {
+					e.Open[i].Sequence, e.Open[i].Told = first-1, false
+				}
+			}
+			e.Withhold(key)
+		}
+	}},
+	{"a loss takes the place of an open set back to the front", orderBounds{restarts: 1}, []uint8{orderSetA, orderSetA, orderSetA}, orderReadAhead, func(rule *orderRule) {
+		rule.reconcile = func(e *KnownExpiry, read ExpiryRead) {
+			ended := slices.DeleteFunc(slices.Clone(e.Owed), func(owed ExpiryCandidate) bool { return read.Answered(owed.Sequence) || !read.ended(owed) })
+			e.Reconcile(read)
+			for i := range e.Open {
+				if slices.ContainsFunc(ended, func(owed ExpiryCandidate) bool { return owed.AccessFacts.Equal(e.Open[i].AccessFacts) }) {
+					e.Open[i].Sequence = read.First - 1
+				}
+			}
+		}
+	}},
+	{"an owed message that was read takes the place of an open set back to it", orderBounds{}, []uint8{orderSetA, orderSetA, orderSetA}, orderReadAhead, func(rule *orderRule) {
+		rule.reconcile = func(e *KnownExpiry, read ExpiryRead) {
+			taken := slices.DeleteFunc(slices.Clone(e.Owed), func(owed ExpiryCandidate) bool {
+				return !read.Answered(owed.Sequence) && (read.ended(owed) || read.Floor < owed.Sequence)
+			})
+			e.Reconcile(read)
+			for i := range e.Open {
+				for _, owed := range taken {
+					if owed.AccessFacts.Equal(e.Open[i].AccessFacts) {
+						e.Open[i].Sequence = min(e.Open[i].Sequence, owed.Sequence)
+					}
+				}
+			}
+		}
+	}},
+	{"an answer ends told for no set", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.answer = func(e *KnownExpiry, key ExpiryKey, _ string, _ uint64) { e.Withhold(key) }
+	}},
+	{"only the answer to an owed message ends told", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.answer = func(e *KnownExpiry, key ExpiryKey, streamID string, first uint64) {
+			if e.Owes(key) {
+				e.Answer(key, streamID, first)
+			}
+		}
+	}},
+	{"a search that runs out of time begins again where it began", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+			before := slices.Clone(e.Open)
+			defer func() {
+				for i, open := range e.Open {
+					for _, set := range before {
+						if set.AccessFacts.Equal(open.AccessFacts) && set.Told == open.Told {
+							e.Open[i].Sequence = set.Sequence
+						}
+					}
+				}
+			}()
+			return e.EndSearch(search, read)
+		}
+	}},
+	{"a search moves its place before it judges the front", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+			for i := range e.Open {
+				for at := range search.sets {
+					if search.sets[at].AccessFacts.Equal(e.Open[i].AccessFacts) && search.sets[at].Sequence == e.Open[i].Sequence {
+						place := max(e.Open[i].Sequence, read.First-1)
+						e.Open[i].Sequence, search.sets[at].Sequence = place, place
+					}
+				}
+			}
+			return e.EndSearch(search, read)
+		}
+	}},
+	{"a search goes on behind the filter that is read furthest", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.through = func(first, second uint64) uint64 { return max(first, second) }
+	}},
+	{"a search does not look again at what it found", orderBounds{}, nil, nil, func(rule *orderRule) {
+		rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+			read.Answered = func(uint64) bool { return false }
+			return e.EndSearch(search, read)
+		}
+	}},
+	{"an answer after a notice reads an older copy", orderBounds{}, nil, nil, func(rule *orderRule) { rule.tellingReads = false }},
+	{"a report has the key of its oldest loss", orderBounds{forbids: 1}, []uint8{orderSetA, orderSetB}, orderBothLeave, func(rule *orderRule) { rule.ownKeys = false }},
+	{"a report that is told again keeps what its session may not read", orderBounds{forbids: 1}, []uint8{orderSetA, orderSetB}, orderBothLeave, func(rule *orderRule) {
+		rule.report = func(e *KnownExpiry, permits func(ExpiryAccessFacts) bool, key ExpiryKey) (*ExpiryReport, bool) {
+			for i, held := range slices.Backward(e.Reports) {
+				if e.stands(held, permits) {
+					e.Reports = append(slices.Delete(e.Reports, i, i+1), held)
+					return &held, false
+				}
+			}
+			return e.Report(permits, key)
+		}
+	}},
+	{"a frame carries a report while its session may read one loss of it", orderBounds{forbids: 1}, []uint8{orderSetA, orderSetB}, orderBothLeave, func(rule *orderRule) {
+		rule.carries = func(e *KnownExpiry, key ExpiryKey, permits func(ExpiryAccessFacts) bool) bool {
+			return slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == key && e.stands(report, permits) })
+		}
+	}},
+}
+
+func dropOrderLoss(e *KnownExpiry, key ExpiryKey) *ExpiryCandidate {
+	at := slices.IndexFunc(e.Lost, func(lost ExpiryCandidate) bool { return lost.Key() == key })
+	if at < 0 {
+		return nil
+	}
+	lost := e.Lost[at]
+	e.Lost = slices.Delete(e.Lost, at, at+1)
+	for i := range e.Reports {
+		e.Reports[i].Losses = slices.DeleteFunc(e.Reports[i].Losses, func(loss ExpiryKey) bool { return loss == key })
+	}
+	e.Reports = slices.DeleteFunc(e.Reports, func(report ExpiryReport) bool { return len(report.Losses)+len(report.Notices) == 0 })
+	return &lost
+}
+
+func TestTheWalkThroughAllOrdersNamesOneForEachPartOfTheRuleTakenOut(t *testing.T) {
+	t.Parallel()
+	for _, control := range orderControls {
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			layouts := orderLayouts(2)
+			if control.layout != nil {
+				layouts = [][]uint8{control.layout}
+			}
+			states := 0
+			for _, layout := range layouts {
+				walk := orderWalk{rule: orderRules(), bounds: control.bounds, layout: layout, begun: control.begun, confirms: true}
+				control.without(&walk.rule)
+				result := walk.all(orderStates)
+				states += result.states
+				if strings.HasPrefix(result.fault, "UNKNOWN") {
+					t.Fatal(result.fault)
+				}
+				if result.fault != "" {
+					t.Logf("with the messages %s, after %d states, %s after:\n%s", walk.messages(), result.states, result.fault, strings.Join(result.order, "\n"))
+					return
+				}
+			}
+			t.Fatalf("the walk through %d states names no order for it", states)
+		})
 	}
 }

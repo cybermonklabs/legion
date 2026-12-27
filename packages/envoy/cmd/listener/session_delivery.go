@@ -796,8 +796,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
+	gapFirst := firstSeq
 	defer func() {
-		result.streamFirst = firstSeq
+		result.streamFirst = gapFirst
 		result.streamLast = lastSeq
 	}()
 	relays := m.expiryRelays()
@@ -811,12 +812,15 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && (told == nil || *told != point) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
 			toldResume = &point
 		}
 	}
 	startGap := func(start bus.SessionConsumerStart) bus.SessionConsumerStart {
 		start.Gap = start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
+		if start.Gap {
+			gapFirst = max(gapFirst, start.FirstSeq)
+		}
 		return start
 	}
 	unlock, err := m.locks.lockWithin(ctx, body.SessionID)

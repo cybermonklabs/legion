@@ -185,6 +185,102 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 	}
 }
 
+func TestAnAnswerCountsFromItsPlaceOnTheRecord(t *testing.T) {
+	t.Parallel()
+	const streamID = "stream-a"
+	permits := func(ExpiryAccessFacts) bool { return true }
+	left := func(through uint64) ExpiryRead {
+		return ExpiryRead{
+			StreamID: streamID, First: through + 1,
+			Missing:  func(sequence uint64) bool { return sequence <= through },
+			Answered: func(uint64) bool { return false },
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		recorded uint64
+		told     bool
+	}{
+		{"the second message leaves after the answer is recorded", 1, true},
+		{"the second message leaves after the answer is heard and before it is recorded", 2, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			expiry := &KnownExpiry{StreamID: streamID, Owed: []ExpiryCandidate{{StreamID: streamID, Sequence: 1}}}
+			expiry.Reconcile(left(1))
+			first, _ := expiry.Report(permits, ExpiryReportKey(1))
+			if first == nil {
+				t.Fatal("UNKNOWN: the first message's loss is not told")
+			}
+			expiry.Confirm(first.Key)
+			answered := ExpiryKey{StreamID: streamID, Sequence: 9}
+			if !expiry.AnswerCounts(answered) {
+				t.Fatalf("UNKNOWN: with a loss told and the search for the next message not ended, the answer changes nothing on %+v", expiry)
+			}
+			expiry.Answer(answered, streamID, row.recorded+1)
+			search := expiry.Search(streamID)
+			expiry.EndSearch(search, left(2))
+			second, _ := expiry.Report(permits, ExpiryReportKey(2))
+			if told := second != nil; told != row.told || len(expiry.Open) != 0 {
+				t.Fatalf("the second message's loss is told: %t, want %t, and the record holds %+v, want no open set", told, row.told, expiry)
+			}
+		})
+	}
+}
+
+func TestNoEventTakesAnOpenSetsPlaceBack(t *testing.T) {
+	t.Parallel()
+	const stream, read, front, later = "stream-a", 50, 21, 24
+	owed := ExpiryCandidate{StreamID: stream, Sequence: 20}
+	through := func(first uint64, answered ...uint64) ExpiryRead {
+		return ExpiryRead{
+			StreamID: stream, First: first,
+			Missing:  func(sequence uint64) bool { return sequence < first },
+			Answered: func(sequence uint64) bool { return slices.Contains(answered, sequence) },
+		}
+	}
+	search := func(e *KnownExpiry, first uint64) {
+		try := e.Search(stream)
+		try.Through = read
+		e.EndSearch(try, through(first))
+	}
+	for _, row := range []struct {
+		name  string
+		event func(e *KnownExpiry)
+	}{
+		{"an answer", func(e *KnownExpiry) { e.Answer(ExpiryKey{StreamID: stream, Sequence: 60}, stream, front) }},
+		{"a loss of the set", func(e *KnownExpiry) {
+			e.Owe(owed)
+			e.Reconcile(through(front))
+		}},
+		{"an owed message that the session has read", func(e *KnownExpiry) {
+			e.Owe(owed)
+			e.Reconcile(through(front, owed.Sequence))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			expiry := &KnownExpiry{StreamID: stream}
+			expiry.Owe(ExpiryCandidate{StreamID: stream, Sequence: 9})
+			expiry.Reconcile(through(10))
+			search(expiry, 10)
+			if len(expiry.Open) != 1 || expiry.Open[0].Sequence != read || !expiry.Open[0].Told {
+				t.Fatalf("UNKNOWN: after a try that read through %d the record holds the open sets %+v, want one told set there", read, expiry.Open)
+			}
+			row.event(expiry)
+			if place := expiry.Open[0].Sequence; place != read {
+				t.Errorf("with the front at %d it takes the set's place to %d, want it left at %d, through which a search has read", front, place, read)
+			}
+			expiry.Answer(ExpiryKey{StreamID: stream, Sequence: 60}, stream, front)
+			lost := slices.Clone(expiry.Lost)
+			search(expiry, later)
+			if !reflect.DeepEqual(expiry.Lost, lost) {
+				t.Errorf("once the front has moved to %d, past mail that the search had read, the record holds the losses %+v, want %+v", later, expiry.Lost, lost)
+			}
+		})
+	}
+}
+
 func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 	t.Parallel()
 	const principal, sessionID = "person:ada@example.com", "ses_walked_under"
@@ -206,13 +302,13 @@ func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 			lands bool
 		}{
 			{"the walk's evidence", func(ctx context.Context, known *KnownSessions) error {
-				return known.UpdateExpiry(ctx, sessionID, func(record *KnownSession) error {
+				return known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
 					record.Expiry = &KnownExpiry{StreamID: owed.StreamID, Owed: []ExpiryCandidate{owed}}
 					return nil
 				})
 			}, true},
 			{"another write's topics", func(ctx context.Context, known *KnownSessions) error {
-				return known.UpdateExpiry(ctx, sessionID, func(record *KnownSession) error {
+				return known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
 					record.Topics = []string{"notifications.team.another"}
 					return nil
 				})
@@ -257,6 +353,54 @@ func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestARegistrationOfAKeyStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
+	t.Parallel()
+	const ada, eve, sessionID, key = "person:ada@example.com", "person:eve@example.com", "ses_keyed_walked_under", "ada-key-thumbprint"
+	owed := ExpiryCandidate{StreamID: "stream-a", Sequence: 57}
+	for _, row := range []struct {
+		name      string
+		held      KnownSession
+		cleared   string
+		principal string
+	}{
+		{"a key whose record names no principal", KnownSession{Principal: ada, KeyThumbprint: key}, eve, ada},
+		{"a key that another principal holds", KnownSession{Principal: eve, KeyThumbprint: key, KeyPrincipal: ada, KeyPrincipalThumbprint: key}, "", eve},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			known := openKnown(t, stillNow())
+			ctx := testwait.Context(t)
+			record := row.held
+			record.SessionID, record.Topics = sessionID, []string{"notifications.team.one"}
+			if err := register(t, known, record); err != nil {
+				t.Fatal(err)
+			}
+			if row.cleared != "" {
+				if _, err := known.AdmitRegistration(ctx, sessionID, row.cleared, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			admission, err := known.AdmitRegistration(ctx, sessionID, row.principal, nil, nil)
+			if err != nil || !admission.ClearTried() {
+				t.Fatalf("UNKNOWN: the admission asked for proof of the key: %t (%v)", admission.ClearTried(), err)
+			}
+			if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+				record.Expiry = &KnownExpiry{StreamID: owed.StreamID, Owed: []ExpiryCandidate{owed}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			record.Principal = row.principal
+			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+				t.Fatalf("the registration over the walk's write ended %v, want it to land", err)
+			}
+			if stored, found, err := known.Read(ctx, sessionID); err != nil || !found || !stored.Expiry.Holds(owed.Key()) {
+				t.Errorf("the record holds the evidence %+v (found %t, %v), want the walk's %+v", stored.Expiry, found, err, owed)
+			}
+		})
 	}
 }
 
@@ -416,8 +560,7 @@ func TestATopicFollowedAgainIsOwedOnlyFromItsLaterBoundary(t *testing.T) {
 	}
 	follow(5)
 	follow(10, topic)
-	// A listener of an earlier build takes the topic away and knows no boundary to take with it.
-	if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession) error {
+	if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
 		record.Topics = nil
 		return nil
 	}); err != nil {
@@ -573,7 +716,7 @@ func TestARegistrationRetriesOnlyAcrossExpiryWritesOfItsAdmittedRecord(t *testin
 				}
 				update := func(sequence uint64) {
 					t.Helper()
-					if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession) error {
+					if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
 						record.Expiry = &KnownExpiry{StreamID: "stream-a", RegisteredAfter: sequence}
 						return nil
 					}); err != nil {
