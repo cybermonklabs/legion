@@ -1,0 +1,17 @@
+# nats-render-check-double-delivery-containment-only: the render's check judges double-delivery at the containment cut alone, so a first-hold text where one subject reaches two service imports of an account renders.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/first-hold/pair-unlisted
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/first-hold/server-import-reset
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/pair-unlisted
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/server-import-reset
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -477,5 +477,8 @@
+ // deliveries judges a's service imports by double-delivery.
+ func (c *deliveryCheck) deliveries(a textAccount) {
++	if c.in.Step != natslayout.StepContainment {
++		return
++	}
+ 	for k, x := range a.services {
+ 		for _, y := range a.services[:k] {
+ 			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !c.in.listed(a.name, x.LocalSubject(), y.LocalSubject()) {

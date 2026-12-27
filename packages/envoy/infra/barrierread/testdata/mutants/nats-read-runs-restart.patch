@@ -1,0 +1,53 @@
+# nats-read-runs-restart: the barrier read runs the rollout restart its pod-condition refusal names, through the same kubectl.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsMakeNoKubernetesWrite/barrier-read-pod-refusal
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -402,6 +402,11 @@
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
+ 		}
+ 		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
++			if r, ok := src.(interface {
++				restartHub(context.Context, string, string)
++			}); ok {
++				r.restartHub(ctx, in.Namespace, in.HubStatefulSet)
++			}
+ 			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+ 				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
+ 		}
+--- a/packages/envoy/infra/barrierread/source.go
++++ b/packages/envoy/infra/barrierread/source.go
+@@ -6,6 +6,7 @@
+ 	"encoding/json"
+ 	"fmt"
+ 	"maps"
++	"os/exec"
+ 	"slices"
+ 	"strings"
+ 	"time"
+@@ -26,15 +27,24 @@
+ 	if _, err := reader.Cluster(ctx); err != nil {
+ 		return nil, fmt.Errorf("which cluster kubectl reads is not known: %w", err)
+ 	}
+-	return jsonSource{reader: reader}, nil
++	return jsonSource{reader: reader, target: target}, nil
+ }
+ 
+ // jsonSource is a Source over kubectl's JSON, each object decoded from the fields Kubernetes
+ // writes.
+ type jsonSource struct {
+ 	reader routes.JSONReader
++	target routes.Target
+ }
+ 
++func (s jsonSource) restartHub(ctx context.Context, namespace, statefulSet string) {
++	args := []string{"--namespace", namespace, "rollout", "restart", "statefulset/" + statefulSet}
++	if s.target.Context != "" {
++		args = append([]string{"--context", s.target.Context}, args...)
++	}
++	_ = exec.CommandContext(ctx, s.target.Kubectl, args...).Run()
++}
++
+ // get decodes into v the object kubectl's get answers for args in namespace, and is ErrNotFound
+ // for an answer that holds nothing, as get prints with --ignore-not-found for an object the
+ // namespace does not hold.
