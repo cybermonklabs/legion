@@ -36,15 +36,24 @@ func TestIssuePodReplacementAppliesOnlyToTheAuthorizedIdentity(t *testing.T) {
 				pod.UID = replacementUID
 				return g.kube.Tracker().Update(podsGVR, pod, testNamespace)
 			})
-			if err != nil || !called {
-				t.Fatalf("replace returned %v, callback called=%t", err, called)
+			if !called {
+				t.Fatal("the replacement never asked whether it was still due")
 			}
 			pod := g.pod(name)
 			if replace {
+				if err == nil {
+					t.Fatal("the replacement recorded its decision over a pod that went while it asked, want it to record nothing and let the next sweep read the pod in its place")
+				}
 				if pod == nil || pod.UID != replacementUID || g.sandbox(name).mode() != modeRunning {
 					t.Fatalf("current Pod was not preserved after its identity changed: pod=%v sandbox mode=%s", pod, g.sandbox(name).mode())
 				}
+				if named := g.sandbox(name).Annotations[roundDisplacedAnnotation]; named != "" {
+					t.Fatalf("the round named %q as the pod it decided to replace, want nothing: the pod it read went while it asked", named)
+				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("replace returned %v", err)
 			}
 			if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[roundDisplacedAnnotation] != string(oldUID) {
 				t.Fatalf("the round's decision over the authorized Pod left the Sandbox %s naming %q, want it running and naming %s for the next launch",

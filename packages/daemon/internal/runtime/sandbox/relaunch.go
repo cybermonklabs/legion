@@ -393,7 +393,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if replacement != "" {
 				if ending != "" {
 					outcome, err := r.evictWithin(bounded, s.Name, ending)
-					if err == nil && outcome != runtime.Evicted {
+					if err == nil && outcome != runtime.Evicted && outcome != runtime.Absent {
 						err = fmt.Errorf("pod %s is %s, so nothing was evicted; the next try reads the pod in its place", ending, outcome)
 					}
 					if err != nil {
@@ -2110,9 +2110,7 @@ func (r *Runtime) annotateChanged(ctx context.Context, s *sandbox, annotations m
 }
 
 func (r *Runtime) recordedPodStands(ctx context.Context, read *corev1.Pod) error {
-	now, err := resend(ctx, r, "get pods "+read.Name, func() (*corev1.Pod, error) {
-		return r.kube.CoreV1().Pods(r.namespace).Get(ctx, read.Name, metav1.GetOptions{})
-	})
+	now, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, read.Name, metav1.GetOptions{})
 	stands := ""
 	switch {
 	case fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone:
