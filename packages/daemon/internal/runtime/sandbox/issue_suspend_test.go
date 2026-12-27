@@ -375,10 +375,16 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 				t.Fatal(err)
 			}
-			g.eventually("the pod store to lose the evicted pod", func() bool {
+			var successor string
+			g.eventually("the controller to make the pod again after the one the daemon ended", func() bool {
 				pod := g.r.storedPod(name)
-				return pod == nil || string(pod.UID) != loc.Sandbox.PodUID
+				if pod == nil || string(pod.UID) == loc.Sandbox.PodUID {
+					return false
+				}
+				successor = string(pod.UID)
+				return true
 			})
+			roundDecides(t, g, g.r, childIssue, successor)
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "an eviction", loc, uid, template)
 

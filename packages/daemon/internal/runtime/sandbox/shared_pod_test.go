@@ -256,6 +256,10 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	close(hold)
 	spawned := make(chan error, 1)
 	go func() {
+		if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
+			spawned <- err
+			return
+		}
 		_, err := g.r.Spawn(g.ctx, reviewer)
 		spawned <- err
 	}()
@@ -277,24 +281,28 @@ func displacingPatch(body string) bool {
 	return isMergePatch(body) && strings.Contains(body, displacedAnnotation)
 }
 
+// TestARefusedEvictionKeepsThePodAndARolesOwnExitIsADeath holds what it held before a launch into
+// a pod whose launchers are not bound to it was refused: a refused eviction leaves the pod
+// running under the decision that names it, nothing falls back to a suspension, and a role's own
+// exit in a pod that only a launch's decision names is a death. The decision is written here as a
+// launch writes its own, since a round's mark makes that exit read as a displacement, which is
+// the round's own rule and another test's.
 func TestARefusedEvictionKeepsThePodAndARolesOwnExitIsADeath(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	architectLoc := g.spawn(rootSpec(t))
-	reviewerSecret := roleSecretName(architectLoc.Sandbox.Name, claim.RoleReviewer)
-	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
-		t.Fatal(err)
-	}
+	name := architectLoc.Sandbox.Name
 	g.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if a.GetSubresource() != "eviction" {
 			return false, nil, nil
 		}
 		return true, nil, errors.New("the server is currently unable to handle the request")
 	})
-	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(reviewer.Claim)
-	if err := failedLaunch(t, g, reviewer); err == nil || !strings.Contains(err.Error(), "evict its previous pod") {
-		t.Fatalf("Spawn the reviewer = %v, want the refused eviction", err)
+	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement); err != nil {
+		t.Fatalf("record a launch's decision over the pod it replaces: %v", err)
+	}
+	if _, err := g.r.EvictIssuePod(g.ctx, testTree, runtime.PodIdentity{Name: name, UID: architectLoc.Sandbox.PodUID}); err == nil {
+		t.Fatal("the eviction the API server refused answered no error, so this case proves nothing")
 	}
 	if pod := g.pod(architectLoc.Sandbox.Name); pod == nil || string(pod.UID) != architectLoc.Sandbox.PodUID || pod.DeletionTimestamp != nil {
 		t.Fatalf("the pod after the refused eviction = %+v, want the architect's pod %s running on", pod, architectLoc.Sandbox.PodUID)
