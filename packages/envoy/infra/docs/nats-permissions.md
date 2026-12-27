@@ -373,8 +373,9 @@ leader read of a key's last message and the walk over a session's keys,
 `$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and the
 writes to `$KV.envoy_consumer_repairs.>`. They hold none of nats.go's other key-value calls (a
 direct get, a watcher's consumer). The edge grant holds them all but the bucket's create, so an edge
-listener saves starts only in a bucket a full listener made. A listener whose user lacks these calls
-serves its sessions, logs that once, and keeps each start in memory alone until it starts again.
+listener saves starts only in a bucket a full listener made, and so does a listener whose user lacks
+the create alone. A listener whose user lacks any other of these calls serves its sessions, logs that
+once, and keeps each start in memory alone until it starts again.
 
 ### Session grant
 

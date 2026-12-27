@@ -616,7 +616,7 @@ type SessionConsumerDelete struct {
 // whose start this call dropped (recordDroppedStart); and
 // where that floor is past the stream's end, which a consumer an earlier build created there holds
 // and one a one-copy stream's whole loss left unreconciled holds too, it is recorded and answered
-// as the sequence before the stream's first instead (recordResumeFloorAt), which is the stream's
+// as the sequence before the stream's first instead (recordResumeFloor), which is the stream's
 // first sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still
 // 1, and the stream's last sequence for a stream that age or a purge has emptied, whose first
 // sequence is then its last plus one. The messages the stream holds at the sequences
@@ -1300,13 +1300,14 @@ func (start consumerStart) goesOnWithoutStore(unknown int) bool {
 // line's asked_start naming that sequence (RestartAtFloor).
 //
 // Once the server has confirmed the create (upsert), and only then, create logs what it did to
-// the start: an INFO line for a caller's start the record lowered, naming the caller's start
-// (asked_start), the record's floor (record_floor) and the stream's identity; and a WARN line for
-// a start it clamped, naming the start before the clamp (asked_start), the last sequence of the
+// the start: an INFO line for a start the record lowered, a caller's or one from memory, naming
+// that start (asked_start), the record's floor (record_floor) and the stream's identity; an INFO
+// line for a start that a saved one lowered, naming the start before both (asked_start) and the
+// saved one (saved_start); and a WARN line for a start it clamped, naming the start before the clamp (asked_start), the last sequence of the
 // read that settled it (stream_last_seq), the stream's identity and the start the consumer was
 // created at, the stream's first sequence (consumer_start). A create that fails - the create fault
 // (SetCreateFault), an error the server answered, a consumer another call created first
-// (jetstream.ErrConsumerExists, which Ensure then updates) - writes neither, so each line is one
+// (jetstream.ErrConsumerExists, which Ensure then updates) - writes none, so each line is one
 // create the server confirmed.
 //
 // An agent subject is one session's alone and no message can be stored there before the session id

@@ -162,8 +162,10 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // is gone, so nothing moves that floor again, and the consumer that comes back comes back where
 // the session's own resume record says it stopped. A delete that recorded nothing - a session
 // id that names no consumer, a consumer the stream no longer held with no pending start behind
-// it - answers 0, and the repair then starts at the start the session's record names alone,
-// which is that session's own answer and never above its floor (registeredTarget).
+// it - answers 0, and the repair then asks for the start the session's record names alone,
+// which is that session's own answer and never above its floor (registeredTarget). The session's
+// resume record and the lowest start that a relay restart saved for it can still lower either
+// start (bus.SessionConsumers.Ensure).
 //
 // A delete that went through reads the session's record again from the bucket and gives the
 // consumer back to a session whose record is there (repairRegistered), at that floor. Every

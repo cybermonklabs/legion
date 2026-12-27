@@ -918,7 +918,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
 
-Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloorAt`), and the next registration of that session id makes its consumer at that floor plus 1.
+Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloor`), and the next registration of that session id makes its consumer at that floor plus 1, or at a saved start that still counts where that is lower ("Consumers and restarts").
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
 A session record that lapses out of the bucket while its consumer stays is no expiry: its relay ends (`relayCancelSessionGone`) and hands its frames back to that consumer, and the session is delivered them when it registers again.
 The inactive threshold a session consumer carries deletes that consumer on the server, which no listener sees, so nothing counts what that consumer owed.
@@ -1058,7 +1058,8 @@ Only a save makes a missing bucket, once for every save that waits, and with as 
 A create that finds none goes on at once, since a missing bucket holds no start.
 An edge listener's grant holds no create of the bucket, so it uses the one a full listener made (`bus.WithSavedStartsMadeElsewhere`).
 A missing bucket is looked for again at each need, and logged once until it stands.
-Where the grant refuses a call of the bucket, or the bucket has a shorter age or keeps another number of values for each key, the listener logs it once and does without until it starts again.
+Where the grant refuses a listener the create alone, the listener uses the bucket once another one has made it, as an edge listener does.
+Where the grant refuses any other call of the bucket, or the bucket has a shorter age or keeps another number of values for each key, the listener logs it once and does without until it starts again.
 No such refusal leaves `SessionConsumers`, because the listener takes a refused publish there for a user that may not manage session consumers.
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.

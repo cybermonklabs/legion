@@ -147,11 +147,13 @@ type sessionDelivery struct {
 	// is written (register, deleteConsumer), so a delete of this listener's, which reads that
 	// entry from the leader of the bucket's stream, can read the bucket neither before that
 	// write nor after the entry it reads was replaced. The lock and the
-	// pending start are this listener's alone: a second
+	// pending start are this listener's alone. A second
 	// listener (a rolling deploy's other task, or the one a session re-registers through) can still
-	// create the consumer in that window at the session's resume point, or at what the stream holds
-	// for the session, or run its own restart's calls between this one's, and across two tasks the
-	// delete's own read of the bucket narrows that window rather than closing it.
+	// create the consumer in that window. It works out its start from the session's resume point,
+	// or from what the stream holds for the session, and the lowest start that a restart saved in
+	// bus.ConsumerRepairsBucket then lowers it. It can also run its own restart's calls between this
+	// one's, and across two tasks the delete's own read of the bucket narrows that window rather
+	// than closing it.
 	locks         sessionLocks
 	deleteMu      sync.Mutex
 	deletes       inflight
