@@ -6,7 +6,10 @@ load("//packages/envoy/internal/storeaudit:fixtures.bzl", "fixture_program")
 go_library(
     name = "callables_lib",
     testonly = True,
-    srcs = ["main.go"],
+    srcs = [
+        "control_storeaudit.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/callables",
     visibility = ["//visibility:private"],
     deps = [
