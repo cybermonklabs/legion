@@ -1260,6 +1260,7 @@ go_deps.gazelle_override(
 			{"select_add_outside_key_other_package_allows", "packages/daemon/internal/memoryguard/BUILD.bazel", selectDeps("        \"@platforms//os:linux\": [\n            \"//packages/daemon/internal/termsafe\",\n        ],\n" + "        \"//conditions:default\": [],\n"), selectDeps("        \"@platforms//os:linux\": [\n            \"//packages/daemon/internal/termsafe\",\n        ],\n" + platformEntry("linux_amd64", "@org_golang_x_sys//unix") + "        \"//conditions:default\": [],\n"), allow, 0},
 			{"go_string_quoted_default_beside_label", "a.go", "package a\n\nconst s = \"a\"\n", "package a\n\nconst s = \"x\\\"//conditions:default\\\"//tools/b\"\n", refuseCarried, 3},
 			{"pure_deletion_names_removed_line", "go.mod", "module m\n\n// why\n// more\nreplace a.b/c => a.b/d v1.0.0\n", "module m\n\n// more\nreplace a.b/c => a.b/d v1.0.0\n", refuseRest, 3},
+			{"pure_deletion_in_workspace_names_removed_line", "go.work", "go 1.27.3\n\nuse ./tools\n\n// why\n// more\nreplace a.b/c => a.b/d v1.0.0\n", "go 1.27.3\n\nuse ./tools\n\n// more\nreplace a.b/c => a.b/d v1.0.0\n", refuseRest, 5},
 			{"go_prefixed_bzl_name", "bazel/go.bzl", "def go_rules():\n    native.filegroup(\n        name = \"a\",\n    )\n", "def go_rules():\n    native.filegroup(\n        name = \"b\",\n    )\n", refuseName, 3},
 			{"go_prefixed_bzl_comment_carried_label", "bazel/go.bzl", "# Rules for packages.\ndef go_rules():\n    pass\n", "# Rules for //tools/moves.\ndef go_rules():\n    pass\n", refuseCarried, 1},
 		} {
