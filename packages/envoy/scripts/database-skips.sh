@@ -14,6 +14,10 @@ github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhi
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
+github.com/sjawhar/envoy/internal/dispatch/api TestBuildThePrioritiesReadCorpusInto builds the external seed only with DISPATCH_PRIORITIES_CORPUS_URL naming a caller-created empty isolated database, which the both-forms proof supplies and CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts reads external answers only with DISPATCH_PRIORITIES_ANSWER_FILE naming captured JSON, which the both-forms proof supplies and CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures a tenfold fixture only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadAtTenTimesTheMembers measures unloaded tenfold latency only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
 github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
 

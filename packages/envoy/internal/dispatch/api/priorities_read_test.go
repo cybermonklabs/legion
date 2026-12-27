@@ -1,3 +1,15 @@
+// priorities_read_test.go reads the whole body of GET /api/v1/priorities (priority_queries.go)
+// against the database store/storetest's Open clones from the server's migrated template,
+// through the handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
+//
+// The body is three readings at once: every live priority in rank order with the work that
+// advances it counted over the projects the request named, and the two faults — work in flight
+// under no priority, and priority work parked in `backlog` or `icebox`. So the fixture is one
+// deployment's worth of work: issues of three projects under six priorities, in every status the
+// counts separate, with a claim, an open ask, work closed inside the seven-day window and work
+// closed outside it, and the two faults in both their shapes. The rows that hold each fault list
+// to its fifty are written in bulk (priority_fixture_test.go), because a list cut at fifty needs
+// more than fifty faults to cut.
 package api
 
 import (
@@ -465,6 +477,15 @@ func assertNoReason(t *testing.T, handler http.Handler) {
 			}
 		}
 	}
+}
+
+func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	response := dispatchRequest(t, handler, method, path, body, "alice")
+	if response.Code != want {
+		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
+	}
+	return response
 }
 
 func seedPriorityIssue(t *testing.T, handler http.Handler, project, title, status, parent string, advances []string) string {
