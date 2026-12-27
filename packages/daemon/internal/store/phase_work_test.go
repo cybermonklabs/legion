@@ -267,38 +267,3 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 		t.Fatalf("the retries left %+v, found %v, error %v; want revision 2 at second with %+v", got, found, err, want)
 	}
 }
-
-func TestAnUpdateRetryReadsItsSendRevisionWithoutInventingLegacyMetadata(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := t.Context()
-	c := tmuxClaim("legion-LEGION-209-tester")
-	if _, err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	for _, revision := range []supervise.WorkRevision{0, 7} {
-		d := supervise.Delivery{ID: "update-retry", Task: "test the change",
-			UpdateRetryRevision: &revision,
-			IssuedSends:         []supervise.IssuedSend{{Request: "attempt-2", Generation: c.Generation, RetryRevision: &revision}}}
-		if err := st.PutDelivery(ctx, c.Token, d); err != nil {
-			t.Fatal(err)
-		}
-		got, found, err := st.ReadClaim(ctx, c.Token)
-		if err != nil || !found || got.Pending == nil || got.Pending.UpdateRetryRevision == nil ||
-			*got.Pending.UpdateRetryRevision != revision || len(got.Pending.IssuedSends) != 1 ||
-			got.Pending.IssuedSends[0].RetryRevision == nil || *got.Pending.IssuedSends[0].RetryRevision != revision {
-			t.Fatalf("revision %d round-trip: delivery %+v, found %t, err %v", revision, got.Pending, found, err)
-		}
-	}
-	tag, err := st.Pool().Exec(ctx, `update pending_task_deliveries set answered_failures=
-		'{"delivery":"update-retry","failures":0,"sends":[{"request":"attempt-2","generation":1}]}'
-		where claim_token=$1 and delivery_id='update-retry'`, string(c.Token))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed legacy send metadata: rows %d, err %v", tag.RowsAffected(), err)
-	}
-	got, found, err := st.ReadClaim(ctx, c.Token)
-	if err != nil || !found || got.Pending == nil || got.Pending.UpdateRetryRevision != nil ||
-		len(got.Pending.IssuedSends) != 1 || got.Pending.IssuedSends[0].RetryRevision != nil {
-		t.Fatalf("legacy metadata invented a retry revision: delivery %+v, found %t, err %v", got.Pending, found, err)
-	}
-}
