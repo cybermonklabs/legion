@@ -254,12 +254,25 @@ func (p *mpPod) registerNATS(t *testing.T, serving *mpNATSSession, sessionID str
 
 func mpNATSRegistration(t *testing.T, _ *mpNATSSession, sessionID string, topics ...string) string {
 	t.Helper()
+	return mpNATSRegistrationFrom(t, nil, sessionID, topics...)
+}
+
+func mpNATSRegistrationFrom(t *testing.T, resume *listenerwire.SubscribeResume, sessionID string, topics ...string) string {
+	t.Helper()
 	topicsJSON, err := json.Marshal(append([]string{}, topics...))
 	if err != nil {
 		t.Fatalf("encode %s's topics: %v", sessionID, err)
 	}
-	return fmt.Sprintf(`{"session_id":%q,"topics":%s,"self_subscribed":true,"host":"127.0.0.1","delivery":{"consumer":true,"epoch":%q}}`,
-		sessionID, topicsJSON, "mp-"+sessionID)
+	resumeJSON := ""
+	if resume != nil {
+		point, err := json.Marshal(resume)
+		if err != nil {
+			t.Fatalf("encode %s's resume point: %v", sessionID, err)
+		}
+		resumeJSON = `,"resume":` + string(point)
+	}
+	return fmt.Sprintf(`{"session_id":%q,"topics":%s,"self_subscribed":true,"host":"127.0.0.1","delivery":{"consumer":true,"epoch":%q%s}}`,
+		sessionID, topicsJSON, "mp-"+sessionID, resumeJSON)
 }
 
 func mpOnConsumer(t *testing.T, body string) string {
@@ -305,6 +318,7 @@ type mpNATSSession struct {
 	refusingFirst map[string]bool
 	splits        map[string]*mpFrameSplit
 	before        map[string]func()
+	resumes       map[string]listenerwire.SubscribeResume
 	unexpected    []string
 }
 
@@ -317,7 +331,8 @@ type mpFrameSplit struct {
 func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
 	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, failing: map[string]bool{}, failed: map[string]int{},
-		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){}}
+		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){},
+		resumes: map[string]listenerwire.SubscribeResume{}}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
@@ -401,6 +416,7 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		}
 		s.reply(msg, bus.RelayReplyReceived)
 		s.reply(msg, bus.RelayReplyDone)
+		s.answeredDone(sessionID, msg.Header)
 		taken := time.Now()
 		s.took(sessionID, event, taken)
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken, relay: relay})
@@ -408,6 +424,28 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	if nth == 1 {
 		close(split.first)
 	}
+}
+
+func (s *mpNATSSession) answeredDone(sessionID string, header natsgo.Header) {
+	streamID := header.Get(bus.RelayHeaderStreamID)
+	seq, err := strconv.ParseUint(header.Get(bus.RelayHeaderStreamSeq), 10, 64)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil || streamID == "" {
+		s.unexpected = append(s.unexpected, fmt.Sprintf("a frame to %s that names no stream position: %v", sessionID, header))
+		return
+	}
+	if last, known := s.resumes[sessionID]; known && last.StreamID == streamID && *last.Seq > seq {
+		return
+	}
+	s.resumes[sessionID] = listenerwire.SubscribeResume{StreamID: streamID, Seq: &seq}
+}
+
+func (s *mpNATSSession) resumePoint(sessionID string) (listenerwire.SubscribeResume, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	point, known := s.resumes[sessionID]
+	return point, known
 }
 
 func mpRelayOf(reply, sessionID string) string {

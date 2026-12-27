@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -31,6 +32,7 @@ const (
 	tbNewerSubject    = "notifications.twobuild.>"
 	tbSubjectsRead    = 75 * time.Second
 	tbSubjectsRefresh = time.Minute
+	tbConsumerReturn  = 5 * time.Second
 )
 
 func tbTargets() []mpTarget {
@@ -802,6 +804,41 @@ type tbReleasedAsk struct {
 	from string
 }
 
+func tbGoneConsumers(t *testing.T, publisher *mpPublisher, targets []mpTarget) []mpTarget {
+	t.Helper()
+	var gone []mpTarget
+	testwait.Holds(tbConsumerReturn, 100*time.Millisecond, func() bool {
+		gone = gone[:0]
+		for _, target := range targets {
+			name, ok := bus.SessionConsumerName(target.session)
+			if !ok {
+				t.Fatalf("%s names no session consumer", target.session)
+			}
+			switch _, err := publisher.client.JS().ConsumerInfo(bus.Stream, name); {
+			case errors.Is(err, natsgo.ErrConsumerNotFound):
+				gone = append(gone, target)
+			case err != nil:
+				t.Fatalf("read the consumer of %s: %v", target.session, err)
+			}
+		}
+		return len(gone) == 0
+	})
+	return gone
+}
+
+func tbHeartbeat(t *testing.T, serving *mpNATSSession, pod *mpPod, target mpTarget) {
+	t.Helper()
+	resume, known := serving.resumePoint(target.session)
+	if !known {
+		t.Fatalf("%s answered no message before its heartbeat, so it has no resume point", target.session)
+	}
+	var topics []string
+	if target != mpInbox(target.session) {
+		topics = []string{target.topic}
+	}
+	pod.subscribe(t, mpNATSRegistrationFrom(t, &resume, target.session, topics...))
+}
+
 func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	t.Helper()
 	file, err := os.Open(old)
@@ -891,10 +928,24 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	heal()
 	t.Logf("restored released receive %q and session %q links %s after the cut; new durable subject %q",
 		mainName, sessionName, restored.Sub(cut).Round(time.Millisecond), subject)
-	tbObserveTraffic(t, publisher, serving, targets, 65*time.Second, "new build keeping the durable through the released monitor's retries", func() bool {
+	keeps := func() bool {
 		info, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
 		return err == nil && info != nil && info.PushBound && info.Config.DeliverSubject == subject && newB.active()
-	}, nil)
+	}
+	mpEventually(t, 30*time.Second, "the released pod to stop relaying", func() bool {
+		if !keeps() {
+			t.Fatalf("the new build lost the durable %s after the released links came back", time.Since(restored).Round(time.Millisecond))
+		}
+		return !tbRelayedAt(oldA.Output.String(), time.Now())
+	})
+	stoppedRelaying := time.Since(restored).Round(time.Millisecond)
+	gone := tbGoneConsumers(t, publisher, targets)
+	for _, target := range gone {
+		tbHeartbeat(t, serving, newB, target)
+	}
+	t.Logf("the released pod stopped relaying %s after restoration: %d of %d sessions still had a consumer and registered no more; %d had none and registered again, as a heartbeat does: %v",
+		stoppedRelaying, len(targets)-len(gone), len(targets), len(gone), gone)
+	tbObserveTraffic(t, publisher, serving, targets, time.Until(restored.Add(65*time.Second)), "new build keeping the durable through the released monitor's retries", keeps, nil)
 	publisher.awaitPublishedThrough(t, restored.Add(65*time.Second))
 	monitor := oldA.Output.String()[logged:]
 	probes := linesWith(monitor, "self-health probe failed", "not bound to this listener's subscription")
@@ -941,10 +992,7 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	mpEventually(t, 30*time.Second, "the restarted released binary to retry its binding every 2s", func() bool {
 		return len(linesIn(retry.Output.String(), "subscribe failed, retrying", map[string]any{"retry_in": "2s"})) != 0
 	})
-	tbObserveTraffic(t, publisher, serving, targets, 6*time.Second, "new build keeping the durable while the released binary retries its startup bind", func() bool {
-		info, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
-		return err == nil && info != nil && info.PushBound && info.Config.DeliverSubject == subject && newB.active()
-	}, nil)
+	tbObserveTraffic(t, publisher, serving, targets, 6*time.Second, "new build keeping the durable while the released binary retries its startup bind", keeps, nil)
 	read.mu.Lock()
 	writes = slices.Clone(read.writes)
 	asks := slices.Clone(read.asks)
@@ -1023,6 +1071,8 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	})
 	tbRequireReleasedAcks(t, publisher, read, acks, messages)
 	tbRequireReleasedSessions(t, serving, messages, oldA, newB, restored)
+	t.Logf("the new pod's relays found no consumer %d times and paused for that %d times",
+		linesWith(newB.Output.String(), relayFoundNoConsumer), linesWith(newB.Output.String(), relayPausedWithNoConsumer))
 	t.Logf("released link-drop proof: %d messages, durable %q stayed on %q for %s after restoration",
 		len(messages), publisher.consumer, subject, time.Since(restored).Round(time.Millisecond))
 }
