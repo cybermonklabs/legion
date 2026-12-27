@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -305,122 +306,217 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	}
 }
 
-func TestTheRepairReadsACopyTheDurableProvedLostWhileTheStreamKeepsItsPrefix(t *testing.T) {
-	t.Parallel()
+type copyRepairRig struct {
+	*repairRig
+	sha string
+	at  time.Time
+}
+
+func newCopyRepairRig(t *testing.T, number int) *copyRepairRig {
+	t.Helper()
 	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
-	// Not the declared streams: this test takes one copy out of the middle, which the declared
+	// Not the declared streams: these tests take copies out of the middle, which the declared
 	// ENVOY_CI_COPIES refuses (DenyDelete), and no age limit can take an interior copy alone.
 	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
 	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 	r.publisher.RawStream = cievidence.CopiesStream
-	sha := repairSHA(122)
-	r.openHead(122, sha)
-	const kept, missed, after = 72000, 72001, 72002
-	at := time.Now().UTC().Truncate(time.Second)
-	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.url}, bus.WithName(name)) }
-	start := func() func() {
-		t.Helper()
-		ctx, cancel := context.WithCancel(t.Context())
-		stop, err := StartDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{})
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		shutdown := func() { cancel(); stop() }
-		t.Cleanup(shutdown)
-		return shutdown
+	c := &copyRepairRig{repairRig: r, sha: repairSHA(number), at: time.Now().UTC().Truncate(time.Second)}
+	r.openHead(number, c.sha)
+	return c
+}
+
+func (c *copyRepairRig) start() func() {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(c.t.Context())
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{c.url}, bus.WithName(name)) }
+	stop, err := StartDedicatedCIIntake(ctx, connect, c.pool, storetest.RawLeases(c.t, c.pool), nil, CIWindow{})
+	if err != nil {
+		cancel()
+		c.t.Fatal(err)
 	}
-	copies := func(eventID string, objectID int64) (contracts.Envelope, uint64) {
-		t.Helper()
-		seed := runSeed{id: objectID, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
-		body := seed.delivery("completed")
-		input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
-		if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
-			t.Fatal(err)
-		}
-		item, ok := contracts.GithubCICopy(input, []byte(body))
-		if !ok {
-			t.Fatal("reserve a copy: the signed event fixture did not yield one")
-		}
-		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ack, err := r.js.Publish(item.Topic, data)
-		if err != nil || ack.Stream != cievidence.CopiesStream {
-			t.Fatalf("publish %s: %+v, %v", item.Topic, ack, err)
-		}
-		receipt, err := contracts.GitHubCIReceiptForCopy(input, ack.Sequence, bus.StreamEpoch(copyStreamCreated(t, r)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return contracts.GitHubCIReceiptForDispatch(item, receipt), ack.Sequence
+	shutdown := func() { cancel(); stop() }
+	c.t.Cleanup(shutdown)
+	return shutdown
+}
+
+func (c *copyRepairRig) seed(objectID int64) runSeed {
+	return runSeed{id: objectID, suite: 70001, sha: c.sha, status: "completed", conclusion: "success", at: c.at}
+}
+
+func (c *copyRepairRig) copy(eventID string, objectID int64) (contracts.Envelope, uint64) {
+	c.t.Helper()
+	body := c.seed(objectID).delivery("completed")
+	input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		c.t.Fatal(err)
 	}
-	awaitFloor := func(stream, durable string, seq uint64) {
-		t.Helper()
-		if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
-			info, err := r.js.ConsumerInfo(stream, durable)
-			return err == nil && info.AckFloor.Stream >= seq
-		}) {
-			info, err := r.js.ConsumerInfo(stream, durable)
-			t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
-		}
+	item, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		c.t.Fatal("reserve a copy: the signed event fixture did not yield one")
 	}
-	stop := start()
-	_, floor := copies("kept-before-the-loss", kept)
-	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
-	stop()
-	receipt, lost := copies("lost-while-the-prefix-stays", missed)
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+	data, err := json.Marshal(item)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	ack, err := c.js.Publish(item.Topic, data)
+	if err != nil || ack.Stream != cievidence.CopiesStream {
+		c.t.Fatalf("publish %s: %+v, %v", item.Topic, ack, err)
+	}
+	info, err := c.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, ack.Sequence, bus.StreamEpoch(info.Created))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return contracts.GitHubCIReceiptForDispatch(item, receipt), ack.Sequence
+}
+
+func (c *copyRepairRig) publishReceipt(receipt contracts.Envelope) uint64 {
+	c.t.Helper()
 	data, err := json.Marshal(receipt)
 	if err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
-	receiptAck, err := r.js.Publish(receipt.Topic, data)
-	if err != nil || receiptAck.Stream != cievidence.ReceiptsStream {
-		t.Fatalf("publish the receipt: %+v, %v", receiptAck, err)
+	ack, err := c.js.Publish(receipt.Topic, data)
+	if err != nil || ack.Stream != cievidence.ReceiptsStream {
+		c.t.Fatalf("publish the receipt: %+v, %v", ack, err)
 	}
+	return ack.Sequence
+}
+
+func (c *copyRepairRig) remove(seqs ...uint64) {
+	c.t.Helper()
+	for _, seq := range seqs {
+		if err := c.js.DeleteMsg(cievidence.CopiesStream, seq); err != nil {
+			c.t.Fatalf("remove copy %d from the stream: %v", seq, err)
+		}
+	}
+}
+
+func (c *copyRepairRig) awaitFloor(stream, durable string, seq uint64) {
+	c.t.Helper()
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		info, err := c.js.ConsumerInfo(stream, durable)
+		return err == nil && info.AckFloor.Stream >= seq
+	}) {
+		info, err := c.js.ConsumerInfo(stream, durable)
+		c.t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, c.logs.String())
+	}
+}
+
+func (c *copyRepairRig) repairUntilRead() bool {
+	c.t.Helper()
+	return testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(c.t.Context(), time.Now().Add(5*time.Second))
+		return len(c.paths()) > 0
+	})
+}
+
+func (c *copyRepairRig) lossRanges() string {
+	c.t.Helper()
+	rows, err := c.pool.Query(c.t.Context(), `select first_seq, last_seq, durable_proved, phase from ci_loss_recovery order by first_seq`)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	ranges, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var first, last int64
+		var proved bool
+		var phase string
+		err := row.Scan(&first, &last, &proved, &phase)
+		return fmt.Sprintf("%d..%d proved=%t %s", first, last, proved, phase), err
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return fmt.Sprint(ranges)
+}
+
+func TestTheRepairReadsACopyTheDurableProvedLostWhileTheStreamKeepsItsPrefix(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 122)
+	const kept, missed, after = 72000, 72001, 72002
+	stop := c.start()
+	_, floor := c.copy("kept-before-the-loss", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	receipt, lost := c.copy("lost-while-the-prefix-stays", missed)
+	receiptSeq := c.publishReceipt(receipt)
 	// The copy leaves the stream in the middle, so the stream still reports a first sequence
 	// below it: only the durable can prove the copy is gone.
-	if err := r.js.DeleteMsg(cievidence.CopiesStream, lost); err != nil {
-		t.Fatalf("remove copy %d from the middle of the stream: %v", lost, err)
-	}
-	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
-	r.set(runRead(missed), http.StatusOK, seed.json())
-	_, latest := copies("after-the-loss", after)
-	stop = start()
+	c.remove(lost)
+	c.set(runRead(missed), http.StatusOK, c.seed(missed).json())
+	_, latest := c.copy("after-the-loss", after)
+	stop = c.start()
 	defer stop()
-	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, latest)
-	awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptAck.Sequence)
-	info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, latest)
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	info, err := c.js.StreamInfo(cievidence.CopiesStream)
 	if err != nil || info.State.FirstSeq > lost {
 		t.Fatalf("the copy stream reports first sequence %d (%v), want it still at or below the lost copy %d",
 			info.State.FirstSeq, err, lost)
 	}
-	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
-		r.clock.set(time.Now().UTC())
-		r.step.Run(t.Context(), time.Now().Add(5*time.Second))
-		return len(r.paths()) > 0
-	}) {
-		var ranges, proved int
-		err := r.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where durable_proved) from ci_loss_recovery`).Scan(&ranges, &proved)
-		t.Fatalf("the repair read nothing while the stream kept its prefix: %d loss ranges, %d proved by the durable (%v)\n%s\n%s",
-			ranges, proved, err, r.logs.String(), r.stepLogs.String())
+	if !c.repairUntilRead() {
+		t.Fatalf("the repair read nothing while the stream kept its prefix: loss ranges %s\n%s\n%s",
+			c.lossRanges(), c.logs.String(), c.stepLogs.String())
 	}
-	if got := r.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+	if got := c.paths(); !slices.Equal(got, []string{runRead(missed)}) {
 		t.Fatalf("the repair read %v, want one %s", got, runRead(missed))
 	}
 }
 
-func copyStreamCreated(t *testing.T, r *repairRig) time.Time {
-	t.Helper()
-	info, err := r.js.StreamInfo(cievidence.CopiesStream)
-	if err != nil {
-		t.Fatal(err)
+// TestTheRepairReadsACopyAReplacedConsumerCannotProve pins the repair of a consumer replacement. A
+// replacement counts from its own start, so nothing proves a copy that left the stream before its
+// first delivery. The lane records the span it cannot prove, from the sequence after the last
+// fetched copy to the stream's last sequence when it saw the new consumer, as a loss range the
+// durable did not prove. Once that span has left the stream, the repair reads the receipt whose
+// copy was never applied, skips the copy the replacement delivered and applied late, and the head
+// reads whole again. Mutant: no range for the replacement (the repair reads nothing and the head
+// keeps the unapplied receipt's gap; fails).
+func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 123)
+	const kept, missed, late, after = 73000, 73001, 73002, 73003
+	stop := c.start()
+	_, floor := c.copy("kept-before-the-replacement", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	lostReceipt, lost := c.copy("lost-before-the-replacement-delivers", missed)
+	lateReceipt, applied := c.copy("applied-late-by-the-replacement", late)
+	c.remove(floor, lost)
+	if err := c.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		t.Fatalf("delete the copy durable: %v", err)
 	}
-	return info.Created
+	makeDedicatedTestConsumer(t, c.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	c.publishReceipt(lostReceipt)
+	receiptSeq := c.publishReceipt(lateReceipt)
+	c.set(runRead(missed), http.StatusOK, c.seed(missed).json())
+	c.set(runRead(late), http.StatusOK, c.seed(late).json())
+	stop = c.start()
+	defer stop()
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, applied)
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.remove(applied)
+	_, latest := c.copy("after-the-span-left", after)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, latest)
+	if !hasReceiptGap(c.head(c.sha), "") {
+		t.Fatalf("the lost copy's unapplied receipt leaves no gap at the head: %+v", c.head(c.sha))
+	}
+	if !c.repairUntilRead() {
+		t.Fatalf("the repair read nothing for the copy the replaced consumer cannot prove: loss ranges %s\n%s\n%s",
+			c.lossRanges(), c.logs.String(), c.stepLogs.String())
+	}
+	if got := c.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+		t.Fatalf("the repair read %v, want one %s and no read of the copy applied late", got, runRead(missed))
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return !hasReceiptGap(c.head(c.sha), "") }) {
+		t.Fatalf("after the repair's answer the head still reads %+v", c.head(c.sha))
+	}
 }
 
 func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
