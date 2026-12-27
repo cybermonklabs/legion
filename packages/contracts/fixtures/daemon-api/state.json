@@ -678,7 +678,8 @@
             "pass": 3
           },
           "lastMovedAt": "2126-09-22T08:58:14Z",
-          "workerState": "working"
+          "workerState": "running",
+          "workerInTurn": true
         }
       ],
       "plan": {
@@ -841,7 +842,8 @@
             "pass": 1
           },
           "lastMovedAt": "2126-09-22T06:00:00Z",
-          "workerState": "failed"
+          "workerState": "failed to start",
+          "workerInTurn": false
         }
       ],
       "plan": {
@@ -952,7 +954,8 @@
             "pass": 0
           },
           "lastMovedAt": "2126-09-21T09:18:00Z",
-          "workerState": "suspended"
+          "workerState": "queued",
+          "workerInTurn": false
         }
       ],
       "plan": {
@@ -1350,7 +1353,8 @@
             "pass": 1
           },
           "lastMovedAt": "2126-09-22T08:58:40Z",
-          "workerState": "idle"
+          "workerState": "running",
+          "workerInTurn": false
         }
       ],
       "plan": {
@@ -1582,7 +1586,8 @@
             "pass": 2
           },
           "lastMovedAt": "2126-09-20T14:05:33Z",
-          "workerState": "idle"
+          "workerState": "running",
+          "workerInTurn": false
         }
       ],
       "plan": {
@@ -1744,7 +1749,8 @@
             "pass": 0
           },
           "lastMovedAt": "2126-09-22T08:20:05Z",
-          "workerState": "working"
+          "workerState": "running",
+          "workerInTurn": true
         }
       ],
       "plan": {
@@ -1914,7 +1920,8 @@
             "pass": 0
           },
           "lastMovedAt": "2126-09-22T07:58:30Z",
-          "workerState": "failed"
+          "workerState": "failed to start",
+          "workerInTurn": false
         }
       ],
       "plan": {

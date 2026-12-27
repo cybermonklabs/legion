@@ -945,6 +945,7 @@ func servedShape(want map[string]any, contract int) {
 			for _, task := range tasks {
 				delete(task.(map[string]any), "lastMovedAt")
 				delete(task.(map[string]any), "workerState")
+				delete(task.(map[string]any), "workerInTurn")
 			}
 		}
 	}

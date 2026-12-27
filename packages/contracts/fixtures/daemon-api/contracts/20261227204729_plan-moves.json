@@ -8,6 +8,7 @@
         "plan.source",
         "plan.version",
         "tasks.*.lastMovedAt",
+        "tasks.*.workerInTurn",
         "tasks.*.workerState"
       ]
     },
@@ -19,6 +20,7 @@
         "issues.*.plan.source",
         "issues.*.plan.version",
         "issues.*.tasks.*.lastMovedAt",
+        "issues.*.tasks.*.workerInTurn",
         "issues.*.tasks.*.workerState"
       ]
     }

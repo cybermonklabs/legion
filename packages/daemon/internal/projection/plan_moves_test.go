@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -209,9 +210,18 @@ func TestSameRoleTasksUseTheirOwnWorkersState(t *testing.T) {
 	if len(shown) != 3 {
 		t.Fatalf("task projection has %d rows, want 3", len(shown))
 	}
-	for i, want := range []string{"working", "idle", ""} {
-		if got := shown[i]; got.ID != tasks[i].Task || got.WorkerState != want {
-			t.Errorf("task %s worker state = %q, want %q", got.ID, got.WorkerState, want)
+	// The claim word folds working and idle into running (api.ClaimWordOf); whether the worker is in a
+	// turn now is its own field (api.InTurn).
+	for i, want := range []struct {
+		state  string
+		inTurn *bool
+	}{{string(api.ClaimRunning), new(true)}, {string(api.ClaimRunning), new(false)}, {"", nil}} {
+		got := shown[i]
+		if got.ID != tasks[i].Task || got.WorkerState != want.state {
+			t.Errorf("task %s worker state = %q, want %q", got.ID, got.WorkerState, want.state)
+		}
+		if (got.WorkerInTurn == nil) != (want.inTurn == nil) || (got.WorkerInTurn != nil && *got.WorkerInTurn != *want.inTurn) {
+			t.Errorf("task %s worker in turn = %v, want %v", got.ID, got.WorkerInTurn, want.inTurn)
 		}
 	}
 }

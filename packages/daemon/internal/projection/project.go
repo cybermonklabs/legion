@@ -352,7 +352,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				putTaskMovement(shown, taskMovements[task.Task], pr)
 				if run, found := record.RunOfStep(issueRuns, issue.Key, act); found && run.Ref.Generation() == issue.Generation {
 					if token, ours := run.ClaimOf(projectToken); ours {
-						shown.WorkerState = claimViews[token].State
+						worker := claimViews[token]
+						shown.WorkerState = worker.State
+						if worker.InTurn != nil {
+							inTurn := *worker.InTurn
+							shown.WorkerInTurn = &inTurn
+						}
 					}
 				}
 				if task.State == record.TaskRunning {

@@ -294,6 +294,7 @@ const legionTaskView = z.object({
   agent: nonEmptyString.optional(),
   claim: nonEmptyString.optional(),
   workerState: nonEmptyString.optional(),
+  workerInTurn: z.boolean().optional(),
   lastMovedAt: timestamp.optional(),
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),

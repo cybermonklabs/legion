@@ -26,6 +26,7 @@ func init() {
 					issue.Tasks = slices.Clone(issue.Tasks)
 					issue.Tasks[0].LastMovedAt = fixture.Tasks[0].LastMovedAt
 					issue.Tasks[0].WorkerState = fixture.Tasks[0].WorkerState
+					issue.Tasks[0].WorkerInTurn = fixture.Tasks[0].WorkerInTurn
 				}
 				state.Issues["LEGION-208"] = issue
 			}
@@ -39,7 +40,7 @@ func planMovesState() State {
 	return State{Issues: map[string]Issue{
 		"LEGION-208": {Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: phase.Reviewing, Status: "needs_review",
 			Plan:  &PlanView{Document: "plan-doc", Version: 7, Source: "owner"},
-			Tasks: []TaskView{{ID: "a", Needs: []string{}, State: "running", LastMovedAt: &moved, WorkerState: "suspended"}}},
+			Tasks: []TaskView{{ID: "a", Needs: []string{}, State: "running", LastMovedAt: &moved, WorkerState: string(ClaimRunning), WorkerInTurn: new(true)}}},
 	}}
 }
 
@@ -77,9 +78,10 @@ func checkPlanMovesWire(t *testing.T, data []byte, want bool) {
 	var issue struct {
 		Plan  json.RawMessage `json:"plan"`
 		Tasks []struct {
-			ID          string          `json:"id"`
-			LastMovedAt json.RawMessage `json:"lastMovedAt"`
-			WorkerState json.RawMessage `json:"workerState"`
+			ID           string          `json:"id"`
+			LastMovedAt  json.RawMessage `json:"lastMovedAt"`
+			WorkerState  json.RawMessage `json:"workerState"`
+			WorkerInTurn json.RawMessage `json:"workerInTurn"`
 		} `json:"tasks"`
 	}
 	if err := json.Unmarshal(data, &issue); err != nil {
@@ -91,10 +93,11 @@ func checkPlanMovesWire(t *testing.T, data []byte, want bool) {
 	task := issue.Tasks[0]
 	if want {
 		if string(issue.Plan) != `{"document":"plan-doc","version":7,"source":"owner"}` ||
-			string(task.LastMovedAt) != `"2026-11-20T11:05:00Z"` || string(task.WorkerState) != `"suspended"` {
+			string(task.LastMovedAt) != `"2026-11-20T11:05:00Z"` || string(task.WorkerState) != `"running"` ||
+			string(task.WorkerInTurn) != `true` {
 			t.Fatalf("state did not carry the plan and task's movement and claim state: %s", data)
 		}
-	} else if len(issue.Plan)+len(task.LastMovedAt)+len(task.WorkerState) != 0 {
+	} else if len(issue.Plan)+len(task.LastMovedAt)+len(task.WorkerState)+len(task.WorkerInTurn) != 0 {
 		t.Fatalf("older caller received plan-moves fields: %s", data)
 	}
 }

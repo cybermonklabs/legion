@@ -513,6 +513,7 @@ type TaskView struct {
 	Counts         TaskCountsView   `json:"counts"`
 	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
 	WorkerState    string           `json:"workerState,omitempty"`
+	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
 }
 
 type AgentStepView struct {
