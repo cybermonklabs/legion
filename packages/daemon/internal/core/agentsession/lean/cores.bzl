@@ -352,10 +352,13 @@ def _entry_tests(name, entry, modules, archive, go_tests, compare_test):
     _compare(name + "_fuzz_compare", ["fuzz"], entry, linked, go_binary, fuzz_binary, _FUZZ_TIMEOUT)
 
 def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
-    """The args, env and data with which entry-test.sh runs: lean, lake, go (its test2json) and
+    """The args, env and data with which entry-test.sh runs: lean, lake, test2json and
     leancores, and the coverage-instrumented fuzz binary in FUZZ_BINARY."""
     args = list(mode_args)
-    env = {"LEANCORES": "$(rlocationpath %s)" % _LEANCORES}
+    env = {
+        "LEANCORES": "$(rlocationpath %s)" % _LEANCORES,
+        "TEST2JSON": "$(rlocationpath //bazel/go:test2json)",
+    }
     args.append("$(rlocationpath %s)" % entry)
     args.append("$(rlocationpaths :%s)" % go_tests)
     data = data + [entry, ":" + go_tests]
@@ -366,12 +369,12 @@ def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
         "lakefile.lean",
         "lean-toolchain",
         "//:bazel_pins",
+        "//bazel/go:test2json",
         _LEANCORES,
     ]
     return args, env, data
 
 _TOOLS = [
-    "go",
     "lean",
     "tar",
 ]

@@ -195,6 +195,8 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/internal/core/agentsession/lean:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",

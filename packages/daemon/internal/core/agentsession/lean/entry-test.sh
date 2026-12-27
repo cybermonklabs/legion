@@ -16,6 +16,7 @@ case $mode in
   *) echo "$usage" >&2; exit 2 ;;
 esac
 leancores=$TEST_SRCDIR/${LEANCORES:?cores.bzl names leancores in LEANCORES}
+test2json=$TEST_SRCDIR/${TEST2JSON:?cores.bzl names test2json in TEST2JSON}
 entry_runfile=${1:?$usage}
 entry=$TEST_SRCDIR/$entry_runfile
 lean_package=${entry_runfile%/entries/*}
@@ -66,6 +67,7 @@ events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
 run() {
+  local wrap=1
   run_binary "${binaries[$1]}" "$@"
 }
 run_env=()
@@ -74,11 +76,12 @@ run_binary() {
   shift 3
   (
     cd "$root/_main/${packages[$index]}"
-    env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE -u LEANCOPY_SEED -u LEANCOPY_DURATION \
+    env -u RUNFILES_MANIFEST_FILE -u LEANCOPY_SEED -u LEANCOPY_DURATION \
       -u LEANCOPY_COUNT -u LEANCOPY_FAILURES -u LEANCOMPARE_PLANT \
       TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
       LEGION_LEAN_BUILT="$root/$lean_package" \
-      GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
+      XML_OUTPUT_FILE="$events/$name.xml" GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP="${wrap:-0}" \
+      "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?
   echo "$status" > "$events/$name.status"
@@ -137,7 +140,7 @@ all=$events/all.jsonl
 for index in "${!binaries[@]}"; do
   [ -f "$events/$index.status" ] || continue
   package=${packages[$index]}
-  (cd "$TEST_TMPDIR" && GOTOOLCHAIN=local go tool test2json -t -p "$package" < "$events/$index.out") > "$events/$index.jsonl"
+  "$test2json" -t -p "$package" < "$events/$index.out" > "$events/$index.jsonl"
   echo "=== $package"
   "$leancores" output "$events/$index.jsonl"
   cat "$events/$index.jsonl" >> "$all"
@@ -186,6 +189,20 @@ if [ "$mode" = entry ]; then
   fi
 fi
 
+write_report() {
+  local index reports=()
+  [ -n "${XML_OUTPUT_FILE:-}" ] || return 0
+  for index in "${!binaries[@]}"; do
+    [ -s "$events/$index.xml" ] || return 0
+    reports+=("$events/$index.xml")
+  done
+  ((failed == 0)) || grep -qE '<(failure|error) ' "${reports[@]}" || return 0
+  {
+    echo '<testsuites>'
+    for index in "${!reports[@]}"; do sed -e '1s/^<testsuites>//' -e '$s/<\/testsuites>$//' "${reports[$index]}"; done
+    echo '</testsuites>'
+  } > "$XML_OUTPUT_FILE"
+}
 seeds_of() {
   local lines
   lines=$(grep -h -o 'leancopy seeds: first=[0-9]* count=[0-9]*' "$events"/[0-9]*.out || true)
@@ -207,6 +224,7 @@ report() {
   fi
   local target=${LEANCOMPARE_TARGET:-${TEST_TARGET:-$id}}
   echo "leancompare: target=${target##*:} seeds=$seeds differences=$differences first_seed=$first last_seed=$last seconds=$(($(date +%s) - start))"
+  write_report
   exit "$failed"
 }
 case $mode in
@@ -272,4 +290,5 @@ case $mode in
     report "${executions:-0}" "$differences" "$seed" "$seed"
     ;;
 esac
+write_report
 exit "$failed"
