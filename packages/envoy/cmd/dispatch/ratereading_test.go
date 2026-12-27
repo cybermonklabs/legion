@@ -1466,11 +1466,11 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	publishGitHubEvent(t, publisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
 		"kind": "job", "repo": "acme/deploy", "run_id": "9001", "job_id": "1", "name": "production", "status": "completed", "conclusion": "success",
 	})
-	intakeReads := testwait.Until(t, "the GitHub intake's read of the pull request and the job intake's of the run's jobs", func() (int, bool) {
+	testwait.Until(t, "the intakes to read the pull request, its history and the run's jobs", func() (map[string]int, bool) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
-		pulls, jobs := fake.intakePaths[intakePullRequest], fake.intakePaths[intakeJobs]
-		return pulls + jobs, pulls > 0 && jobs > 0
+		paths := maps.Clone(fake.intakePaths)
+		return paths, paths[intakePullRequest] > 0 && paths[intakeJobs] > 0 && paths[intakePullRequest+"/commits"] > 0
 	})
 	testwait.Until(t, "the delivery intake to acknowledge the PR event", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -1493,6 +1493,10 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 		return rows, true
 	})
+	fake.mu.Lock()
+	intakeReads := fake.intakePaths[intakePullRequest] + fake.intakePaths[intakeJobs]
+	historyReads := fake.intakePaths[intakePullRequest+"/commits"]
+	fake.mu.Unlock()
 	close(releaseCoreRead)
 
 	reading := serverReading(t, process, "the reading before the reset", func(line map[string]any) bool { return line["before_reset"] == true })
@@ -1514,9 +1518,13 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
 	}
-	if own[intakeKind]+own[historyKind] < float64(intakeReads) || own[historyKind] == 0 {
-		t.Errorf("the reading counts %v calls of the intakes and %v of history reads, want at least their %d reads of the pull request, its commits and the run's jobs, the commit list's among the history reads: %v",
-			own[intakeKind], own[historyKind], intakeReads, own)
+	if own[intakeKind] < float64(intakeReads) {
+		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v",
+			own[intakeKind], intakeReads, own)
+	}
+	if own[historyKind] < float64(historyReads) || historyReads == 0 {
+		t.Errorf("the reading counts %v history calls, want at least the fake's %d commit-list reads: %v",
+			own[historyKind], historyReads, own)
 	}
 	if own["api"] != 3 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
@@ -1653,8 +1661,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.mu.Lock()
 	}
-	for _, path := range []string{intakePullRequest, intakeJobs} {
-		if g.intakePaths != nil && strings.HasPrefix(r.URL.Path, path) {
+	for _, path := range []string{intakePullRequest, intakePullRequest + "/commits", intakeJobs} {
+		if g.intakePaths != nil && r.URL.Path == path {
 			g.intakePaths[path]++
 		}
 	}

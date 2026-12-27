@@ -147,7 +147,7 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 					t.Fatalf("record #%d from its envelope: %v", number, err)
 				}
 			case "refresh":
-				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+				if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 					t.Fatalf("refresh #%d: %v", number, err)
 				}
 			case "read-through":

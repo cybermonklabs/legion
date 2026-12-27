@@ -1705,18 +1705,25 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
 
-Rolling Dispatch back to a release before migrations `20261226211204` to `20261226211209`, which
-mark the rows a whole commit-history read wrote, record the read that left a head row incomplete
-and record when the delivery reconcile's last read of a head row failed, takes one of two forms.
+Rolling Dispatch back to a release before migrations `20261226211204` to `20261226211209`,
+`20261227063658` and `20261227063659`, which mark the rows a whole commit-history read wrote,
+record the read that left a head row incomplete, record when the delivery reconcile's last read
+of a head row failed, and owe each issue's check states a settle under whole-history attribution,
+takes one of two forms.
 An image rollback, which runs the release before over the schema these migrations left, runs
-nothing by hand: the release before names none of their columns, and their triggers judge its
-writes.
+nothing by hand: the release before names none of their columns or relations, and their triggers
+judge its writes.
+A publication that advances its serial without the whole-history attribution stamp owes another
+settle, which the release that carries these migrations takes when it serves.
 A lasting rollback runs their down files by hand, with no process of the release that carries
 them serving, the last first:
-`20261226211209`'s, then `20261226211208`'s, `20261226211207`'s, `20261226211206`'s,
-`20261226211205`'s and `20261226211204`'s, each with
+`20261227063659`'s, then `20261227063658`'s, `20261226211209`'s, `20261226211208`'s,
+`20261226211207`'s, `20261226211206`'s, `20261226211205`'s and `20261226211204`'s, each with
 `psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
 statements in order and rolls back whole at its first error.
+`20261227063659`'s comes before `20261227063658`'s because its trigger writes the relation
+`20261227063658` adds: its down file drops that trigger and `check_state_serials.attribution_serial`,
+then `20261227063658`'s down file restores ordinary owing and drops the relation.
 `20261226211209`'s comes before `20261226211207`'s and `20261226211205`'s because `20261226211209`
 adds `pull_request_heads_whole_read_facts` and replaces `pull_request_heads_whole_read`: its down
 file drops that trigger and restores `20261226211207`'s function, then `20261226211207`'s down file

@@ -43,29 +43,42 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
-- Dispatch credits a pull request to an issue from its whole commit history: where GitHub's list of the pull request's commits holds 250, the most GitHub's REST documentation says it lists, and the pull request counts more, it reads the history through GitHub's comparison of the base and head (`internal/dispatch/delivery/commit_history.go`).
+- Dispatch credits a pull request to an issue from its whole commit history: a commit list must agree with the captured head and any supplied count, and a list at GitHub's 250-commit limit can require a complete base-to-head comparison (`internal/dispatch/delivery/commit_history.go`).
   A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`).
   A trigger clears that marker on a write that leaves it and changes the head, base branch, issue, source or completeness, or names `title`.
   `title` counts since the row stores no body, which an older build's write of an edit may change while a commit trailer comes to decide: every build's head upsert names `title`, and no stamp does, so a stamp keeps the marker.
   A complete write's marker is always later than the stored one, so the trigger sees the write name its marker, and the insert that takes the lock of a pull request with no head row writes the row incomplete, so the trigger does not cap the rule of a row the write has yet to judge and leave it for the reconcile to read again.
   `attribution_history_decided` says a whole history decided the credit: its deciding source ranks at a commit trailer or below, or no source named an issue, which the stored source cannot say, since `title_body` also holds a body trailer, which ranks above the commit trailers.
-  A write stores it only with keys read at the row's head, never on a copy of the head a push replaced or a row the walk of stored attributions moves, and a read counts it only beside the marker; it goes with the keys where the head or base branch moves, since they are of the history at one head and base, so the keys' check constraint never refuses a write.
+  A reusable key tuple carries its actual history repository (`attribution_history_repo`), captured base (`attribution_history_base`) and head (`attribution_commit_keys_head`); every provenance field is absent together where the write cannot prove that history.
+  A write keeps the retained head's credit, keys and proof together, never the issue or proof of a copy of a head that a push replaced.
+  A read counts the tuple only beside the whole-read marker and the applicable attribution inputs and rule; a head or base move clears the tuple.
   `facts_at` follows `checked_at`'s rule branch for branch, so a write whose read time the row does not take proves no new facts to the GitHub read proxy, which trusts a row only where both are equal.
 
-- A head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
-  A results read that names no commit reads those rows again unless a recent refusal still applies, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
+- A stored head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
+  An independently qualifying external pull-request link can establish a basis without relying on that row's stored credit.
+  A results read takes unproven rows as stored; the result writers and the reconcile read their attribution again.
+  It answers not known only where uncertain credit can change the required heads or a result's standing.
   It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
-  A shared CI repository and commit identifies one fetch, not one pull-request basis: recorded and derived results use the same repository-qualified, proven matching basis where one is available, without changing the required subjects.
-  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, through each proof's original query, issue/repository scope and request-local answers before it can close from that answer.
+  A shared CI repository and commit identifies one fetch, not one pull-request basis: placement selects a proven matching basis in the result's repository where available, without adding required subjects.
+  The existing before-merge conflict policy remains commit-wide: a pass and a fail at the same SHA produce `unknown/pass_and_fail`, including evidence read from different repositories.
+  Close records the inclusion and exclusion predicates used by its passing comparison and confirms them through their original queries and issue/repository scopes inside the closing transaction.
+  A writer's close requires durable stored proof; a request-local answer whose store failed cannot authorize it.
+  Delivery can fold request-local answers without storing them; the results read uses only stored attribution.
   The delivery reconcile retries unproven merged parent pull requests after transient history or pull-request failures.
-  A parent row read through a fork uses the fork's installation; a fork-keyed row whose URL names an installed parent reads the parent with the parent's installation, without confusing a same-number fork pull request.
+  A parent row read through a fork uses the fork's installation; a fork-keyed row whose URL names an installed parent first reads that parent with the parent's installation.
+  If that parent read returns 404, the refresh can fall back to the fork's own pull request, so evidence from either history must retain its actual source repository.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
-  Its failure time records that this stamped read was not a refusal, so a results read can try the row again before the parent step's next read; a later answer or refusal clears it.
+  Its failure time distinguishes a transient failure from a refusal; a later answer or refusal clears it.
   For a source a history can change, the whole-read trigger caps an unmarked complete write's attribution rule at the previous release's version, below this build's: a row that previous release writes at its own rule is offered for recovery by this build, not again by that release's rule arm.
-  The commit keys a head row holds of the whole history read at its head stand in for that history at that head and base branch under this build's rule only where the row is complete and marked, not where its source alone makes it proven: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
-  The base branch is matched by name, not by commit, so keys read before the branch took in some of the head's commits, or was reset or rebased, still stand in.
+  Stored commit keys stand in for a history only with proof of its actual source repository, captured base and head, attribution inputs and rule.
+  Writer and read-only folds retain the same coherent evidence tuple without borrowing proof or issue credit from a replaced head or another repository's same-number pull request.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.
+
+- Check-state repair under whole-history attribution has its own durable identities (`check_states_attribution_owed`), which an older settler's ordinary acknowledgement cannot consume.
+  Each owing operation appends a mark without a foreign key or an issue-row lock; migration also marks existing publications, including those whose credited heads were already incomplete.
+  The settler captures the mark identities before computing and deletes only those identities in the transaction that publishes the answer with its attribution stamp (`check_state_serials.attribution_serial`), so a later invalidation stays owed.
+  A publication that advances the ordinary serial without the matching attribution stamp appends another repair mark, so an older build cannot silently overwrite the repaired state during a roll.
 
 - A commit list or comparison is a pull request's whole history only where it ends at the head.
   A comparison also holds every commit a list at that same head named; a short list at another head supplies no evidence for the caller's pinned head, whose comparison must independently prove the whole history.
@@ -74,8 +87,9 @@ The three share one module, which pins their dependency versions, and one image;
   A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed.
   An open head's failed pinned comparison stays eligible for a later read unless GitHub permanently refuses it or its history reaches the hard cap.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read ends at the earlier of two thirds of the handler's message timeout from the read's start and 20 seconds before the handler's deadline, preserving time for the head write even when handling began before the history read.
-  Each installation-token mint uses that same bounded history context.
+  The intake's head-attribution history read ends at the earlier of two thirds of the handler's message timeout from the read's start and 20 seconds before the handler's deadline, preserving time for the head write even when handling began before the history read.
+  This separate bound does not cover the merged-population history read, which remains under its handler context.
+  Each page's installation-token mint uses that page walk's cancellation context within the applicable history bound.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - Per process, the results computations and the legacy CI reads share a pool of 64 GitHub calls in flight (`internal/dispatch/api/server_results_state.go`).
@@ -91,8 +105,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The results GETs (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) answer from stored facts.
   The GitHub intake, result writes, delivery reconcile and `envoy-dispatch results-fill` store the facts the reads need.
   With the continuous integration (CI) record serving, a GET with all its facts stored sends no GitHub requests.
-  The legacy CI lane can still list check runs; it is separate from the results facts read.
-  A GET queues no repairs.
+  The legacy CI lane can still list check runs and a writable results read can request repair for missing suite facts in that mode.
+  A GET queues no repairs for non-CI facts.
   When GitHub reads are configured, a fact no writer recorded answers `not_recorded`, and a writer's stored failure answers `read_failed`.
   An open pull request head is ordered by when a writer last recorded it, not by the time of the GET.
 
@@ -145,6 +159,10 @@ The three share one module, which pins their dependency versions, and one image;
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+
+- A results read discovers whole-read requests before persisting them in one conditional batch.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

@@ -25,7 +25,7 @@ var noNewReasonChecks = checkStatesTwoChecks + "\n" +
 
 func noNewReasonRead(t *testing.T, rig *checkStatesRig, issue string) map[string]displaymodel.CheckBlock {
 	t.Helper()
-	body, _, err := rig.served.readIssueChecks(t.Context(), issue, "", nil, nil, nil)
+	body, _, err := rig.served.readIssueChecks(t.Context(), issue, "", nil, nil)
 	if err != nil {
 		t.Fatalf("setup: the read of %s on the server with a GitHub App: %v; GitHub took %v", issue, err, rig.github.logged())
 	}

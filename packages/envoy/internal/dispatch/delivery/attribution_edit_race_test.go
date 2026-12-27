@@ -41,7 +41,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 				return false
 			})
 
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("read #%d: %v", tc.number, err)
 			}
 			if tc.partial {
@@ -115,7 +115,7 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 	})
 
 	now := time.Now()
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, now); err != nil {
+	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, now); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)

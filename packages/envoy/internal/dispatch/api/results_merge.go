@@ -235,6 +235,10 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 					continue
 				}
 				candidate := []delivery.MergedPullRequest{pull}
+				if pull.BaseRef == branch && proven.state == mergeHeld && pull.MergedAt != nil && latestProven.MergedAt != nil &&
+					newerMerge(pull.MergeTime(), latestProven) >= 0 {
+					continue
+				}
 				answer, latest := mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}, pull.MergeTime()
 				if pull.BaseRef != branch || pull.MergeCommitSHA == "" {
 					answer, latest = c.newestAfterMerge(ctx, repo, branch, candidate)

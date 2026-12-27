@@ -147,19 +147,11 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-const (
-	passStandsReasonRecordUndecided   = "record_undecided"
-	passStandsReasonSnapshotUndecided = "snapshot_undecided"
-)
+const passStandsReasonRecordUndecided = "record_undecided"
 
 func unreadReason(ci *model.CheckCI) string {
-	if ci != nil {
-		switch ci.Case {
-		case ciCaseRecordUndecided:
-			return passStandsReasonRecordUndecided
-		case ciCaseSnapshotUndecided:
-			return passStandsReasonSnapshotUndecided
-		}
+	if ci != nil && ci.Case == ciCaseRecordUndecided {
+		return passStandsReasonRecordUndecided
 	}
 	return model.PassStandsReasonReadFailed
 }
@@ -324,9 +316,16 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "not_placed", Results: []string{result.ID}, Commit: result.CommitSHA}
 		case model.CommitAtBasis:
 			var pass, fail string
+			var uncertainFail string
 			var roles passRoles
 			for _, at := range check.Results {
-				if at.CommitSHA != result.CommitSHA || standingCommit(at) != model.CommitAtBasis {
+				if at.CommitSHA != result.CommitSHA {
+					continue
+				}
+				if standingCommit(at) == model.CommitUnknown && at.Verdict == "fail" {
+					uncertainFail = at.ID
+				}
+				if standingCommit(at) != model.CommitAtBasis {
 					continue
 				}
 				if at.Verdict == "pass" {
@@ -341,6 +340,8 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 			switch {
 			case pass != "" && fail != "":
 				return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "pass_and_fail", Results: []string{pass, fail}, Commit: result.CommitSHA}
+			case uncertainFail != "":
+				return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed, Results: []string{uncertainFail}, Commit: result.CommitSHA}
 			case fail != "":
 				return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "fail", Results: []string{fail}, Commit: result.CommitSHA}
 			default:

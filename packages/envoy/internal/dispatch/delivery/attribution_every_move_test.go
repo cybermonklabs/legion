@@ -39,7 +39,7 @@ func (m *everyMove) merge(number int, pull *firstSourcePull) {
 
 func (m *everyMove) refresh(number int) {
 	m.t.Helper()
-	if err := NewAttributor().RefreshPullRequestHead(m.ctx, m.pool, m.fake.newTestClient(), m.broker, nil, "acme/gadgets", number, time.Now()); err != nil {
+	if _, err := NewAttributor().RefreshPullRequestHead(m.ctx, m.pool, m.fake.newTestClient(), m.broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 		m.t.Fatalf("read #%d from GitHub: %v", number, err)
 	}
 }

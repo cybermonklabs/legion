@@ -534,7 +534,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 		mustEncode(t, w, []any{payload})
 	})
 
-	pulls, err := r.attributor.readCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	pulls, err := r.attributor.readCommitPulls(ctx, pool, r.github, nil, true, HeadAnswers{}, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -668,7 +668,8 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	traced := storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
+		_, err := attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
+		done <- err
 	}()
 	testwait.Receive(t, "the read's attribution of #40", tracer.paused)
 	linkPull(t, ctx, pool, "LINK-3", url)
@@ -679,7 +680,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-2, unread" {
 		t.Fatalf("#40 after a read LINK-3's link overtook = %s, want LINK-2, unread: the next read applies LINK-3", got)
 	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
+	if _, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
 		t.Fatalf("the next read of #40: %v", err)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-3, read" {
@@ -719,7 +720,7 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 				}
 			}
 			link(unlinked)
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, time.Now()); err != nil {
+			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, time.Now()); err != nil {
 				t.Fatalf("read #%d: %v", number, err)
 			}
 			if got := headIssue(readHead(t, ctx, pool, gadgetsRepo, number)); got != unlinked+", read" {
@@ -1211,7 +1212,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); !RepositoryUnreadable(err) {
+	if _, err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); !RepositoryUnreadable(err) {
 		t.Fatalf("the refresh of #20, which the App cannot read, answered %v, want GitHub's refusal", err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {

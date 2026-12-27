@@ -656,12 +656,23 @@ derived k3 "the re-run in the newer attempt decides: a fail, where the first att
   "$k3_sha" failure 301 "$ci_words"
 
 
-readonly proved_refusal='check c-fresh is proved by CI run "contracts": dispatch results reads its result from that run, and no role records one'
+stage_head k4 "$k1" 104 "$plain_commit" open
+runs_at k4 "a passing contracts run at c-fresh's head" "$plain_commit" \
+  "[$(check_run 9301 contracts success)]"
+get "/api/v1/issues/$k1/results"
+want_status 200 k4 "GET /results answers with c-fresh's CI result"
+expect k4 "c-fresh is proved by the passing contracts run at the head" \
+  "$(jq -cn --arg sha "$plain_commit" --arg id "ci-run:$(id_of 9301)" '[[$id,"ci","contracts",$sha,"pass"]]')" \
+  '[.checks[] | select(.block_id == "c-fresh") | .results[] | [.id, .role, .run, .commit_sha, .verdict]]'
 cli result --issue "$k1" --check c-fresh --verdict pass --commit "$plain_commit" \
+  --surface cli --run "bash e2e/acceptance/ci-check.sh" \
+  --observed "the ci-check acceptance run recorded it" \
   --negative-control "$result_control" \
   >"$work/out" 2>&1 && fail k4 "the tester's result for c-fresh is refused" "it was recorded: $(<"$work/out")"
-line k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run" \
-  "CHECK_PROVED_BY_CI: $proved_refusal"
+[[ "$(<"$work/out")" == "CHECK_PROVED_BY_CI:"*"c-fresh"*"contracts"* ]] ||
+  fail k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run" \
+    "$(<"$work/out")"
+pass k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run"
 no_rows k4 "nothing is stored for c-fresh" "$k1_artifact" c-fresh
 run k4 "record a tester's pass for c-plain" result --issue "$k1" --check c-plain \
   --verdict pass --commit "$plain_commit" --surface cli --run "bash e2e/acceptance/ci-check.sh" \

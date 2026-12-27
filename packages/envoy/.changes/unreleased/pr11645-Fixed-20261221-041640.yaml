@@ -7,15 +7,16 @@ body: |-
   the pull request counts more, Dispatch now reads the history through GitHub's comparison of its
   base and head, up to 9,999 commits, and takes it only where the counts add up and the history
   ends at the head; a history GitHub counts at its cap of 10,000 is never whole. A pull request's
-  head written after a history read that failed is stored with its credit incomplete, unless the
-  commit keys of an earlier whole read at the same head and base branch stand in for that history.
-  A short commit list that cannot prove a pinned head falls back to that head's complete
-  comparison, without treating commits from a moved head as evidence. Transient failures
-  of an open head remain eligible for a later read.
-  Request-local history reads now share refresh and discovery work when the captured pull-request
-  payload proves they name the same history, including when discovery omits the base commit and the
-  history is still being read. Different explicit bases, attribution proofs and repository-token
-  routes stay separate. A head write stores its input digest in its existing upsert, without a
+  head written after a history read that failed is stored with its credit incomplete, unless an
+  earlier validated key tuple proves that same source repository, captured base and head under
+  the applicable attribution inputs and rule. A short list must agree with any supplied count;
+  neither it nor a memo hit can accept a history at GitHub's 10,000-commit cap.
+  Request-local reads use one complete history identity for answers, joins and failures.
+  A fork's stored keys cannot decide its installed parent's history, and a same-second copy of a
+  replaced head cannot stamp the retained head with another issue's credit.
+  Writer and read-only folds retain equivalent coherent evidence without preloading a process
+  memo. Page token mints use the page walk's cancellation context, and a later deadline preserves
+  an earlier nondeadline failure. A head write stores its input digest in its existing upsert, without a
   second update.
 
   A results read that names no commit no longer trusts a credit a commit history could change
@@ -24,8 +25,8 @@ body: |-
   issue's merge, after-merge and default-branch checks and the comparison with a linked repository
   alike, reads not known for an unproven merge only where that merge could be the one it compares
   with, so a newer proven merge and its pass stand. Where the issue's own default branch is known,
-  an uncertain own merge does not hide a linked repository's proven pass unless it could make a
-  newer own result relevant. A fork's proven pull request stands beside an unproven pull request
+  an uncertain own merge does not hide a linked repository's proven pass unless an own result at
+  the deciding commit or a newer one remains relevant. A fork's proven pull request stands beside an unproven pull request
   of its parent with the same number and head commit. A read that names a commit (`?at=`, the merge
   bot gate's read at a head) takes the stored credit as before. A
   parent's pull request stored under the parent and read through a fork counts at the fork's
@@ -38,14 +39,17 @@ body: |-
   at a head its own line with its own error and the checks it left unread; a pull request's line
   names its own repository, the parent for a parent's pull request, and a read that cannot name
   the default branch still names each unproven merge behind its answer.
-  Close confirmation rechecks those proofs through the queries and repository scopes that proved
-  them, so stable linked parents and legacy repository spellings do not cause a stale-input refusal.
-  Older unproven passes keep their individual uncertainty without hiding a newer proven subject's
-  answer; that relevance follows the result's repository-qualified basis, not another repository's
-  row at the same commit. Discovery failures retain their existing placement and ordering rules.
-  Diagnostics retain each relevant failed history through joined and stored answers and associate
-  each merge failure only with the checks it can affect. A CI result's explanatory text stays within
-  2,000 runes without dropping its separate failure diagnostics.
+  Close confirmation rechecks the inclusion and exclusion proofs the comparison used through
+  their original queries and repository scopes. Writer close requires durable stored evidence,
+  not an ephemeral answer whose store failed.
+  Older unproven passes keep their individual uncertainty without hiding a newer proven subject;
+  derived-result placement remains repository-qualified even when the issue has no repository.
+  Equal-SHA unresolved candidates retain their relevant possibilities without depending on row order.
+  An uncertain failure at the deciding branch commit cannot disappear beside a linked pass.
+  Discovery failures retain their placement rules even beside attribution uncertainty.
+  Diagnostics retain exact failed-read and CI-object identities through joined and stored answers,
+  retain history failures beside a later database failure, and associate each cause only with
+  checks it can affect. CI explanatory text remains bounded to 2,000 runes.
 
   A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
@@ -124,6 +128,12 @@ body: |-
   sources that this build had proved to its reconcile by making them incomplete below its rule.
   Migration `20261226211207` records the read that left an incomplete row or last stamped it, with
   that read's error and time. An older build's write can clear that record.
+  Reusable keys also carry their actual history repository and captured base beside their head,
+  so an installed parent's history cannot be proved by its fork's keys.
+  Migrations `20261227063658` and `20261227063659` give check-state repair its own persisted marks
+  and publication stamp. An older settler cannot acknowledge those marks, and its later
+  publication owes another repair. The current settler acknowledges only the identities it
+  captured before computing, together with its publication, so later invalidations remain owed.
   Main-base migration witnesses reuse their already-loaded immutable migration metadata while
   retaining the real base migration, upgrades, stored-record checks and fresh-schema comparison.
 time: 2026-12-21T04:16:40Z

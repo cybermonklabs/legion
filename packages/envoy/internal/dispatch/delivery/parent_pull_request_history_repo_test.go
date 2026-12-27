@@ -124,7 +124,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, forkRepo); err != nil {
 		t.Fatalf("leave (%s, 22416) unread: %v", forkRepo, err)
 	}
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
+	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
 		t.Fatalf("refresh (%s, 22416): %v", forkRepo, err)
 	}
 	mu.Lock()
@@ -177,25 +177,35 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	client := fake.newTestClient()
 	attributor := NewAttributor().WithPageWaits(noPageWaits{})
 
-	pulls, err := attributor.readCommitPulls(ctx, pool, client, forkRepo, sha, time.Now())
+	var readThrough CommitMessageReads
+	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &readThrough, HeadAnswers{}, forkRepo, sha, time.Now())
 	if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].Repo != forkRepo || pulls.Heads[0].HistoryRepository() != parentRepo || pulls.Heads[0].AttributionComplete {
 		t.Fatalf("read-through pulls=%+v err=%v; want one incomplete fork-keyed head", pulls, err)
 	}
-	if cause := pulls.Heads[0].incomplete.Cause; !strings.Contains(cause, "parent history unavailable") {
-		t.Fatalf("read-through stored cause = %q; want the parent's error", cause)
+	history := pulls.Heads[0].HistoryRead()
+	var statusErr *githubapp.StatusError
+	if history.Repo != parentRepo || !errors.As(history.Err, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("read-through history of %s#22418 at %s = (%q, %v); want (%q, 502)", forkRepo, sha, history.Repo, history.Err, parentRepo)
 	}
 	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, nil); err != nil {
 		t.Fatalf("store fork-keyed parent head: %v", err)
 	}
+	if row, stored := readParentRow(t, ctx, pool, forkRepo, 22418); !stored || row.headSHA != sha || row.complete {
+		t.Fatalf("stored fork row = %+v (found %t); want an incomplete row for %s#22418 at %s", row, stored, forkRepo, sha)
+	}
+	if cause := readIncompleteStamp(t, ctx, pool, 22418).Cause; !strings.Contains(cause, "parent history unavailable") {
+		t.Fatalf("read-through stored cause = %q; want the parent's error", cause)
+	}
 
 	var refresh CommitMessageReads
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now()); err != nil {
+	refreshed, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now())
+	if err != nil {
 		t.Fatalf("refresh (%s, 22418): %v", forkRepo, err)
 	}
-	source, readErr := refresh.HistoryReadError(forkRepo, 22418, "")
-	var statusErr *githubapp.StatusError
-	if source != parentRepo || !errors.As(readErr, &statusErr) || statusErr.Status != http.StatusBadGateway {
-		t.Fatalf("refresh HistoryReadError(%s, 22418, \"\") = (%q, %v); want (%q, 502)", forkRepo, source, readErr, parentRepo)
+	history = refreshed.HistoryRead()
+	statusErr = nil
+	if history.Repo != parentRepo || !errors.As(history.Err, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("refresh history of %s#22418 = (%q, %v); want (%q, 502)", forkRepo, history.Repo, history.Err, parentRepo)
 	}
 	if reads := forkReads.Load(); reads != 0 {
 		t.Errorf("the fork's routes of #22418 were read %d times, want none", reads)

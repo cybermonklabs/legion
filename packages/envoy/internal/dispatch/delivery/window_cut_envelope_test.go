@@ -72,7 +72,7 @@ func newCutWindow(t *testing.T, bot bool, before cutPull) (*cutWindow, delivery.
 	})
 	client := h.GitHubClient()
 	for _, n := range []int{20, 30} {
-		if err := h.Attributor.RefreshPullRequestHead(t.Context(), h.Store.Pool, client, nil, nil, cutRepo, n, time.Now()); err != nil {
+		if _, err := h.Attributor.RefreshPullRequestHead(t.Context(), h.Store.Pool, client, nil, nil, cutRepo, n, time.Now()); err != nil {
 			t.Fatalf("the read of #%d: %v", n, err)
 		}
 	}
@@ -492,7 +492,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			w.clear(t, row.clear)
 			w.show(row.after)
 			if row.refresh {
-				if err := w.h.Attributor.RefreshPullRequestHead(t.Context(), w.h.Store.Pool, w.h.GitHubClient(), nil, nil, cutRepo, 20, time.Now()); err != nil {
+				if _, err := w.h.Attributor.RefreshPullRequestHead(t.Context(), w.h.Store.Pool, w.h.GitHubClient(), nil, nil, cutRepo, 20, time.Now()); err != nil {
 					t.Fatalf("the refresh of #20 before its event: %v", err)
 				}
 			}
@@ -597,7 +597,7 @@ func TestARefreshOfADeletedForkStoresNoClaim(t *testing.T) {
 	w, _ := newCutWindow(t, true, trailed)
 	w.show(with(trailed, func(p *cutPull) { p.forkDeleted = true }))
 	w.touch(1)
-	if err := w.h.Attributor.RefreshPullRequestHead(t.Context(), w.h.Store.Pool, w.h.GitHubClient(), nil, nil, cutRepo, 20, time.Now()); err != nil {
+	if _, err := w.h.Attributor.RefreshPullRequestHead(t.Context(), w.h.Store.Pool, w.h.GitHubClient(), nil, nil, cutRepo, 20, time.Now()); err != nil {
 		t.Fatalf("the refresh of #20: %v", err)
 	}
 	var claim string

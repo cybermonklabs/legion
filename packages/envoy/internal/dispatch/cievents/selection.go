@@ -42,6 +42,27 @@ func (h Head) Checks() Head {
 	return view
 }
 
+// AbsenceFailedReads names the failed reads that prevent the record from proving a job absent.
+func (h Head) AbsenceFailedReads() []cichecks.FailedRead {
+	var failed []cichecks.FailedRead
+	for _, gap := range h.Checks().Missing {
+		if read, holds := gap.failedRead(); holds {
+			failed = append(failed, read)
+		}
+	}
+	return failed
+}
+
+func (g Gap) failedRead() (cichecks.FailedRead, bool) {
+	if g.Reason != GapGone && g.Reason != GapRepairGaveUp {
+		return cichecks.FailedRead{}, false
+	}
+	return cichecks.FailedRead{
+		Kind: g.ObjectKind, ObjectID: g.ObjectID, Attempt: g.Attempt,
+		ObjectName: g.ObjectName, Reason: g.words(),
+	}, true
+}
+
 func (h Head) statusContexts() map[string]bool {
 	contexts := make(map[string]bool, len(h.Statuses))
 	for _, status := range h.Statuses {
@@ -55,9 +76,9 @@ func (h Head) statusContexts() map[string]bool {
 	return contexts
 }
 
-// SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
-// the selection (the results routes and the check states settler, and the merge bot gate through
-// the results read), so nothing builds a second input. It reads h's check-only view (Head.Checks):
+// SelectionInput is what the selection (cichecks.Select) reads of h in the event mode, built here
+// for each event-mode caller of the selection (the results routes and the check states settler, and
+// the merge bot gate through the results read). It reads h's check-only view (Head.Checks):
 // each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
 // run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
 // suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
@@ -76,7 +97,7 @@ func (h Head) statusContexts() map[string]bool {
 // run Dispatch writes proves no check. The caller sets the CI checks map, whether the head is an
 // open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
-	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites)), RunsWhole: true}
 	written, kept := map[string]bool{}, map[string]bool{}
 	read := h.Checks()
 	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))
@@ -136,11 +157,8 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 			if !touched {
 				reason, touched = gap.words(), true
 			}
-			if gap.Reason == GapGone || gap.Reason == GapRepairGaveUp {
-				failedReads = append(failedReads, cichecks.FailedRead{
-					Kind: gap.ObjectKind, ObjectID: gap.ObjectID, Attempt: gap.Attempt,
-					ObjectName: gap.ObjectName, Reason: gap.words(),
-				})
+			if failed, holds := gap.failedRead(); holds {
+				failedReads = append(failedReads, failed)
 			}
 		}
 		switch {

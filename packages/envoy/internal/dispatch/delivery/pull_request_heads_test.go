@@ -632,7 +632,7 @@ func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
 	}
 	refresh := func(number int) func(context.Context, *ReadScope) error {
 		return func(ctx context.Context, _ *ReadScope) error {
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, number, time.Now()); !PullRequestRefused(err) {
+			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, number, time.Now()); !PullRequestRefused(err) {
 				return fmt.Errorf("the refresh answered %v, want GitHub's refusal", err)
 			}
 			return nil
@@ -669,7 +669,7 @@ func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: the read before the write: %v", row.name, err)
 		}
-		if keys := before[number].keysFor(payload); keys != nil {
+		if keys := before[number].keysFor(deliveryRepo, payload); keys != nil {
 			t.Fatalf("setup: %s: before the write keys stand in at %.7s on %s: %v", row.name, row.head, row.base, *keys)
 		}
 		if err := row.write(scoped, scope); err != nil {
@@ -690,7 +690,7 @@ func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
 		if got, want := describeStoredHistories(after), describeStoredHistories(want); got != want {
 			t.Errorf("%s: the read after the write answered\n\t%s\nwant the row as the write left it\n\t%s", row.name, got, want)
 		}
-		if after[number].keysFor(payload) == nil {
+		if after[number].keysFor(deliveryRepo, payload) == nil {
 			t.Errorf("%s: after the write no keys stand in at %.7s on %s", row.name, row.head, row.base)
 		}
 		later, err := storedHistoryKeys(scoped, traced, deliveryRepo, numbers, HeadAnswers{})
@@ -769,7 +769,7 @@ func TestAReadUnderWayWhenItsRowIsWrittenKeepsNothing(t *testing.T) {
 		t.Fatalf("write the row at a new head: %v", err)
 	}
 	close(hold.release)
-	if testwait.Receive(t, "the read under way to end", answered)[91].keysFor(payloadAt(sha("1"), "main")) == nil {
+	if testwait.Receive(t, "the read under way to end", answered)[91].keysFor(deliveryRepo, payloadAt(sha("1"), "main")) == nil {
 		t.Error("the read under way answered no keys at the old head, want the row as it read it")
 	}
 	stored, err := storedHistoryKeys(scoped, traced, deliveryRepo, []int32{91}, HeadAnswers{})
@@ -783,7 +783,7 @@ func TestAReadUnderWayWhenItsRowIsWrittenKeepsNothing(t *testing.T) {
 	if got, want := describeStoredHistories(stored), describeStoredHistories(want); got != want {
 		t.Errorf("the next read answered\n\t%s\nwant the row as the write left it\n\t%s", got, want)
 	}
-	if stored[91].keysFor(payloadAt(sha("2"), "main")) == nil {
+	if stored[91].keysFor(deliveryRepo, payloadAt(sha("2"), "main")) == nil {
 		t.Error("after the write no keys stand in at the new head")
 	}
 	reads := hold.reads.Load()
@@ -1248,7 +1248,7 @@ func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 			"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`)
 	})
 	read := func(attributor *Attributor) (CommitPulls, error) {
-		return attributor.readCommitPulls(ctx, pool, fake.newTestClient(), "acme/widgets", sha("6"), time.Now())
+		return attributor.readCommitPulls(ctx, pool, fake.newTestClient(), nil, true, HeadAnswers{}, "acme/widgets", sha("6"), time.Now())
 	}
 	if pulls, err := read(NewAttributor()); err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)
@@ -2420,7 +2420,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
+	if _, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
 		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
 	}
 	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {

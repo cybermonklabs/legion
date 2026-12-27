@@ -238,3 +238,97 @@ func TestAnOlderUnprovenMergeBelowAProvenLandingDoesNotCauseAfterMergeUncertaint
 		wantCauseOnceFor(t, lines, id, newest, "k5", "k6", "k7", "k8")
 	})
 }
+
+func TestALinkedPassAtTheDecidingCommitKeepsAnUncertainOwnFailure(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	for _, when := range []string{"after_merge", "default_branch"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+				held:     map[string][]string{own: {afterMergeM}, linked: {afterMergeM, afterMergeH1}},
+				pulls:    map[string]string{linked + "#9": "merged"},
+				branches: map[string][]string{own + ":main": {afterMergeM}, linked + ":main": {afterMergeM}},
+				erroring: []string{own},
+			})
+			issue := issueInRepository(t, handler, "SAME", own, "An uncertain failure beside a linked pass").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k6", `when="`+when+`"`))
+			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+			writeKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "main", afterMergeM)
+			storeIssueMerge(t, database, own, issue, issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour})
+			fail := recordAfterMerge(t, handler, issue, "k6", "tester", "fail", afterMergeM)
+			pass := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", afterMergeM)
+			if _, err := database.Pool.Exec(t.Context(), `update check_results set commit_repo = $2 where id = $1::uuid`, pass, linked); err != nil {
+				t.Fatal(err)
+			}
+			read := readAfterMerge(t, handler, issue)["k6"]
+			if result := read.result(t, fail); result.CommitStands.Answer != "unknown" {
+				t.Fatalf("own failure stands %+v, want unknown before judging the aggregate", result.CommitStands)
+			}
+			if result := read.result(t, pass); result.CommitStands.Answer != "at_basis" {
+				t.Fatalf("linked pass stands %+v, want at_basis at the same deciding commit", result.CommitStands)
+			}
+			if read.PassStands.Answer != "unknown" {
+				t.Errorf("k6 stands %+v, want unknown while the failure at its deciding commit is unresolved", read.PassStands)
+			}
+			response := closeCheckPatch(t, handler, issue, "done")
+			if response.Code != http.StatusConflict && response.Code != http.StatusServiceUnavailable {
+				t.Errorf("close answered %d %s, want refusal", response.Code, response.Body.String())
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestACloseRevalidatesAStoredHeadItExcluded(t *testing.T) {
+	t.Parallel()
+	for _, loseProof := range []bool{false, true} {
+		name := "stable exclusion"
+		if loseProof {
+			name = "exclusion loses proof"
+		}
+		t.Run(name, func(t *testing.T) {
+			options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "discovery unavailable", http.StatusBadGateway)
+				}})
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
+			served.deps.Docs = settlement
+			issue := issueInRepository(t, handler, "EXCLUDE", closeCheckRepo, name).Key
+			other := issueInRepository(t, handler, "ELSE", closeCheckRepo, "A separate proven credit").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+			closeCheckStoredMerge(t, database, issue)
+			writeHead(t, database, closeCheckRepo, 62, headCommit, "open", issue)
+			writeHead(t, database, closeCheckRepo, 63, unheadedCommit, "open", other)
+			closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+			closeCheckResult(t, handler, issue, "k1", "fail", unheadedCommit)
+			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
+				t.Fatalf("initial comparison stands %+v, want yes after excluding the other issue's head", stands)
+			}
+			reached := false
+			settlement.after = func() {
+				reached = true
+				if loseProof {
+					if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+						set attribution_complete = false, attribution_whole_read_at = null
+						where repo = $1 and number = 63`, closeCheckRepo); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			response := closeCheckPatch(t, handler, issue, "done")
+			if !reached {
+				t.Fatal("close did not reach the settlement boundary")
+			}
+			if !loseProof {
+				requireTaken(t, "close with stable exclusion proof", response, http.StatusOK)
+				closeCheckStatus(t, database, issue, "done", true)
+				return
+			}
+			closeCheckRefusal(t, response, http.StatusServiceUnavailable, closeCheckUnreadable, "k1")
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}

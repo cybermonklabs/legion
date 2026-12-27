@@ -205,13 +205,14 @@ No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` answer from the same stored facts for read-only and writable credentials.
-These reads do not refresh pull request heads, default branches, branch membership, merge state or commit messages, or queue repairs.
+These reads do not refresh pull request heads, default branches, branch membership, merge state or commit messages, or queue repair for those facts.
 Open pull request heads appear in the order Dispatch last learned them through a writer, most recent first.
 Opening the Verification tab or running `dispatch results` does not refresh that order.
 
 When GitHub reads are configured, a fact no writer recorded answers `not_recorded`; a writer's stored failure answers `read_failed`.
 With the [continuous integration (CI) record](/legion/dispatch/server/ci-intake/) serving, results reads do not list check runs at GitHub.
 The [legacy CI lane](/legion/dispatch/server/ci-lane/) still lists check runs when it serves.
+In that mode only a writable credential can request a whole CI read for an open current head when a GitHub Actions suite has no run in the listener's CI record.
 For a check CI proves, Dispatch reads evidence for every open pull request head in scope, or for the final head of the last matching merge when none is open.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
@@ -232,6 +233,8 @@ For a fork's commit that names a pull request in its parent, Dispatch reads the 
 A history failure names the repository GitHub was asked to read. The stored pull request keeps its own identity for proof and reconciliation.
 When the commit list cannot prove the requested head, the writer checks the comparison between that head and its base.
 It takes no commits from a list at another head, and a list at the requested head must be contained in the complete comparison.
+A supplied commit count must agree with the history.
+A comparison counting 10,000 or more cannot prove the whole history because GitHub's count stops at that cap.
 A transient comparison failure on an open pull request leaves its attribution incomplete so a later writer can retry.
 Within one writer's history reads, calls share work only for the same repository, pull request, head, base, attribution proof and token route (`delivery.CommitMessageReads`).
 A matching pull request payload can supply an omitted base commit. A caller waiting on a read whose context ends tries again on its own context.

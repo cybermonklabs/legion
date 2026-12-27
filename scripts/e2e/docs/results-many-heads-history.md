@@ -17,7 +17,10 @@ scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
 
 The wrapper takes the other [inputs](./results-many-heads.md#inputs) of `results-many-heads.sh` and keeps the same evidence.
 It does not download a released client.
+It starts each seed and cell stack only after the preceding one stops.
 Every invocation builds the servers and supporting binaries it needs and packs the checkout's client into its own fresh work directory, and takes no server binary and no packed client from an earlier run, including where `RESULTS_MANY_HEADS_CACHE_DIR` is inherited.
+The Go builds use the caller's build and module caches, or Go's defaults. The wrapper does not clear them.
+The run prints the duration of the build phase, the client phase, each seed and each cell, and records those values in `timings.txt`.
 
 ## Cold long-history comparison miss
 
@@ -27,10 +30,10 @@ A server without the GitHub App key records six results at the other later merge
 The cell checks this before it starts a fresh keyed server to read the issue.
 
 The head's packaged client reads `dispatch results --json` through the capturing proxy.
-The server reads PostgreSQL through the calibrated delay proxy and the fake GitHub answers at production's latency.
-The read must exit zero inside 60 seconds, match the fixture's comparison bases for every check, and fetch each of the six missing comparisons exactly once.
-It must send no other GitHub request except to obtain an installation token.
-A warm read on the same server must send nothing.
+The server reads PostgreSQL through the calibrated delay proxy, and the fake GitHub applies the configured route delays.
+Each read must exit zero in under 60 seconds, match the fixture's bases for every check, and place all seven `w-after` results at their basis.
+The cold read must fetch each of the six missing comparisons exactly once and send no other GitHub request except to obtain an installation token.
+The warm read must send nothing, and the six comparisons must now be in `commit_holds`.
 The test-hooks control, `DISPATCH_TEST_RESULTS_MISS_MODE=every_get`, must break the cold send-count assertion by also requesting a comparison that the writer stored.
 
 `comparison-miss.json` in each cell's evidence directory contains both reads' durations, expected and actual requests, comparison bases and verdicts, logged causes, the before and after values of `envoy_dispatch_github_requests_total{caller="results"}`, and the rows read from `commit_holds`.

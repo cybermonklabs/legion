@@ -51,6 +51,8 @@ begin
       new.attribution_commit_trailer_keys := null;
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
+      new.attribution_history_repo := null;
+      new.attribution_history_base := null;
       new.attribution_history_decided := null;
     elsif 'facts' = any(tg_argv) or (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
@@ -67,6 +69,14 @@ begin
     new.attribution_incomplete_by := null;
     new.attribution_incomplete_cause := 'judged before the whole commit-history read';
     new.attribution_incomplete_at := now();
+  end if;
+  if tg_op = 'UPDATE' and not new.attribution_complete and new.attribution_whole_read_at is null
+     and new.attribution_rule > 18
+     and old.attribution_whole_read_at is not null
+     and (new.attribution_incomplete_by, new.attribution_incomplete_cause, new.attribution_incomplete_at)
+         is not distinct from (old.attribution_incomplete_by, old.attribution_incomplete_cause, old.attribution_incomplete_at)
+  then
+    new.attribution_rule := 18;
   end if;
   return new;
 end $$;

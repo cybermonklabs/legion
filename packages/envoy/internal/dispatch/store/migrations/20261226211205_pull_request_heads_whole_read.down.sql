@@ -32,6 +32,8 @@ alter table pull_request_heads
   drop column attribution_commit_trailer_keys,
   drop column attribution_commit_keys,
   drop column attribution_commit_keys_head,
+  drop column attribution_history_repo,
+  drop column attribution_history_base,
   drop column attribution_history_decided;
 
 update pull_request_heads set attribution_rule = 13

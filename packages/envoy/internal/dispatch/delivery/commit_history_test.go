@@ -517,22 +517,30 @@ func TestARequestHistoryMemoKeepsItsCapturedIdentity(t *testing.T) {
 	})
 }
 
+func (r *commitMessageRead) failed() error {
+	if r == nil {
+		return nil
+	}
+	select {
+	case <-r.done:
+		if !r.abandoned {
+			return r.err
+		}
+	default:
+	}
+	return nil
+}
+
 func TestCommitMessageReadsHistoryReadErrorSeparatesHeadsAndAbandonedReads(t *testing.T) {
 	t.Parallel()
-	const (
-		rowRepo      = "acme/widgets"
-		sourceRepo   = "upstream/widgets"
-		failedNumber = 19
-		heldNumber   = 20
-		headFailed   = "1111111111111111111111111111111111111111"
-		headOther    = "2222222222222222222222222222222222222222"
-		headCancel   = "3333333333333333333333333333333333333333"
-	)
+	const source = "upstream/widgets"
+	const head = "1111111111111111111111111111111111111111"
 	fake := newFakeGitHub(t)
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var failureStatus atomic.Int32
+	failureStatus.Store(http.StatusBadGateway)
 	fake.handle("GET /repos/upstream/widgets/pulls/19/commits", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(int(failureStatus.Load()))
 		fmt.Fprint(w, `{"message":"upstream down"}`)
 	})
 	fake.handle("GET /repos/upstream/widgets/pulls/20/commits", func(_ http.ResponseWriter, r *http.Request) {
@@ -546,52 +554,59 @@ func TestCommitMessageReadsHistoryReadErrorSeparatesHeadsAndAbandonedReads(t *te
 		}
 	})
 	client := fake.newTestClient()
-	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "upstream", "widgets") }
-
+	token := tokenFor(client, source)
+	options := historyOptions{head: head, base: "captured-base"}
 	var reads CommitMessageReads
-	reads.noteHistoryRepository(rowRepo, failedNumber, headFailed, sourceRepo)
-	if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "upstream", "widgets", failedNumber, historyOptions{head: headFailed}); err == nil {
-		t.Fatalf("expected 502 history failure at %s", headFailed)
+	_, failed := reads.read(t.Context(), noPageWaits{}, client, token, "upstream", "widgets", 19, options)
+	var status *githubapp.StatusError
+	if !errors.As(failed, &status) || status.Status != http.StatusBadGateway {
+		t.Fatalf("history answered %v, want its 502", failed)
 	}
-
-	source, err := reads.HistoryReadError(rowRepo, failedNumber, headFailed)
-	var statusErr *githubapp.StatusError
-	if source != sourceRepo || !errors.As(err, &statusErr) || statusErr.Status != http.StatusBadGateway {
-		t.Fatalf("HistoryReadError(%s, %d, %s) = (%q, %v); want (%q, 502)", rowRepo, failedNumber, headFailed, source, err, sourceRepo)
+	key := historyKeyFor(source, 19, options)
+	if got := reads.reads[key].failed(); got != failed {
+		t.Fatalf("exact completed outcome = %v, want the original failure %v", got, failed)
 	}
-	if source, err := reads.HistoryReadError(rowRepo, failedNumber, headOther); source != rowRepo || err != nil {
-		t.Fatalf("HistoryReadError at an unread head = (%q, %v); want (%q, nil)", source, err, rowRepo)
+	for _, changed := range []historyKey{
+		historyKeyFor(source, 19, historyOptions{head: head, base: "other-base"}),
+		historyKeyFor(source, 19, historyOptions{head: "other-head", base: options.base}),
+		historyKeyFor(source, 19, historyOptions{head: head, base: options.base, via: "acme/widgets"}),
+	} {
+		if got := reads.reads[changed].failed(); got != nil {
+			t.Errorf("another captured identity %+v borrowed %v", changed, got)
+		}
 	}
-	source, err = reads.HistoryReadError(rowRepo, failedNumber, "")
-	statusErr = nil
-	if source != sourceRepo || !errors.As(err, &statusErr) || statusErr.Status != http.StatusBadGateway {
-		t.Fatalf("HistoryReadError with an empty head = (%q, %v); want (%q, 502)", source, err, sourceRepo)
+	otherBase := options
+	otherBase.base = "other-base"
+	failureStatus.Store(http.StatusUnprocessableEntity)
+	if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "upstream", "widgets", 19, otherBase); !errors.As(err, &status) || status.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("the changed base answered %v, want its own 422 rather than the first base's 502", err)
 	}
-
+	if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "upstream", "widgets", 19, options); err != failed {
+		t.Fatalf("the original base answered %v after another base failed, want its original error %v", err, failed)
+	}
 	var cancelled CommitMessageReads
-	cancelled.noteHistoryRepository(rowRepo, heldNumber, headCancel, sourceRepo)
-	cancelCtx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := cancelled.read(cancelCtx, noPageWaits{}, client, token, "upstream", "widgets", heldNumber, historyOptions{head: headCancel})
+		_, err := cancelled.read(ctx, noPageWaits{}, client, token, "upstream", "widgets", 20, options)
 		done <- err
 	}()
-	testwait.Receive(t, "the parent's history read to start", entered)
-	if _, err := cancelled.HistoryReadError(rowRepo, heldNumber, headCancel); err != nil {
-		t.Fatalf("a read under way answered %v, want nil", err)
+	testwait.Receive(t, "the history read to start", entered)
+	key = historyKeyFor(source, 20, options)
+	cancelled.mu.Lock()
+	underWay := cancelled.reads[key]
+	cancelled.mu.Unlock()
+	if got := underWay.failed(); got != nil {
+		t.Fatalf("a read under way answered %v", got)
 	}
 	cancel()
-	err = testwait.Receive(t, "the cancelled parent history read", done)
-	close(release)
-	if err == nil {
+	if got := testwait.Receive(t, "the abandoned history", done); got == nil {
 		t.Fatal("the cancelled read answered no error")
 	}
-	if source, err := cancelled.HistoryReadError(rowRepo, heldNumber, headCancel); source != sourceRepo || err != nil {
-		t.Fatalf("an abandoned read at its exact head answered (%q, %v); want (%q, nil)", source, err, sourceRepo)
-	}
-	if source, err := cancelled.HistoryReadError(rowRepo, heldNumber, ""); source != rowRepo || err != nil {
-		t.Fatalf("an abandoned read at an empty head answered (%q, %v); want (%q, nil)", source, err, rowRepo)
+	close(release)
+	if got := cancelled.reads[key].failed(); got != nil {
+		t.Fatalf("an abandoned read answered %v", got)
 	}
 }
 
@@ -624,7 +639,7 @@ func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
 				t.Fatalf("after %s at the head before the push GitHub served %d requests, want the list's one page", step, calls.total())
 			}
 		}
-		if err := reads.ReadError(h.repo, h.number); !errors.Is(err, errCommitListIncomplete) {
+		if err := reads.reads[historyKeyFor(h.repo, h.number, historyOptions{head: before, base: h.base})].failed(); !errors.Is(err, errCommitListIncomplete) {
 			t.Fatalf("the request's memo holds the read's error as %v, want the incomplete history", err)
 		}
 		messages, err := read(h.headSHA())
@@ -1018,4 +1033,103 @@ func TestAPinnedShortListComparisonMustBeWholeAndRetryableWhileOpen(t *testing.T
 			}
 		})
 	}
+}
+
+func TestHistoryCountContradictionsAndSiblingFailures(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	const base = "0000000000000000000000000000000000000001"
+	t.Run("short list with supplied 10,000 cap fails before exit", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		var listCalls atomic.Int32
+		fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
+			listCalls.Add(1)
+			mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: head, Message: "only one"}}))
+		})
+		client := fake.newTestClient()
+		token := tokenFor(client, "acme/widgets")
+		atCap := githubCommitCap
+		messages, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", 7,
+			historyOptions{head: head, base: base, pull: &pullHistory{commits: &atCap, base: base, head: head, open: true}})
+		if messages != nil || !errors.Is(err, errHistoryAtCap) || !historyRefusedForGood(err) {
+			t.Fatalf("short list at cap answered %q and %v, want errHistoryAtCap refused for good", messages, err)
+		}
+		if got := listCalls.Load(); got != 0 {
+			t.Errorf("short list at cap made %d list calls, want 0", got)
+		}
+	})
+	t.Run("short list with contradictory supplied count fails", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: head, Message: "only one"}}))
+		})
+		client := fake.newTestClient()
+		token := tokenFor(client, "acme/widgets")
+		wantCount := 5
+		messages, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", 7,
+			historyOptions{head: head, base: base, pull: &pullHistory{commits: &wantCount, base: base, head: head, open: true}})
+		if messages != nil || !errors.Is(err, errCommitListIncomplete) {
+			t.Fatalf("contradictory short list answered %q and %v, want errCommitListIncomplete", messages, err)
+		}
+	})
+	t.Run("memo hit with contradictory supplied count fails", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		client := fake.newTestClient()
+		token := tokenFor(client, "acme/widgets")
+		memo := newCommitHistories(64<<20, 16<<20)
+		memo.keep("acme/widgets", base, head, []string{"first", "second"})
+		wantCount := 5
+		messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", 7,
+			historyOptions{head: head, base: base, memo: memo, pull: &pullHistory{commits: &wantCount, base: base, head: head, open: true}})
+		if messages != nil || !errors.Is(err, errCommitListIncomplete) || made != 0 {
+			t.Fatalf("contradictory memo hit answered %q, %d calls, %v; want errCommitListIncomplete in 0 calls", messages, made, err)
+		}
+	})
+	t.Run("nondeadline sibling page failure survives a later history deadline", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		h := &servedHistory{repo: "acme/widgets", number: 8, base: base,
+			history: historyOfLength(8, 750, func(i int) string { return fmt.Sprintf("step %d", i) })}
+		page3Entered := make(chan struct{})
+		page2Go := make(chan struct{})
+		stop, expire := context.WithCancelCause(t.Context())
+		deadlineErr := errors.New("history deadline expired")
+		h.fail = func(w http.ResponseWriter, r *http.Request, what string, page int) bool {
+			if what != "compare" {
+				return false
+			}
+			switch page {
+			case 2:
+				<-page2Go
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprint(w, `{"message":"validation failed"}`)
+				return true
+			case 3:
+				close(page3Entered)
+				<-r.Context().Done()
+				expire(deadlineErr)
+				return true
+			}
+			return false
+		}
+		serveHistory(t, fake, h)
+		client := fake.newTestClient()
+		token := tokenFor(client, "acme/widgets")
+		go func() {
+			<-page3Entered
+			close(page2Go)
+		}()
+		ctx := WithCallSlots(WithHistoryDeadline(t.Context(), stop, nil), make(chan struct{}, 4), 2)
+		messages, _, err := fetchCommitMessagesWithToken(ctx, noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptionsOf(h))
+		var statusErr *githubapp.StatusError
+		if messages != nil || !errors.As(err, &statusErr) || statusErr.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("sibling 422 before deadline answered %q and %v, want 422 preserved", messages, err)
+		}
+		if errors.Is(err, deadlineErr) {
+			t.Errorf("later deadline replaced the sibling 422 error: %v", err)
+		}
+	})
 }

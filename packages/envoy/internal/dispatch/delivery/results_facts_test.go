@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -397,24 +398,57 @@ func TestResolveWritesEachMissingFact(t *testing.T) {
 			t.Fatalf("store the open head whose merge the store missed: %v", err)
 		}
 		pull := map[string]any{
-			"number": number, "title": issue + " the work", "body": "",
+			"number": number, "title": "The work", "body": "", "commits": 1,
 			"html_url": "https://github.com/acme/widgets/pull/66",
 			"state":    "closed", "merged": true, "merged_at": "2026-12-01T00:00:00Z", "merge_commit_sha": merged,
 			"updated_at": "2026-12-01T00:00:00Z",
-			"head":       map[string]any{"ref": "legion/" + issue, "sha": head, "repo": map[string]any{"full_name": repo}},
+			"head":       map[string]any{"ref": "topic", "sha": head, "repo": map[string]any{"full_name": repo}},
 			"base":       map[string]any{"ref": "main"},
 		}
 		fake := newFakeGitHub(t)
 		fake.handle("GET /repos/acme/widgets/pulls/66", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+		var historyStatus atomic.Int32
+		var historyReads atomic.Int32
 		fake.handle("GET /repos/acme/widgets/pulls/66/commits", func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, headCommitJSON(head))
+			historyReads.Add(1)
+			if status := int(historyStatus.Load()); status != http.StatusOK {
+				w.WriteHeader(status)
+				mustEncode(t, w, map[string]string{"message": http.StatusText(status)})
+				return
+			}
+			mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: head, Message: "The work\n\nDispatch: " + issue}}))
 		})
-		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
-		if err := reads.Resolve(ctx, MissingFact{Kind: FactPullRequest, Repo: repo, Number: number}); err != nil {
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor().WithPageWaits(noPageWaits{})}
+		fact := MissingFact{Kind: FactPullRequest, Repo: repo, Number: number}
+		mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-66", nil)
+		for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway} {
+			historyStatus.Store(int32(status))
+			before := historyReads.Load()
+			err := reads.Resolve(ctx, fact)
+			var failed *githubapp.StatusError
+			if !errors.As(err, &failed) || failed.Status != status || errors.Is(err, ErrFactRefused) != (status != http.StatusBadGateway) {
+				t.Fatalf("resolve after history HTTP %d: %v; want the history error and a refusal only for 403 or 404", status, err)
+			}
+			if calls := historyReads.Load() - before; status != http.StatusBadGateway && calls != 1 {
+				t.Errorf("history HTTP %d was asked %d times, want once", status, calls)
+			}
+			if reason, failure, by := mergeUnreadRow(t, ctx, pool, repo, number); reason != string(UnreadReadBound) || failure != "" || by != "delivery-66" {
+				t.Fatalf("history HTTP %d left unread reason %q, failure %q, by %q; want the original unread row", status, reason, failure, by)
+			}
+		}
+		historyStatus.Store(http.StatusOK)
+		before := historyReads.Load()
+		if err := reads.Resolve(ctx, fact); err != nil {
 			t.Fatalf("resolve the merge state of #%d: %v", number, err)
+		}
+		if calls := historyReads.Load() - before; calls != 1 {
+			t.Errorf("after GitHub answered the history, the writer made %d history calls, want one", calls)
 		}
 		if stored, found, err := MergedPullRequestOf(ctx, pool, repo, number, HeadAnswers{}); err != nil || !found || stored.MergeCommitSHA != merged {
 			t.Fatalf("the stored merge of #%d = %+v, %v, %v; want merged as %.7s", number, stored, found, err, merged)
+		}
+		if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+			t.Errorf("the unread results facts after a successful history read = %v, want none", listed)
 		}
 	})
 	t.Run("on branch", func(t *testing.T) {

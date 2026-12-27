@@ -94,11 +94,11 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
-	bases, repos, subjects := pullRequestBases(heads, issueRepo, open, ordered)
+	bases, qualified, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	if len(bases) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, headRepos: repos, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads)}
+	return comparison{bases: bases, headBases: qualified, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads)}
 }
 
 func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -148,14 +148,14 @@ func newestMergedHead(heads []delivery.AttributedHead) int {
 	return newest
 }
 
-func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []string, []headSubject) {
+func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
-	repos := make([]string, 0, len(heads))
+	qualified := make([]headSubject, 0, len(heads))
 	var subjects []headSubject
 	for _, head := range heads {
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
-		repos = append(repos, head.Repo)
+		qualified = append(qualified, headSubject{basis: basis, repo: head.Repo})
 		if open && head.Open {
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
 		}
@@ -165,7 +165,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
 		}
 	}
-	return bases, repos, subjects
+	return bases, qualified, subjects
 }
 
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {

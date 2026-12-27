@@ -21,6 +21,8 @@ import (
 )
 
 var wholeCommitListDowns = []string{
+	"migrations/20261227063659_check_states_attribution_publication.down.sql",
+	"migrations/20261227063658_check_states_attribution_repair.down.sql",
 	"migrations/20261226211209_pull_request_heads_whole_read_facts.down.sql",
 	"migrations/20261226211208_pull_request_heads_read_failed.down.sql",
 	"migrations/20261226211207_pull_request_incomplete_stamp.down.sql",
@@ -404,22 +406,96 @@ func TestAReadUsesTheStoredAttributionOfAnotherIssuesFormerHead(t *testing.T) {
 // unknown for read_failed, since the settler reads nothing of GitHub.
 func TestTheFlipOwesTheCreditedIssuesStates(t *testing.T) {
 	t.Parallel()
-	r := newSettlingMarksRig(t, 1)
-	r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			event_at, checked_at, attribution_whole_read_at)
-		values ($1, 70, $2, 'legion/work', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), clock_timestamp())`,
-		marksOwnRepo, formerA)
-	eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "pass", formerA)
-	wantEventSet(t, "the pass at the proven head", r.settle(t),
-		stateWant{"k1", formerA, "yes", ""}, stateWant{"k2", formerA, "no", "no_result"})
-	rollBackTheWholeCommitList(t, r.database)
-	before := lastMark(t, r.database)
-	if err := r.database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate over the row the release before left: %v", err)
+	for _, oldSettler := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older-settler-consumes-marks=%t", oldSettler), func(t *testing.T) {
+			r := newSettlingMarksRig(t, 1)
+			r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					event_at, checked_at, attribution_whole_read_at)
+				values ($1, 70, $2, 'legion/work', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), clock_timestamp())`,
+				marksOwnRepo, formerA)
+			eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "pass", formerA)
+			wantEventSet(t, "the pass at the proven head", r.settle(t),
+				stateWant{"k1", formerA, "yes", ""}, stateWant{"k2", formerA, "no", "no_result"})
+			rollBackTheWholeCommitList(t, r.database)
+			before := lastMark(t, r.database)
+			if err := r.database.Migrate(context.Background()); err != nil {
+				t.Fatalf("migrate over the row the release before left: %v", err)
+			}
+			requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
+			if oldSettler {
+				r.exec(t, `delete from check_states_owed where issue_key = 'ACME-1'`)
+				r.exec(t, `update check_state_serials set basis_owed = null, verification_serial = serial,
+					parent_verification_owed = null where issue_key = 'ACME-1'`)
+			}
+			wantEventSet(t, "the settle the flip owed", r.settle(t),
+				stateWant{"k1", formerA, "unknown", "read_failed"}, stateWant{"k2", formerA, "unknown", "read_failed"})
+		})
 	}
-	requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
-	wantEventSet(t, "the settle the flip owed", r.settle(t),
-		stateWant{"k1", formerA, "unknown", "read_failed"}, stateWant{"k2", formerA, "unknown", "read_failed"})
+	t.Run("older-settler-overwrites-publication", func(t *testing.T) {
+		r := newSettlingMarksRig(t, 1)
+		r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+				event_at, checked_at, attribution_whole_read_at)
+			values ($1, 70, $2, 'legion/work', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), clock_timestamp())`,
+			marksOwnRepo, formerA)
+		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "pass", formerA)
+		wantEventSet(t, "the pass at the proven head", r.settle(t),
+			stateWant{"k1", formerA, "yes", ""}, stateWant{"k2", formerA, "no", "no_result"})
+		rollBackTheWholeCommitList(t, r.database)
+		if err := r.database.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate over the row the release before left: %v", err)
+		}
+		wantEventSet(t, "the new settler repairs the publication", r.settle(t),
+			stateWant{"k1", formerA, "unknown", "read_failed"}, stateWant{"k2", formerA, "unknown", "read_failed"})
+		r.exec(t, `update check_states set state = 'yes', reason = '' where issue_key = 'ACME-1' and check_block_id = 'k1'`)
+		r.exec(t, `update check_state_serials set serial = serial + 1, verification_serial = serial + 1 where issue_key = 'ACME-1'`)
+		wantEventSet(t, "the publication trigger owes new-semantics repair again", r.settle(t),
+			stateWant{"k1", formerA, "unknown", "read_failed"})
+	})
+	t.Run("late-invalidation-stays-owed", func(t *testing.T) {
+		r := newSettlingMarksRig(t, 1)
+		r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+				event_at, checked_at)
+			values ($1, 70, $2, 'legion/work', 'main', 'open', 'ACME-1', 'commit_message', now(), now())`,
+			marksOwnRepo, formerA)
+		r.exec(t, `update pull_request_heads set attribution_complete = false where repo = $1 and number = 70`, marksOwnRepo)
+		r.exec(t, `delete from check_states_owed where issue_key = 'ACME-1'`)
+		r.exec(t, `insert into check_states_attribution_owed (issue_key) values ('ACME-1')`)
+		injected := false
+		r.settler.hooks.afterCompute = func(issue string) {
+			if issue == "ACME-1" && !injected {
+				injected = true
+				r.exec(t, `insert into check_states_attribution_owed (issue_key) values ('ACME-1')`)
+			}
+		}
+		defer func() { r.settler.hooks.afterCompute = nil }()
+		more, err := r.settler.settleRound(t.Context(), "ACME-1")
+		if err != nil || !more {
+			t.Fatalf("settleRound answered more=%t, err=%v; want the mark added during compute still owed", more, err)
+		}
+		var left int
+		if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_attribution_owed where issue_key = 'ACME-1'`).Scan(&left); err != nil || left != 1 {
+			t.Fatalf("attribution repair marks left = %d (err %v), want 1", left, err)
+		}
+	})
+	t.Run("already-incomplete-credit-recovers", func(t *testing.T) {
+		r := newSettlingMarksRig(t, 1)
+		r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+				event_at, checked_at, attribution_whole_read_at)
+			values ($1, 70, $2, 'legion/work', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), clock_timestamp())`,
+			marksOwnRepo, formerA)
+		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "pass", formerA)
+		wantEventSet(t, "initial published yes", r.settle(t),
+			stateWant{"k1", formerA, "yes", ""}, stateWant{"k2", formerA, "no", "no_result"})
+		rollBackTheWholeCommitList(t, r.database)
+		r.exec(t, `update pull_request_heads set attribution_complete = false where repo = $1 and number = 70`, marksOwnRepo)
+		r.exec(t, `delete from check_states_owed where issue_key = 'ACME-1'`)
+		if err := r.database.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate over already-incomplete credited row: %v", err)
+		}
+		r.exec(t, `delete from check_states_owed where issue_key = 'ACME-1'`)
+		wantEventSet(t, "already-incomplete credit still repairs", r.settle(t),
+			stateWant{"k1", formerA, "unknown", "read_failed"}, stateWant{"k2", formerA, "unknown", "read_failed"})
+	})
 }
 
 const (
@@ -832,7 +908,8 @@ func refreshStoredHead(t *testing.T, rig *diagnosticsRig, repo string, number in
 	t.Helper()
 	ctx := delivery.WithReadID(t.Context(), by)
 	deps := rig.served.deps
-	return deps.Attributor.RefreshPullRequestHead(ctx, deps.Store.Pool, deps.resultsGitHub(), deps.Events, nil, repo, number, rig.clock.now())
+	_, err := deps.Attributor.RefreshPullRequestHead(ctx, deps.Store.Pool, deps.resultsGitHub(), deps.Events, nil, repo, number, rig.clock.now())
+	return err
 }
 
 // A cut copy of the same event keeps the checked time and rule. It makes the credit incomplete.
@@ -1240,4 +1317,81 @@ func TestAnUnreadableLinkedPassIsNotRuledOutByAnOlderOwnHeadAtTheSameCommit(t *t
 			t.Errorf("the recorded linked pass stands %+v, want unknown for repository_unreadable in %s", pass.CommitStands, parityLinkedRepo)
 		}
 	})
+}
+
+func TestAnIssueWithNoRepositoryPlacesEachDerivedCIResultAtItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "NOREPO", nil)
+		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+		storeParityHead(t, rig.stack.rig.database, 61, unheadedCommit, rig.issue, rig.clock.now().Add(-2*time.Hour))
+		if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+				title, url, event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at)
+			values ($1, 62, $2, 'legion/x', 'main', 'open', $3, 'commit_message', 'Tidy the build',
+				'https://github.com/' || $1 || '/pull/62', $4, $4, $5, true, clock_timestamp())`,
+			parityLinkedRepo, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour), delivery.AttributionRuleVersion); err != nil {
+			t.Fatal(err)
+		}
+		clearRepository(t, rig)
+		rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
+		rig.stack.record.webhook(parityLinkedRepo, unheadedCommit, ciCheckRun, 12, "completed", "failure", ciRunCompletedAt)
+		read, _ := rig.read(t, caller, "derived CI for two repositories sharing one commit without an own repository")
+		check := checkOf(t, read, "c1")
+		wantPR := map[string]int{"ci-run:11": 61, "ci-run:12": 62}
+		for _, result := range check.Results {
+			want, expected := wantPR[result.ID]
+			if !expected {
+				continue
+			}
+			if result.CommitStands == nil || result.CommitStands.Answer != model.CommitAtBasis ||
+				result.CommitStands.Basis == nil || result.CommitStands.Basis.PullRequest == nil ||
+				*result.CommitStands.Basis.PullRequest != want {
+				t.Errorf("%s stands %+v, want PR #%d of its own repository", result.ID, result.CommitStands, want)
+			}
+			delete(wantPR, result.ID)
+		}
+		if len(wantPR) != 0 {
+			t.Errorf("missing derived CI results %v from %+v", wantPR, check.Results)
+		}
+	})
+}
+
+func TestEqualSHAUnprovenBasesAreIndependentOfLearnedOrder(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, openNewer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("open-newer=%t", openNewer), func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiscoveryRig(t, appKey, "ORD")
+				rig.upload(t, parityBeforeMergeCheck)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				rig.record(t, "fail at proven", "k1", "fail", headCommit)
+				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-3*time.Hour))
+				mergedAt, openAt := time.Hour, time.Duration(0)
+				if openNewer {
+					mergedAt, openAt = time.Duration(0), time.Hour
+				}
+				storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+					issueMerge{62, unheadedCommit, "work/62", "main", unprovenOlderMerge, true, true, mergedAt})
+				storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 63, "open", unheadedCommit, rig.issue)
+				if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+					update pull_request_heads set event_at = $2, checked_at = $2 where repo = $1 and number = 63`,
+					parityRepo, mergedHeadsAt.Add(openAt)); err != nil {
+					t.Fatal(err)
+				}
+				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+				read, _ := rig.read(t, caller, "equal-SHA merged and open unproven rows beside a failing proven head")
+				check := checkOf(t, read, "k1")
+				if check.PassStands.Answer != model.PassStandsUnknown {
+					t.Errorf("k1 stands %+v, want unknown in both learned orders (unproven open #63 is a subject matching the pass)", check.PassStands)
+				}
+				pass := resultRead(t, read, "k1", rig.ids[passAtUnheaded])
+				if pass.CommitStands == nil || pass.CommitStands.Answer != model.CommitUnknown || pass.CommitStands.Reason != model.ReasonReadFailed {
+					t.Errorf("pass at shared unproven SHA stands %+v, want unknown/read_failed", pass.CommitStands)
+				}
+			})
+		})
+	}
 }

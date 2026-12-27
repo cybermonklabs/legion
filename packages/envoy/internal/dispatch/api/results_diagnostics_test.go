@@ -748,11 +748,16 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 	appKey := fixtureAppPEM(t)
 	failed := fmt.Sprintf("pull request 42 at %.7s", headCommit)
 	t.Run("a subject whose check runs answer 500", func(t *testing.T) {
-		rig := newDiagnosticsRig(t, appKey, "NSA", legacyServing(nil))
+		records := newListenerCIRig(t)
+		rig := newDiagnosticsRig(t, appKey, "NSA", legacyServing(func(options *testServerOptions) {
+			options.ciRecords = records.reader
+		}))
 		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 		storeParityHead(t, rig.stack.rig.database, 41, unreadRunsCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-		rig.stack.github.listsRuns(headCommit, completedRun(1, ciCheckRun, "failure"))
+		run := completedRun(1, ciCheckRun, "failure")
+		rig.stack.github.listsRuns(headCommit, run)
+		deliverListenerCIRuns(t, records, parityRepo, 42, headCommit, []map[string]any{run})
 		rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
 			if key != parityCheckRuns+" of "+parityRepo || r.PathValue("sha") != unreadRunsCommit {
 				return false
@@ -794,7 +799,7 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 				t.Errorf("the read writes a cause line though no answer of k1 rests on a read that failed: %v", line)
 			}
 		}
-		body, reader, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil, nil)
+		body, reader, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil)
 		if err != nil || len(body.Checks) != 1 {
 			t.Fatalf("read the issue's checks again: %+v, %v", body.Checks, err)
 		}

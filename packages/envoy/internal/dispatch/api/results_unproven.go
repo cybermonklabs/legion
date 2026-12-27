@@ -60,12 +60,21 @@ func (c comparison) unprovenAt(repo string, basis model.CheckBasis) string {
 	if !named {
 		return ""
 	}
+	cause, held := c.unproven[key]
+	if !held {
+		return ""
+	}
+	return cmp.Or(reasonOf([]readCause{cause}), model.ReasonReadFailed)
+}
+
+func (c comparison) unprovenRead(repo string, basis model.CheckBasis) readCause {
+	key, _ := basisKeyOf(repo, basis)
 	return c.unproven[key]
 }
 
 func (c comparison) unprovenNonSubject(repo string, basis model.CheckBasis) bool {
 	key, named := basisKeyOf(repo, basis)
-	if !named || c.unproven[key] == "" {
+	if _, unproven := c.unproven[key]; !named || !unproven {
 		return false
 	}
 	return !slices.ContainsFunc(c.subjects, func(subject headSubject) bool {
@@ -74,21 +83,20 @@ func (c comparison) unprovenNonSubject(repo string, basis model.CheckBasis) bool
 	})
 }
 
-func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]string {
+func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]readCause {
 	if c.at != noCommitNamed {
 		return nil
 	}
-	var unproven map[basisKey]string
+	var unproven map[basisKey]readCause
 	for _, head := range heads {
 		if head.Proven {
 			continue
 		}
 		if unproven == nil {
-			unproven = map[basisKey]string{}
+			unproven = map[basisKey]readCause{}
 		}
-		cause := c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete, head.Refused)
-		c.met(cause)
-		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] = cmp.Or(reasonOf([]readCause{cause}), model.ReasonReadFailed)
+		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] =
+			c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete, head.Refused)
 	}
 	return unproven
 }

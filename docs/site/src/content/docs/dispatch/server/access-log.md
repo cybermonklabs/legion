@@ -32,7 +32,7 @@ Use `log_id` to join the request line to the results cause lines, the result wri
 
 A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:
 one line for each cause the read met reading that check, written once however many checks it serves.
-The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
+The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, which identify it; `base` and `via`, which distinguish comparison or token routes where recorded; `object_kind`, `object_name`, `object_id` and `attempt`, which identify a CI repair object or workflow attempt; `checks`, the block IDs of the checks the cause served; and `error`.
 For a stored unread fact, `earlier_at` and `earlier_error` come from the stored row, with `earlier_log_id` when the writer recorded an ID.
 When the database marks a pull request head incomplete because it lacks proof of a whole history read, it records `judged before the whole commit-history read` without an ID.
 An incomplete head without a stored stamp supplies none of the three fields.

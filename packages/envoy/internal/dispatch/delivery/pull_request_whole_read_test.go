@@ -204,9 +204,16 @@ const (
 	    or (state = 'merged' and checked_at is null))
 	order by checked_at nulls first, repo, number
 	limit $2`
+	releaseBeforeRecordAnswered = `
+		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
+		on conflict (repo, sha) do update
+			set not_before = case
+				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
+				else greatest(commit_pull_reads.not_before, excluded.not_before)
+			end, answered = true`
 )
 
-type wholeReadRow struct {
+type wholeHistoryReadRow struct {
 	head, base, issue, source string
 	complete, marked, checked bool
 	rule                      int
@@ -215,9 +222,9 @@ type wholeReadRow struct {
 	decided                   *bool
 }
 
-func readWholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) wholeReadRow {
+func readWholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) wholeHistoryReadRow {
 	t.Helper()
-	var row wholeReadRow
+	var row wholeHistoryReadRow
 	if err := pool.QueryRow(ctx, `
 		select head_sha, base_ref, coalesce(issue_key, ''), attribution_source, attribution_complete,
 			attribution_whole_read_at is not null, checked_at is not null, attribution_rule,
@@ -230,17 +237,18 @@ func readWholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return row
 }
 
-func (r wholeReadRow) keysAt(head string) bool {
+func (r wholeHistoryReadRow) keysAt(head string) bool {
 	return r.keysHead != nil && *r.keysHead == head && r.trailers != nil && r.mentions != nil
 }
 
-func (r wholeReadRow) historyDecided() bool { return r.decided != nil && *r.decided }
+func (r wholeHistoryReadRow) historyDecided() bool { return r.decided != nil && *r.decided }
 
 func historyWrite(number int, issue *string, source attributionSource, head, base string, at time.Time, keys *commitKeys, decided bool) PullRequestHead {
 	write := attributedHeadRow(number, issue, source)
 	write.HeadSHA, write.BaseRef = head, base
 	write.EventAt, write.CheckedAt = &at, &at
 	write.historyKeys, write.historyDecided = keys, decided
+	write.historyBase = fmt.Sprintf("%08x%032x", number, 0)
 	write.readInputs = &standsForNoInputs
 	return write
 }
@@ -531,9 +539,8 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Run("a legacy commit read is not stored coverage", func(t *testing.T) {
 		const repo = "acme/widgets"
 		commit := sha("c")
-		exec("the release before records an answered commit read", `
-			insert into commit_pull_reads (repo, sha, not_before, answered)
-			values ($1, $2, now() + interval '1 hour', true)`, repo, commit)
+		now := time.Now()
+		exec("the release before records an answered commit read", releaseBeforeRecordAnswered, repo, commit, now.Add(time.Hour), false, now)
 		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || len(coverage) != 0 {
 			t.Fatalf("coverage after the release before's answer = %v, %v; want no coverage", coverage, err)
 		}
@@ -549,6 +556,10 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		}
 		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || !coverage[commit].Read {
 			t.Fatalf("coverage after GitHub answered = %v, %v; want read coverage", coverage, err)
+		}
+		exec("the release before records the same commit again", releaseBeforeRecordAnswered, repo, commit, now.Add(2*time.Hour), false, now)
+		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || !coverage[commit].Read {
+			t.Fatalf("coverage after the release before wrote again = %v, %v; want this build's read coverage", coverage, err)
 		}
 		if got := reads.Load(); got != 1 {
 			t.Fatalf("the writer made %d reads of the commit's pull requests, want one", got)
@@ -648,7 +659,51 @@ func TestTheCommitKeysFollowTheHeadAndBaseTheRowEndsWith(t *testing.T) {
 		if got.head != "h2" || !got.keysAt("h2") || !slices.Equal(got.trailers, []string{issue}) || got.historyDecided() {
 			t.Errorf("#962 after a complete copy of the replaced head = %+v, want it at h2 with h2's keys and not history decided", got)
 		}
+		if got.issue != issue || got.source != string(sourceCommitMessage) || !got.complete || !got.marked {
+			t.Errorf("#962 kept h2 with attribution %+v, want h2's proven credit %s, never the replaced head's credit %s", got, issue, other)
+		}
 	})
+}
+
+func TestAStoredForkHistoryDoesNotProveAnInstalledParent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	forkIssue := seedHeadIssue(t, ctx, pool, 943)
+	parentIssue := seedHeadIssue(t, ctx, pool, 944)
+	const sha = "31313131313131313131313131313131313131a2"
+	at := time.Now().UTC().Add(-time.Hour)
+	stored := historyWrite(31, &forkIssue, sourceCommitMessage, sha, "main", at,
+		&commitKeys{trailers: []string{forkIssue}, mentions: []string{forkIssue}}, true)
+	if err := UpsertPullRequestHead(ctx, pool, nil, stored); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(31, "Tidy the popup", "work", sha, "open")
+	pull["commits"] = 1
+	pull["base"].(map[string]any)["sha"] = "parent-base"
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	var parentReads atomic.Int32
+	fake.handle("GET /repos/upstream/widgets/pulls/31/commits", func(w http.ResponseWriter, _ *http.Request) {
+		parentReads.Add(1)
+		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: sha, Message: "fix: the popup\n\nDispatch: " + parentIssue}}))
+	})
+	read, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), &CommitMessageReads{}, HeadAnswers{}, forkRepo, sha, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Heads) != 1 {
+		t.Fatalf("read %d heads, want the installed parent's pull request", len(read.Heads))
+	}
+	head := read.Heads[0]
+	if head.Repo != forkRepo || creditedTo(head.IssueKey) != parentIssue || !head.AttributionComplete {
+		t.Errorf("installed parent's attribution = %+v, want its own history's proven credit %s, not the fork history's %s", head, parentIssue, forkIssue)
+	}
+	if got := parentReads.Load(); got != 1 {
+		t.Errorf("read the parent's history %d times, want once: the fork's stored keys prove no parent history", got)
+	}
 }
 
 func historyWhoseComparisonFails(number int, title string, fail func(w http.ResponseWriter)) *servedHistory {
@@ -738,7 +793,8 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	}
 	refresh := func(t *testing.T, client *githubapp.Client, h *servedHistory, now time.Time) error {
 		t.Helper()
-		return attributor().RefreshPullRequestHead(WithReadID(ctx, "the refresh"), pool, client, nil, nil, deliveryRepo, h.number, now)
+		_, err := attributor().RefreshPullRequestHead(WithReadID(ctx, "the refresh"), pool, client, nil, nil, deliveryRepo, h.number, now)
+		return err
 	}
 	judged := func(t *testing.T, h *servedHistory, credited string, source attributionSource) {
 		t.Helper()
@@ -898,8 +954,8 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	})
 }
 
-// The writer keeps the stored whole history's credit when GitHub fails to compare it again.
-// A later results read finds the refreshed proof in the store without a GitHub answer of its own.
+// Both refreshes keep the stored whole history's credit when GitHub fails to compare it again.
+// The standalone read and the stored writer's answer agree. Only the writer updates the row.
 func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -915,8 +971,27 @@ func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
 	client := fake.newTestClient()
 	attributor := NewAttributor().WithMergeWindow([]string{deliveryRepo})
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now); err != nil {
-		t.Fatalf("refresh #988: %v", err)
+	read, err := attributor.ReadPullRequestHead(ctx, pool, client, &CommitMessageReads{}, deliveryRepo, 988, now, HeadAnswers{})
+	if err != nil || len(read.Heads) != 1 {
+		t.Fatalf("the read-only refresh of #988 = %+v, %v; want its one head", read, err)
+	}
+	if answer := read.Heads[0]; !answer.AttributionComplete || answer.CheckedAt == nil || creditedTo(answer.IssueKey) != issue ||
+		answer.AttributionSource != string(sourceCommitMessage) {
+		t.Errorf("the read-only refresh answers #988 as %+v, want it complete and read, credited to %s from its stored keys' trailer", answer, issue)
+	}
+	var answers HeadAnswers
+	answers.Add(read)
+	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
+	if err != nil {
+		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
+	}
+	refreshed, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now)
+	if err != nil {
+		t.Fatalf("the writer's refresh of #988: %v", err)
+	}
+	var failed *githubapp.StatusError
+	if outcome := refreshed.HistoryRead(); outcome.Repo != deliveryRepo || !errors.As(outcome.Err, &failed) || failed.Status != http.StatusInternalServerError {
+		t.Errorf("the writer's refresh records history from %q with error %v, want %s and HTTP 500 even though stored keys proved the attribution", outcome.Repo, outcome.Err, deliveryRepo)
 	}
 	if got := readWholeReadRow(t, ctx, pool, 988); !got.complete || !got.marked || !got.checked || got.issue != issue ||
 		got.source != string(sourceCommitMessage) {
@@ -929,6 +1004,9 @@ func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
 	if err != nil || len(stored) != 1 || stored[0].Number != 988 || !stored[0].Proven || stored[0].Refused ||
 		stored[0].CheckedAt == nil || !stored[0].CheckedAt.Equal(now) {
 		t.Fatalf("read the stored heads of %s: %+v, %v; want #988 proven and checked at %s", issue, stored, err, now)
+	}
+	if got, want := describeAttributedHeads(laid), describeAttributedHeads(stored); got != want {
+		t.Errorf("the read-only read lays %s's heads as %s, want the writer's %s", issue, got, want)
 	}
 }
 
@@ -1014,7 +1092,7 @@ func TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete(t *testing.T) {
 	}
 	t.Run("control: GitHub's answer that names no head repository, a deleted fork's", func(t *testing.T) {
 		proven(t, 973)
-		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 973, time.Now()); err != nil {
+		if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 973, time.Now()); err != nil {
 			t.Fatalf("refresh #973: %v", err)
 		}
 		if got := readWholeReadRow(t, ctx, pool, 973); !got.complete || !got.marked || !got.checked || got.issue != "" || got.source != string(sourceNone) {
@@ -1526,18 +1604,25 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			})
 			client := fake.newTestClient()
 			attributor := NewAttributor()
-			check := func(why string, refused, proven bool) {
+			check := func(why string, answers HeadAnswers, refused, proven bool) {
 				t.Helper()
-				heads, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+				heads, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
 				if err != nil || len(heads) != 1 || heads[0].Refused != refused || heads[0].Proven != proven {
 					t.Fatalf("%s: heads %+v, %v; want one head refused %t, proven %t", why, heads, err, refused, proven)
 				}
 			}
 			readCtx := WithReadID(ctx, "the transient history read")
-			if err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
+			pulls, err := attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, now, HeadAnswers{})
+			if err != nil || len(pulls.Heads) != 1 {
+				t.Fatalf("read the parent's transient history: %+v, %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			check("the read-only transient answer", answers, false, false)
+			if _, err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
 				t.Fatalf("write the parent's transient history: %v", err)
 			}
-			check("the stored transient answer", false, false)
+			check("the stored transient answer", HeadAnswers{}, false, false)
 			failedAt, checkedAt := readFailedAt(t, ctx, pool, parentRepo, number)
 			if failedAt == nil || checkedAt == nil || !failedAt.Equal(now) || !checkedAt.Equal(now) {
 				t.Fatalf("failure/read times %v/%v; want both %s", failedAt, checkedAt, now)
@@ -1551,7 +1636,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 				ReadVia: forkRepo, CheckedAt: row.checkedAt}, now.Add(time.Minute)); err != nil {
 				t.Fatalf("record a later failed reconcile read: %v", err)
 			}
-			check("after a later failure note", false, false)
+			check("after a later failure note", HeadAnswers{}, false, false)
 			due, err = listDueParentPullRequests(ctx, pool, now, ParentPullRequestBatch)
 			if err != nil || len(due) != 1 {
 				t.Fatalf("parent rows due at the cadence: %+v, %v; want this parent", due, err)
@@ -1560,7 +1645,17 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			stage.Store(1)
 			next := now.Add(2 * time.Minute)
 			readCtx = WithReadID(ctx, "the later answer")
-			err = attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, next)
+			pulls, err = attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, next, HeadAnswers{})
+			if outcome == "pull request refused" {
+				if !errors.Is(err, ErrPullRequestNotFound) {
+					t.Fatalf("the read-only refusal: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("the read-only later answer: %v", err)
+			}
+			answers.Add(pulls)
+			check("the read-only later answer", answers, outcome != "whole history", outcome == "whole history")
+			_, err = attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, next)
 			if outcome == "pull request refused" {
 				if !errors.Is(err, ErrPullRequestNotFound) {
 					t.Fatalf("the writer's refusal: %v", err)
@@ -1568,7 +1663,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			} else if err != nil {
 				t.Fatalf("the writer's later answer: %v", err)
 			}
-			check("the stored later answer", outcome != "whole history", outcome == "whole history")
+			check("the stored later answer", HeadAnswers{}, outcome != "whole history", outcome == "whole history")
 			if failedAt, _ := readFailedAt(t, ctx, pool, parentRepo, number); failedAt != nil {
 				t.Fatalf("the later answer retains failed read %v; want none", failedAt)
 			}
@@ -1580,7 +1675,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 				PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA}, transientAt, context.DeadlineExceeded); err != nil {
 				t.Fatalf("stamp a transient pull-read failure after the refusal: %v", err)
 			}
-			check("the transient pull read after refusal", false, false)
+			check("the transient pull read after refusal", HeadAnswers{}, false, false)
 			failedAt, checkedAt = readFailedAt(t, ctx, pool, parentRepo, number)
 			if failedAt == nil || checkedAt == nil || !failedAt.Equal(transientAt) || !checkedAt.Equal(transientAt) {
 				t.Fatalf("the transient pull-read stamp retains failure/read times %v/%v; want both %s", failedAt, checkedAt, transientAt)
@@ -1764,7 +1859,7 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 
 var wholeCommitListMigrations = []int{20261226211204, 20261226211205, 20261226211206}
 
-var wholeReadMigrations = []int{20261226211204, 20261226211205, 20261226211206, 20261226211207, 20261226211208, 20261226211209}
+var wholeReadMigrations = []int{20261226211204, 20261226211205, 20261226211206, 20261226211207, 20261226211208, 20261226211209, 20261227063658, 20261227063659}
 
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()

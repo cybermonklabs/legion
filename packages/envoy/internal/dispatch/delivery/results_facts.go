@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -504,19 +505,20 @@ var ErrFactRefused = errors.New("GitHub refused the read of a fact a results ans
 //   - FactDefaultBranch: the repository (GET /repos/{o}/{r}), stored by RecordDefaultBranch;
 //   - FactCommitPulls: the commit's pull requests (Attributor.ReadThroughCommitPulls), then
 //     RecordCommitPullCoverage;
-//   - FactPullRequest: the pull request (Attributor.RefreshPullRequestHead), whose answer deletes
-//     the row of pull_request_merge_unread;
+//   - FactPullRequest: the pull request (Attributor.RefreshPullRequestHead). A successful
+//     refresh with no history error deletes the row of pull_request_merge_unread;
 //   - FactOnBranch: the branch's stored tip, else its tip from GitHub (RecordBranchTip), then the
 //     compare at that tip (ReadCommitOnBranchAt);
 //   - FactHolds: ReadCommitHolds.
 //
 // A refusal (ErrFactRefused) stores the repository's refusal where the App cannot read the
 // repository (RecordRepositoryRefused) and returns an error that wraps ErrFactRefused and GitHub's.
-// Any other failure stores nothing and returns the read's error, which a permit refused on the
-// context (ErrSendAllowanceSpent) is.
+// Any other failure returns the read's error and does not clear an unread row.
 func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	now := r.now()
 	var err error
+	refusedRepo := fact.Repo
+	var historyRefused bool
 	switch fact.Kind {
 	case FactDefaultBranch:
 		var answer githubapp.RepositoryAnswer
@@ -528,8 +530,16 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 			return RecordCommitPullCoverage(ctx, r.Pool, fact.Repo, fact.Commit, "read", now)
 		}
 	case FactPullRequest:
-		if err = r.Attributor.RefreshPullRequestHead(ctx, r.Pool, r.GitHub, r.Events, nil, fact.Repo, fact.Number, now); err == nil {
-			return clearMergeUnread(ctx, r.Pool, fact.Repo, fact.Number)
+		var head PullRequestHead
+		if head, err = r.Attributor.RefreshPullRequestHead(ctx, r.Pool, r.GitHub, r.Events, nil, fact.Repo, fact.Number, now); err == nil {
+			history := head.HistoryRead()
+			err = history.Err
+			if err == nil {
+				return clearMergeUnread(ctx, r.Pool, fact.Repo, fact.Number)
+			}
+			refusedRepo = cmp.Or(history.Repo, fact.Repo)
+			var status *githubapp.StatusError
+			historyRefused = errors.As(err, &status) && (status.Status == http.StatusForbidden || status.Status == http.StatusNotFound)
 		}
 	case FactOnBranch:
 		var tip string
@@ -545,11 +555,11 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	default:
 		return fmt.Errorf("resolve %s: no read answers a fact of this kind", fact)
 	}
-	if !PullRequestRefused(err) && !errors.Is(err, githubapp.ErrNoBranch) {
+	if !historyRefused && !PullRequestRefused(err) && !errors.Is(err, githubapp.ErrNoBranch) {
 		return fmt.Errorf("read %s: %w", fact, err)
 	}
 	if RepositoryUnreadable(err) && !pairFailure(err) {
-		if stored := RecordRepositoryRefused(ctx, r.Pool, fact.Repo, causeText(err), "repository_read"); stored != nil {
+		if stored := RecordRepositoryRefused(ctx, r.Pool, refusedRepo, causeText(err), "repository_read"); stored != nil {
 			return errors.Join(fmt.Errorf("%w: %s: %w", ErrFactRefused, fact, err), stored)
 		}
 	}

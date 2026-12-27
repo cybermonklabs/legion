@@ -25,11 +25,13 @@ import (
 )
 
 const (
-	commitPullReadsWholeAnswerVersion     = 20261226211204
-	pullRequestHeadsWholeReadVersion      = 20261226211205
-	deliveryPullRequestsWholeReadVersion  = 20261226211206
-	pullRequestHeadsReadFailedVersion     = 20261226211208
-	pullRequestHeadsWholeReadFactsVersion = 20261226211209
+	commitPullReadsWholeAnswerVersion        = 20261226211204
+	pullRequestHeadsWholeReadVersion         = 20261226211205
+	deliveryPullRequestsWholeReadVersion     = 20261226211206
+	pullRequestHeadsReadFailedVersion        = 20261226211208
+	pullRequestHeadsWholeReadFactsVersion    = 20261226211209
+	checkStatesAttributionRepairVersion      = 20261227063658
+	checkStatesAttributionPublicationVersion = 20261227063659
 )
 
 // TestTheWholeCommitListMigrationsLockOneTableEach: the statements of each whole-commit-list
@@ -47,10 +49,14 @@ const (
 func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	tables := map[int]string{
-		commitPullReadsWholeAnswerVersion:     "commit_pull_reads",
-		pullRequestHeadsWholeReadVersion:      "pull_request_heads",
-		deliveryPullRequestsWholeReadVersion:  "delivery_pull_requests",
-		pullRequestHeadsWholeReadFactsVersion: "pull_request_heads",
+		commitPullReadsWholeAnswerVersion:        "commit_pull_reads",
+		pullRequestHeadsWholeReadVersion:         "pull_request_heads",
+		deliveryPullRequestsWholeReadVersion:     "delivery_pull_requests",
+		pullRequestIncompleteStampVersion:        "pull_request_heads",
+		pullRequestHeadsReadFailedVersion:        "pull_request_heads",
+		checkStatesAttributionRepairVersion:      "check_states_attribution_owed",
+		checkStatesAttributionPublicationVersion: "check_state_serials",
+		pullRequestHeadsWholeReadFactsVersion:    "pull_request_heads",
 	}
 	for _, migration := range shippedMigrations(t) {
 		table, named := tables[migration.Version]
@@ -586,6 +592,29 @@ func TestTheWholeReadFactsMigrationCapsTheUnprovenRowsAbove18(t *testing.T) {
 		}
 	}
 
+	t.Run("an old-build incomplete update over a proven row caps rule 20 to 18 without reopening refusal stamps", func(t *testing.T) {
+		exec(t, "this build proves #5", `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+				title, event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at)
+			values ('acme/widgets', 5, 'h5', 'main', 'open', 'ACME-2', 'commit_message', 'Five', $1, $1, 20, true, $1)`, provedAt)
+		exec(t, "an old-build equal-time edited webhook fails history", `
+			update pull_request_heads set title = title, attribution_complete = false
+			where repo = 'acme/widgets' and number = 5`)
+		if got := read(t, 5); got.complete || got.markedAt != nil || got.rule != 18 {
+			t.Errorf("#5 after old-build incomplete write = complete %v, marked %v, rule %d; want incomplete, unmarked, rule 18",
+				got.complete, got.markedAt != nil, got.rule)
+		}
+		exec(t, "this build stamps #6 refused for good at rule 20", `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+				title, event_at, checked_at, attribution_rule, attribution_complete,
+				attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at)
+			values ('acme/widgets', 6, 'h6', 'main', 'open', 'ACME-2', 'commit_message', 'Six', $1, $1, 20, false,
+				'read-6', 'Not Found', $1)`, provedAt)
+		if got := read(t, 6); got.complete || got.markedAt != nil || got.rule != 20 {
+			t.Errorf("#6 permanent refusal stamp = complete %v, marked %v, rule %d; want incomplete, unmarked, rule 20",
+				got.complete, got.markedAt != nil, got.rule)
+		}
+	})
 	t.Run("its schema is a fresh database's", func(t *testing.T) {
 		fresh := openEmptyTestStore(t)
 		if err := fresh.Migrate(ctx); err != nil {
@@ -750,7 +779,7 @@ func TestAMainBaseDatabaseMigratesForwardThroughTheWholeReadMigrations(t *testin
 	}{
 		{"pull_request_heads", "r.number::text", []string{"attribution_whole_read_at", "attribution_commit_trailer_keys",
 			"attribution_commit_keys", "attribution_commit_keys_head", "attribution_history_decided", "attribution_incomplete_by",
-			"attribution_incomplete_cause", "attribution_incomplete_at", "read_failed_at"}},
+			"attribution_incomplete_cause", "attribution_incomplete_at", "read_failed_at", "attribution_history_repo", "attribution_history_base"}},
 		{"commit_pull_reads", "r.sha", []string{"answered_whole_at"}},
 		{"delivery_pull_requests", "r.number::text", []string{"attribution_whole_read_at"}},
 		{"projects", "r.key", nil},
@@ -847,7 +876,8 @@ func TestAMainBaseDatabaseMigratesForwardThroughTheWholeReadMigrations(t *testin
 	}
 	t.Logf("main base: the embedded set adds %d forward migrations to it: %s", len(adds), strings.Join(adds, ", "))
 	for _, version := range []int{commitPullReadsWholeAnswerVersion, pullRequestHeadsWholeReadVersion, deliveryPullRequestsWholeReadVersion,
-		pullRequestIncompleteStampVersion, pullRequestHeadsReadFailedVersion, pullRequestHeadsWholeReadFactsVersion} {
+		pullRequestIncompleteStampVersion, pullRequestHeadsReadFailedVersion, pullRequestHeadsWholeReadFactsVersion,
+		checkStatesAttributionRepairVersion, checkStatesAttributionPublicationVersion} {
 		if !slices.ContainsFunc(embedded, func(migration pgmigrate.Migration) bool { return migration.Version == version }) {
 			t.Errorf("the embedded set holds no migration %d", version)
 		}

@@ -212,15 +212,15 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 }
 
 type closeCheckRead struct {
-	inputs       closeCheckInputs
-	edit         *closeBasisEdit
-	basisRefused bool
-	deploys      map[string]currentDeploysAnswer
-	commits      map[[3]string]comparedBranchCommit
-	defaults     map[string]defaultBranchAnswer
-	headProofs   map[headProof]struct{}
-
-	refusal error
+	inputs           closeCheckInputs
+	edit             *closeBasisEdit
+	basisRefused     bool
+	deploys          map[string]currentDeploysAnswer
+	commits          map[[3]string]comparedBranchCommit
+	defaults         map[string]defaultBranchAnswer
+	headProofs       map[headProof]struct{}
+	storedPredicates map[storedHeadScope][]delivery.StoredHead
+	refusal          error
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
@@ -248,7 +248,25 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	ctx = store.WithoutBeforeCommit(ctx)
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{confirmClose: true})
+	if reader != nil && len(reader.wholeReads) > 0 {
+		flushErr := func() error {
+			tx, beginErr := pool.Begin(ctx)
+			if beginErr != nil {
+				return beginErr
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
+				return execErr
+			}
+			return tx.Commit(ctx)
+		}()
+		if flushErr != nil {
+			read.refusal = flushErr
+			return read, nil
+		}
+	}
 	if err != nil {
 		read.refusal = err
 		return read, nil
@@ -257,6 +275,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		read.deploys = reader.deploys
 		read.commits = reader.commits
 		read.headProofs = reader.headProofs
+		read.storedPredicates = reader.storedPredicates
 		read.defaults = reader.defaults
 	}
 	read.refusal = closeChecksRefusal(key, results)
@@ -292,6 +311,18 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 			proofs[used.scope] = current
 		}
 		if _, holds := current[used]; !holds {
+			return false, errStaleCloseChecks
+		}
+	}
+	for scope, before := range read.storedPredicates {
+		current, err := delivery.HeadStoredAt(ctx, q, scope.repo, scope.commit, scope.issue, delivery.HeadAnswers{})
+		if err != nil {
+			return false, err
+		}
+		if !slices.EqualFunc(before, current, func(a, b delivery.StoredHead) bool {
+			return a.Repo == b.Repo && a.Number == b.Number && a.Unattributed == b.Unattributed &&
+				a.Incomplete.By == b.Incomplete.By && a.Incomplete.Cause == b.Incomplete.Cause && a.Incomplete.At.Equal(b.Incomplete.At)
+		}) {
 			return false, errStaleCloseChecks
 		}
 	}
@@ -434,6 +465,9 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	if run.change.dryRun {
+		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
+	}
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue

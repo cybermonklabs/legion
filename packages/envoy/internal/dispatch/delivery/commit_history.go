@@ -262,7 +262,13 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			options.logger.Info(historyReadMessage, "repo", repoFull, "number", number, "calls", calls, "whole", err == nil)
 		}()
 	}
+	if err := historyCountError(number, options, -1); err != nil {
+		return nil, 0, err
+	}
 	if remembered, held := options.memo.at(repoFull, options.base, options.head); held {
+		if err := historyCountError(number, options, len(remembered)); err != nil {
+			return nil, 0, err
+		}
 		return remembered, 0, nil
 	}
 	ctx = githubrate.WithCaller(ctx, historyCaller)
@@ -279,7 +285,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		ctx, release = deadline.bound(context.WithValue(ctx, historyMeterKey{}, meter))
 		defer release()
 		defer func() {
-			if err == nil || caller.Err() != nil || deadline.stop.Err() == nil {
+			if err == nil || caller.Err() != nil || deadline.stop.Err() == nil ||
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Cause(deadline.stop)) {
 				return
 			}
 			left := -1
@@ -293,8 +300,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			}
 		}()
 	}
-	pageToken := func() (string, error) { return token(ctx) }
-	listed, err := client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, pageToken, pageRetry(waits))
+	listed, err := client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 	list, calls := listed.Commits, listed.Pages
 	capped := errors.Is(err, githubapp.PageLimitError(maxCommitPages))
 	if err != nil && !capped {
@@ -306,6 +312,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		if options.head != "" && listed.Last != options.head {
 			return nil, calls, &commitListIncompleteError{Number: number, Want: -1, Got: len(list), Base: options.base, Head: options.head,
 				Reason: "the commit list does not end at the head"}
+		}
+		if err := historyCountError(number, options, len(list)); err != nil {
+			return nil, calls, err
 		}
 		return listed.Messages, calls, nil
 	}
@@ -321,10 +330,22 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		}
 		history := historyOf(payload)
 		pull = &history
+		if options.reads != nil {
+			options.reads.mu.Lock()
+			options.reads.bindPullHistories(historyKeyFor(repoFull, number, options), payload)
+			options.reads.mu.Unlock()
+		}
 	}
 	want := -1
 	if pull.commits != nil {
 		want = *pull.commits
+	}
+	if want >= githubCommitCap {
+		return nil, calls, fmt.Errorf("the history of PR #%d counts %d commits, at GitHub's cap of %d: %w", number, want, githubCommitCap, errHistoryAtCap)
+	}
+	if options.base != "" && pull.base != "" && options.base != pull.base {
+		return nil, calls, &commitListIncompleteError{Number: number, Want: want, Got: len(list), Base: options.base, Head: options.head,
+			Reason: "the pull request payload belongs to another captured base"}
 	}
 	incomplete := func(got int, reason string) error {
 		return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: pull.base, Head: pull.head, Final: !pull.open, Reason: reason}
@@ -342,6 +363,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return listed.Messages, calls, nil
 	}
 	if remembered, held := options.memo.at(repoFull, pull.base, pull.head); held {
+		if want >= 0 && want != len(remembered) {
+			return nil, calls, incomplete(len(remembered), "the remembered history counts another number of commits")
+		}
 		return remembered, calls, nil
 	}
 	retry := pageRetry(waits)
@@ -360,7 +384,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return nil, calls, errCommitsOfNoHead
 	}
 	comparison, err := client.CompareCommits(ctx, owner, repo, base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-		pageToken, countedRetry, func(total, pagesLeft int) error {
+		token, countedRetry, func(total, pagesLeft int) error {
 			if total >= githubCommitCap {
 				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: its comparison counts %d commits, and GitHub counts none past its cap of %d: %w",
 					number, base, pull.head, total, githubCommitCap, errHistoryAtCap)
@@ -400,6 +424,21 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	return messages, calls, nil
 }
 
+func historyCountError(number int, options historyOptions, got int) error {
+	if options.pull == nil || options.pull.commits == nil {
+		return nil
+	}
+	want := *options.pull.commits
+	if want >= githubCommitCap {
+		return fmt.Errorf("the history of PR #%d counts %d commits, at GitHub's cap of %d: %w", number, want, githubCommitCap, errHistoryAtCap)
+	}
+	if got >= 0 && want != got {
+		return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: options.base, Head: options.head,
+			Final: !options.pull.open, Reason: "the supplied count contradicts the whole history"}
+	}
+	return nil
+}
+
 type historyKey struct {
 	repo   string
 	number int
@@ -409,38 +448,57 @@ type historyKey struct {
 	at     commitHead
 }
 
+func historyKeyFor(repo string, number int, options historyOptions) historyKey {
+	base := options.base
+	if base == "" {
+		base = options.at.base
+	}
+	return historyKey{repo: strings.ToLower(repo), number: number, head: options.head, base: base,
+		via: historyReadVia(repo, options.via), at: options.at}
+}
+
+// HistoryReadOutcome identifies one captured history read and its completed failure, if any.
+type HistoryReadOutcome struct {
+	Repo, Head, Base, Via, Branch string
+	Number                        int
+	Merged, BaseRead              bool
+	Err                           error
+}
+
+func historyOutcome(repo string, number int, options historyOptions, err error) HistoryReadOutcome {
+	key := historyKeyFor(repo, number, options)
+	return HistoryReadOutcome{Repo: key.repo, Number: key.number, Head: key.head, Base: key.base,
+		Via: key.via, Branch: key.at.base, Merged: key.at.merged, BaseRead: key.at.baseRead, Err: err}
+}
+
 // CommitMessageReads keeps its holder's attribution-history answers by repository, pull request,
 // captured head and base, attribution proof, and repository-token route. Equivalent reads share
 // answers and work under way, including an omitted base SHA resolved by the holder's matching
 // pull-request payload. Different explicit bases, proofs and token routes remain separate.
 // A read whose own context ends is abandoned; a waiting caller tries again on its own context.
 // A history deadline (WithHistoryDeadline) instead leaves an incomplete answer.
-// Pull-request payloads are pinned by repository, number and token route for the holder's lifetime:
-// a later history read at a pushed head cannot use the old payload to prove that new head.
-// Nil keeps nothing.
+// A count-bearing payload belongs to its captured history answer. The route lookup below only
+// locates that answer for a later pull-request refresh; a history reuses it only when the
+// captured head, base and attribution proof agree.
 type CommitMessageReads struct {
-	Writer         bool
-	Logger         *slog.Logger
-	mu             sync.Mutex
-	reads          map[historyKey]*commitMessageRead
-	pulls          map[historyKey]*pullRequestRead
-	historySources map[historyKey]string
-	pullSources    map[pullRequestKey][]historyKey
+	Writer   bool
+	Logger   *slog.Logger
+	mu       sync.Mutex
+	reads    map[historyKey]*commitMessageRead
+	captured map[historyPayloadKey]historyKey
 }
 
 type commitMessageRead struct {
-	done        chan struct{}
-	messages    []string
-	err         error
-	abandoned   bool
-	baseOmitted bool
-}
-
-type pullRequestRead struct {
 	done      chan struct{}
-	payload   pullRequestPayload
+	messages  []string
 	err       error
 	abandoned bool
+	payload   *pullRequestPayload
+}
+
+type historyPayloadKey struct {
+	repo, via string
+	number    int
 }
 
 func (m *CommitMessageReads) logger() *slog.Logger {
@@ -456,20 +514,27 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		return messages, err
 	}
 	options.reads, options.fills = m, m.Writer
-	key := historyKey{repo: strings.ToLower(owner + "/" + repo), number: number, head: options.head, base: options.base,
-		via: historyReadVia(owner+"/"+repo, options.via), at: options.at}
-	if key.base == "" {
-		key.base = options.at.base
+	key := historyKeyFor(owner+"/"+repo, number, options)
+	if options.pull != nil && options.base != "" {
+		m.mu.Lock()
+		if captured, ok := m.captured[historyPayloadKey{repo: key.repo, via: key.via, number: number}]; ok {
+			if previous := m.reads[captured]; previous != nil && previous.payload != nil &&
+				previous.payload.Head.SHA == options.head && previous.payload.Base.SHA == options.base && payloadCommitHead(*previous.payload) == options.at {
+				if m.reads[key] == nil {
+					m.reads[key] = previous
+				}
+			}
+		}
+		m.mu.Unlock()
 	}
 	for {
 		m.mu.Lock()
-		key = m.resolvedHistoryKey(key, options)
 		held, found := m.reads[key]
 		if !found {
 			if m.reads == nil {
 				m.reads = map[historyKey]*commitMessageRead{}
 			}
-			held = &commitMessageRead{done: make(chan struct{}), baseOmitted: options.base == ""}
+			held = &commitMessageRead{done: make(chan struct{})}
 			m.reads[key] = held
 		}
 		m.mu.Unlock()
@@ -503,155 +568,24 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	}
 }
 
-func (m *CommitMessageReads) resolvedHistoryKey(key historyKey, options historyOptions) historyKey {
-	if options.base != "" || options.at.base == "" {
-		return key
-	}
-	if pull := m.pulls[historyKey{repo: key.repo, number: key.number, via: key.via}]; pull != nil {
-		select {
-		case <-pull.done:
-			if !pull.abandoned && pull.err == nil && pull.payload.Head.SHA == options.head && payloadCommitHead(pull.payload) == options.at {
-				if base := pull.payload.Base.SHA; base != "" {
-					key.base = base
-				}
-			}
-		default:
-		}
-	}
-	return key
-}
-
 func (m *CommitMessageReads) bindPullHistories(key historyKey, payload pullRequestPayload) {
-	if payload.Base.SHA == "" {
+	held := m.reads[key]
+	if held == nil {
 		return
 	}
-	at := payloadCommitHead(payload)
-	for read, held := range m.reads {
-		if !held.baseOmitted || read.repo != key.repo || read.number != key.number || read.via != key.via ||
-			read.head != payload.Head.SHA || read.at != at || read.base != at.base {
-			continue
-		}
-		read.base = payload.Base.SHA
-		if m.reads[read] == nil {
-			m.reads[read] = held
-		}
+	held.payload = &payload
+	if m.captured == nil {
+		m.captured = map[historyPayloadKey]historyKey{}
 	}
-}
-
-// ReadError is the error of a read m holds of pull request number of repoFull's history, at any
-// head, that ended and failed, and nil where none did: a read whose caller went away is no answer,
-// and one still under way has none yet.
-func (m *CommitMessageReads) ReadError(repoFull string, number int) error {
-	if m == nil {
-		return nil
-	}
-	repo := strings.ToLower(repoFull)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for key, held := range m.reads {
-		if key.repo != repo || key.number != number {
-			continue
-		}
-		if err := held.failed(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ReadErrorAt is ReadError of the one read m holds of pull request number of repoFull's history at
-// head, the key the read is held by (CommitMessageReads): repoFull is the pull request's own
-// repository, which for a parent's pull request learned through a fork is the parent.
-func (m *CommitMessageReads) ReadErrorAt(repoFull string, number int, head string) error {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.readErrorAt(strings.ToLower(repoFull), number, head)
-}
-
-func (m *CommitMessageReads) noteHistoryRepository(rowRepo string, number int, head, sourceRepo string) {
-	if m == nil || sourceRepo == "" || strings.EqualFold(rowRepo, sourceRepo) {
+	m.captured[historyPayloadKey{repo: key.repo, via: key.via, number: key.number}] = key
+	if key.base != "" && key.base != key.at.base || payload.Base.SHA == "" {
 		return
 	}
-	key := historyKey{repo: strings.ToLower(rowRepo), number: number, head: head}
-	pull := pullRequestKey{repo: key.repo, number: number}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.historySources == nil {
-		m.historySources = map[historyKey]string{}
+	resolved := key
+	resolved.base = payload.Base.SHA
+	if m.reads[resolved] == nil {
+		m.reads[resolved] = held
 	}
-	if _, held := m.historySources[key]; !held {
-		if m.pullSources == nil {
-			m.pullSources = map[pullRequestKey][]historyKey{}
-		}
-		m.pullSources[pull] = append(m.pullSources[pull], key)
-	}
-	m.historySources[key] = sourceRepo
-}
-
-// HistoryReadError returns the actual history repository and completed, non-abandoned error of a
-// history read associated with pull request number of rowRepo. With a non-empty head it resolves
-// that head directly through any recorded source alias without scanning other heads; with an empty
-// head it returns the first completed failure associated with rowRepo and number at any head.
-func (m *CommitMessageReads) HistoryReadError(rowRepo string, number int, head string) (sourceRepo string, err error) {
-	if m == nil {
-		return rowRepo, nil
-	}
-	row := strings.ToLower(rowRepo)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if head != "" {
-		key := historyKey{repo: row, number: number, head: head}
-		if source, routed := m.historySources[key]; routed {
-			if err := m.readErrorAt(strings.ToLower(source), number, head); err != nil {
-				return source, err
-			}
-			return source, nil
-		}
-		return rowRepo, m.readErrorAt(row, number, head)
-	}
-	for _, key := range m.pullSources[pullRequestKey{repo: row, number: number}] {
-		source := m.historySources[key]
-		if err := m.readErrorAt(strings.ToLower(source), number, key.head); err != nil {
-			return source, err
-		}
-	}
-	for key, held := range m.reads {
-		if key.repo != row || key.number != number {
-			continue
-		}
-		if err := held.failed(); err != nil {
-			return rowRepo, err
-		}
-	}
-	return rowRepo, nil
-}
-
-func (m *CommitMessageReads) readErrorAt(repo string, number int, head string) error {
-	for key, held := range m.reads {
-		if key.repo == repo && key.number == number && key.head == head {
-			if err := held.failed(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (r *commitMessageRead) failed() error {
-	if r == nil {
-		return nil
-	}
-	select {
-	case <-r.done:
-		if !r.abandoned {
-			return r.err
-		}
-	default:
-	}
-	return nil
 }
 
 func (m *CommitMessageReads) forget(drop func(), still func() bool) {
@@ -663,55 +597,23 @@ func (m *CommitMessageReads) forget(drop func(), still func() bool) {
 }
 
 func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token func(context.Context) (string, error), owner, repo string, number int, via string) (pullRequestPayload, int, error) {
-	fetch := func() (pullRequestPayload, int, error) {
-		current, err := token(ctx)
-		if err != nil {
-			return pullRequestPayload{}, 0, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
-		}
-		payload, err := fetchPullRequestPayload(ctx, waits, client, current, owner, repo, number)
-		return payload, 1, err
-	}
-	if m == nil {
-		return fetch()
-	}
-	key := historyKey{repo: strings.ToLower(owner + "/" + repo), number: number, via: historyReadVia(owner+"/"+repo, via)}
-	for {
+	if m != nil {
 		m.mu.Lock()
-		held, found := m.pulls[key]
-		if !found {
-			if m.pulls == nil {
-				m.pulls = map[historyKey]*pullRequestRead{}
-			}
-			held = &pullRequestRead{done: make(chan struct{})}
-			m.pulls[key] = held
+		key, found := m.captured[historyPayloadKey{repo: strings.ToLower(owner + "/" + repo), via: historyReadVia(owner+"/"+repo, via), number: number}]
+		held := m.reads[key]
+		if found && held != nil && held.payload != nil && !held.abandoned {
+			payload := *held.payload
+			m.mu.Unlock()
+			return payload, 0, nil
 		}
 		m.mu.Unlock()
-		if !found {
-			var calls int
-			held.payload, calls, held.err = fetch()
-			if ctx.Err() != nil {
-				m.forget(func() { delete(m.pulls, key) }, func() bool { return m.pulls[key] == held })
-				held.abandoned = true
-			}
-			if !held.abandoned && held.err == nil {
-				m.mu.Lock()
-				m.bindPullHistories(key, held.payload)
-				close(held.done)
-				m.mu.Unlock()
-				return held.payload, calls, held.err
-			}
-			close(held.done)
-			return held.payload, calls, held.err
-		}
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return pullRequestPayload{}, 0, ctx.Err()
-		}
-		if !held.abandoned {
-			return held.payload, 0, held.err
-		}
 	}
+	current, err := token(ctx)
+	if err != nil {
+		return pullRequestPayload{}, 0, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
+	}
+	payload, err := fetchPullRequestPayload(ctx, waits, client, current, owner, repo, number)
+	return payload, 1, err
 }
 
 func historyReadVia(repo, via string) string {

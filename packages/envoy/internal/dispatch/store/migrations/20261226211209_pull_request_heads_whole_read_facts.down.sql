@@ -20,14 +20,14 @@ begin
       new.attribution_commit_trailer_keys := null;
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
+      new.attribution_history_repo := null;
+      new.attribution_history_base := null;
       new.attribution_history_decided := null;
     elsif (new.issue_key, new.attribution_source, new.attribution_complete)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete) then
       new.attribution_whole_read_at := null;
     end if;
   end if;
-  -- The row an upsert proposes is no insert where its key is stored: its conflict arm writes it as
-  -- an update, which this trigger judges then, and the arm reads the proposed row as excluded.
   if new.attribution_complete and new.attribution_whole_read_at is null
      and new.attribution_source not in (''branch'', ''external_link'', ''github_issue_link'')
      and (tg_op = ''UPDATE''

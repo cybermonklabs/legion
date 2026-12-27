@@ -195,7 +195,11 @@ run_database_url cell_url DATABASE_URL "$database_url" "$cell_db" "this run crea
 note "database host $db_host (URL not printed); the run's databases are $seed_db, $prior_db, $read_db and $cell_db"
 pass
 
-timed() { echo "$1 $((SECONDS - $2))" >>"$evidence_root/timings.txt"; }
+timed() {
+  local seconds=$((SECONDS - $2))
+  echo "$1 $seconds" >>"$evidence_root/timings.txt"
+  note "$1 took ${seconds}s"
+}
 
 begin build
 build_started=$SECONDS

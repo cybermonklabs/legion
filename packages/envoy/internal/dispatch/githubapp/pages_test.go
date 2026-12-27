@@ -170,6 +170,10 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
+		{"workflow runs of a head commit", repoPath + "/actions/runs", `{"workflow_runs":[{"id":1,"check_suite_id":11,"event":"push"}]}`, `{"workflow_runs":[{"id":2,"check_suite_id":12,"event":"pull_request"}]}`, func(c *Client) (int, error) {
+			items, err := c.HeadWorkflowRuns(ctx, "token", "acme", "widgets", "c0ffee", 10, nil)
+			return len(items), err
+		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
 		}},
@@ -240,11 +244,11 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(messages), err
 		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"sha":"one","commit":{"message":"one"}}]`, `[{"sha":"two","commit":{"message":"two"}}]`, func(c *Client) (int, error) {
-			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func(context.Context) (string, error) { return "token", nil }, nil)
 			return len(list.Messages), err
 		}},
 		{"compared commits", repoPath + "/compare/main...c0ffee", `{"total_commits":2,"commits":[{"sha":"one","commit":{"message":"one"}}]}`, `{"total_commits":2,"commits":[{"sha":"two","commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
-			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 100, 10_000, 1, 16<<20, func() (string, error) { return "token", nil }, nil, nil)
+			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 100, 10_000, 1, 16<<20, func(context.Context) (string, error) { return "token", nil }, nil, nil)
 			return len(list.Messages), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
@@ -562,7 +566,7 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 				_, _ = fmt.Fprint(w, row.pages[asked-1])
 			}})
 			var tokens atomic.Int32
-			token := func() (string, error) {
+			token := func(context.Context) (string, error) {
 				return fmt.Sprintf("token-%d", tokens.Add(1)), nil
 			}
 			var told []int
@@ -661,7 +665,7 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 			var told []int
 			go func() {
 				list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, row.width, 16<<20,
-					func() (string, error) { return fmt.Sprintf("token-%d", tokens.Add(1)), nil }, nil,
+					func(context.Context) (string, error) { return fmt.Sprintf("token-%d", tokens.Add(1)), nil }, nil,
 					func(total, pagesLeft int) error {
 						mu.Lock()
 						defer mu.Unlock()
@@ -754,7 +758,7 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 	walked := make(chan walk, 1)
 	go func() {
 		list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 2, 16<<20,
-			func() (string, error) { return "token", nil }, nil, nil)
+			func(context.Context) (string, error) { return "token", nil }, nil, nil)
 		walked <- walk{list.Commits, list.Pages, err}
 	}()
 	got := testwait.Receive(t, "the walk to end at the refused page", walked)
