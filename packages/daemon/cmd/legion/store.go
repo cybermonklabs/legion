@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,6 +28,7 @@ const (
 	storeProxy          = "127.0.0.1:5432"
 	storeConnectBound   = 5 * time.Second
 	storeRunBound       = time.Minute
+	storeDowngradeBound = 15 * time.Minute
 	storeLockBound      = 5 * time.Second
 	storeStatementBound = 30 * time.Second
 	storeIdleBound      = time.Minute
@@ -38,6 +40,9 @@ const storePrecheckUsage = "usage: legion store precheck --postgres-dsn-file <fi
 
 const storeRetireUsage = "usage: legion store retire-writer --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]\n" +
 	"Run 'legion store retire-writer --help' for what each flag means.\n"
+
+const storeDowngradeUsage = "usage: legion store downgrade --postgres-dsn-file <file> --project <KEY> --to compat|6ca8f1c4 [--through-local-proxy]\n" +
+	"Run 'legion store downgrade --help' for what each flag means.\n"
 
 type storeSettings struct {
 	proxy   string
@@ -52,7 +57,7 @@ func newStoreCommand(stdout io.Writer) *cobra.Command {
 
 func storeCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
 	return clicmd.Group(&cobra.Command{Use: "store", Short: "work on the daemon's store directly, with no daemon, no legion.yaml and no operator token"},
-		newStorePrecheckCommand(stdout, settings), newStoreRetireWriterCommand(stdout, settings))
+		newStorePrecheckCommand(stdout, settings), newStoreRetireWriterCommand(stdout, settings), newStoreDowngradeCommand(stdout, settings))
 }
 
 func newStorePrecheckCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
@@ -104,7 +109,47 @@ func newStoreRetireWriterCommand(stdout io.Writer, settings storeSettings) *cobr
 		})
 }
 
+func newStoreDowngradeCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "downgrade --postgres-dsn-file <file> --project <KEY> --to compat|6ca8f1c4 [--through-local-proxy]",
+		Short: "check that a release before this one serves a project's store, and take it back to 6ca8f1c4: one JSON line, exit 0 done, 2 refused, 3 unknown",
+		Long: "Run it while no daemon of the project, and no daemon of another project on the same database, runs, before the target image starts.\n\n" +
+			"--to compat reads the store, in one REPEATABLE READ READ ONLY transaction, and writes nothing: it is clean when the compatibility image " +
+			"embeds every version the store records and a converted or native cutover row stands with the admission contract that image sets, " +
+			"and refused, naming each version the image does not embed, otherwise.\n\n" +
+			"--to 6ca8f1c4 takes a store a conversion converted from 6ca8f1c4 back to what 6ca8f1c4 reads. " +
+			"A REPEATABLE READ READ ONLY transaction first refuses, writing nothing, where a recorded version has no way back, where the conversion's capture is gone, " +
+			"or where the store holds what 6ca8f1c4 cannot keep: an open pause that holds the controller, owed work that needs a newer plugin, " +
+			"a verifying or carried plan that release reads otherwise, task work the task engine wrote, an effect not reconciled, or pending admission slot reservations. " +
+			"One transaction then takes the conversion's locks, checks again, runs each recorded version's way back newest first, " +
+			"puts back each stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, " +
+			"retires the repair, moves every project's leader epoch on and commits: all of it or none of it. " +
+			"It leaves recorded each version whose schema 6ca8f1c4 reads as it is, and keeps the capture as an archive 6ca8f1c4 does not read.\n\n" +
+			"The DSN comes only from the file --postgres-dsn-file names, a postgres:// URL or keyword=value pairs that name one host, a user and a database. " +
+			"No PG* environment variable, service file or password file changes where or how the command connects. " +
+			"The command opens no state directory and reaches no other service.\n\n" +
+			"Without --through-local-proxy it connects to the file's host and port with the file's TLS settings; " +
+			"with it, to " + storeProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user and password.\n\n" +
+			fmt.Sprintf("It connects within %s and ends within %s.\n\n", storeConnectBound, storeDowngradeBound) +
+			"Standard output is one JSON object and a line feed, and standard error is empty: exit 0 when the status is clean or downgraded, 2 when it is refused, 3 when it is unknown. " +
+			"A malformed invocation exits 1 with a fixed usage text on standard error.",
+	}
+	var target string
+	cmd.Flags().StringVar(&target, "to", "", "the release the store goes back to (required): compat, the compatibility image, or 6ca8f1c4")
+	return storeDSNCommandChecked(stdout, cmd, storeDowngradeUsage,
+		func() bool { return target == store.DowngradeToCompat || target == store.DowngradeToOld },
+		func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string) {
+			result := downgradeStore(ctx, dsnFile, project, throughProxy, target, settings)
+			return result, result.Status
+		})
+}
+
 func storeDSNCommand(stdout io.Writer, cmd *cobra.Command, usage string,
+	run func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string)) *cobra.Command {
+	return storeDSNCommandChecked(stdout, cmd, usage, func() bool { return true }, run)
+}
+
+func storeDSNCommandChecked(stdout io.Writer, cmd *cobra.Command, usage string, valid func() bool,
 	run func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string)) *cobra.Command {
 	var dsnFile, project string
 	var throughProxy bool
@@ -122,7 +167,7 @@ func storeDSNCommand(stdout io.Writer, cmd *cobra.Command, usage string,
 		if help, err := flags.GetBool("help"); err == nil && help {
 			return cmd.Help()
 		}
-		if dsnFile == "" || !legionclaim.IsProjectKey(project) {
+		if dsnFile == "" || !legionclaim.IsProjectKey(project) || !valid() {
 			return refuseStoreCommand(cmd, usage)
 		}
 		result, status := run(cmd.Context(), dsnFile, project, throughProxy)
@@ -148,7 +193,7 @@ func printStoreResult(stdout io.Writer, result any, status string) int {
 		return 3
 	}
 	switch status {
-	case store.UpgradeClean, store.WriterRetired:
+	case store.UpgradeClean, store.WriterRetired, store.Downgraded:
 		return 0
 	case store.UpgradeRefused:
 		return 2
@@ -192,6 +237,50 @@ func retireStoreWriter(ctx context.Context, dsnFile, project string, throughProx
 	}
 	defer end()
 	return store.RetireWriter(ctx, tx, project)
+}
+
+func downgradeStore(ctx context.Context, dsnFile, project string, throughProxy bool, target string, settings storeSettings) store.StoreDowngrade {
+	ctx, cancel := context.WithTimeout(ctx, max(settings.run, storeDowngradeBound))
+	defer cancel()
+	dsn, ok := readDSNFile(dsnFile)
+	if !ok {
+		return store.StoreDowngradeFailure(project, target, store.PrecheckErrorDSNFile)
+	}
+	settings.write = target == store.DowngradeToOld
+	config, ok := storeConfig(dsn, throughProxy, settings)
+	if !ok {
+		return store.StoreDowngradeFailure(project, target, store.PrecheckErrorDSNInvalid)
+	}
+	config.RuntimeParams["application_name"] = "legion store downgrade"
+	if target == store.DowngradeToCompat {
+		tx, end, code := openPrecheck(ctx, config)
+		if code != "" {
+			return store.StoreDowngradeFailure(project, target, code)
+		}
+		defer end()
+		return store.CheckDowngradeToCompat(ctx, tx, project)
+	}
+	config.RuntimeParams["statement_timeout"] = strconv.FormatInt(storeDowngradeBound.Milliseconds(), 10)
+	pool, err := openDowngrade(ctx, config)
+	if err != nil {
+		return store.StoreDowngradeFailure(project, target, store.UpgradePrecheckErrorCode(err, store.PrecheckErrorConnect))
+	}
+	defer pool.Close()
+	return store.DowngradeTo6ca8f1c4(ctx, pool, project)
+}
+
+func openDowngrade(ctx context.Context, config *pgx.ConnConfig) (*pg.Pool, error) {
+	poolConfig, err := pgxpool.ParseConfig(config.ConnString())
+	if err != nil {
+		return nil, err
+	}
+	poolConfig.ConnConfig = config
+	poolConfig.MinConns, poolConfig.MaxConns = 0, 2
+	raw, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, err
+	}
+	return pg.Wrap(raw), nil
 }
 
 func readDSNFile(path string) (string, bool) {
