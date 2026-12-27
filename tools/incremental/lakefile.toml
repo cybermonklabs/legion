@@ -1,5 +1,5 @@
 name = "incremental"
-defaultTargets = ["Incremental", "IncrementalCheck"]
+defaultTargets = ["Incremental", "IncrementalFile", "IncrementalCheck", "incremental"]
 
 [leanOptions]
 autoImplicit = false
@@ -7,6 +7,9 @@ warningAsError = true
 
 [[lean_lib]]
 name = "Incremental"
+
+[[lean_lib]]
+name = "IncrementalFile"
 
 [[input_file]]
 name = "cases"
@@ -16,3 +19,8 @@ text = true
 [[lean_lib]]
 name = "IncrementalCheck"
 needs = ["cases"]
+
+[[lean_exe]]
+name = "incremental"
+root = "Main"
+needs = ["IncrementalCheck"]
