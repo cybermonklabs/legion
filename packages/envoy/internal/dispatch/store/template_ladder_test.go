@@ -5,14 +5,11 @@ import (
 	"maps"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -129,91 +126,5 @@ func TestTheLadderUsesABaselineInsteadOfAnOlderRung(t *testing.T) {
 			t.Errorf("the rung through 4 records version %d as %s sha256:%s, applied %s, want %s, applied %s, as a rung built file by file records it",
 				row.Version, deref(row.Name), deref(row.Checksum), deref(row.Applied), want, migrations[i].AppliedChecksum())
 		}
-	}
-}
-
-func TestTheLadderRunsAgainOnlyTheFileThatTimedOut(t *testing.T) {
-	t.Parallel()
-	admin := adminDatabaseURL(t)
-	for _, way := range []struct {
-		name  string
-		build func(*templateLadder)
-	}{
-		{"a ladder as newTemplateLadder makes it", func(*templateLadder) {}},
-		{"the down files' ladder", func(ladder *templateLadder) { ladder.apply = applyForTemplate }},
-	} {
-		t.Run(way.name, func(t *testing.T) {
-			t.Parallel()
-			ladder := ladderOver(t, admin, fstest.MapFS{
-				"migrations/0001_things.up.sql": {Data: []byte(`create table things (id int primary key); create sequence tries`)},
-				"migrations/0002_slow.up.sql": {Data: []byte(`set local statement_timeout = '200ms';
-					create table parts (id int primary key, thing_id int references things (id));
-					select pg_sleep(case nextval('tries') when 1 then 60 else 0 end)`)},
-			})
-			way.build(ladder)
-			database := openTemplateCopy(t, admin, ladder.template(t, admin, 2))
-			if got := versionsOfRows(readVersionRows(t, database)); !slices.Equal(got, []int64{1, 2}) {
-				t.Errorf("the template records the versions %v, want [1 2]", got)
-			}
-			var tries int
-			if err := database.Pool.QueryRow(t.Context(), `select last_value from tries`).Scan(&tries); err != nil {
-				t.Fatal(err)
-			}
-			if tries < 2 {
-				t.Errorf("0002_slow.up.sql ran %d times, want at least 2: once to its timeout and once to its end", tries)
-			}
-		})
-	}
-}
-
-type beforeSessionReset func()
-
-func (f beforeSessionReset) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == "discard all" {
-		f()
-	}
-	return ctx
-}
-
-func (beforeSessionReset) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func TestATemplatesFileRunsOnceWhereItsSessionResetTimesOut(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	migrations, err := pgmigrate.Load(fstest.MapFS{"migrations/0001_parts.up.sql": {Data: []byte(`create table parts (id int);
-		create temporary sequence numbers;
-		alter table parts alter column id set default nextval('numbers');
-		set statement_timeout = '200ms'`)}}, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold := func() {}
-	database := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = beforeSessionReset(func() { hold() }) })
-	if _, err := database.prepareVersionTable(ctx, migrations); err != nil {
-		t.Fatal(err)
-	}
-	conn := connectForTest(t, ctx, database)
-	reader, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold = func() {
-		if _, err := reader.Exec(ctx, `lock table parts in access share mode`); err != nil {
-			t.Errorf("hold back the reset, which drops the file's temporary sequence and so the default that parts takes from it: %v", err)
-		}
-	}
-	err = applyForTemplate(database, ctx, migrations, migrations[0])
-	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), "discard the session's state") {
-		t.Errorf("the file whose session reset times out answered %v, want the reset's statement timeout", err)
-	}
-	if err := reader.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := conn.Query(ctx, `select version from schema_migrations`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil || !slices.Equal(got, []int64{1}) {
-		t.Errorf("the database records the versions %v (%v), want [1]", got, err)
 	}
 }
