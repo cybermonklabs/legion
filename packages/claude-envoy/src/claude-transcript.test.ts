@@ -20,7 +20,7 @@ import {
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
@@ -1594,7 +1594,7 @@ test("a row reported before its native transcript exists keeps its live identity
   const stats = spyOn(fs, "stat").mockImplementation(observeMissing as typeof realStat)
   try {
     source.noteRow({ at: AT, place: AT + 42, uuid: "first", visible: true })
-    await missing.promise
+    await settled("the persistence seeing the native transcript missing", missing.promise)
     await nextTurn()
     await expect(fs.stat(index)).rejects.toMatchObject({ code: "ENOENT" })
   } finally {
@@ -1617,7 +1617,7 @@ test("a row reported before its native transcript exists keeps its live identity
   try {
     const firstRead = await source.read()
     expect(placesOf(firstRead)).toEqual([{ at: AT + 42, tag: "first" }])
-    await stored.promise
+    await settled("the index identity write through the spied writeFile", stored.promise)
     const resumed = await createClaudeTranscript(options).read()
     expect(placesOf(resumed)).toEqual([{ at: AT + 42, tag: "first" }])
   } finally {
