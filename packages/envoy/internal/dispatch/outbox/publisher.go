@@ -1382,7 +1382,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
-	d.addDirectSession(sessionID, label, id, false)
+	d.selectDirectSession(sessionID, label, id, false)
 }
 
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
@@ -1412,20 +1412,27 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
-	d.addDirectSession(sessionID, label, id, true)
+	d.selectDirectSession(sessionID, label, id, true)
 }
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-func (d *destinations) addDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
-	if !native.ValidSubjectToken(sessionID) {
+// addDirectSession returns the subject key and whether it can be used for a direct send.
+// Keep the key even on refusal so the outbox can record which destination it rejected.
+func addDirectSession(sessionID string) (subject string, valid bool) {
+	return contracts.LegacyAgentSubject(sessionID), native.ValidSubjectToken(sessionID)
+}
+
+func (d *destinations) selectDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
+	subject, valid := addDirectSession(sessionID)
+	if !valid {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
 		}
-		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
+		d.directRefusals[subject] = struct{}{}
 		return
 	}
-	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	dest := destination{subject: subject, label: label, id: id}
 	dest.postIntentMessage = sessionID == d.messageReplyRecipient
 	if d.hasIntents && d.commentID != "" {
 		d.markPostIntentCopy(&dest)

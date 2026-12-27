@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -112,8 +111,7 @@ func (d *destinations) addRoutineRole(role, address string) {
 	}
 	d.noteCopyRole(role)
 	holder := d.roles[role].resolution.Holder
-	_, controller := bus.ControllerNoticeLane(role)
-	if !controller && !d.controllerSession(holder) {
+	if !isControllerRole(role) && !d.controllerSession(holder) {
 		_, named := d.mentions.unpinnedTargets[address]
 		if d.unread == nil || !d.hasIntents && named {
 			d.addRole(role, "publish route", address)
@@ -269,11 +267,15 @@ func (l *lookups) heldControllerDestination(held fallbackCopy, event model.Event
 		if held.kind == targetMentions && held.key == "role:"+role {
 			return held.destination, nil
 		}
-		_, controllerRole := bus.ControllerNoticeLane(role)
+		controllerRole := isControllerRole(role)
 		if forward != nil {
 			if _, controller := l.holders[forward.holder]; controller || controllerRole {
 				if held.kind == sessionMentions && held.key == forward.holder && mentions.decidesCopyFor(held.key) {
-					return contracts.LegacyAgentSubject(held.key), nil
+					subject, valid := addDirectSession(held.key)
+					if !valid {
+						return "", fmt.Errorf("%s: %q", invalidDirectSubject, held.key)
+					}
+					return subject, nil
 				}
 				return "", nil
 			}
@@ -318,7 +320,10 @@ func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
 		if forward.holder == "" || forward.err != nil || forward.skip != "" || !d.controllerSession(forward.holder) {
 			continue
 		}
-		direct := contracts.LegacyAgentSubject(forward.holder)
+		direct, valid := addDirectSession(forward.holder)
+		if !valid {
+			continue
+		}
 		if _, refused := item.refused[direct]; refused {
 			continue
 		}

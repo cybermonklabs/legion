@@ -113,6 +113,11 @@ type roleResolution struct {
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
+func isControllerRole(role string) bool {
+	_, ok := bus.ControllerNoticeLane(role)
+	return ok
+}
+
 func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
 	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
