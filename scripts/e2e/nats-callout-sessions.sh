@@ -753,9 +753,12 @@ fi
 restart listener USR2
 message_each receives-after-listener-restart
 
-restart natsd USR1
+if [ "$hosts" = real ]; then
+  restart natsd USR1
+else
+  message_each_while_away
+fi
 message_each receives-after-hub-restart
-[ "$hosts" = real ] || message_each_while_away
 
 if [ "$hosts" = plugins ]; then
   omp_session=ses_ncs_omp_next_$run
