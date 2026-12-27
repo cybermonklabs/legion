@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -19,6 +18,7 @@ import (
 
 func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage, json.RawMessage, []byte) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	inbox := natsgo.NewInbox()
 	chunks, err := conn.SubscribeSync(inbox)
 	if err != nil {
@@ -26,7 +26,7 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 	defer func() { _ = chunks.Unsubscribe() }()
 	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true, "chunk_size": 64 * 1024})
-	reply, err := conn.Request("$JS.API.STREAM.SNAPSHOT."+stream, request, 5*time.Second)
+	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", stream, err)
 	}
@@ -42,7 +42,7 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 	var data []byte
 	for {
-		chunk, err := chunks.NextMsg(5 * time.Second)
+		chunk, err := chunks.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("read the snapshot's chunks: %v", err)
 		}
@@ -148,8 +148,8 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 					t.Fatalf("the restore as a user granted Grant() without %s returned %v, want the server's refusal of a publish there; cause: %v", chunks, err, cause)
 				}
 				ended, err := operator.RequestWithContext(testwait.Context(t), held, nil)
-				if err != nil || !strings.Contains(string(ended.Data), `"error"`) {
-					t.Fatalf("the operator's empty chunk on %s, which ends the restore the server still holds for its refused chunks: answer %v, error %v; want the server's error of a restore with no data", held, ended, err)
+				if !errors.Is(err, natsgo.ErrNoResponders) && (err != nil || !strings.Contains(string(ended.Data), `"error"`)) {
+					t.Fatalf("the operator's empty chunk on %s, which ends the restore the server still holds for its refused chunks: answer %v, error %v; want the server's error of a restore with no data, or no responder once the server ended the idle restore itself", held, ended, err)
 				}
 				return
 			}
