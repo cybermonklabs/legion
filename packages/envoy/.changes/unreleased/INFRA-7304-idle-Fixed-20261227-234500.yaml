@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A Dispatch process that froze, or lost its link to Postgres, inside a transaction no longer holds
+  up other writes for as long as it stays that way. Every connection of the server now has Postgres
+  end a session that sits idle in a transaction for 15 seconds, so its locks go free and the writes
+  that wait for them go on. The request whose session was ended answers a 5xx and stores nothing,
+  and can be sent again under its `Idempotency-Key`.
+  A transaction that waits for a document to load, for a command run's calls or for another store
+  has a limit for that work, 60 seconds in most places, and its session ends only after it. A load
+  of a document that passes its 60 seconds answers `503` and leaves the document's room open.
+  `/metrics` counts the sessions that Postgres ended this way in
+  `dispatch_db_idle_transaction_sessions_ended_total`.
+time: 2026-12-27T23:45:00Z
+custom:
+  Issue: INFRA-7304-idle

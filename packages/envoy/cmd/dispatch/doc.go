@@ -445,16 +445,25 @@
 //
 // Postgres ends a session of Dispatch that sits idle inside a transaction for 15 seconds
 // (idle_in_transaction_session_timeout, which every connection of store.Open and store.ConnConfig
-// sends). The transaction rolls back and its locks go free, so a frozen process or a cut link holds
-// up another write for that long at most. The next statement on the session fails with SQLSTATE
-// 25P03, a 5xx for the request, which can be sent again under its Idempotency-Key. A session that
-// waits for a lock runs a statement and is not idle.
+// sends). The transaction rolls back and its locks go free. The next statement on the session fails
+// with SQLSTATE 25P03, a 5xx for the request, which can be sent again under its Idempotency-Key. A
+// session that waits for a lock runs a statement and is not idle.
 //
 // A transaction that waits for work outside Postgres ends that work by a limit of its own, and may
 // then sit idle for that limit plus the 15 seconds (store.AllowIdle, store.AllowIdleDuring): 60
 // seconds for the load of a document, for a command run's calls, for the writes under a pull
-// request head's lock and for the close of a deleted document's room, and 5 minutes for a
-// compaction's read, which holds no lock.
+// request head's lock and for the close of a deleted document's room, 70 seconds for the document's
+// previous writer, and 5 minutes for a compaction's read, which holds no lock that a write waits for.
+//
+// So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
+// sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
+// while it waited for other work. A lock that a session holds outside a transaction, such as a
+// document room's, has no limit.
+//
+// A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
+// past its limit" with the pool's application_name and the backend's process id, which Postgres's
+// own log names beside "terminating connection due to idle-in-transaction timeout". A process that
+// stays frozen logs and counts nothing, so its sessions show in Postgres's log alone.
 //
 // # Default statement timeout
 //

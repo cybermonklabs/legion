@@ -122,7 +122,7 @@ func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 	read(t, "control: a plain connection to the database", time.Hour, plain.QueryRow)
 	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
 		t.Helper()
-		read(t, name, idleTransactionTimeout, query)
+		read(t, name, IdleTransactionTimeout, query)
 	})
 	config, err := ConnConfig(url)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 		t.Fatalf("connect with ConnConfig: %v", err)
 	}
 	t.Cleanup(func() { direct.Close(context.Background()) })
-	read(t, "a connection of ConnConfig", idleTransactionTimeout, direct.QueryRow)
+	read(t, "a connection of ConnConfig", IdleTransactionTimeout, direct.QueryRow)
 }
 
 func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t *testing.T) {

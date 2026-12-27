@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,6 +97,63 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 			}
 			if slowed.Load() == 0 {
 				t.Fatal("the write loaded no document, want one slow load")
+			}
+		})
+	}
+}
+
+func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, wait := range []struct {
+		name    string
+		timeout time.Duration
+		want    error
+	}{
+		{"within the wait's limit", time.Minute, nil},
+		{"past the wait's limit", 2 * bound, ErrServiceUnavailable},
+	} {
+		t.Run(wait.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
+			impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+			})
+			service := newReadCacheService(t, impatient, NewPgVersioned(impatient))
+			service.writerGrace, service.writerWait = bound/3, wait.timeout
+			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
+			replace := func(find, with string) error {
+				return joinedWrite(service, func(ctx context.Context) error {
+					_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil)
+					return err
+				})
+			}
+			publishing, release := make(chan struct{}), make(chan struct{})
+			var held sync.Once
+			service.beforePublish = func(*liveWrite) {
+				held.Do(func() {
+					close(publishing)
+					<-release
+				})
+			}
+			letGo := sync.OnceFunc(func() { close(release) })
+			testcleanup.Add(t, letGo)
+			first, second := make(chan error, 1), make(chan error, 1)
+			go func() { first <- replace("Alpha", "Charlie") }()
+			testwait.Receive(t, "the first write to publish", publishing)
+			go func() { second <- replace("Bravo", "Delta") }()
+			if wait.want == nil {
+				testwait.Quiet(t, "the second write's answer", second, 3*bound, "the wait is the previous writer that the write sits idle for")
+				letGo()
+			}
+			if err := testwait.Receive(t, "the second write to end", second); !errors.Is(err, wait.want) {
+				t.Errorf("the write behind the previous writer = %v, want %v", err, wait.want)
+			}
+			letGo()
+			if err := testwait.Receive(t, "the first write to end", first); err != nil {
+				t.Errorf("the first write: %v", err)
 			}
 		})
 	}

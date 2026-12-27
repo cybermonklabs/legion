@@ -136,6 +136,8 @@ type Service struct {
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration
+	writerWait                  time.Duration
+	writerGrace                 time.Duration
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
@@ -608,6 +610,8 @@ func New(deps Deps) *Service {
 		settle:            settle,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
+		writerWait:        coldReadTimeout + publishedLossTimeout,
+		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
@@ -1805,7 +1809,8 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
-// deletedRoomCloseTimeout is how long the close of a deleted document's room may hold the document's lock.
+// deletedRoomCloseTimeout is the longest that the close of a deleted document's room waits for the room to be free. A close
+// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
 const deletedRoomCloseTimeout = time.Minute
 
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {

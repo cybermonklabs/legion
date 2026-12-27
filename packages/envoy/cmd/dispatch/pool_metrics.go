@@ -1,6 +1,8 @@
 package main
 
 import (
+	"log/slog"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -39,13 +41,16 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 	)
 }
 
-func registerIdleSessionMetric(registry *metrics.Registry) (ended func()) {
+func registerIdleSessionMetric(registry *metrics.Registry) (ended func(application string, pid uint32)) {
 	counter := registry.NewCounter(
 		"dispatch_db_idle_transaction_sessions_ended_total",
 		"Postgres sessions of this process that Postgres ended because they sat idle in a transaction past their limit. The next statement on the session fails with SQLSTATE 25P03. A count above 0 means a frozen process, a cut link, or a limit that is too short for the work.",
 	)
 	counter.Declare()
-	return func() { counter.Inc() }
+	return func(application string, pid uint32) {
+		counter.Inc()
+		slog.Warn("dispatch: Postgres ended a session that sat idle in a transaction past its limit", "application_name", application, "backend_pid", pid)
+	}
 }
 
 func collectPoolStats(pool *store.Pool, registration *processes.Registration) []store.PoolStats {
