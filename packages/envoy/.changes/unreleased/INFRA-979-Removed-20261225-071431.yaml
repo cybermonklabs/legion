@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  A project's page has no Delivery or Pipeline tab until they read a bounded page of rows and
+  summarise the rest: on a big project they drew every row the event store answered, and a
+  person's browser stopped responding. An old `/projects/<KEY>/delivery` or
+  `/projects/<KEY>/pipeline` address opens the project's Issues tab. Their routes,
+  `GET /api/v2/projects/{key}/delivery` and `GET /api/v2/projects/{key}/pipeline`, are gone, so a
+  call answers 404 `NOT_FOUND`.
+time: 2026-12-25T07:14:31Z
+custom:
+    Issue: INFRA-979

@@ -40,14 +40,14 @@ func TestTheClaimHandshakeMigrationLeavesEveryClaimWithNoneAndTheHandshakeRoundT
 	want := upgraded
 	want.GivenEntry = 2
 	want.Handshake = supervise.EntryHandshake{Entry: 2, Generation: 3, QueuedAt: at(3)}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put the claim queued entry 2: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.ServedEntry = 2
 	want.Handshake.ConfirmedAt = at(4)
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put the claim whose turn confirmed entry 2: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
