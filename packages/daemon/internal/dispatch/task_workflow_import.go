@@ -42,6 +42,7 @@ type TaskImportAttempt struct {
 	Task              string             `json:"task"`
 	TeamRun           string             `json:"team_run"`
 	Current           bool               `json:"current"`
+	Result            bool               `json:"result,omitempty"`
 	StartedAt         *time.Time         `json:"started_at,omitempty"`
 	Previous          string             `json:"previous_attempt,omitempty"`
 	Inputs            []WorkflowInput    `json:"inputs,omitempty"`
