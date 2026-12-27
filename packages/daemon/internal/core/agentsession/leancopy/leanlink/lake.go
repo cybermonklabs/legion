@@ -109,7 +109,7 @@ func headerImports(src string) []string {
 	for _, line := range strings.Split(src, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
-		case line == "" || strings.HasPrefix(line, "--"):
+		case line == "" || line == "prelude" || strings.HasPrefix(line, "--"):
 		case strings.HasPrefix(line, "import "):
 			imports = append(imports, strings.Fields(strings.TrimPrefix(line, "import "))...)
 		default:

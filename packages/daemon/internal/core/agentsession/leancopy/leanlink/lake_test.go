@@ -97,7 +97,7 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 	if err := unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
-	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of") {
+	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of the theorems") {
 		t.Errorf("proved answered for another Theorems' name: %v", err)
 	}
 	if proved.batch != unproved.batch || proved.batch.found.names == nil {
@@ -170,7 +170,7 @@ func TestUnbuiltFollowsImports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("P/A.lean", "-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
+	write("P/A.lean", "prelude\n-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
 	write("P/B.lean", "import P.C\n")
 	write("P/C.lean", "\n")
 	write(".lake/build/lib/lean/P/A.olean", "")
