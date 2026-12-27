@@ -24,7 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MergeWindowRefreshChannel wakes the readers of owed merge-window facts.
+// MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
+// requests queue membership. Review events request current opinions. A read an event fenced
+// off (writePull or markUnread) while an unconfirmed approval is pending also requests a
+// writers-only review read.
+// An issue write that owes the window the read of an open pull request whose link it changed
+// (Attributor.QueueLinkedReads) requests that read, at its commit, and a read of those that took as
+// many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). The
+// payload names the repository.
+// mergewindow.MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
 func windowChecksCauseKey(head string) string { return mergewindow.UnreadChecks + "@" + head }
@@ -56,7 +64,14 @@ var windowVolatile = regexp.MustCompile(strings.Join([]string{
 
 func windowStoredCause(cause string) string { return windowVolatile.ReplaceAllString(cause, "") }
 
-// RecordWindowEnvelope records the window facts carried by one repository envelope.
+// RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
+// kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
+// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
+//
+// A pr event that applies, and every review the window records, touches the pull request's facts
+// row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
+// that began before it writes nothing over it (WindowReconcile). A row an event creates has its
+// state unread until an event or a read gives its draft flag: a review says nothing of it.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -279,7 +294,23 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, review deliverydata.PullR
 }
 func windowReviewer(login string) string { return strings.TrimSuffix(login, "[bot]") }
 
-// ReadWindow answers the selected stored heads, facts, reviews, queue and changed files.
+// ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
+// branch, whose facts' stack_base_ref is, or whose stack is not read now (windowMayLandOnDefault),
+// and that has an approval a writers-only read returned (pull_request_reviews.write_access), is
+// queued, has its reviews unread, an approval no writers-only read has returned among the reasons,
+// or has a queue place no read has answered (windowSubject);
+// and every open row a chain from one of those reaches by head_ref, up to the default branch. A
+// chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
+// answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
+// Before the reconcile's first complete read the default branch is unknown: every approved,
+// queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
+// request's facts are those of its current head (readWindowPullRequests). Beside them it answers
+// the open merge groups, the merge queue the last queue read recorded (merge_window_queues), and
+// the code owners the reconcile last read, with each pull request's files (readWindowCodeOwners). It
+// closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
+// request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
+// every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
+// both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (deliverydata.WindowRead, error) {
 	return readWindow(ctx, q, repo, mergewindow.ApprovalCheck{}, false, false)
 }

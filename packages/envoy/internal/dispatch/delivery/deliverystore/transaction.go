@@ -25,9 +25,6 @@ func Do(ctx context.Context, db any, operation func(pgx.Tx) error) error {
 
 const apartRollbackBound = 2 * time.Second
 
-// doApart commits what a GitHub read found in a transaction of its own, outside the caller's write
-// attempt and commit steps, so the caller's write keeps or loses nothing with it. Its rollback runs
-// on a context of its own, which returns the connection to the pool where the caller's has ended.
 func doApart(ctx context.Context, pool *store.Pool, operation func(pgx.Tx) error) error {
 	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {

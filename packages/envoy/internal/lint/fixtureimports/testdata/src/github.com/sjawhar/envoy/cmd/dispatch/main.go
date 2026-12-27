@@ -1,3 +1,4 @@
+// Command dispatch is the server, the one root of the rule.
 package main
 
 import (

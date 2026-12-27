@@ -29,8 +29,8 @@ var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {
 	ReleaseBuild       string
-	DashboardBuild     string
-	DashboardAssets    []string
+	DashboardBuild     string   // Empty when the web dist has no index.html.
+	DashboardAssets    []string // Sorted asset keys from dashboard.ListAssets.
 	ParentStatusRepair bool
 	HoldDecisionsStep  bool
 }

@@ -26,6 +26,9 @@ var windowMergeableTargets = store.NewStatement("delivery.windowMergeableTargets
 	cross join cutoff where cutoff.read_since is not null
 		and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open' and f.head_sha = h.head_sha
 		and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
+	-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
+	-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
+	-- Every head row of one facts row shares its rank.
 	order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`, store.Read)
 var windowMergeableAttempts = store.NewStatement("delivery.windowMergeableAttempts", `insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
 	select distinct on (target.number) $1, target.number, target.head, clock_timestamp()

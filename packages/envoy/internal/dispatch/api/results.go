@@ -50,7 +50,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int
+	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
 	approvedDocumentVersion int
 }
 
@@ -963,6 +963,8 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
+		// This immutable version already supplied the block's words. If its
+		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).

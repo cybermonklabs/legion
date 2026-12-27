@@ -229,7 +229,12 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
+// The patterns write the space between two words as \s+, so this package's own source folds to
+// no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
+// the one space it holds.
 var (
+	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
+	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
 	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = writingCallOf(WritingSQLFunctions)
 )

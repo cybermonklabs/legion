@@ -22,7 +22,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 }
 
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
-// pull request the issue's external links name there, newest merge
+// pull request the issue's external links name there (linkedPullRequestTerms), newest merge
 // first. A repository the issue resolves to answers none. A pull request two links name is listed
 // once.
 func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, answers HeadAnswers) ([]deliverydata.MergedPullRequest, error) {

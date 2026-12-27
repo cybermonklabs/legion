@@ -182,10 +182,18 @@ func ResolveAttributionCandidates(ctx context.Context, db any, repo, url string,
 	return candidates, nil
 }
 
-// ResolvedCandidates returns each requested stored pull request's ranked candidates in one
-// statement without rewriting stored attribution, exposing each candidate's repository chain
-// and depth-cap status so callers can evaluate alternative project defaults for links and trailers.
-// Pull requests without stored inputs are omitted; ones naming no issue map to nil.
+// ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
+// pulls whose attribution inputs are stored (resolvedCandidatesStatement), by pull request: every
+// candidate the first of its sources that names an issue names, best first, with what its holding
+// is made of (ResolvedCandidate). A pull request whose inputs name no issue has no candidate, and
+// one whose inputs are not stored, or that no row holds, is not in the answer.
+// AttributePullRequests picks an issue using the project's current default repository.
+// ResolvedCandidates returns the information a caller needs to make the pick against a different
+// set of project defaults, without rewriting stored attribution. A citation and a branch's or a
+// mention's key are held before the first source is chosen, by the current defaults
+// (attributionCitedAndKeysHeld), so that pick is the caller's for the links and the
+// trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
+// every candidate's issue together, as the batch's does.
 func ResolvedCandidates(ctx context.Context, db any, pulls []deliverydata.PullRequestKey) (map[deliverydata.PullRequestKey][]deliverydata.ResolvedCandidate, error) {
 	resolved := map[deliverydata.PullRequestKey][]deliverydata.ResolvedCandidate{}
 	if len(pulls) == 0 {

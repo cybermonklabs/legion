@@ -12,7 +12,10 @@ import (
 
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
 
-// NewestMergeFirst orders by merge time, then pull request number and repository.
+// NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
+// A higher pull request number breaks a time tie, then the repository breaks a number tie,
+// so the result does not depend on the planner's row order. It is not event_at, the newest
+// event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
 const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
 // MergeOfIssueQuery selects merges attributed to an issue in its own repository.

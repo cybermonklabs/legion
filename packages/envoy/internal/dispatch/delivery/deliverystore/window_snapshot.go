@@ -29,6 +29,11 @@ func ReadWindowIssueFacts(ctx context.Context, tx pgx.Tx, keys, ranked []string)
 	})
 }
 
+// ReadMergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
+// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
+// since unread is not proof that its check is not due. A body claim does not win where a link
+// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
+// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
 func ReadMergeBotClaimedHeads(ctx context.Context, db any, repo, issue string, broadOpen []int, requested int) ([]deliverydata.AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}

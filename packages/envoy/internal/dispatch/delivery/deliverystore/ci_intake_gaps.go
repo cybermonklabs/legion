@@ -32,6 +32,9 @@ var updateCIPosition = store.NewStatement("delivery.updateCIPosition", `update c
 	oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 	last_commit_at = case when $8 or $9 then $7 else last_commit_at end
 	where durable = $1 and worker = 0`, store.Write)
+
+// Once a lost prefix is recorded, observing the same range again does not
+// change its time or invalidate status reads made after it.
 var extendCIGap = store.NewStatement("delivery.extendCIGap", `with prior as materialized (
 	select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
 	order by id desc limit 1 for update

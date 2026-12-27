@@ -8,8 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// PullRequestReview is one reviewer's latest stored opinion (APPROVED, CHANGES_REQUESTED, or
-// DISMISSED) at its commit; only opinions confirmed by a writers-only GitHub read count as approvals.
+// PullRequestReview is one reviewer's latest opinion of a pull request (pull_request_reviews):
+// APPROVED, CHANGES_REQUESTED or DISMISSED, at the commit it was given on. ReadWindow answers an
+// approval only where a writers-only read of GitHub returned it (write_access), the one evidence the
+// window takes that its reviewer can write to the repository; while the pull request holds an
+// approval no such read has returned, ReadWindow answers its reviews unread (readWindowPullRequests).
 type PullRequestReview struct {
 	Repo             string
 	Number           int
@@ -19,13 +22,37 @@ type PullRequestReview struct {
 	SubmittedAt      time.Time
 }
 
-// WindowFacts contains a pull request's stored merge-window evidence at its current head.
-// Unread holds sorted, deduplicated fact names whose last read failed, is missing, or includes an
-// unconfirmed approval; a pending queue request or QueueHead differing from the head row marks queue
-// state unread. Mergeable reflects the current head and base (UNKNOWN clears an affirmative answer
-// while retaining a known conflict). SuccessfulChecks tracks strict successes separately from
-// PassedChecks (which may include neutral or skipped runs). ReviewDecision is populated only for
-// reads taken at the current head.
+// WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
+// holds. HeadSHA is the head the row's draft flag was read at. Queued is the newest read of the
+// merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
+// where none did; a queue move no read has answered since, a failed queue read of a queued row, or
+// a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
+// Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a view of
+// that head's checks taken from Dispatch's CI record was read, and "" while none was; FailedChecks
+// are every failed check name there, PassedChecks every name that passed, RunningChecks every name
+// still running and NotPassedChecks, by name, why each name that reads neither passed nor failed
+// does (cievents.WindowChecks, windowCheckLists), and Unread holds mergewindow.UnreadChecks while
+// the last read of that head's CI record failed or found none. The stack is known at a head when
+// StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
+// stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
+// or, in a row an event created, that no event or read has given yet, until a read or an event
+// carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
+// request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
+// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact,
+// and, for reviews unread only for an opinion no writers-only read has returned, names that
+// opinion and its reviewer.
+// Mergeable is GitHub's answer for the current head and base branch.
+// UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
+// worker checks against the current base.
+// SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
+// which can also include neutral and skipped runs. CheckRuns are the view's newest run of each
+// check name by each App, each with its App and failed by its own conclusion
+// (windowPullRequestCheckRuns).
+// ApprovalCheck is the reconcile's last read of the approval check, and ApprovalCheckAnswered
+// is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
+// CheckRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
+// GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
+// where no read at that head answered it.
 type WindowFacts struct {
 	HeadSHA                                                                     string
 	Draft                                                                       *bool
@@ -66,8 +93,14 @@ type WindowApprovalCheckRead struct {
 	Run        *mergewindow.ApprovalCheckRun
 }
 
-// WindowRepository contains a repository's ruleset and branch state from merge_window_repositories.
-// ReviewsRead is false when review rules have not yet been recorded by a complete read.
+// WindowRepository is a repository's row of merge_window_repositories: its default branch and
+// that branch's head, the names its rulesets require (status-check contexts and code-scanning
+// tools), what else the reconcile's last complete read found of those rules (Rules, unread where a
+// read of an earlier release recorded the row), what their pull_request rules require of reviews,
+// whether a complete read of this release wrote those (ReviewsRead: false on a row an older
+// release wrote, whose review rules the columns' defaults hold), whether that read found the
+// repository private (Private: false where it found it public or no read recorded it), and when
+// that read began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -78,11 +111,29 @@ type WindowRepository struct {
 	GitHubReadinessCompleteAt    *time.Time
 }
 
-// WindowPullRequest combines one open head row with its merge-window evidence from one snapshot.
-// LinkReadOwed means an issue link changed after Head.IssueKey was decided and the owed refresh
-// has not answered yet, so the window treats the issue as unread. SelectedLayer marks the single
-// open pull request chosen as the stack layer for its head branch (never a fork or a pull request
-// already observed as closed or merged at its head).
+// WindowPullRequest is one open pull request as the window reads it: its head row, read whole in
+// one row, so its IssueKey, CheckedAt and LinkReadOwed are of one write of it; its facts (nil while
+// none is recorded, unless its reviews hold an approval no writers-only read has returned: then
+// facts with nothing read but that, its state and its reviews unread); and its reviewers' latest
+// opinions, without such an approval. LinkReadOwed is whether an issue link
+// changed since the read that decided IssueKey and the read it owes the window has not answered it
+// (pull_request_link_reads, Attributor.QueueLinkedReads): IssueKey is
+// then the issue of a read the links have overtaken, which the results and the timeline keep and
+// the window takes as not read. SelectedLayer is whether it is the one pull request ReadWindow's
+// chains step onto for its head branch (windowLayers): a stack layer is its head branch, and of
+// several open pull requests with that branch only the chosen one is that layer, so a reader that
+// walks chains of base branches walks onto this one alone. Cross is whether its head branch is a
+// fork's, nil while no event or read has said, which only that choice reads. ClosedRead is whether
+// the window's last read of GitHub answered it closed or merged at the head its facts hold
+// (pull_request_window_facts.closed_head), though its head row is open: a close event lost, and a
+// read through the App that has not closed the row (WindowReconcile.headRow). Only that choice
+// reads it too: no chain steps onto such a pull request. LinkedFrom is the issue whose external
+// link is its own URL, read only where its head row names no issue, in the statement that reads
+// the head row (windowLinkedFrom): only Attributor.LoadWindowSnapshot's read reads it, which ranks
+// the pull request by that issue where a read decided the row names none and no link's read is
+// owed (windowIssueKey), and ReadWindow's leaves it nil. Files are its changed files as the
+// reconcile last read them at its head row's head and base, FilesRead whether such a read is
+// recorded, and FilesUnread why it is no read of them, "" where it is one (readWindowCodeOwners).
 type WindowPullRequest struct {
 	Head                   HeadRecord
 	LinkReadOwed           bool
@@ -98,7 +149,13 @@ type WindowPullRequest struct {
 	FilesUnread            string
 }
 
-// WindowRead contains the stored inputs of a merge-window snapshot.
+// WindowRead is ReadWindow's answer: the repository's row (nil before the reconcile's first
+// complete read), the pull requests, the heads of the merge groups GitHub has open, and the merge
+// queue as the last read of it found it, front first, with when that read began (QueueReadAt, nil
+// before the first read recorded one). ApprovalCheck is the deployment's approval check the read
+// took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
+// took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
+// owners, nil where none is recorded.
 type WindowRead struct {
 	Repository    *WindowRepository
 	PullRequests  []WindowPullRequest
@@ -110,7 +167,9 @@ type WindowRead struct {
 	ClaimsOnly    bool
 }
 
-// WindowCodeOwners contains the last observed CODEOWNERS file or its read failure.
+// WindowCodeOwners is the reconcile's last read of a repository's code owners
+// (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
+// "" where none exists. Unread says why it is no read, "" where it is one.
 type WindowCodeOwners struct{ Path, Content, Unread string }
 
 // WindowQueueEntry is an observed queue member and its retained hold evidence.

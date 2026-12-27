@@ -17,9 +17,6 @@ const IssueDepthCap = 32
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
-// A statement of an owner store is a constant, so a store composes its SQL from the constants of this
-// file whose names end in Text. A package that still runs its SQL outside a store takes the variable of
-// the same text, which keeps the SQL lint's record of that statement as it is until it moves.
 const issueDepthCapText = "32"
 
 var (
@@ -28,6 +25,9 @@ var (
 )
 
 // IssueInheritingDescentText is the condition that a child of IssueInheritingDescent's walk meets.
+// A statement of an owner store is a constant, so a store composes its SQL from the constants of this
+// file whose names end in Text. A package that still runs its SQL outside a store takes the variable of
+// the same text, which keeps the SQL lint's record of that statement as it is until it moves.
 const IssueInheritingDescentText = `c.priority is null and d.depth < ` + issueDepthCapText
 
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {

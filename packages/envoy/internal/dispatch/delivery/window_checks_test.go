@@ -156,6 +156,7 @@ func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head
 	return evidence
 }
 
+// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
 func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -423,6 +424,8 @@ func (w *eventWindowTest) exec(query string, args ...any) {
 	}
 }
 
+// apply applies e as a message of ENVOY_NOTIFICATIONS: the intake takes a receipt on a
+// notifications subject only from that stream.
 func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time.Time) {
 	w.t.Helper()
 	data, err := json.Marshal(e)

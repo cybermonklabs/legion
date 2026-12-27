@@ -86,12 +86,28 @@ type CommitKeys struct {
 	TrailerKeys []string
 }
 
-// AttributedHead is a pull request head used as the basis of an issue's checks.
-// Repo names the head commit's repository; a parent's pull request uses the fork it was read through.
-// PullRepo names the pull request's own repository when that differs from Repo.
-// LinkedRepo names an explicitly linked repository and is empty for direct attribution.
-// CheckedAt is the last GitHub read time, EventAt the newest event's update time, and MergedAt the merge time.
-// A nil time means that fact is not stored; AttributionRule identifies the rule that last judged it.
+// AttributedHead is one pull request Dispatch holds for an issue, as the results read names it
+// among the heads a `before_merge` check compares its results with: the repository of its head's
+// commit, the pull request's number, whether it is open, the commit its head is, and the two times
+// Dispatch may have learned that head by. Repo is the repository of the head's commit, the one to
+// read the head's check runs from and the one a result's commit is placed in: the row's own, as
+// NewestHead.Repo is, which for a pull request an issue links may be another than the issue's, and
+// for a parent's pull request the fork it was learned through (read_via), whose commit its head
+// is. PullRepo is the row's own repository where it is not Repo, a parent's pull request's, and ""
+// otherwise: the repository the pull request is in, which a reader names beside the number, and
+// the key a read of the row takes (MergeTime). CheckedAt is when Dispatch last read the pull
+// request from GitHub and EventAt is the pull request's own update time as its newest webhook
+// event carried it; each is nil where no writer has carried it. The reader shows the later of the
+// two and names which it is (model.BasisLearnedReadAt, model.BasisLearnedUpdatedAt). LinkedRepo is
+// the repository of a pull request the issue links in a repository it does not resolve to
+// (linkedPullRequestTerms), as those terms read it, and "" for a pull request attributed to it:
+// the reader names that repository beside the number, which alone would read as a pull request
+// of the issue's own repository.
+//
+// MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
+// and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
+// the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
+// two (MergeTime): the newest is the one that merged last.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -110,7 +126,7 @@ type AttributedHead struct {
 	MergeRank       int
 }
 
-// ApplicabilityBranch returns the branch a check can name in the pull request repository.
+// ApplicabilityBranch is the branch a check can name in the pull request's repository.
 func (head AttributedHead) ApplicabilityBranch() string {
 	if !head.InRepo {
 		return ""
@@ -118,10 +134,14 @@ func (head AttributedHead) ApplicabilityBranch() string {
 	return head.HeadRef
 }
 
-// RowRepo returns the repository under which the pull request row is stored.
+// RowRepo is the repository head's row is keyed under: PullRepo where it is set, a parent's pull
+// request's, and else Repo.
 func (head AttributedHead) RowRepo() string { return cmp.Or(head.PullRepo, head.Repo) }
 
-// MergeTime contains the facts needed to order a merged pull request.
+// MergeTime is one merged pull request row as a read that orders merged pull requests by when
+// each merged takes it: the row's repository and number, when it merged (nil where the row holds
+// no time of its merge), and the rule that last judged the row (AttributionRuleVersion), which
+// says whether a read of GitHub may still give it a time. An AttributedHead gives one (MergeTime).
 type MergeTime struct {
 	Repo            string
 	Number          int
@@ -129,13 +149,19 @@ type MergeTime struct {
 	AttributionRule int
 }
 
-// MergeTime returns the merge facts under the row's own repository key.
+// MergeTime is head's row as a read orders merged pull requests by when each merged, keyed by the
+// row's own repository (RowRepo), since a refresh of the merge time reads the row by its key.
 func (head AttributedHead) MergeTime() MergeTime {
 	return MergeTime{Repo: head.RowRepo(), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
-// MergedPullRequest describes a stored pull request's merge.
-// HeadSHA is its final head, MergeCommitSHA is empty when unknown, and MergedAt is nil when unknown.
+// MergedPullRequest is one merged pull request as pull_request_heads stores it: what a reader
+// needs to name the merge it made and to order it among others. HeadSHA is its final head, the
+// commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
+// MergedAt nil where no write has carried the time, which a reader that orders two or more such
+// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
+// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -146,28 +172,34 @@ type MergedPullRequest struct {
 	AttributionRule int
 }
 
-// MergeTime returns the facts needed to order the merge.
+// MergeTime is pull's row as a read orders merged pull requests by when each merged
+// (api's fillMergeTimes), as AttributedHead.MergeTime is a head's.
 func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-// NewestHead identifies the newest pull request head for an issue.
+// NewestHead is the one pull request head the results read derives a check CI proves at: the
+// repository of its head commit (the row's own, or for a parent's pull request the fork it was
+// learned through, read_via), the pull request's number and its head commit.
 type NewestHead struct {
 	Repo    string
 	Number  int
 	HeadSHA string
 }
 
-// PullRequestKey identifies a pull request under its stored repository spelling.
+// PullRequestKey names one stored pull request: its repository and its number.
 type PullRequestKey struct {
 	Repo   string
 	Number int
 }
 
-// ResolvedCandidate records an attribution candidate's resolved repository.
-// An empty Project means no issue row holds Key; an empty Owned falls back to the project's default.
-// OwnedHere compares the explicit repository with the pull request's, without applying that fallback.
-// TooDeep means the repository walk exceeded its depth bound and must not be used.
+// ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
+// answers it: the issue's key and its project ("" where no issue row holds the key); the
+// repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
+// nearest ancestor of its project that names one), as it is stored, "" where none does,
+// so the issue resolves to its project's default repository; whether that repository is the pull
+// request's, as deliverystore's attributionHeldHere compares them; and whether the chain's walk ran out of depth,
+// which every reader of a resolved repository refuses.
 type ResolvedCandidate struct {
 	Key, Project, Owned string
 	OwnedHere, TooDeep  bool

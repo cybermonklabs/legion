@@ -121,7 +121,7 @@ type CheckPublisher struct {
 
 	once      sync.Once
 	evaluator *Evaluator
-	appID     int64
+	appID     int64 // The caller serializes publication under its write lease.
 }
 
 type PublishOutcome struct {

@@ -17,11 +17,16 @@ type Production struct {
 	ApplyStep *string
 }
 
-// AttributionInputs holds GitHub attribution inputs persisted on a delivery pull request,
-// with each key or URL slice deduplicated in first-seen order.
-// HeadRepo is the head branch's repository when read, "" when GitHub reported none (such as a
-// deleted fork), and nil when unread; stored-row attribution credits nobody when HeadRepo is
-// not the pull request's own repository.
+// AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
+// row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
+// head branch names and the keys its commit messages name, each deduplicated in first-seen order,
+//
+// HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
+// none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
+// the two writers of a delivery row's inputs set it from their read (completePullRequest,
+// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
+// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
+// AttributePullRequests).
 type AttributionInputs struct {
 	TitleOnlyKeys     []string
 	TitleKeys         []string

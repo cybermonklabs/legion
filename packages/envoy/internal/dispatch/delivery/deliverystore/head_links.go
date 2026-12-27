@@ -60,7 +60,10 @@ var blockerEvidencePullsStatement = store.NewStatement("delivery.blockerEvidence
 	) pulls
 	order by lower(repo), number, via_link`, store.Read)
 
-// LinkedPullRequests reads explicitly linked pull requests outside the issue's repository.
+// LinkedPullRequests is every pull request the external links of issueKey name in a repository
+// the issue does not resolve to, in the order the issue lists its links. The result route reads
+// it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
+// refuseUnknownCommit), so the route and the results read take one list.
 func LinkedPullRequests(ctx context.Context, db any, issue string) ([]deliverydata.PullRequestKey, error) {
 	rows, err := store.RunOn(db).QueryStatement(ctx, linkedPullRequestsStatement, issue)
 	if err != nil {
@@ -73,7 +76,13 @@ func LinkedPullRequests(ctx context.Context, db any, issue string) ([]deliveryda
 	return pulls, nil
 }
 
-// HeadAttributedTo tests the attributed and explicitly linked head sets together.
+// HeadAttributedTo reports whether sha is the head of an open or merged pull request that is
+// issueKey's: attributed to it, or linked from it in a repository it does not resolve to
+// (linkedPullRequestTerms). It is the test a `before_merge` result's commit passes to stand at
+// one of the heads its check is compared with. A closed-unmerged pull request's head proves
+// nothing. A pull request attributed to another issue never answers for this one; the results
+// read asks this about the check's own issue, so a child's pull request never answers for a
+// check above it (api/results_comparison.go's comparisonReader).
 func HeadAttributedTo(ctx context.Context, db any, issue, sha string) (bool, error) {
 	var found bool
 	if err := store.RunOn(db).QueryRowStatement(ctx, headAttributedStatement, issue, sha).Scan(&found); err != nil {

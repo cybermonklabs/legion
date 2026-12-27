@@ -567,6 +567,7 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 	for _, text := range []string{
 		"", "  \n\t ", "  Use the \\_config\\_\n\n file.  ", "\\\\_x", "a\\ b\\", "x\u00a0y\u2028z", "caf\u00e9 \xff end", "\\*bold\\* and \\é",

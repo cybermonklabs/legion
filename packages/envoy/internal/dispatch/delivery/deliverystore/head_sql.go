@@ -2,6 +2,18 @@ package deliverystore
 
 import "github.com/sjawhar/envoy/internal/dispatch/store"
 
+// keptHeadReadStatement answers the issue, source, completeness and read time of the row of $1#$2 where
+// that row's read stands for an event at head $3 and base $4 whose own inputs it cannot change, so
+// the event keeps it and reads no commit list: the row is at that head and base, read under this
+// build's rule ($5) by a complete read, and either that read stored the event's digest ($6), equal
+// inputs that decide the same issue, or it stores no digest, as a row written before digests does,
+// its read credited the commits (commit_message), which proves the commits decided it, and the
+// event names no candidate of its own ($7 false), so a full read is decided by those same commits
+// alone. A row whose source is anything else proves nothing of its commits: an unresolved body
+// trailer stores `none` with no commit read. An incomplete read stores no digest and keeps no
+// event, so a row whose commit list GitHub refused is read again by its next event. In the write's
+// transaction it locks the row, so a link change that leaves the row unread
+// (LeaveLinkedHeadsUnread) lands after the write, not under it.
 var keptHeadReadStatement = store.NewStatement("delivery.keptHeadRead", `
 	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
@@ -176,7 +188,11 @@ const HeadsAttributedQuery = `
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
 
-// HeadWinsItsSpellings selects one row across all case spellings of its repository.
+// HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
+// every case spelling of its repository: the one whose repository sorts first, the order the CI
+// reconcile and check_states_owe_pull_request read one pull request's rows in, so every reader of
+// a pull request stored under two spellings reads the same row. It reads pull_request_heads as h
+// and its other rows as other.
 const HeadWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`

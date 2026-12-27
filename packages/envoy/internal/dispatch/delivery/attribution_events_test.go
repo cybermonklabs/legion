@@ -77,6 +77,9 @@ func attributedHeadRow(number int, issue *string, source deliverydata.Attributio
 	return head
 }
 
+// withReadInputs gives head the digest of the inputs a complete read of it decides from, which
+// every complete read this build writes stores (readInputsOf). A row that holds none is a row an
+// older build wrote, which the reconcile offers once to fill (ListStalePullRequestHeads).
 func withReadInputs(head PullRequestHead) PullRequestHead {
 	digest := readInputsDigest(attributionInputsFrom(attributionFacts{
 		Repo: head.Repo, URL: head.URL, Title: head.Title, HeadRef: head.HeadRef,

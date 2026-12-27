@@ -519,8 +519,6 @@ func (d *Declarations) functionSources(expr ast.Expr, visit func(*types.Signatur
 	walk(expr)
 }
 
-// fieldValues holds the values found for one field of one base expression. While the search that
-// found it runs, readers get each value that a cycle adds later.
 type fieldValues struct {
 	seen    map[ast.Expr]bool
 	values  []ast.Expr

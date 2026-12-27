@@ -1,3 +1,25 @@
+// Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
+// NATS (githubIntakeSubjects, including merge_conflict from Event Streams), for live updates
+// between the five-minute reconcile's passes.
+// Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
+// redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
+// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
+// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// write that did not land is handed back to NATS for a bounded number of redeliveries
+// (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
+// repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
+// message is acknowledged and which nothing else would write, a settlement of a pull request's
+// checks whose mark of the check states of the issues holding it did not land
+// (errCheckStatesNotMarked): no table stores an open head's CI run, so nothing else marks them, and
+// a merge or a settlement of a merged head whose CI runs the intake could not keep
+// (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
+// expires. A failed GitHub authority transaction retries without a cap
+// (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
+// at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
+// importer (PushImports), so a component source's branch is imported when it moves, and the
+// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
+// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
+//
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
@@ -572,6 +594,8 @@ type pullRequestWriter struct {
 	mergedHeadRecords CIRecords
 }
 
+// deadlineClock is the clock a writer's contexts end by, which bounds its commit read
+// (pullRequestWriter.boundCommitRead).
 type deadlineClock interface {
 	Now() time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
@@ -770,6 +794,10 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 	return client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
+// commitHead is the head a commit read is filed under: its commit, its base branch, whether the
+// pull request is merged, and where the base came from. A commit list names no base, so a head
+// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
+// carries it (baseEvent) files no keys at all.
 type commitHead struct {
 	sha, base string
 	merged    bool
@@ -779,6 +807,22 @@ type commitHead struct {
 
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
 
+// proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
+// the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
+// no merged head, and any other list is at's only when it came in one page whose last commit is
+// at's commit. A list of several pages may join pages GitHub answered at different heads, and a
+// list that names no last commit, one of no commits included, names no head: GitHub answers the
+// commits of the head the pull request stands at when it reads them, which a head or base move
+// can change under the read. Where the list proves nothing, the head's own commits are read
+// through GitHub's comparison of the base and the head (readAt), which names both.
+//
+// The list names no base either. The reconcile's refresh and the results read-through take the
+// base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
+// read's and their keys are filed under it. An intake takes the base from its envelope
+// (baseEvent): GitHub may have retargeted the pull request between the event and this read, so
+// the list can be of another base. It decides that event's own issue, as every read before the
+// stored keys did, and the write files no keys from it (readCommitKeys), so no later event is
+// attributed from a pair no read named.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.Pages == 1 && list.Last == at.sha

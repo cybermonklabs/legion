@@ -467,6 +467,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every stored row of which each
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -510,6 +511,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				name, number = tc.name+", from a listener that sends no body inputs", tc.number+100
 			}
 			t.Run(name, func(t *testing.T) {
+				// Not parallel: the rows share the test's one database, every unread row of which each
 				pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 				fake := newFakeGitHub(t)
 				serveFirstSourcePull(t, fake, number, &pull)

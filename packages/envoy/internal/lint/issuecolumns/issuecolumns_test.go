@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAWriteOutsideTheJudgedWritersIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), issuecolumns.Analyzer,
