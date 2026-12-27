@@ -166,6 +166,11 @@ A fact passes through one pipeline:
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   The daemon writes the rules of that submission into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
 
+- A review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
+  One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
+  A step started again within its entry, as a relaunch on another role profile starts it, raises nothing.
+  `recorded_at` moves to a retry's time only where no earlier post can have landed (`attempted_at` is null).
+
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
@@ -348,7 +353,7 @@ A fact passes through one pipeline:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
-`release.yaml` builds the same worker image for pushes to `main` and for manual test runs on other refs.
+`release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
