@@ -1,11 +1,18 @@
 package keys
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -104,6 +111,227 @@ func TestEveryPackageOfTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
 	}
 }
 
+// A package that no earlier run of this binary linked has nothing in the store: the first run
+// that type-checks a package importing it reads its declarations, which is what gives its
+// importer the types, and the run after that reads none. So a run that analyses a package the
+// commit did not change is right where the package is new to the binary.
+func TestAPackageNewToTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t)
+	e := engine()
+	c.run(e)
+	if kept := c.run(e); len(kept.Analysed) != 0 {
+		t.Fatalf("a second run at the same tree analysed %v, want nothing", analysed(kept))
+	}
+	c.edit("app/app.go", `import "example.com/fixture/lib"`, "import (\n\t\"os/exec\"\n\n\t\"example.com/fixture/lib\"\n)")
+	c.edit("app/app.go", "func Hello() string { return lib.Say(lib.English{}) }",
+		"func Hello() string { return lib.Say(lib.English{}) + exec.ErrNotFound.Error() }")
+	added := c.run(e)
+	if !slices.Contains(added.Analysed, "os/exec") {
+		t.Errorf("the run after the import of os/exec analysed %v, want os/exec among them", analysed(added))
+	}
+	if again := c.run(e); len(again.Analysed) != 0 {
+		t.Errorf("the run after that analysed %v, want nothing", analysed(again))
+	}
+}
+
+type plant struct {
+	kind   string
+	record []byte
+}
+
+// shelf is a store that gives a run what is planted in place of the first two records of each kind
+// that the run asks for, and notes which of those the run makes again.
+type shelf struct {
+	mu      sync.Mutex
+	records map[string][]byte
+	plants  map[string]plant
+	given   map[string]map[string]bool
+}
+
+func (s *shelf) Get(_ context.Context, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.plants[key]; ok && len(s.given[p.kind]) < 2 {
+		if s.given[p.kind] == nil {
+			s.given[p.kind] = map[string]bool{}
+		}
+		if _, before := s.given[p.kind][key]; !before {
+			s.given[p.kind][key] = false
+			s.records[key] = p.record
+		}
+	}
+	b, ok := s.records[key]
+	return b, ok, nil
+}
+
+func (s *shelf) Put(_ context.Context, key string, value []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records[key] = value
+	if given := s.given[s.plants[key].kind]; given != nil {
+		if _, planted := given[key]; planted {
+			given[key] = true
+		}
+	}
+	return nil
+}
+
+func opened(t *testing.T, b []byte) (kind, subject string, content json.RawMessage) {
+	t.Helper()
+	var env struct{ Record json.RawMessage }
+	if err := decode(b, &env); err != nil {
+		t.Fatalf("the run stored a record that is in no envelope: %v", err)
+	}
+	var rec struct{ Format, Path string }
+	if err := json.Unmarshal(env.Record, &rec); err != nil || rec.Format == "" {
+		t.Fatalf("the run stored a record that names no format: %.200s", env.Record)
+	}
+	return rec.Format, cmp.Or(rec.Path, string(env.Record)), env.Record
+}
+
+func storeUses(t *testing.T) (kept, reached int) {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				pkg, _ := sel.X.(*ast.Ident)
+				switch name := sel.Sel.Name; {
+				case name == "keepRecord":
+					kept++
+				case name == "Get", name == "Put", name == "Store" && (pkg == nil || pkg.Name != "store"):
+					reached++
+				}
+			}
+			return true
+		})
+	}
+	return kept, reached
+}
+
+// Two builds of the tool ask the same questions of one tree under keys of their own, so every kind
+// of record a run keeps is there twice, whatever kinds those are. A record that the run does not
+// believe is made again. This test gives auditedC a list of its own, so it runs alone.
+func TestNoKindOfRecordIsBelievedUnderAnotherKeyOrInAnotherForm(t *testing.T) {
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go":   "package third\n\n/*\n#include \"one.h\"\nstatic int one(void) { return ONE; }\n*/\nimport \"C\"\n\nimport \"example.com/third/asm\"\n\nfunc N() int { return int(C.one()) + int(asm.N()) }\n",
+		"one.h":      "#define ONE 1\n",
+		"asm/asm.go": "package asm\n\nfunc N() int64\n",
+		"asm/asm.s":  "TEXT \u00b7N(SB),$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+	})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	c.track()
+	bin := c.load(golist.Options{})
+	i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
+	saved := auditedC
+	t.Cleanup(func() { auditedC = saved })
+	auditedC = append(slices.Clone(saved), bin.Packages[i].Module)
+
+	run := func(t *testing.T, analyser string, s *shelf) map[string]string {
+		t.Helper()
+		return byName(runOn(t, &Engine{Store: s, Analyser: analyser}, bin))
+	}
+	one, other := &shelf{records: map[string][]byte{}}, &shelf{records: map[string][]byte{}}
+	want := run(t, "one build", one)
+	for name, key := range want {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	run(t, "another build", other)
+
+	type form func(kind, subject, key string, content json.RawMessage) []byte
+	twinIn := func(s *shelf) form {
+		twins := map[string][]byte{}
+		for _, b := range s.records {
+			kind, subject, _ := opened(t, b)
+			twins[kind+" "+subject] = b
+		}
+		return func(kind, subject, _ string, _ json.RawMessage) []byte { return twins[kind+" "+subject] }
+	}
+	holding := func(content string) form {
+		return func(_, _, key string, _ json.RawMessage) []byte { return written(t, key, json.RawMessage(content)) }
+	}
+	example := map[string]json.RawMessage{}
+	fromOther := twinIn(other)
+	for key, b := range one.records {
+		kind, subject, content := opened(t, b)
+		if other.records[key] != nil || fromOther(kind, subject, key, content) == nil {
+			t.Fatalf("each build should keep this %s record under a key of its own: %.200s", kind, content)
+		}
+		example[kind] = content
+	}
+	kinds := slices.Sorted(maps.Keys(example))
+	kept, reached := storeUses(t)
+	if len(kinds) != kept {
+		t.Fatalf("the package keeps records in %d places and this run kept the kinds %v: give each place a kind of its own, and the module above what makes a run keep it", kept, kinds)
+	}
+	if reached != 4 {
+		t.Fatalf("the package names a Store, a Get or a Put %d times, want r.e.Store.Put in keepRecord and r.e.Store.Get in readRecord alone", reached)
+	}
+
+	type planting struct {
+		analyser string
+		sound    *shelf
+		form     form
+	}
+	plantings := map[string]planting{
+		"the record of another build":          {"one build", one, twinIn(other)},
+		"the record of one build in the other": {"another build", other, twinIn(one)},
+		"bytes cut short": {"one build", one, func(_, _, key string, _ json.RawMessage) []byte {
+			return one.records[key][:len(one.records[key])/2]
+		}},
+		"no record":       {"one build", one, holding("null")},
+		"an empty record": {"one build", one, holding("{}")},
+		"a list":          {"one build", one, holding("[]")},
+		"a text":          {"one build", one, holding(`"text"`)},
+		"a record of another format": {"one build", one, func(kind, _, key string, content json.RawMessage) []byte {
+			return written(t, key, json.RawMessage(strings.Replace(string(content), `"`+kind+`"`, `"`+kind+`0"`, 1)))
+		}},
+	}
+	for step := 1; step < len(kinds); step++ {
+		plantings[fmt.Sprintf("a record of another kind, %d", step)] = planting{"one build", one, func(kind, _, key string, _ json.RawMessage) []byte {
+			return written(t, key, example[kinds[(slices.Index(kinds, kind)+step)%len(kinds)]])
+		}}
+	}
+	for name, p := range plantings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			planted := &shelf{records: maps.Clone(p.sound.records), plants: map[string]plant{}, given: map[string]map[string]bool{}}
+			for key, b := range p.sound.records {
+				kind, subject, content := opened(t, b)
+				planted.plants[key] = plant{kind, p.form(kind, subject, key, content)}
+			}
+			if got := run(t, p.analyser, planted); !maps.Equal(got, want) {
+				t.Errorf("the run gives %v, want %v", got, want)
+			}
+			for _, kind := range kinds {
+				if len(planted.given[kind]) == 0 {
+					t.Errorf("the run asked for no %s record, so this says nothing of that kind", kind)
+				}
+				for _, madeAgain := range planted.given[kind] {
+					if !madeAgain {
+						t.Errorf("the run believed what stood under a key of the kind %s", kind)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
@@ -151,11 +379,8 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 		{
 			name: "a record of another package",
 			write: func(st store.Store, key string, _ []byte) {
-				b, err := encode(&record{Format: recordFormat, Shape: "shape", Summary: &summary.Summary{Format: summary.Format, Path: "example.com/fixture/other"}})
-				if err != nil {
-					panic(err)
-				}
-				_ = st.Put(context.Background(), key, b)
+				_ = st.Put(context.Background(), key, written(t, key, record{Format: packageFormat, Shape: "shape",
+					Summary: &summary.Summary{Format: summary.Format, Path: "example.com/fixture/other"}}))
 			},
 		},
 	} {
@@ -177,7 +402,9 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 	}
 }
 
-func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.T) {
+// The record of lib from before an edit answers another question than the one its new key asks:
+// believed, it would give a + b and b + a one key.
+func TestAnOlderRecordOfThePackageUnderItsNewKeyIsNotBelieved(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
@@ -187,7 +414,7 @@ func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.
 	if err != nil || !ok {
 		t.Fatalf("the store holds no record of lib: %v", err)
 	}
-	c.edit("lib/lib.go", "func Add(a, b int) int { return a + b }", "func Add(a, b int) int { return a + b + 0 }")
+	c.edit("lib/lib.go", "func Add(a, b int) int { return a + b }", "func Add(a, b int) int { return b + a }")
 	after := recordKeys(t, e, c)
 	if after["example.com/fixture/lib"] == keys["example.com/fixture/lib"] {
 		t.Fatal("the edit left the record key of lib as it was, so nothing here can go stale")
@@ -196,16 +423,16 @@ func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.
 		t.Fatal(err)
 	}
 	kept := c.run(e)
-	if slices.Contains(kept.Analysed, "example.com/fixture/lib") {
-		t.Fatal("the run analysed lib although a record sat under its key, so this plants nothing")
-	}
-	if got := changedTests(before, kept); len(got) != 0 {
-		t.Errorf("a run that took the stale summary changed the keys of %v, want the keys of before the edit", got)
+	if !slices.Contains(kept.Analysed, "example.com/fixture/lib") {
+		t.Error("the run took the record made before the edit, so a + b and b + a report the same key")
 	}
 	fresh := *e
 	fresh.Fresh = true
-	if got := changedTests(kept, c.run(&fresh)); len(got) == 0 {
-		t.Error("the run that took the stale summary gives the keys of a run from nothing, so the comparison cannot fail")
+	if got := changedTests(kept, c.run(&fresh)); len(got) != 0 {
+		t.Errorf("the kept run and a run that reads no store differ for %v", got)
+	}
+	if got := changedTests(before, kept); len(got) == 0 {
+		t.Error("the edit moved no key, so this plants nothing")
 	}
 }
 

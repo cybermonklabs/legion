@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -237,6 +238,67 @@ func TestTakes(t *testing.T) {
 	const ours = "code that runs beside it uses example.com/third/driver.Take, which uses the method Run of a test"
 	if got, want := withoutKey(c.run(engine())), map[string]string{"TestTakes/own": ours}; !maps.Equal(got, want) {
 		t.Errorf("with our own initialization the names without a key are %v, want %v", got, want)
+	}
+}
+
+// A record in the format exports/v1 says nothing of Registrars, since the tool that wrote it did not
+// look for them. Read as a current one, it would say that the module declares none.
+func TestARecordFromBeforeRegistrarsIsNoneOfThem(t *testing.T) {
+	t.Parallel()
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", handedModule)
+	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/use_test.go": `package use
+
+import (
+	"testing"
+
+	"example.com/third"
+)
+
+func TestSuite(t *testing.T) {
+	third.Suite(t, nil)
+	t.Run("own", func(t *testing.T) {})
+}
+`})
+	s := &shelf{records: map[string][]byte{}}
+	e := &Engine{Store: s, Analyser: "test", NeedGraph: true}
+	c.run(e)
+	older := 0
+	for key, b := range s.records {
+		if kind, _, content := opened(t, b); strings.HasPrefix(kind, "exports/") {
+			var rec struct {
+				Format string `json:"format"`
+				Path   string `json:"path"`
+				Data   []byte `json:"data"`
+			}
+			if err := json.Unmarshal(content, &rec); err != nil {
+				t.Fatal(err)
+			}
+			rec.Format = "exports/v1"
+			s.records[key] = written(t, key, rec)
+			older++
+		}
+	}
+
+	// The record of the whole binary, as the tool wrote it that listed no name without a key.
+	for key, b := range s.records {
+		if kind, _, _ := opened(t, b); strings.HasPrefix(kind, "binary/") {
+			s.records[key] = written(t, key, map[string]any{"format": "binary/v4", "tests": []TestKey{{Name: "TestSuite", Key: strings.Repeat("0", 64)}}})
+			older++
+		}
+	}
+	whole := c.run(&Engine{Store: s, Analyser: "test"})
+	if got := withoutKey(whole)["TestSuite/own"]; got == "" {
+		t.Errorf("with the binary's older record in the store the run gives %v, want TestSuite/own among them without a key", whole.Tests)
+	}
+
+	c.edit("use/use_test.go", "third.Suite(t, nil)", "third.Suite(t, func(t *testing.T) {})")
+	again := c.run(e)
+	if got := withoutKey(again)["TestSuite/own"]; !strings.HasSuffix(got, "third.Suite, which uses the method Run of a test") {
+		t.Errorf("with %d older records in the store TestSuite/own has no key because %q, want what the module's code says", older, got)
+	}
+	if !slices.Contains(again.Analysed, "example.com/third") {
+		t.Errorf("with %d older records in the store the run analysed %v, want the module's package among them", older, analysed(again))
 	}
 }
 
