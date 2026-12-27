@@ -52,7 +52,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			case !report.Ready():
 				writeReadyz(w, report.Missing)
 			default:
-				prerequisitesDone.Store(true)
+				_, _ = database.Pool.Exec(r.Context(), "update public.dashboard_builds set build = build")
 				writeReadyz(w, nil)
 			}
 			return
