@@ -12,6 +12,7 @@ import {
   replyToCommentDelivery,
   setNewIssueSettings,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -110,7 +111,10 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     );
 
     await page.goto(`/issues/${key}/conversation`);
-    await expect(page.getByText("Taking the rota now.")).toBeVisible();
+    const turn = page.locator(`[data-turn="comment:${first.id}"]`);
+    await expect(
+      (await openedTurnThread(page, turn)).getByText("Taking the rota now.")
+    ).toBeVisible();
   } finally {
     await context.close();
   }

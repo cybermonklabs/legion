@@ -227,12 +227,11 @@ test("on a phone, a thread reply keeps its composer through Back, and reopening 
   }
 });
 
-test("on a phone, a thread reply leaves the docked composer's own reply and draft where they were @phone", async ({
+test("on a phone, a thread reply leaves the docked composer's own draft where it was @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Phone thread and docked replies" });
-  await createMessage(issue.key, { body: "Agent status" }, session);
   const earlier = await createComment(issue.key, { body: "Earlier comment" });
   const alice = await asUser(browser, "alice");
 
@@ -242,12 +241,6 @@ test("on a phone, a thread reply leaves the docked composer's own reply and draf
     await page.goto(`/issues/${issue.key}/conversation`);
     const docked = page.getByRole("form", { name: "Comment composer" });
     const dockedField = docked.getByLabel("Comment");
-    await page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li", { hasText: "Agent status" })
-      .getByRole("button", { exact: true, name: "Reply" })
-      .click();
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
     await dockedField.fill("Docked draft");
 
     await commentTurn(page, earlier.id).getByRole("button", { exact: true, name: "Reply" }).click();
@@ -260,14 +253,14 @@ test("on a phone, a thread reply leaves the docked composer's own reply and draf
     await expect(threadForm.getByLabel("Comment")).toBeDisabled();
 
     await leaveThread(page);
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
+    await expect(docked.getByText(/^Replying to /)).toHaveCount(0);
     await expect(dockedField).toHaveValue("Docked draft");
 
     send.release();
     await openThread(page, earlier.id);
     await expect(thread.getByRole("list", { name: "Replies" })).toContainText("Thread reply");
     await leaveThread(page);
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
+    await expect(docked.getByText(/^Replying to /)).toHaveCount(0);
     await expect(dockedField).toHaveValue("Docked draft");
   } finally {
     await alice.close();

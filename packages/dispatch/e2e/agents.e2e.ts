@@ -1614,11 +1614,10 @@ test("a session that registers under the filter after select-all is not swept in
     await page.clock.runFor(1);
     await expect(header).toHaveAccessibleDescription("2 of 3 matching selected");
     await expect(header).toBeChecked({ indeterminate: true });
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Only the two.`);
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
-
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Only the two.`);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
     await expect
