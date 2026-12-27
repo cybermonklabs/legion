@@ -65,19 +65,28 @@ func fixtureModule(t *testing.T) string {
 	write(t, filepath.Join(module, "hooks"), "go.mod", "module github.com/sjawhar/legion/tools\n\ngo 1.27\n")
 	write(t, module, "go.mod", "module example.com/legion\n\ngo 1.27\n\nrequire github.com/sjawhar/legion/tools v0.0.0\n\nreplace github.com/sjawhar/legion/tools => ./hooks\n")
 
+	// The fixture gives absolute sources, as Bazel gives paths the output directory can be
+	// compared with: the line directive the rewriter writes is then read back to the source.
+	here := func(parts ...string) string {
+		path, err := filepath.Abs(filepath.Join(parts...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	out := filepath.Join(module, "run")
 	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{
-		filepath.Join("testdata", "run", "literals.go"),
-		filepath.Join("testdata", "run", "run.go"),
+		here("testdata", "run", "literals.go"),
+		here("testdata", "run", "run.go"),
 	}}
 	test := Options{ImportPath: runPath, Var: "test", Out: out, External: true, Files: []string{
-		filepath.Join("testdata", "run", "literals_test.go"),
-		filepath.Join("testdata", "run", "run_test.go"),
-		filepath.Join("testdata", "run", "run_x_test.go"),
+		here("testdata", "run", "literals_test.go"),
+		here("testdata", "run", "run_test.go"),
+		here("testdata", "run", "run_x_test.go"),
 	}}
 	reported := filepath.Join(module, "report")
-	report := Options{ImportPath: reportPath, Var: "lib", Out: reported, Files: []string{filepath.Join("testdata", "report", "report.go")}}
-	reportTest := Options{ImportPath: reportPath, Var: "test", Out: reported, External: true, Files: []string{filepath.Join("testdata", "report", "report_test.go")}}
+	report := Options{ImportPath: reportPath, Var: "lib", Out: reported, Files: []string{here("testdata", "report", "report.go")}}
+	reportTest := Options{ImportPath: reportPath, Var: "test", Out: reported, External: true, Files: []string{here("testdata", "report", "report_test.go")}}
 	for _, o := range []Options{library, test, report, reportTest} {
 		if err := Rewrite(o); err != nil {
 			t.Fatalf("Rewrite -var %s: %v", o.Var, err)
