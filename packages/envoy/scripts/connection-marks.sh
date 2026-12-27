@@ -15,7 +15,11 @@ if [ -z "$left_out" ]; then
   exit 2
 fi
 module=$(go list -m)
-programs=$(sed -nE 's|^.* go build .* (\./cmd/[a-z-]+)( .*)?$|\1|p' docker/Dockerfile | sort -u)
+programs=$(sed -nE 's|^.*[[:space:]]go[[:space:]]+build[[:space:]].*[[:space:]](\./cmd/[a-z-]+)([[:space:]].*)?$|\1|p' docker/Dockerfile | sort -u)
+if [ -z "$programs" ]; then
+  echo "connection-marks: docker/Dockerfile names no program that it builds" >&2
+  exit 2
+fi
 for program in $programs; do
   dir=.
   [ -d "$program" ] || dir=infra
