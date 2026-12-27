@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  Question-map reads batch a read-only snapshot's BEGIN with its opening statements and its
-  COMMIT with nonempty closing statements, reducing transport round trips while scope,
-  revisions, map and copy sources stay in one snapshot. A snapshot with no closing statements
+  Question-map reads of `GET /api/v1/references/questions` batch a read-only snapshot's BEGIN
+  with its opening statements and its COMMIT with nonempty closing statements, reducing transport
+  round trips while scope, revisions, map and copy sources stay in one snapshot. A snapshot with no closing statements
   commits separately. A direct document map with no pending copies needs no explicit map
   transaction. Historical reads and contexts with commit hooks keep the pool's transaction
   wrapper. Current caller-access checks remain separate; unchanged validators compare kept
