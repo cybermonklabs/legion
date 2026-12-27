@@ -229,7 +229,7 @@ func repairRewritePullWaiting(t *testing.T) {
 	r.await(t, done)
 	testwait.Eventually(t, "A's relay to finish reacting to the consumer delete", func() bool {
 		info, err := r.a.consumers.Info(testwait.Context(t), r.s.id)
-		return err == nil && info.NumWaiting > 0 || r.a.logCount(causeRelayPausedNoConsumer, r.s.id) > 0
+		return err == nil && info.NumWaiting > 0 || r.a.logCount(relayFoundNoConsumer, r.s.id) > 0
 	})
 	r.window.requireCounted(t, "a delete while A's pull waited", 1)
 	r.next(t, "a delete that answered its waiting pull", false)
@@ -250,7 +250,7 @@ func repairRewritePullAfterDelete(t *testing.T) {
 	if got, _ := lines[len(lines)-1]["error"].(string); !strings.Contains(got, bus.ErrSessionConsumerNotFound.Error()) {
 		t.Errorf("the pull sent after the delete ended with %q, want the missing-consumer error produced by a 503", got)
 	}
-	awaitCauseLog(t, r.a, r.s, causeRelayPausedNoConsumer, 0)
+	awaitCauseLog(t, r.a, r.s, relayFoundNoConsumer, 0)
 	between.release()
 	r.await(t, done)
 	r.window.requireCounted(t, "a pull after delete and before repair", 1)

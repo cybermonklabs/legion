@@ -263,7 +263,8 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	retry := fake.Now().Add(relayRetryFirst)
 	fake.AwaitArmedAt(t, "the relay's retry after its pull ended", retry)
 	fake.Set(retry)
-	awaitLines(t, rig, "session relay paused: the session has no consumer; its next registration creates one", sessionID, 1)
+	outlastMissingConsumer(t, fake, retry)
+	awaitLines(t, rig, relayPausedWithNoConsumer, sessionID, 1)
 	if !rig.relays.runs.wait(testwait.Context(t)) {
 		t.Fatalf("the relay of session %s did not return once it found no consumer", sessionID)
 	}
@@ -279,7 +280,7 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	requireRecord(t, lines[0], map[string]any{
 		"stream_seq": float64(seq),
 		"naks":       float64(1),
-		"refused_ms": float64((900*time.Millisecond + relayRetryFirst).Milliseconds()),
+		"refused_ms": float64((900*time.Millisecond + relayRetryFirst + relayMissingBound).Milliseconds()),
 		"delivered":  float64(1),
 		"end":        "term_ended",
 	})

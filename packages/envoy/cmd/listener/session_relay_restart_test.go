@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,6 +51,198 @@ func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan st
 func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the relay's restart to reach its create", failed)
+}
+
+const relayFoundNoConsumer = "session relay found no consumer for the session; it looks again before it pauses"
+
+const relayPausedWithNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
+
+var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, relayMissingBound}
+
+func outlastMissingConsumer(t *testing.T, fake *clocktest.Fake, missed time.Time) {
+	t.Helper()
+	for index := range missingConsumerLooks {
+		lookForConsumer(t, fake, missed, index)
+	}
+}
+
+func lookForConsumer(t *testing.T, fake *clocktest.Fake, missed time.Time, index int) {
+	t.Helper()
+	at := missed.Add(missingConsumerLooks[index])
+	fake.AwaitArmedAt(t, fmt.Sprintf("the relay's look %d for its session's missing consumer", index+1), at)
+	fake.Set(at)
+}
+
+type missingConsumer struct {
+	*relayRig
+	fake      *clocktest.Fake
+	met       *metrics.Registry
+	sessionID string
+	agent     string
+	standIn   *sessionStandIn
+	floor     uint64
+	finds     int
+	missed    time.Time
+	stored    []contracts.Envelope
+}
+
+func startMissingConsumer(t *testing.T, configure ...func(*sessionRelays)) *missingConsumer {
+	t.Helper()
+	met := metrics.New()
+	rig, fake := newRelayRigOnFakeClock(t, append(configure, func(relays *sessionRelays) {
+		relays.delivery.consumerCounts = newSessionConsumerCounts(met)
+	})...)
+	m := &missingConsumer{relayRig: rig, fake: fake, met: met, sessionID: "ses_missing_consumer_" + id.New()}
+	m.agent = contracts.LegacyAgentSubject(m.sessionID)
+	m.standIn = startSessionStandIn(t, rig.url, m.sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(m.sessionID, "epoch-1"))
+	m.lose(t, relayRetryFirst)
+	return m
+}
+
+func (m *missingConsumer) lose(t *testing.T, retry time.Duration) {
+	t.Helper()
+	m.finds++
+	m.floor = m.noneThroughMarker(t, m.standIn, m.sessionID).seq
+	awaitAcked(t, m.consumers, m.sessionID, m.floor)
+	awaitSessionConsumerStored(t, m.harness.client.Conn, m.sessionID)
+	if err := m.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, m.sessionID)); err != nil {
+		t.Fatalf("delete the consumer of %s under its pull: %v", m.sessionID, err)
+	}
+	awaitLines(t, m.relayRig, "session relay pull ended; restarting at the ack floor", m.sessionID, m.finds)
+	m.missed = m.fake.Now().Add(retry)
+	m.fake.AwaitArmedAt(t, "the relay's retry after its pull ended", m.missed)
+	m.stored = nil
+	for range 2 {
+		item, _ := m.storeEvent(t, m.agent)
+		m.stored = append(m.stored, item)
+	}
+	m.fake.Set(m.missed)
+	awaitCounts(t, m.met, outcomeCounts{consumerMissingMetric: float64(m.finds), sessionsWithoutConsumerMetric: 1})
+}
+
+func (m *missingConsumer) comeBackAtLook(t *testing.T, index int) {
+	t.Helper()
+	at := m.missed.Add(missingConsumerLooks[index])
+	m.fake.AwaitArmedAt(t, "the relay's look after its consumer comes back", at)
+	if _, err := m.consumers.Ensure(testwait.Context(t), m.sessionID, []string{m.agent}, m.floor+1); err != nil {
+		t.Fatalf("make the consumer of %s again as another listener does: %v", m.sessionID, err)
+	}
+	m.fake.Set(at)
+}
+
+func (m *missingConsumer) requireRelayed(t *testing.T) {
+	t.Helper()
+	requireFrames(t, m.standIn.receive(t, len(m.stored)), m.stored...)
+	m.noneThroughMarker(t, m.standIn, m.sessionID)
+	requireCounts(t, m.met, outcomeCounts{consumerMissingMetric: float64(m.finds), sessionsWithoutConsumerMetric: 0})
+	awaitPulled(t, m.consumers, []string{m.sessionID})
+	if info, err := m.consumers.Info(testwait.Context(t), m.sessionID); err != nil || info.NumWaiting != 1 {
+		t.Fatalf("the consumer of %s = %+v, %v; want the one pull of one relay waiting on it", m.sessionID, info, err)
+	}
+}
+
+func (m *missingConsumer) requirePauses(t *testing.T, want int) {
+	t.Helper()
+	if lines := linesIn(m.harness.logs.String(), relayPausedWithNoConsumer, map[string]any{"session_id": m.sessionID}); len(lines) != want {
+		t.Fatalf("the relay of %s logged its pause with no consumer %d times, want %d: %v", m.sessionID, len(lines), want, lines)
+	}
+}
+
+func (m *missingConsumer) registerAgain(t *testing.T) {
+	t.Helper()
+	m.subscribe(t, fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":%q,"seq":%d}}}`,
+		m.sessionID, m.streamID(t), m.floor))
+}
+
+func (m *missingConsumer) awaitRelayEnded(t *testing.T) {
+	t.Helper()
+	if !m.relays.runs.wait(testwait.Context(t)) {
+		t.Fatalf("the relay of %s still waits for its consumer", m.sessionID)
+	}
+}
+
+func TestARelayGoesOnWithAConsumerThatComesBackBetweenItsLooks(t *testing.T) {
+	for _, missedLooks := range []int{0, 3} {
+		t.Run(fmt.Sprintf("after %d more looks without it", missedLooks), func(t *testing.T) {
+			t.Parallel()
+			m := startMissingConsumer(t)
+			for index := range missedLooks {
+				lookForConsumer(t, m.fake, m.missed, index)
+			}
+			m.comeBackAtLook(t, missedLooks)
+			m.requireRelayed(t)
+			m.requirePauses(t, 0)
+		})
+	}
+}
+
+func TestARelayThatFoundItsConsumerAgainLooksForTheWholeBoundAtTheNextLoss(t *testing.T) {
+	t.Parallel()
+	m := startMissingConsumer(t)
+	for index := range len(missingConsumerLooks) - 2 {
+		lookForConsumer(t, m.fake, m.missed, index)
+	}
+	m.comeBackAtLook(t, len(missingConsumerLooks)-2)
+	m.requireRelayed(t)
+	m.lose(t, 2*relayRetryFirst)
+	for index := range len(missingConsumerLooks) - 1 {
+		lookForConsumer(t, m.fake, m.missed, index)
+	}
+	m.comeBackAtLook(t, len(missingConsumerLooks)-1)
+	m.requireRelayed(t)
+	m.requirePauses(t, 0)
+}
+
+func TestARelayPausesOnceItsConsumerStayedMissingForTheBound(t *testing.T) {
+	t.Parallel()
+	m := startMissingConsumer(t)
+	outlastMissingConsumer(t, m.fake, m.missed)
+	m.awaitRelayEnded(t)
+	m.requirePauses(t, 1)
+	requireCounts(t, m.met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 1})
+	m.requireNoConsumer(t, m.sessionID)
+	m.registerAgain(t)
+	m.requireRelayed(t)
+}
+
+func TestARegistrationWakesARelayThatLooksForItsConsumer(t *testing.T) {
+	t.Parallel()
+	m := startMissingConsumer(t)
+	m.fake.AwaitArmedAt(t, "the relay's first look for its missing consumer", m.missed.Add(missingConsumerLooks[0]))
+	m.registerAgain(t)
+	m.requireRelayed(t)
+	m.requirePauses(t, 0)
+}
+
+func TestARelayThatLooksForItsConsumerEndsAtOnce(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *missingConsumer){
+		"when its session deregisters": func(t *testing.T, m *missingConsumer) { m.deregister(t, m.sessionID, "") },
+		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.setOwned(false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := startMissingConsumer(t)
+			m.fake.AwaitArmedAt(t, "the relay's first look for its missing consumer", m.missed.Add(missingConsumerLooks[0]))
+			end(t, m)
+			m.awaitRelayEnded(t)
+			m.fake.Set(m.missed.Add(relayMissingBound))
+			m.requireNoConsumer(t, m.sessionID)
+			m.requirePauses(t, 0)
+			awaitCounts(t, m.met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0})
+		})
+	}
+}
+
+func TestARelayThatLooksForItsConsumerHoldsNoRestartTurn(t *testing.T) {
+	t.Parallel()
+	m := startMissingConsumer(t, func(relays *sessionRelays) { relays.restarts = make(chan struct{}, 1) })
+	m.fake.AwaitArmedAt(t, "the relay's first look for its missing consumer", m.missed.Add(missingConsumerLooks[0]))
+	other := "ses_missing_consumer_other_" + id.New()
+	standIn := startSessionStandIn(t, m.url, other, answerDone)
+	m.subscribe(t, consumerRegistration(other, "epoch-1"))
+	item, _ := m.storeEvent(t, contracts.LegacyAgentSubject(other))
+	requireFrames(t, standIn.receive(t, 1), item)
 }
 
 func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID string) {

@@ -704,6 +704,7 @@ func returnRun(t *testing.T, c relayEndCase) {
 		t.Fatalf("delete the consumer of %s: %v", c.sessionID, err)
 	}
 	c.rig.fake.Set(deadline)
+	outlastMissingConsumer(t, c.rig.fake, deadline)
 	awaitEnded(t, run)
 }
 

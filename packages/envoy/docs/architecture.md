@@ -1036,7 +1036,15 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 ### Consumers and restarts
 
-`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
+`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each time a session's consumer went missing.
+
+A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+Another listener's restart may have deleted the consumer and not made it again yet.
+A listener without the delivery lease does so when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
+A consumer that is back holds the session's own position, so the relay goes on from there.
+The looks count as one find and hold no restart turn.
+The first one marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
+
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
