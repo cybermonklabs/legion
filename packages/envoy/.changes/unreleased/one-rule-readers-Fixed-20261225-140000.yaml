@@ -7,6 +7,7 @@ body: |-
   Role visibility SQL derives its lowercase project segment from the shared project-key rule.
   Pull-request attribution and Dispatch's text readers share generated key shapes without a
   dependency cycle through webhook normalization; the intake receiver includes that shared leaf.
+  Standalone module manifests classify their existing direct imports without changing dependency versions.
   Issue-tree reads, including `view=plan`, include each node's display tree, known prose attribute
   trees and nested parent, child and blocker title trees only with `Dispatch-Trees: 1`, using one
   indexed document revision for block text and rendering context.
