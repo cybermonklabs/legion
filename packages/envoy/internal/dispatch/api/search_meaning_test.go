@@ -202,15 +202,15 @@ func TestSearchSimilarIssueUsesTitleAndSpecWithoutSearchingTheKey(t *testing.T) 
 	t.Parallel()
 	const title, spec = "Clocks", "Private source wording about celestial navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		issueEmbeddingText(title, spec):                   queryVector(),
+		issueEmbeddingText(title, spec):                  queryVector(),
 		issueEmbeddingText("Sextants", "Optical sights"): angledVector(0.98, 2),
 		issueEmbeddingText("Charts", "Coastal surveys"):  angledVector(0.75, 3),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	source := createInteractionIssue(t, handler, "MEAN", title, spec)
-	near := createInteractionIssue(t, handler, "MEAN", "Sextants", "Optical sights")
-	far := createInteractionIssue(t, handler, "MEAN", "Charts", "Coastal surveys")
-	createInteractionIssue(t, handler, "MEAN", "Clocks and celestial navigation", source.Key)
+	near := createInteractionIssue(t, handler, "NEAR", "Sextants", "Optical sights")
+	far := createInteractionIssue(t, handler, "DISTANT", "Charts", "Coastal surveys")
+	createInteractionIssue(t, handler, "WORDS", "Clocks and celestial navigation", source.Key)
 	processAllPending(t, database, embedder)
 	all := searchResponse(t, handler, "similar_to="+source.Key)
 	if len(all.Results) == 0 || all.Results[0].ID != near.Key {
@@ -227,6 +227,10 @@ func TestSearchSimilarIssueUsesTitleAndSpecWithoutSearchingTheKey(t *testing.T) 
 		if page.Total != 2 || page.Reachable != 2 || len(page.Results) != 1 || page.Results[0].ID != key {
 			t.Fatalf("page %d: got %+v, want %s of two similar issues", offset, page, key)
 		}
+	}
+	filtered := searchResponseOn(t, handler, "/api/v1/search/results", query+"&project=DISTANT")
+	if filtered.Total != 1 || len(filtered.Results) != 1 || filtered.Results[0].ID != far.Key {
+		t.Fatalf("project filter was not applied before pagination: %+v", filtered)
 	}
 	for _, invalid := range []string{"similar_to=bad", query + "&q=clocks", query + "&keywords_only=true",
 		query + "&similar_to=" + far.Key, query + "&as_of=2026-01-01T00:00:00Z"} {
