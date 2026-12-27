@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A listener's start sends its create of ClickHouse's durable again when no NATS server answers it, as it already does for its other requests about that durable. The create has 10 s of its own, so a slow answer to the read before it no longer takes its time. Before a listener switches the notification stream to interest retention, it reads the stream again, so it no longer writes older settings over a change that a newer listener made in the meantime. The wait for the retention durable's leader writes one log line, at its first miss.
+time: 2026-12-27T09:15:00Z
+custom:
+    Issue: INFRA-9932

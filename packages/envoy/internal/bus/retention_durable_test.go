@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -305,6 +306,40 @@ func TestAStartWaitsForTheLeaderOfTheRetentionDurableItMade(t *testing.T) {
 	requireRetentionHeld(t, holdRetention(client), logs)
 	if sends := reads.Sent(); sends < 3 {
 		t.Fatalf("reads of the durable sent = %d, want at least 3: a start goes on only once the durable it made has a leader", sends)
+	}
+	if waited := logs.recordsWithMsg(t, "envoy nats durable has no leader yet, waiting"); len(waited) != 1 {
+		t.Fatalf("the wait for the leader logged %v, want one line, at its first miss", waited)
+	}
+}
+
+func TestASwitchOfTheRetentionKeepsWhatANewerBuildWroteWhileItsReadWasLost(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithReplicas(1), WithInterestRetention(true), WithClock(fake), WithLogger(logs.logger))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	_, js := setUpJetStream(t, uri)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the switch's read of the retention durable, which the relay drops")
+	newer := readStream(t, js, Stream).Config
+	newer.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
+	newer.MaxAge += time.Hour
+	if _, err := js.UpdateStream(&newer); err != nil {
+		t.Fatalf("write the stream as a newer build: %v", err)
+	}
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	got := readStream(t, js, Stream).Config
+	if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != streamConfigGeneration+1 || got.MaxAge != newer.MaxAge || got.Retention != newer.Retention {
+		t.Fatalf("the stream after the switch is generation %d with max age %s and %s retention, want the newer build's %d, %s and %s", generation, got.MaxAge, got.Retention, streamConfigGeneration+1, newer.MaxAge, newer.Retention)
 	}
 }
 

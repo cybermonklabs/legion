@@ -289,7 +289,11 @@ func readDurable(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 }
 
 func awaitDurableLeader(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.ConsumerInfo) error {
-	for info.Cluster != nil && info.Cluster.Leader == "" {
+	for attempt := 1; info.Cluster != nil && info.Cluster.Leader == ""; attempt++ {
+		if attempt == 1 {
+			logger.Warn("envoy nats durable has no leader yet, waiting",
+				slog.String("stream", Stream), slog.String("durable", info.Name), slog.String("retry_in", bucketAppliedInterval.String()))
+		}
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return fmt.Errorf("the durable %s had no leader when the wait ended: %w", info.Name, ended)
 		}

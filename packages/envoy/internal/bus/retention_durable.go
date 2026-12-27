@@ -239,12 +239,16 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		if MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration ||
-			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 {
+			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 || current.Config.Retention == nats.InterestPolicy {
 			return nats.StreamConfig{}, false
 		}
 		update := current.Config
 		update.Retention = nats.InterestPolicy
 		return update, true
+	}
+	info, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	if err != nil {
+		return err
 	}
 	update, err := updateStream(ctx, logger, js, info, retained, func(again *nats.StreamInfo) bool {
 		return again.Config.Retention == nats.InterestPolicy

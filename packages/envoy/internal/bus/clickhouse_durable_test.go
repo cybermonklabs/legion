@@ -3,6 +3,7 @@ package bus
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -96,6 +97,43 @@ func TestAReadOfClickHousesDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
 	}
 	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("reads sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfClickHousesDurableAfterASlowReadHasItsOwnTimeAndIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	creates := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, ClickHouseDurable))
+	reads := testnats.StartUnansweredRelayOn(t, creates.URL(), jsAPI("CONSUMER.INFO", Stream, ClickHouseDurable))
+	client, logs := ownerBeforeItsRetention(t, reads.URL(), fake)
+
+	const lostReads = 4
+	reads.Arm(lostReads)
+	creates.Arm(1)
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	at, limit := start, firstReadLimit
+	for read := 1; read <= lostReads; read++ {
+		at = at.Add(limit)
+		limit *= 2
+		awaitSent(t, reads, read, "a read of the durable that the relay drops")
+		moveToUnlessEnded(t, fake, at, fmt.Sprintf("the limit of lost read %d", read), ensured.ended)
+	}
+	awaitSent(t, creates, 1, "the create, which the relay drops")
+	at = at.Add(firstReadLimit)
+	if spent := at.Sub(start); spent <= RequestTimeout {
+		t.Fatalf("the lost create's limit ends %s after the start, want it past the read's own %s", spent, RequestTimeout)
+	}
+	moveToUnlessEnded(t, fake, at, "the lost create's limit", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on once the lost create's limit passed"); err != nil {
+		t.Fatalf("a start whose create drew no answer after a slow read = %v, want it to send the create again and go on", err)
+	}
+	if sends := creates.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+	if created := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(created) != 1 {
+		t.Fatalf("the durable was logged as created %d times, want once", len(created))
 	}
 }
 

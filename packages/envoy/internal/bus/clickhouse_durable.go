@@ -40,18 +40,21 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
-	ctx, cancel := hangGuard(withReadLimit(withWaitClock(ctx, c.ownClock())), RequestTimeout)
-	defer cancel()
+	ctx = withReadLimit(withWaitClock(ctx, c.ownClock()))
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
-	info, err := readDurable(ctx, logger, js, ClickHouseDurable)
+	reading, cancel := hangGuard(ctx, RequestTimeout)
+	defer cancel()
+	info, err := readDurable(reading, logger, js, ClickHouseDurable)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		err = c.createClickHouseDurable(ctx, want)
+		creating, cancel := hangGuard(ctx, RequestTimeout)
+		defer cancel()
+		err = c.createClickHouseDurable(creating, want)
 		if err == nil {
 			logger.Info("created ClickHouse's durable", "stream", Stream, "durable", ClickHouseDurable, "filters", want.FilterSubjects)
 			return nil
 		}
 		if errors.Is(err, jetstream.ErrConsumerExists) {
-			info, err = readDurable(ctx, logger, js, ClickHouseDurable)
+			info, err = readDurable(creating, logger, js, ClickHouseDurable)
 		}
 	}
 	if err != nil {
@@ -77,7 +80,9 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	if err != nil {
 		return err
 	}
-	_, err = js.CreateConsumer(ctx, Stream, config)
+	_, err = readAgain(ctx, c.log(), ClickHouseDurable+" CONSUMER.CREATE", readLimitOf(ctx), func() (jetstream.Consumer, error) {
+		return js.CreateConsumer(ctx, Stream, config)
+	})
 	return err
 }
 
