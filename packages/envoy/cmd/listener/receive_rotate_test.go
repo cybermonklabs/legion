@@ -1016,8 +1016,16 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
 			handle, received := recordingHandler()
-			rig := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+			relays := &sessionRelays{delivery: &sessionDelivery{}, bindings: &bindEvidenceHolder{}, logger: rig.receiver.logger}
+			rig.receiver.relays = relays
+			rig.lease.now = clocktest.New(time.Now()).Now
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
 			rig.awaitState(t, receiveActive, 10*time.Second)
+			if !relays.owned.Load() {
+				t.Fatal("control: the active holder owns no relays before the takeover")
+			}
 			term := rig.lease.Status().Term
 			other := connectReleasedBuild(t, uri, rig.consumer, "")
 			replaceTheReceiveConnection(t, rig, func() {
@@ -1035,12 +1043,18 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 			if state := rig.receiver.report().State; state != receiveAwaitingBinding {
 				t.Fatalf("the pod is %s beside another subscriber's binding, want it waiting", state)
 			}
+			if relays.owned.Load() {
+				t.Fatal("the pod still owns session relays while waiting out another subscriber's binding")
+			}
 			rig.awaitRecord(t, "no subscription of the pod that waits", func(record leaseRecord) bool {
 				return record.Holder == "pod-a" && !record.Released && !record.Subscribed && !record.StaleBinding
 			})
 
 			bustest.Close(t, other.client)
 			rig.awaitState(t, receiveActive, 10*time.Second)
+			if !relays.owned.Load() {
+				t.Fatal("the pod did not resume session relay ownership after the other subscriber's binding ended")
+			}
 			requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, rig.client, "after the binding ended"))
 			if status := rig.lease.Status(); !status.Holding || status.Term != term {
 				t.Fatalf("the lease after the wait = %+v, want it held since term %d", status, term)
