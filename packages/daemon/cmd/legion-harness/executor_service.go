@@ -20,24 +20,53 @@ type executorRegistration struct {
 	stop   func()
 }
 
-func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, id, addr, token, url string, logger *slog.Logger) (executorRegistration, error) {
-	handler, err := executor.Handler(ex, token)
-	if err != nil {
-		return executorRegistration{}, err
-	}
+// startExecutor brings an executor up in the order its registration needs. It listens first, so
+// the registration can carry the address the driver will dial; prepares the executor, which takes
+// its directories and reads its record directory's identity, its host and the evidence it can
+// actually produce; registers exactly what that reports; and only then starts the executor under
+// the credential the log gave back. Nothing in the registration is the CLI's own guess.
+func startExecutor(ctx context.Context, log *sessionlog.PG, cfg executor.Config, addr, url string, logger *slog.Logger) (*executor.Executor, executorRegistration, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return executorRegistration{}, err
+		return nil, executorRegistration{}, err
 	}
 	if url == "" {
 		url = "http://" + ln.Addr().String()
 	}
-	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token})
+	cfg.URL = url
+	prepared, err := executor.PrepareRegistration(ctx, cfg)
+	if err != nil {
+		_ = ln.Close()
+		return nil, executorRegistration{}, err
+	}
+	fail := func(err error) (*executor.Executor, executorRegistration, error) {
+		_ = ln.Close()
+		return nil, executorRegistration{}, errors.Join(err, prepared.Close())
+	}
+	incarnation, err := log.RegisterExecutor(ctx, prepared.Registration())
+	if err != nil {
+		return fail(err)
+	}
+	credential := sessionlog.ExecutorCredential{ExecutorID: cfg.ID, Incarnation: incarnation, Token: cfg.Token}
+	ex, err := prepared.New(credential)
+	if err != nil {
+		return fail(err)
+	}
+	registration, err := serveExecutor(ctx, log, ex, ln, url, credential, logger)
+	if err != nil {
+		ex.Close()
+		return nil, executorRegistration{}, err
+	}
+	return ex, registration, nil
+}
+
+func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, ln net.Listener, url string, credential sessionlog.ExecutorCredential, logger *slog.Logger) (executorRegistration, error) {
+	id, incarnation, token := credential.ExecutorID, credential.Incarnation, credential.Token
+	handler, err := executor.Handler(ex, token)
 	if err != nil {
 		_ = ln.Close()
 		return executorRegistration{}, err
 	}
-	ex.BindRegistration(incarnation)
 	logger.Info("legion-harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	failed := make(chan error, 2)

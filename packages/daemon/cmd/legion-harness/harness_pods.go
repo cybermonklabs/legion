@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
@@ -99,33 +97,18 @@ func (p *podEvidence) Close() {
 	}
 }
 
-// pods is what the gateway serves verify_pod_deleted from.
+// pods is what the gateway serves verify_pod_deleted from: this read-only API and the fencer's
+// own log, which records, reads and fences through the fencer role alone.
 func (p *podEvidence) pods() gateway.Pods {
 	if p == nil {
 		return gateway.Pods{}
 	}
-	return gateway.Pods{Reader: p, Fencer: p}
+	return gateway.Pods{Reader: p, Fencer: p.fencer}
 }
 
 // Pod reads one pod. The service's credentials allow get and watch on Pods and nothing else.
 func (p *podEvidence) Pod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 	return p.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-}
-
-func (p *podEvidence) IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (string, *sessionlog.PodPlacement, error) {
-	return p.fencer.IncarnationPlacement(ctx, executorID, incarnation)
-}
-
-func (p *podEvidence) FinalState(ctx context.Context, uid string) (json.RawMessage, error) {
-	return p.fencer.FinalState(ctx, uid)
-}
-
-func (p *podEvidence) RecordFinalState(ctx context.Context, uid string, object json.RawMessage) error {
-	return p.fencer.RecordFinalState(ctx, uid, object)
-}
-
-func (p *podEvidence) FenceExecutor(ctx context.Context, f sessionlog.Fence) (int64, []uuid.UUID, error) {
-	return p.fencer.FenceExecutor(ctx, f)
 }
 
 // watch records the final object of every pod deleted in this namespace, so a later verification
@@ -135,5 +118,5 @@ func (p *podEvidence) watch(ctx context.Context) error {
 		return p.client.CoreV1().Pods(p.namespace).Watch(ctx, metav1.ListOptions{
 			ResourceVersion: version, AllowWatchBookmarks: true,
 		})
-	}, p, 5*time.Second)
+	}, p.fencer, 5*time.Second)
 }

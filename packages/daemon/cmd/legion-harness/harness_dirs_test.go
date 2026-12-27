@@ -232,7 +232,12 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 			return renewed.After(expiry)
 		})
 
-		replacement, err := r.log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: "http://127.0.0.1:1", Token: clientToken})
+		// Another executor process takes the same id: the running one must see its registration
+		// gone and exit.
+		replacement, err := r.log.RegisterExecutor(ctx, sessionlog.Registration{
+			Executor: sessionlog.Executor{ID: id, URL: "http://127.0.0.1:1", Token: clientToken, Incarnation: uuid.New()},
+			HostRef:  "host:test:replacement", Evidence: "processes", RecordDirID: uuid.New(),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,6 +255,63 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		}
 		if current, _ := lease(t, id); current != replacement {
 			t.Fatalf("replacement incarnation = %v, want %v", current, replacement)
+		}
+	})
+	// The executor registers only what it read itself: the record directory's own id, this
+	// machine and boot, and the evidence it can produce. A restart on the same record directory
+	// is a new incarnation of the same directory.
+	t.Run("registers-what-it-read", func(t *testing.T) {
+		const id = "registers-what-it-read"
+		records := t.TempDir()
+		facts := func(t *testing.T) (uuid.UUID, string, string, []string, uuid.UUID) {
+			t.Helper()
+			inc, _ := lease(t, id)
+			var hostRef, evidence string
+			var reasons []string
+			var recordDir uuid.UUID
+			if err := db.QueryRow(ctx, `select host_ref, evidence, evidence_reasons, record_dir_id
+				from executor_incarnations where incarnation = $1`, inc).Scan(&hostRef, &evidence, &reasons, &recordDir); err != nil {
+				t.Fatalf("read incarnation %s: %v", inc, err)
+			}
+			return inc, hostRef, evidence, reasons, recordDir
+		}
+		machine, err := os.ReadFile("/etc/machine-id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHost := "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot))
+		p := r.start(t, "", "executor", "--executor-listen", "--executor-id", id, "--executor-token-file", r.tokenFile, "--record-dir", records)
+		first, hostRef, evidence, reasons, recordDir := facts(t)
+		written, err := os.ReadFile(filepath.Join(records, "id"))
+		if err != nil {
+			t.Fatalf("the executor wrote no record directory id: %v", err)
+		}
+		if recordDir == uuid.Nil || recordDir.String() != strings.TrimSpace(string(written)) {
+			t.Fatalf("registered record_dir_id %s; the directory's id file says %q", recordDir, written)
+		}
+		if hostRef != wantHost {
+			t.Fatalf("registered host_ref %q; want %q", hostRef, wantHost)
+		}
+		// A standalone executor has no delegated cgroup, so it can give no evidence of its own
+		// processes' end: it registers fence_only, and says why (plan D10, D25).
+		if evidence != "fence_only" || len(reasons) == 0 {
+			t.Fatalf("registered evidence %q with reasons %q; want fence_only with a reason", evidence, reasons)
+		}
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		<-p.done
+		r.start(t, "", "executor", "--executor-listen", "--executor-id", id, "--executor-token-file", r.tokenFile, "--record-dir", records)
+		testwait.WithinPolling(t, 7*time.Second, testwait.Poll, "the restarted executor to register", func() bool {
+			inc, _ := lease(t, id)
+			return inc != first
+		})
+		second, hostAgain, _, _, recordAgain := facts(t)
+		if second == first || recordAgain != recordDir || hostAgain != hostRef {
+			t.Fatalf("after a restart: incarnation %s (was %s), record dir %s (was %s), host %q (was %q)",
+				second, first, recordAgain, recordDir, hostAgain, hostRef)
 		}
 	})
 	t.Run("graceful-restart", func(t *testing.T) {

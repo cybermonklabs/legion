@@ -232,19 +232,22 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
-func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (*executor.Executor, error) {
+// config is the executor's setting from these flags. The executor itself reads what only it may
+// know, its record directory's identity, its host and its evidence, when it is prepared.
+func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (executor.Config, error) {
 	registry, err := tools.NewRegistry()
 	if err != nil {
-		return nil, err
+		return executor.Config{}, err
 	}
-	return executor.New(executor.Config{
-		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
+	return executor.Config{
+		ID: id, Token: token, CgroupRoot: cgroupRoot,
+		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
 		User:                 identity,
 		EnableToolNamespaces: true,
 		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
 		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 		Activity: activity,
-	})
+	}, nil
 }
 
 var lookupHarnessToolUser = user.Lookup
@@ -485,18 +488,22 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	ef.directories(cache, id)
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
-	ex, err := ef.open(log, hf.executorID, identity, logger, activity)
+	cgroupRoot := ""
+	if endpoint.socket != "" {
+		cgroupRoot = host.cgroupRoot
+	}
+	token := rand.Text()
+	execCfg, err := ef.config(log, hf.executorID, token, cgroupRoot, identity, logger, activity)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ex, registration, err := startExecutor(ctx, log, execCfg, "127.0.0.1:0", "", logger)
 	if err != nil {
 		return err
 	}
 	defer ex.Close()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	token := rand.Text()
-	registration, err := serveExecutor(ctx, log, ex, hf.executorID, "127.0.0.1:0", token, "", logger)
-	if err != nil {
-		return err
-	}
 	defer registration.stop()
 	go func() {
 		select {
@@ -518,10 +525,11 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	opts := gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+		Retirements: log,
 	}
 	if endpoint.socket != "" {
 		opts.RequireToolUser, opts.ToolUsers, opts.PeerUsers, opts.PeerCgroupRoot = true, host.toolUsers, host.peers, host.cgroupRoot
-		opts.PeerSessions = hostSessions{ex}
+		opts.PeerSessions = ex
 		opts.Pods = pods.pods()
 	}
 	g, err := gateway.New(ctx, log, opts)
@@ -707,15 +715,15 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	}
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
-	ex, err := ef.open(log, id, identity, logger, activity)
+	cfg, err := ef.config(log, id, token, "", identity, logger, activity)
+	if err != nil {
+		return err
+	}
+	ex, registration, err := startExecutor(ctx, log, cfg, addr, url, logger)
 	if err != nil {
 		return err
 	}
 	defer ex.Close()
-	registration, err := serveExecutor(ctx, log, ex, id, addr, token, url, logger)
-	if err != nil {
-		return err
-	}
 	defer registration.stop()
 	select {
 	case <-ctx.Done():
