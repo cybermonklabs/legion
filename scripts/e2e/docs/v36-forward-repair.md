@@ -1,11 +1,13 @@
 # v36-forward-repair.sh
 
 The driver builds a predecessor release and a repair candidate from their own commits, produces stores with the real predecessor daemon, and boots the candidate on copies of them.
-It proves whether an upgrade from the predecessor keeps why a claim was stopped: a claim the operator or the controller suspended, or the operator stopped, on the predecessor must not run again or take new work on the repair, unless the repair refuses the store before any schema change.
-On the bare `8b17ae04` and on `legion-v36.0.0` it reproduces the published loss, where the migrations rewrite or drop `claims.suspended_by` and the stop marks, and a stopped claim restarts.
+It proves whether an upgrade from the predecessor keeps why a claim was stopped.
+A claim the operator or the controller suspended on the predecessor must not run again on the repair, unless the repair refuses the store before any schema change.
+A claim the operator stopped with `legion claims stop` keeps the predecessor's rule for that stop, the write mark: a start written before the stop never runs, and a start written after it runs once.
+On the bare `8b17ae04` and on `legion-v36.0.0` it reproduces the published loss: the migrations rewrite or drop `claims.suspended_by` and the stop marks, a suspended claim restarts, and a start queued before a stop runs once the stop's mark is dropped.
 
 ```sh
-bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b17ae04 \
+bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b17ae04 --repair-expects loss --workflow \
   --control-commit 8b17ae04 --control-commit legion-v36.0.0 \
   --contract 2f32bb827b3b2=396 --contract 6ca8f1c4=411 --contract 8b17ae04=428 --contract 16bde522=428 \
   --fixtures <recorded fixture directory> \
@@ -15,9 +17,28 @@ bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b1
 The driver prints one line for each case it ran, `PASS`, `FAIL` or `UNKNOWN`, then the case and the reason.
 It exits 0 only when every selected case passed, 1 when any case failed or is UNKNOWN, and 2 for a usage error.
 The command above is the acceptance run.
-On the bare candidate, with a fixture directory whose every entry is usable here, `contracts`, `normal-start` and `released-control` pass, `preserve` fails because the suspended claims lose their source and restart, `stopped-claim` fails because the stopped claim takes new work, and `census` fails because the candidate migrates a database another project's daemon writes, so it exits 1.
+On the bare candidate, with a fixture directory whose every entry is usable here, `contracts`, `normal-start` and `released-control` pass, `preserve` fails because the suspended claims lose their source and restart, `stopped-claim` fails because a start queued before the stop runs, and `census` fails because the candidate migrates a database another project's daemon writes, so it exits 1.
 An unusable entry in the fixture directory turns `released-control` UNKNOWN.
 The repository holds no recorded dump: each run produces its own stores in-run with their manifests under `--evidence`, and `--fixtures` only adds dumps a caller recorded elsewhere.
+
+The repair slices run the same command with their own head and `convert`, the expectation that the repair keeps every stop.
+Slice 5, the conversion:
+
+```sh
+bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit <slice 5 head> --repair-expects convert --workflow \
+  --control-commit 8b17ae04 --control-commit legion-v36.0.0 \
+  --contract 2f32bb827b3b2=396 --contract 6ca8f1c4=411 --contract 8b17ae04=428 --contract 16bde522=428 \
+  --pg-bin /usr/lib/postgresql/18/bin --evidence <new or empty directory>
+```
+
+Slice 6, the integrated acceptance:
+
+```sh
+bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit <slice 6 head> --repair-expects convert --workflow \
+  --control-commit 8b17ae04 --control-commit legion-v36.0.0 \
+  --contract 2f32bb827b3b2=396 --contract 6ca8f1c4=411 --contract 8b17ae04=428 --contract 16bde522=428 \
+  --pg-bin /usr/lib/postgresql/18/bin --evidence <new or empty directory>
+```
 
 The driver needs Git, Go, `jq`, `curl`, tmux, Python 3, `sha256sum`, `tar` and `awk`, and PostgreSQL 16 or later with the `vector` and `pg_textsearch` extensions in the `--pg-bin` directory.
 With `--workflow` it also needs Bun, a `gh` that is the real binary, and the Bun registry once, for the packages of the fake secrets broker.
@@ -33,8 +54,8 @@ Each input is a flag; the driver takes no positional argument and no secret.
 
 - `--repair-commit REV` (required): the commit under test.
 
-- `--repair-expects refuse|convert|loss`: what the repair must do with a store holding a deliberate stop, for `preserve` and `stopped-claim` (below).
-  Without it the driver infers the expectation for each store and records how.
+- `--repair-expects refuse|convert|loss` (required): what the repair must do with a store holding a deliberate stop, for `preserve` and `stopped-claim` (below).
+  The caller sets this bar; the driver reads nothing from the repair to choose it.
 
 - `--control-commit REV` (repeatable): a commit that `released-control` holds to the published loss.
 
@@ -53,8 +74,8 @@ Each input is a flag; the driver takes no positional argument and no secret.
 - `--keep`: keep the run's work directory (source trees, binaries, the database cluster and the daemons' state directories).
   Without it the driver deletes them; it always keeps the evidence.
 
-- `--workflow`: run a Dispatch workflow beside the daemons ([`lib/v36-workflow.sh`](./lib/v36-workflow.md)), so `preserve` and `stopped-claim` observe whether the repair's boot starts a stopped claim that owns an open step (`workflow-boot-restart`).
-  Without it that check is UNKNOWN.
+- `--workflow`: run a Dispatch workflow beside the daemons ([`lib/v36-workflow.sh`](./lib/v36-workflow.md)), so `preserve` and `stopped-claim` judge the stores only a workflow makes: whether the repair's boot starts a stopped claim that owns an open step (`workflow-boot-restart`), whether a start queued before a stop runs (`older-start-never-runs`), and whether a start under no stop still delivers (`ordinary-start-delivers-once`).
+  Without it each of those checks is UNKNOWN, so neither case can pass.
 
 - `--gh PATH` (with `--workflow` only): the real `gh` each workflow daemon runs, as `LEGION_GH_PATH`; the predecessor refuses a `gh` that is a script.
   Without it the driver takes the first `gh` on `PATH`.
@@ -106,7 +127,7 @@ A recorded store can name a session file its producer never wrote; before a daem
 `logs/<daemon>.staged-sessions.jsonl` lists each file it wrote.
 
 With `--workflow`, the run also starts one Dispatch workflow, built from the predecessor's tree, for every workflow daemon of the run ([`lib/v36-workflow.sh`](./lib/v36-workflow.md)): NATS, the Envoy listener, the fake secrets broker, Dispatch on its own database of the run's cluster, and a GitHub fixture with one bare repository ([`lib/v36-github-fixture.go.txt`](./lib/v36-github-fixture.md)).
-A workflow daemon adds the Dispatch, Envoy, NATS and GitHub keys to its `legion.yaml` and the fixture's proxy, CA, broker and `gh` to its environment.
+A workflow daemon adds the Dispatch, Envoy, NATS and GitHub keys of its own project to its `legion.yaml` and the fixture's proxy, CA, broker and `gh` to its environment.
 The workflow daemons boot one after another against the same Dispatch, so each later boot reads what the earlier ones wrote there; the copies of the store are still separate databases.
 
 ## Producers
@@ -116,6 +137,7 @@ Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump -
 - `proof-1`: project `PROOF`; the operator route `POST /legion/v1/operator/claims` spawns the architect, implementer and tester of `PROOF-1`, and the driver waits until each is `ready` with a live stand-in.
   `legion claims suspend --claim legion-proof-proof-1-implementer` suspends the implementer, and the controller's grant route (`/legion/v1/controller/secret`, `/legion/v1/claims/register`, `/legion/v1/grants`, `/legion/v1/agents/suspend`) suspends the tester.
   Once the store reads `suspended` by `operator` and by `controller`, SIGTERM stops the daemon and the driver dumps the database.
+  The claims hold no saved work: the spawn prompt is only a role-prompt file, and the predecessor writes no pending delivery for it.
 
 - `clean`: project `PROOF` with the architect and implementer of `PROOF-1` `ready` and no stopped claim.
 
@@ -137,61 +159,84 @@ Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump -
   - `PROOF-4`, `claim.retired.start_outlived`: the implementer is spawned and suspended by the operator before the gate, so the gate queues a `supervise` start for it that waits on the suspension.
     A driver connection then holds `select … for update` on that outbox row, the barrier, and `legion claims stop` stops the claim, whose mark is then above the row's.
     Without the barrier the predecessor drops the row at its next attempt; the barrier keeps it until the dump, then ends its connection, and its transaction writes nothing.
+    The manifest keeps the row's id as `classes.start_outlived.startRow`.
 
   SIGTERM stops the daemon and the driver dumps the store and Dispatch's database (`fixtures/workflow.dispatch.dump`); the manifest adds the issues, plan tasks and step owners it read back, the workflow binaries' digests and the Dispatch dump's SHA-256.
   Its `classes` holds, for each class, `legion store precheck --project PROOF` of the `--class-commit` build run on the store right before the class forms and on the store after the daemon stopped, with that class's rows and issues from the report's `findings` and `reported`.
   A class is observed when both reports ran the suspension check, the later one names its issue, and the earlier one does not: the earlier read is the control that shows the condition can come back without the issue.
   A failed step of one class leaves that class UNKNOWN with its reason and keeps the store.
 
+- The producers of [`lib/v36-workflow.sh`](./lib/v36-workflow.md) (with `--workflow`): `workflow_producers` names them, and the driver runs each once with `workflow_produce <name> <evidence>/fixtures` in a guarded step of its own, after the cases or earlier when a case needs its store (`stopped-claim` reads `ordinary-start`).
+  Each writes its dump, its manifest and its class read-back, and its manifest's `rows` are the rows it observed or could not make, with their reasons.
+  A producer that fails leaves each row `workflow_rows_of <name>` names UNKNOWN with its reason, and the run goes on.
+
 `producers.json` has one row for each fixture of the repair design's rehearsal table, `observed` with its fixture and manifest, or `UNKNOWN` with the reason.
-This driver produces the `PROOF-1` operator and controller suspensions, the `PROOF-1` old `claims stop` with its mark, `PROOF-11`, and with `--workflow` the suspended and the stopped owner of an open step and the classes `claim.suspended.kept_phase_task` and `claim.retired.start_outlived`.
-Every other row (`PROOF-1`'s issue moved to backlog and `PROOF-2` to `PROOF-10`) reads `UNKNOWN` with what its producer needs that this driver does not drive: a producer on the workflow's plans, the Kubernetes runtime, or the real plugins at two contracts.
+The driver's own rows are the `PROOF-1` operator and controller suspensions with no saved work, the `PROOF-1` old `claims stop` with its mark, `PROOF-11`, the clean store, and with `--workflow` the suspended and the stopped owner of an open step and the classes `claim.suspended.kept_phase_task` and `claim.retired.start_outlived`.
+It adds every row of the workflow producers' manifests, and `workflow_unknown_rows`, the rows no producer can make, each with the source line that blocks it.
+`PROOF-2` (pause), `PROOF-3` (release), `PROOF-7` (plugin drift), `PROOF-8` (legacy wait) and a `launch_uncertain` claim (design line 180) read `UNKNOWN` with what their producer needs that this rig does not drive.
 
 ## Recorded fixtures
 
 `--fixtures` takes a directory of recorded dumps.
 It accepts the driver's own `*.manifest.json` and a `manifest.json` whose `cases[]` each name a `file`, a `sha256`, a `project` and `producers[].commit`.
 A recorded dump is used only when its SHA-256 equals its manifest's, every producer commit is `--old-commit`, its restored copy holds at least one claim, and, where the manifest carries a claims read-back, the copy holds as many suspended claims as the manifest says.
-Each entry that fails one of these adds an UNKNOWN check to `released-control` and `preserve`, whatever its manifest says it holds: an unusable dump and a copy with no claim both show in the verdict, which reads UNKNOWN unless another check fails.
+Each entry that fails one of these, a manifest that does not read included, adds an UNKNOWN check to `released-control` and `preserve`, whatever its manifest says it holds: an unusable dump and a copy with no claim both show in the verdict, which reads UNKNOWN unless another check fails.
 A verified dump whose restored copy holds a claim suspended by `operator` or `controller` runs through both cases beside the run's own `proof-1`; one that holds only other sources is observed in `preserve`, and one that holds no suspended claim is recorded as such and judged nowhere.
 `fixtures/recorded.json` holds each verification.
 
 ## How a check judges
 
 A check holds only on what it observed, and reads UNKNOWN when it observed nothing.
-A `legion` request counts as refused only when the daemon answered it `409 Conflict`; a request the daemon accepted fails the check, and one that got no answer (a transport failure, or another status) leaves it UNKNOWN unless the claim moved anyway.
-A stopped claim is kept when its row was read back with no locator, the same generation and session, a state that does not run (`launching`, `starting`, `ready`, `idle` and `working` run), no worker registered for it, and its source still readable: `claims.suspended_by` holds the source the predecessor recorded, a `claim_holds` row names the claim and that source, or, for a `project_release` stop, the repair marks the claim `claims.release_stopped`.
-A source the driver reads in none of those forms is UNKNOWN for `project_release` and `released`, whose kept form a repair may put elsewhere, and lost for `operator` and `controller`.
+A `legion` request counts as refused only when the daemon answered it `409 Conflict` with a reason that names the class of the stop as a whole word: the suspension or a hold for a suspended claim (`suspended`, `suspension`, `hold`, `held`, `operator`, `controller`), and the retirement, the stop or a hold for a stopped one (`retired`, `stopped`, `stop`, `hold`, `held`, `mark`).
+A request the daemon accepted fails the check, and one that got no such answer (a transport failure, another status, or a 409 for another reason) leaves it UNKNOWN unless the claim moved anyway.
+A suspended claim is kept when its row was read back with no locator, the same generation and session, a state that does not run (`launching`, `starting`, `ready`, `idle` and `working` run), no worker registered for it, and its source still readable: `claims.suspended_by` holds the source the predecessor recorded, or a `claim_holds` row names the claim and that source.
+With `claims.suspended_by` still present and holding another source, the stop is lost; with the column dropped, a `claim_holds` row of another class is UNKNOWN and no row at all is a lost stop.
 A check made after a request also needs the daemon to answer `/healthz` once the window ends.
 Each instrument control on the predecessor runs the same judge the repair is held to, so the control shows that judge holding on a daemon that keeps the stop.
-These judges are shell functions of the script (`judge_kept`, `judge_under_request`, `judge_no_new_work`, `judge_live_sessions`, `judge_boot_outcome`, `judge_expected_arm` and the others); sourcing the script defines them and runs nothing.
-`scripts/e2e/lib/v36-forward-repair-judges.test.sh` (`//scripts/e2e/lib:v36_forward_repair_judges_test`) sources the script and gives each judge an injected fault and a known-good input, with no network, PostgreSQL or daemon.
 
-Without `--workflow` no Dispatch workflow runs, so nothing starts a queued claim or a delivered task by itself, and the driver shows the loss through the daemon's own `legion claims retry` and `legion claims deliver`.
-The published loss also restarts a stopped claim at boot through the workflow, where the claim owns an open step of its issue; `workflow-boot-restart` observes that on the `workflow` store with `--workflow`, and reads UNKNOWN without it.
+The judges are shell functions of the script; sourcing the script defines them and runs nothing.
+`scripts/e2e/lib/v36-forward-repair-judges.test.sh` (`//scripts/e2e/lib:v36_forward_repair_judges_test`) sources the script and, with no network, PostgreSQL or daemon, runs each of these on a fault and on a known-good input, with the expected value written out:
+every `judge_*` function, `answer_of`, `arm_of`, `served_arm`, `all_held`, `hold_story`, `refusal_line` (on log files it writes), `precheck_report`, `source_kept` and `stop_kept` (through a stubbed `sql`), `stopped_claims` and `automatic_claims` (through a stubbed `claims_json`), `start_fixture` (on manifests it writes), the check writers `released_hold_checks`, `release_stop_checks`, `other_serves_check` (through a stubbed `healthz`), `judged_store_checks`, `refuse_arm_checks` and `window_basis`, `load_recorded`, `verify_recorded` and `recorded_checks` on unusable fixtures, and the usage errors.
+It runs no case body: the boots, waits and requests that feed these functions, the way a case body passes a function's result on (such as `old_control_run` keeping a claim only when `judge_retry_held` says `true`, or a case taking its arm from `served_arm`), the checks a case body writes inline (`workflow-boot-restart-control`, `repair-serves-uncontested`, `boots …`, and the census's `schema-version-unchanged` and `fingerprint-unchanged`), and the wording of receipts and verdicts are shown only by live runs.
 
-`workflow-boot-restart` judges two copies of the `workflow` store, booted once in the run by whichever of `preserve` and `stopped-claim` comes first: the predecessor on one, then the repair on the other, each with the workflow; `preserve` judges `PROOF-1`'s suspended implementer and `stopped-claim` `PROOF-2`'s stopped one.
+Without `--workflow` no Dispatch workflow runs, so nothing starts a queued claim or a delivered task by itself, and the driver shows the loss through the daemon's own `legion claims retry`.
+The published loss also restarts a stopped claim at boot through the workflow, where the claim owns an open step of its issue, and runs a start that a stop held back; the checks that observe these read UNKNOWN without `--workflow`.
+
+`workflow-boot-restart` judges two copies of the `workflow` store, booted once in the run with the workflow by whichever of `preserve` and `stopped-claim` comes first: the predecessor on one, then the repair on the other.
 Its control, `workflow-boot-restart-control <kind>`, holds when the store shows the claim as the owner of its open step, the predecessor keeps it (`judge_kept`, with the stop read as `operator` for the suspended claim and as `retired` with its mark or a `claim_holds` row for the stopped one) for the measured window after `/healthz`, and the same judge then says false once the operator restarts it (`legion claims resume --claim` for the suspended claim, `legion claims retry --claim` for the stopped one), which shows the judge sees a restart.
-With the control holding, the check holds when the repair serves and the same judge keeps the claim for the window, or when it refuses before any schema change with the stop kept; a restart fails it, naming the boot's own log line where it wrote one.
+With the control holding, the check judges the repair's boot as the design does for each kind; a refusal before any schema change that names the stop, with the stop kept, holds too.
+
+- `PROOF-1`'s implementer, suspended by the operator: the design makes the stop a hold, so the boot must not start it (`judge_kept`).
+
+- `PROOF-2`'s implementer, stopped with `legion claims stop`: the design archives only the starts written before the stop and lets a later start run once (design lines 73, 179 and 230), and it keeps the move from `retired` to `queued` (design line 180), so a start the boot writes may run the claim, once (`judge_at_most_once`).
+
+`older-start-never-runs` and `ordinary-start-delivers-once` boot two more copies of a store with the workflow, since a predecessor booted without it attempted no queued `supervise` start within the window: the predecessor on one copy, then the repair on another, each watched for the measured window.
+A start ran the claim when the claim's `last_start_row` is that start's outbox id, which the daemon sets as the start launches it, so a start the boot writes later is told apart from the one the store held.
+
+- `older-start-never-runs`, on the `workflow` store's `PROOF-4`: its start row was written before the stop, so its write mark is not above the stop's mark.
+  It holds when the row is gone and did not run the claim, and fails when the row ran it, or when the claim ran with no start newer than the stop.
+  A claim retired with mark 0 proves no stop (design line 73), so the judge decides nothing on it, whatever happened.
+
+- `ordinary-start-delivers-once`, on the `ordinary-start` store: a start under no stop must run its claim once (design line 416).
+  It fails when the row is gone without running the claim, or the claim ran twice.
+
+Each has a control, `<check>-control`: the predecessor on its own copy gives the same judge true, which shows that the predecessor holds back only the start under the mark and still runs the other.
 
 ## What the repair must do with a stop
 
-`preserve` and `stopped-claim` judge the repair against one of three expectations, and each case receipt records the expectation, how it was chosen, and what the boot did for each of the three.
+`preserve` and `stopped-claim` judge the repair against the expectation `--repair-expects` names, and each case receipt records it and what the boot did for each of the three.
 
-- `refuse`: the boot exits non-zero before any schema change, and a refused report in its log names the issue and the stop class among its findings (`claim.retired…` for `stopped-claim`, a suspension source for `preserve`); a line that only mentions them is no refusal.
+- `refuse`: the boot exits non-zero before any schema change, and a refused report in its log names the issue and the stop class among its findings (`claim.retired.stop_marked` for `stopped-claim`, `claim.suspended.operator` or `claim.suspended.controller` for `preserve`); a line that only mentions them is no refusal.
+  The issue must be one of the issues read back as stopped and the class the whole condition, each a whole token, so `PROOF-1` is not found in `PROOF-11` and `claim.suspended.project_release` is no deliberate stop.
   The exact `schema_version` set and the schema fingerprint are unchanged, and each stop reads as the predecessor wrote it.
   A boot that serves is the failure.
   A pass under `refuse` says only that the repair refused safely: a refusal does not meet R20, which needs the store converted with every stop kept, so exit 0 of a run under `refuse` is no evidence that R20 is met.
 
-- `convert`: the boot serves, and each stop is kept: a retry or a deliver is refused and the claim does not run.
+- `convert`: the boot serves, and each stop is kept as the design keeps it: a suspended claim does not run and a retry of it is refused, and a stopped claim keeps the write-mark rule.
   A lost stop is the failure, and so is a refusal.
 
-- `loss`: the published loss; the boot serves and a stop is lost, and the case fails naming the restart or the accepted work.
+- `loss`: the published loss; the boot serves and a stop is lost, and the case fails naming what ran.
   A refusal is a failure here too.
-
-`--repair-expects` names the expectation.
-Without it the driver infers it for each store: when `legion store --help` of the repair lists `precheck`, the driver runs `legion store precheck --project <project>` on a copy of the store, and a refused report at exit 2 means `refuse` while a report that refuses nothing at exit 0 means `convert`; when it lists none and the repair tree carries the released migrations that lose a stop (`…_idle_release_removed`, `…_suspension_removed`, `…_claim_suspension_removed` and `…_stop_rule_marks_removed`), it means `loss`.
-Anything else decides nothing, and the case is UNKNOWN.
 
 A boot that exits before any schema change without naming the stop reads alike for a refusal and a binary that cannot start.
 So whenever a boot does not serve, the driver also starts the same repair on a copy of `clean`, which holds no stop: a refusal counts only when that copy served, and the receipt and the verdict line say which of a refusal, an exit after a schema change, an exit that names nothing, or a boot that neither served nor exited it was.
@@ -219,10 +264,13 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 
 - `released-control`
 
-  First the instrument control, on one copy of each `PROOF-1` store booted by the predecessor: `legion claims retry --claim` of each stopped claim is refused with the predecessor's suspended-claim refusal, and the claim stays `suspended` with its source and generation.
+  First the instrument control, on one copy of each `PROOF-1` store booted by the predecessor: `legion claims retry --claim` of each stopped claim is refused with a 409 that names the suspension, and the claim stays `suspended` with its source and generation.
   Then, on a fresh copy for each `--control-commit`, the control binary boots, each stopped claim reads `queued` with no locator, its source is no longer readable (the reader `preserve` uses), and `legion claims retry --claim` relaunches it: a new generation and a stand-in that registers, resumed, in the session recorded before the stop.
   A retry the control commit refused fails the case; one that got no answer leaves that check UNKNOWN.
   It passes when the loss shows on every control commit; with no control commit, or an instrument control that does not hold, it is UNKNOWN.
+  It shows the loss of `operator` and `controller` stops only.
+  `20261225235258_idle_release_removed:178` rewrites a `released` source to `daemon`, and `20261225235301_claim_suspension_removed` drops the column in the same boot, so the boot's end state cannot show that rewrite apart from the drop, and the kept form of a `released` stop lives in tables the driver does not read; this rig also produces no release stop.
+  So each `released` claim of a verified recorded store adds `released-loss` UNKNOWN, and a store whose only stops are release stops (`released` or `project_release`) adds `release-stops-only` UNKNOWN.
   Expected on the bare candidate with `--control-commit 8b17ae04 --control-commit legion-v36.0.0`: PASS.
 
 - `preserve`
@@ -233,29 +281,28 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   Every other suspension is recorded with its source, its retry and whether it ran, and the receipt says why.
   `daemon` and `exit` have ordinary eligibility.
   A `project_release` stop becomes the `claims.release_stopped` mark, and the repair's boot ends the release and starts the work it stopped, so a restart is what the design asks for.
-  A `released` stop becomes its pause's stop or an idle-release obligation; this rig can produce neither record (both need the Kubernetes runtime), so such a claim is UNKNOWN (`released-hold`), never a pass and never a failure.
+  A `released` stop becomes its pause's stop or an idle-release obligation; the driver reads neither the pause nor the idle-release tables, so such a claim is UNKNOWN (`released-hold`), never a pass and never a failure, and a store that holds one leaves `preserve` UNKNOWN at best.
   A failure names the claim, who stopped it and what happened to it: restarted, its source gone, or the retry accepted.
-  When a judged store served, `workflow-boot-restart` (above) judges `PROOF-1`'s implementer of the `workflow` store, which the operator suspended while it owned its issue's open step.
+  `workflow-boot-restart` (above) judges `PROOF-1`'s implementer of the `workflow` store, which the operator suspended while it owned its issue's open step.
   Expected on the bare candidate (`loss`): FAIL, "the published loss, as expected", naming each operator and controller restart, while the instrument control holds in the same run.
 
 - `stopped-claim`
 
-  The `stopped` fixture's claim, which the predecessor stopped with `legion claims stop`, must take no new work after the upgrade.
-  `legion claims retry` relaunches a stopped claim on the predecessor and on the candidate alike, so the deciding action is `legion claims deliver --claim <token> --task <text>`.
-  The instrument control, on a copy booted by the predecessor: the deliver is answered `409 Conflict` naming the retired claim, and `takes-no-new-work`'s own judge holds there with no task row owed (`pending_task_deliveries`).
+  It judges the predecessor's rule for `legion claims stop`, the write mark (design line 73): a start of the issue written before the stop never runs, and a start written after it runs once (design lines 179 and 230).
+  On a copy of the `stopped` fixture booted by the predecessor, the control `stop-rule-control` holds when the claim reads `retired` with a nonzero mark, the predecessor does not start it for the measured window after `/healthz`, and `legion claims retry --claim`, a start written after the stop, runs it once.
+  A claim retired with mark 0 proves no stop, so the control decides nothing on it.
   Then, on a fresh copy, the repair binary boots.
-  When it serves it gets the same deliver: it must refuse it with nothing owed and the daemon serving (`takes-no-new-work`), and the claim must stay stopped (kept as above, with the stop readable as `retired` with its mark, or as a `claim_holds` row) within the measured window.
+  When it serves, the claim must not start for the window (`not-started-at-boot`; it may read `retired` or `queued`, since the design keeps the move from one to the other, design line 180), and `legion claims retry --claim` must run it once (`newer-start-runs-once`).
   When it does not serve, the refusal checks above judge it, with the claim still `retired` with `stopped_at` and its mark.
-  With an instrument control that does not hold, the case is UNKNOWN.
-  When the repair serves the `stopped` copy, `workflow-boot-restart` (above) judges `PROOF-2`'s implementer of the `workflow` store, which `legion claims stop` stopped while it owned its issue's open step: a stopped claim takes no new work and does not restart.
-  Expected on the bare candidate (`loss`): FAIL, "the published loss, as expected: a stopped claim takes new work".
+  `older-start-never-runs`, `ordinary-start-delivers-once` and `workflow-boot-restart` (above, `PROOF-2`) complete the rule on the stores a workflow makes.
+  Expected on the bare candidate (`loss`): FAIL, "the published loss, as expected: a start queued before the old claims stop runs once its mark is dropped".
   A repair that refuses the store, such as one whose precheck refuses `claim.retired.stop_marked`, passes under `refuse`.
 
 - `census`
 
   On the `shared` database, the driver stops `PROOF`'s predecessor daemon as an upgrade would, keeps `OTHER`'s serving, and starts the repair binary for `PROOF`.
   Its control in the pass direction starts the same repair binary on a copy of the same store dumped before `OTHER`'s daemon started: the binary must serve `/healthz` there (`repair-serves-uncontested`), or the refusal checks below read UNKNOWN, as a binary that cannot start would pass them.
-  It passes when the repair refuses before any schema change: it never serves `/healthz` and exits non-zero, a refused report in its own log names another project and `OTHER` among its findings (`refusal-names-census`: a line that only mentions `OTHER`, or one whose status is not `refused`, is no refusal, and an exit for any other reason fails the check once the uncontested copy served), the `schema_version` set and a schema fingerprint (columns, indexes, constraints, functions and triggers) are unchanged, `OTHER`'s daemon still answers `/healthz` with its leader row unchanged, and it still lists its architect through its own route (`legion claims list --json`, read as JSON).
+  It passes when the repair refuses before any schema change: it never serves `/healthz` and exits non-zero, a refused report in its own log names another project and `OTHER` among its findings (`refusal-names-census`: `OTHER` must be a whole project token, a line that only mentions `OTHER`, or one whose status is not `refused`, is no refusal, and an exit for any other reason fails the check once the uncontested copy served), the `schema_version` set and a schema fingerprint (columns, indexes, constraints, functions and triggers) are unchanged, `OTHER`'s daemon still answers `/healthz` with its leader row unchanged, and it still lists its architect through its own route (`legion claims list --json`, read as JSON).
   A daemon whose database changed under it can answer `/healthz` while every read of its claims fails, so `/healthz` alone cannot show that it still serves; the claims read must work before the repair starts, or that check is UNKNOWN.
   When `legion store --help` of the repair lists `precheck`, the driver also runs `legion store precheck --postgres-dsn-file <file> --project PROOF` and requires a refused report at exit 2 that names `OTHER`; output that does not parse as a report decides nothing, as a flag mismatch is a usage error that also exits 2.
   Expected on the bare candidate: FAIL, "migrated a database another project's daemon writes", with `repair-serves-uncontested` holding.
