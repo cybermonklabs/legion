@@ -820,6 +820,7 @@ func fallbackSyncRow() refusalRow {
 					seam.guard.release()
 				}
 				dropContextRecords(t, r)
+				t.Logf("RACE %d TEST swept", time.Now().UnixMicro())
 				collectionPass(t, passCollector(a))
 				if msg := collectionPresent(t, r, native.ContextSyncKey); expectedOf(msg) != "0" {
 					t.Fatalf("the next pass's sync expected %q, want it put at 0", expectedOf(msg))

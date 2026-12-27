@@ -1486,9 +1486,11 @@ func TestALateStopOfServingKeepsTheConsumptionsTheNextServingTook(t *testing.T) 
 			}
 		},
 	}})
+	t.Logf("RACE %d TEST watches", time.Now().UnixMicro())
 	watching.Store(true)
 	armed.Store(true)
 	catchup.SetReplyPrefixForTest(a.service, false)
+	t.Logf("RACE %d TEST closed the gate", time.Now().UnixMicro())
 	testwait.Receive(t, "the stop of serving before its turn", dropping)
 	catchup.SetReplyPrefixForTest(a.service, true)
 	if !testwait.Receive(t, "the next serving's start of the consumptions", settled) {

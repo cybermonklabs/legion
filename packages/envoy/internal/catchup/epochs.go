@@ -174,6 +174,7 @@ func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision 
 		return 0, landingAnchor{}, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
 	}
 	revision, hash, ok := sourceOrigin(newest.Header, e.apiPrefix)
+	raceTrace("SOURCED subject=%s seq=%d revision=%d stored=%d op=%v", newest.Subject, newest.Sequence, revision, newest.Time.UnixMicro(), newest.Header["KV-Operation"])
 	if !ok || !e.current(headRecord{epoch: hash}) {
 		return 0, landingAnchor{}, nil
 	}

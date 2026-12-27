@@ -261,8 +261,11 @@ func (s *Service) onStopServing(stop func(ctx context.Context)) {
 // (consumeRetirements), each where it does not run, while the replica serves; a stop of serving
 // stops both (dropWork), so a replica that serves nothing pulls no request.
 func (s *Service) takeWork(ctx context.Context) error {
+	raceTrace("WORK take asked by=%s", raceCaller())
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	raceTrace("WORK take begins by=%s serving=%v working=%v", raceCaller(), s.serving(), s.working())
+	defer func() { raceTrace("WORK take ends serving=%v working=%v", s.serving(), s.working()) }()
 	defer s.hooks.workSettles(ctx, s.working)
 	if !s.serving() || s.stopped() {
 		return nil
@@ -295,9 +298,12 @@ func (s *Service) takeWork(ctx context.Context) error {
 func (s *Service) dropWork() {
 	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	defer cancel()
+	raceTrace("WORK drop asked")
 	s.hooks.workDrops(ctx)
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	raceTrace("WORK drop begins serving=%v", s.serving())
+	defer func() { raceTrace("WORK drop ends serving=%v working=%v", s.serving(), s.working()) }()
 	defer s.hooks.workSettles(ctx, s.working)
 	if s.serving() && !s.stopped() {
 		return

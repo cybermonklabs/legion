@@ -40,9 +40,11 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 			err = s.refuseContextHold(ctx, conn, sid, cid)
 		}
 		if err != nil {
+			raceTrace("TEXTS hold err=%v", err)
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 		c, err := s.classify(ctx, conn, sid, cid, "")
+		raceTrace("TEXTS class kind=%v row=%d cause=%v failure=%v err=%v rev=%d", c.class.Kind, c.class.Row, c.class.Resolution.Cause, c.failure, err, c.head.revision)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
@@ -74,6 +76,7 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 			}
 		}
 		if slices.ContainsFunc(request.Digests, func(digest string) bool { return !covered[digest] }) {
+			raceTrace("TEXTS uncovered covered=%d", len(covered))
 			return refuse(badRequest())
 		}
 		var result listenerwire.CatchupTextsResult
@@ -97,6 +100,7 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 			result.Missing = append(result.Missing, digest)
 		}
 		if err := s.readFence(ctx, conn, c.head, readFenceStoredRead); errors.Is(err, errHeadMoved) {
+			raceTrace("TEXTS fence moved err=%v", err)
 			continue
 		} else if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
@@ -128,6 +132,7 @@ func (s *Service) admitTextsRequest(req *bus.ServiceRequest, _ listenerwire.Catc
 	}
 	release, err := s.admitTexts(sid, cid)
 	if err != nil {
+		raceTrace("TEXTS admission err=%v", err)
 		return nil, s.unavailableAnswer(err)
 	}
 	return release, nil

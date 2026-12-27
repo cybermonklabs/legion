@@ -65,6 +65,7 @@ func Classify(in ClassInput) Class {
 	unavailable := Class{Kind: ClassUnavailable, Row: 1}
 	if in.Failed || !ev.HistoryRead || !ev.Landed ||
 		ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
+		raceTrace("CLASSIFY unavailable failed=%v history=%v landed=%v head=%d again=%d notifications=%v generation=%v", in.Failed, ev.HistoryRead, ev.Landed, ev.HeadRevision, ev.Again.HeadRevision, ev.Again.Notifications == ev.History.Identity, ev.Again.Generation == ev.Generation)
 		return unavailable
 	}
 	h := ev.Head
