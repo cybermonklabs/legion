@@ -241,6 +241,7 @@ test.each([
       comment_id: "comment-one",
       created_at: at,
       delivery: "aside",
+      duplicate: false,
       envelope_id: null,
       error: null,
       reply_id: null,

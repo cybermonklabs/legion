@@ -267,12 +267,12 @@ func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRe
 				t.Errorf("%s expects %s, which the seed does not write", read.name(), name)
 				continue
 			}
-			if !slices.Contains(read.kinds, kind) {
+			if !slices.ContainsFunc(read.kinds, func(told string) bool { return f.tells(told, name) }) {
 				t.Errorf("%s expects %s, a %s, but names the kinds %v", read.name(), name, kind, read.kinds)
 			}
 		}
 		for _, kind := range read.kinds {
-			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.kinds[name] == kind }) {
+			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.tells(kind, name) }) {
 				t.Errorf("%s names the kind %s but expects no %s among %v, so its %s subtest would judge no text it proved present",
 					read.name(), kind, kind, read.expect, kind)
 			}
@@ -325,7 +325,7 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	if atCut {
 		ctx = asof.WithCut(ctx, s.f.cut)
 	}
-	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, kind, id)
+	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, scopedStoredKind(kind), id)
 	if err != nil {
 		t.Fatalf("read the scope of %s %s as %s (at the cut: %t): %v", kind, id, who.ID, atCut, err)
 	}
@@ -338,7 +338,7 @@ func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scope
 	found := scopedTextsOf(answer, read)
 	if !read.authorOnly || reader.login == scopedReaders[0].login {
 		for _, name := range read.expect {
-			if s.f.kinds[name] != kind {
+			if !s.f.tells(kind, name) {
 				continue
 			}
 			id := s.f.id(name)

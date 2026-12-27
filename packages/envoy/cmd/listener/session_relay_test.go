@@ -1184,9 +1184,9 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 
 	var settledEnvelopeID *string
 	if err := database.Pool.QueryRow(t.Context(), `
-		update message_deliveries
+		update comment_deliveries
 		set created_at = now() - $3::bigint * interval '1 millisecond'
-		where message_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
+		where comment_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
 		  and state = $4
 		returning envelope_id
 	`, message.ID, sessionID, resume.Sub(sentAt).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {

@@ -5701,7 +5701,7 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     state: "pending",
   } as const;
   const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
-  spyOnSwitchSends().mockResolvedValue(sent);
+  spyOnSwitchSends().mockResolvedValue(movedMessage(sent));
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await onFakeClock(async () => {
     const user = userOnFakeClock();

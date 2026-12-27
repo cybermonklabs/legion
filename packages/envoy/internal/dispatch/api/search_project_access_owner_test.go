@@ -101,7 +101,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
 			}
 			parameters.text = "nothing any text holds"
-			near := readStatementAnswer(t, ctx, database, meaning, searchMeaningQueryArguments(ctx, parameters, queryVector(), identity), nil)
+			near := readStatementAnswer(t, ctx, database, meaning, withMovedArguments(searchMeaningQueryArguments(ctx, parameters, queryVector(), identity)), nil)
 			if found := slices.Contains(near.items, "ask/"+ask); found != reader.want {
 				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.items)
 			}

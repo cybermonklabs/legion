@@ -820,6 +820,34 @@
           "simulate": { "seed": "0x51a7", "samples": 2000, "steps": 40 }
         },
         "deep": {
+          "legs": [
+            {
+              "name": "sides",
+              "stages": ["typecheck", "test", "simulate", "exhaustive"],
+              "properties": [
+                "sidesEqualAfterCopy",
+                "noLostWrite",
+                "onlyMovedPostsMirror",
+                "writeDuringCopy"
+              ]
+            },
+            {
+              "name": "attempts",
+              "stages": ["typecheck", "simulate", "exhaustive"],
+              "properties": ["stableAttemptIdentity", "targetLocalSeries", "mentionSessionTransition"]
+            },
+            {
+              "name": "index",
+              "stages": ["typecheck", "simulate", "exhaustive"],
+              "properties": [
+                "noEcho",
+                "owedTogether",
+                "indexedOnce",
+                "embeddedOnce",
+                "embedBeforePark"
+              ]
+            }
+          ],
           "simulate": { "samples": 50000, "steps": 60, "timeout": "30m" },
           "exhaustive": { "workers": 2, "heap": "4G" }
         }

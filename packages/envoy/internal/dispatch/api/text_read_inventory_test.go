@@ -158,7 +158,7 @@ var (
 	scopedDocumentCandidates = []scopedTextAt{{path: "candidates[]", kind: scopedReadDocument}}
 )
 
-func scopedEveryKind() []string { return slices.Clone(scopedTextKinds) }
+func scopedEveryKind() []string { return []string{"comment", "ask"} }
 
 func scopedNames(names ...string) []string { return names }
 
@@ -460,7 +460,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/me/inbox", form: "one document", kinds: askAndComment, target: func(f *scopedReadFixture) string {
 			return "/api/v2/me/inbox?waiting_on=anyone&artifact=" + f.project
 		}, texts: scopedMeInboxItems, expect: scopedNames("aP", "aPr"), etag: true},
-		{route: "/api/v2/me/inbox", form: "one type", kinds: []string{"comment", "message"}, target: meInbox("?type=thread"),
+		{route: "/api/v2/me/inbox", form: "one type", kinds: comment, target: meInbox("?type=thread"),
 			texts: scopedMeInboxThreads, expect: scopedNames("cS", "cSr", "mS", "mSb"), authorOnly: true, etag: true},
 		{route: "/api/v2/me/inbox", form: "at a cut", kinds: askAndComment, target: atCut(meInbox("")),
 			texts: scopedMeInboxAsks, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3"), authorOnly: true, asOf: true},
@@ -510,7 +510,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v1/references", ""), texts: scopedGraphNodes, expect: mentioning},
 		{route: "/api/v1/references", form: "the blocks of texts linking to an issue",
-			kinds: []string{"comment", "message"},
+			kinds: comment,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget)
 			},
@@ -521,20 +521,22 @@ func scopedReadInventory() []scopedRead {
 			target: referenceTo("/api/v1/references", "cD3", ""), texts: scopedGraphNodes, expect: scopedNames("cD3")},
 		{route: "/api/v1/references", form: "an ask", kinds: ask,
 			target: referenceTo("/api/v1/references", "aD2", ""), texts: scopedGraphNodes, expect: scopedNames("aD2")},
-		{route: "/api/v1/references", form: "a message", kinds: message,
-			target: referenceTo("/api/v1/references", "mS", ""), texts: scopedGraphNodes, expect: scopedNames("mS")},
+		{route: "/api/v1/references", form: "a message", kinds: comment,
+			target: func(f *scopedReadFixture) string {
+				return shortReference("/api/v1/references", "message", f.id("mS"))(f)
+			}, texts: scopedGraphNodes, expect: scopedNames("mS")},
 		{route: "/api/v1/references", form: "a comment on a project document", kinds: comment,
 			target: referenceTo("/api/v1/references", "cP", ""), texts: scopedGraphNodes, expect: scopedNames("cP")},
 		{route: "/api/v1/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 		{route: "/api/v1/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
-		{route: "/api/v1/references", form: "a short message id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/references", form: "a short message id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v2/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v2/references", "&limit=200"), texts: scopedGraphNodesV2, expect: mentioning},
 		{route: "/api/v2/references", form: "the blocks of texts linking to an issue",
-			kinds: []string{"comment", "message"},
+			kinds: comment,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget) + "&limit=200"
 			},
@@ -937,6 +939,17 @@ func (f *scopedReadFixture) ref(name string) string {
 	return cmp.Or(f.owners[name], "dispatch://"+f.issue) + "/" + f.kinds[name] + "/" + f.ids[name]
 }
 
+func (f *scopedReadFixture) tells(kind, name string) bool {
+	return scopedStoredKind(kind) == f.kinds[name]
+}
+
+func scopedStoredKind(kind string) string {
+	if kind == "message" {
+		return "comment"
+	}
+	return kind
+}
+
 func (f *scopedReadFixture) add(name, kind, id string) {
 	f.ids[name] = id
 	f.kinds[name] = kind
@@ -1015,7 +1028,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	message := func(name, issueKey, login string, input map[string]any) {
 		t.Helper()
-		f.add(name, "message", createIssueMessage(t, handler, issueKey, input, login).ID)
+		f.add(name, "comment", createIssueMessage(t, handler, issueKey, input, login).ID)
 	}
 	message("mS", f.issue, "alice", map[string]any{"body": say("Ship #q1, "+scopedReadTerm+".") + mention})
 	message("mSr", f.issue, "bob", map[string]any{"body": say("Shipping #q2 too."), "in_reply_to": f.id("mS")})
@@ -1132,7 +1145,7 @@ func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadF
 		`, issue, author, body, target, replyTo, broadcast, position).Scan(&id); err != nil {
 			t.Fatalf("seed the message %s: %v", name, err)
 		}
-		f.add(name, "message", id)
+		f.add(name, "comment", id)
 	}
 	issue, reserved := &f.issue, &f.reservedIssue
 	insert("mA", issue, alice, say("Look at #q1, please."), target, nil, nil, nil)
@@ -1177,7 +1190,7 @@ func seedScopedShortIDs(t *testing.T, database *store.Store, f *scopedReadFixtur
 		seedExec(t, database, "a message sharing a short id", `
 			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
 		`, id, f.issue, idPrefixAuthor, say(fmt.Sprintf("Shared note %d on #q1.", nth+1)))
-		f.add(fmt.Sprintf("pm%d", nth+1), "message", id)
+		f.add(fmt.Sprintf("pm%d", nth+1), "comment", id)
 	}
 	for nth := range 2 {
 		id := chosenID(scopedReadDocumentPrefix, nth+1)
