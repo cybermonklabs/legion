@@ -8,7 +8,7 @@ import {
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import { type EvidenceContext, readEvidence, readMerge } from "./source";
-import { readHeads, readTargets } from "./storage";
+import { readHeads, readTargets, type SliceRead } from "./storage";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -25,6 +25,8 @@ const withoutChange = "d".repeat(40);
 const holder = "c".repeat(40);
 // Revisions pushed by deliveries the branch-pushes query must not read.
 const notRead = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
+// Revisions of `example/slice`, which only the refresh's slice reads read.
+const sliced = (n: number) => `e${n}`.padEnd(40, "e");
 const late = ".github/workflows/late.yaml";
 const afterCutoff = ".github/workflows/after-cutoff.yaml";
 const twin = ".github/workflows/twin.yaml";
@@ -322,6 +324,25 @@ const nativeRows = [
       })
     )
   ),
+  // The refresh's slice reads of `example/slice`: one revision's receipts by runs and a push, a run
+  // in a case window, one before the slice, one written after a read's cutoff, one written at the
+  // next read's cutoff, and a run that names no head.
+  ...(
+    [
+      [900, "2026-01-05 10:00:00", "2026-01-05 10:00:01", sliced(1)],
+      [901, "2026-01-05 11:00:00", "2026-01-05 11:00:01", sliced(1)],
+      [902, "2026-01-04 08:00:00", "2026-01-04 08:00:01", sliced(2)],
+      [903, "2026-01-03 08:00:00", "2026-01-03 08:00:01", sliced(3)],
+      [904, "2026-01-05 11:50:00", "2026-01-05 12:20:00", sliced(4)],
+      [905, "2026-01-05 10:10:00", "2026-01-05 10:10:01", ""],
+      [906, "2026-01-05 12:29:00", "2026-01-05 12:30:00", sliced(6)],
+    ] as const
+  ).map(([id, received, written, head]) =>
+    run(id, "2026-01-03 00:00:00", received, written, {
+      repository: "example/slice",
+      revision: head,
+    })
+  ),
 ];
 
 const deliveryColumns =
@@ -389,6 +410,25 @@ function pushed(
   return (
     `(${literal(repository)},${literal(repository)},'push','',${literal(payload)},'','push-${id}',` +
     `${literal(received)},${literal(written)},0,7,'push-${id}')`
+  );
+}
+
+// A pull request of `example/slice` closed at `received`, merged into the revision unless `merged`
+// is false.
+function closed(
+  number: number,
+  revision: string,
+  received: string,
+  { written = received, merged = true }: { written?: string; merged?: boolean } = {}
+) {
+  const payload = JSON.stringify({
+    merged: String(merged),
+    merge_commit_sha: merged ? revision : "",
+    base_ref: "main",
+  });
+  return (
+    `('example/slice','example/slice','pr','',${literal(payload)},'closed','slice-${number}',` +
+    `${literal(received)},${literal(written)},${number},8,'slice-${number}')`
   );
 }
 
@@ -495,6 +535,27 @@ const fixtureTables: Record<string, string> = {
         pushed(37, "split-other", holder, earlier, "2026-01-02 00:50:00", {
           received: "2026-01-02 00:52:00",
         }),
+      ].join(",\n    ")
+    },
+    ${
+      // The slice reads of `example/slice`: a push to the revision its runs name, later than them,
+      // a push that names no revision, and merges, one in a case window, one closed unmerged and
+      // one written after a read's cutoff.
+      [
+        pushed(90, "main", sliced(0), sliced(5), "2026-01-05 10:30:00", {
+          repository: "example/slice",
+          written: "2026-01-05 10:30:01",
+        }),
+        pushed(91, "gone", sliced(5), "0".repeat(40), "2026-01-05 10:40:00", {
+          repository: "example/slice",
+        }),
+        pushed(92, "main", sliced(5), sliced(1), "2026-01-05 11:30:00", {
+          repository: "example/slice",
+        }),
+        closed(60, sliced(7), "2026-01-05 09:00:00"),
+        closed(61, sliced(8), "2026-01-04 06:00:00"),
+        closed(62, sliced(9), "2026-01-05 10:50:00", { merged: false }),
+        closed(63, sliced(10), "2026-01-05 11:55:00", { written: "2026-01-05 12:10:00" }),
       ].join(",\n    ")
     })`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
@@ -767,46 +828,45 @@ sqlTest(
   }
 );
 
+// A refresh's first read of the slice of `example/slice`, and a later one of what the store wrote
+// from 12:10 until 12:30.
+const sliceRead: SliceRead = {
+  since: 0,
+  to: Date.parse("2026-01-05T12:00:00Z"),
+  recentFrom: Date.parse("2026-01-05T00:00:00Z"),
+  windows: [{ from: Date.parse("2026-01-04T00:00:00Z"), to: Date.parse("2026-01-04T12:00:00Z") }],
+};
+const laterRead: SliceRead = {
+  ...sliceRead,
+  since: Date.parse("2026-01-05T12:10:00Z"),
+  to: Date.parse("2026-01-05T12:30:00Z"),
+};
+const sliceRow = (revision: string, at: string, windowed = false) => ({
+  repository: "example/slice",
+  revision,
+  received: Date.parse(at),
+  windowed,
+});
+
 sqlTest(
-  "the refresh reads the distinct run heads of each mirrored repository in its spans",
+  "the refresh reads each head written within its read, with the head's latest receipt in the slice",
   async () => {
-    const heads = await readHeads(
-      store,
-      ["example/project"],
-      [
-        { from: Date.parse("2026-01-02T00:00:00Z"), to: Date.parse("2026-01-02T00:02:00Z") },
-        { from: Date.parse("2026-01-02T00:06:00Z"), to: Date.parse("2026-01-02T00:07:00Z") },
-      ],
-      new AbortController().signal
-    );
-    expect([...heads.keys()]).toEqual(["example/project"]);
-    expect(heads.get("example/project")?.toSorted()).toEqual(
-      ["b".repeat(40), "d".repeat(40), revision, earlier].toSorted()
-    );
-    const span = (from: string, to: string) => [{ from: Date.parse(from), to: Date.parse(to) }];
     const signal = new AbortController().signal;
-    const quiet = await readHeads(
-      store,
-      ["example/other"],
-      span("2026-01-02T00:06:00Z", "2026-01-02T00:07:00Z"),
-      signal
-    );
-    expect(quiet.size).toBe(0);
-    const other = await readHeads(
-      store,
-      ["example/other"],
-      span("2026-01-02T00:05:00Z", "2026-01-02T00:06:00Z"),
-      signal
-    );
-    expect(other.get("example/other")).toEqual(["b".repeat(40)]);
-    // A revision a branch was pushed to is a head too, though no run tested it.
-    const pushedOnly = await readHeads(
-      store,
-      ["example/project"],
-      span("2026-01-02T01:59:00Z", "2026-01-02T02:01:00Z"),
-      signal
-    );
-    expect(pushedOnly.get("example/project")).toEqual([holder]);
+    // Runs at 10:00 and 11:00 and a push at 11:30 name sliced(1), a run in the case window names
+    // sliced(2), and a push names sliced(5). sliced(3) was received before the slice, sliced(4)
+    // and sliced(6) were written after the cutoff, and a deleted branch's push and a run name no
+    // head.
+    const heads = await readHeads(store, ["example/slice"], sliceRead, signal);
+    expect(heads.toSorted((a, b) => a.revision.localeCompare(b.revision))).toEqual([
+      sliceRow(sliced(1), "2026-01-05T11:30:00Z"),
+      sliceRow(sliced(2), "2026-01-04T08:00:00Z", true),
+      sliceRow(sliced(5), "2026-01-05T10:30:00Z"),
+    ]);
+    // The later read takes the run written at 12:20, and not the run written at its cutoff.
+    expect(await readHeads(store, ["example/slice"], laterRead, signal)).toEqual([
+      sliceRow(sliced(4), "2026-01-05T11:50:00Z"),
+    ]);
+    expect(await readHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
   }
 );
 
@@ -1015,12 +1075,43 @@ sqlTest("a mirror tip closes a branch's last state only when it matches", async 
   expect(await runs([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
 });
 
-sqlTest("the refresh reads every merged pull request's revision as a change to check", async () => {
-  const targets = await readTargets(
-    store,
-    ["example/project", "example/other"],
-    [{ from: Date.parse("2026-01-01T00:00:00Z"), to: Date.parse("2026-01-03T00:00:00Z") }],
-    new AbortController().signal
-  );
-  expect([...targets.entries()]).toEqual([["example/project", [revision]]]);
-});
+sqlTest(
+  "the refresh reads each merged pull request's revision written within its read",
+  async () => {
+    const signal = new AbortController().signal;
+    // #60 merged at 09:00 and #61 in the case window; #62 closed unmerged, and #63 was written after
+    // the cutoff.
+    expect(
+      (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
+        a.revision.localeCompare(b.revision)
+      )
+    ).toEqual([
+      sliceRow(sliced(7), "2026-01-05T09:00:00Z"),
+      sliceRow(sliced(8), "2026-01-04T06:00:00Z", true),
+    ]);
+    // The later read takes #63, written at its start.
+    expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
+      sliceRow(sliced(10), "2026-01-05T11:55:00Z"),
+    ]);
+    // #24 merged at 00:00:01; #26's merge was written after the cutoff.
+    const merges = await readTargets(
+      store,
+      ["example/project", "example/other"],
+      {
+        since: 0,
+        to: Date.parse("2026-01-03T00:00:00Z"),
+        recentFrom: Date.parse("2026-01-01T00:00:00Z"),
+        windows: [],
+      },
+      signal
+    );
+    expect(merges).toEqual([
+      {
+        repository: "example/project",
+        revision,
+        received: Date.parse("2026-01-02T00:00:01Z"),
+        windowed: false,
+      },
+    ]);
+  }
+);

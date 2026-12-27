@@ -7,7 +7,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { openModel } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type { EffectInput } from "./contract";
 import { gitEnvironment, migrations, refresh } from "./index";
@@ -40,21 +40,29 @@ const empty: Sources = {
   },
 };
 
-type Answers = Record<string, unknown[]>;
+type Answers = Record<string, unknown[] | ((params: Params) => unknown[])>;
 
 function store(answers: Answers): StoreReader {
-  return async function* (sql, _params, decode) {
+  return async function* (sql, params, decode) {
     const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1] ?? "";
     const rows = answers[name];
     if (rows === undefined) throw new Error(`Unexpected store query: ${name}`);
-    for (const row of rows) yield decode(row);
+    for (const row of typeof rows === "function" ? rows(params) : rows) yield decode(row);
   };
 }
 
-const refreshAnswers = (heads: string[], targets: string[] = []): Answers => ({
-  heads: [{ repository: "example/project", heads }],
-  targets: [{ repository: "example/project", revisions: targets }],
-});
+/** The store received each head and merged revision at the read's cutoff, or, `leaving`, at the
+ * start of the read's slice, so that the next refresh's slice no longer holds it. */
+const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false): Answers => {
+  const rows = (revisions: string[]) => (params: Params) =>
+    revisions.map((revision) => ({
+      repository: "example/project",
+      revision,
+      received_ms: String(leaving ? params.recentFrom : params.to),
+      windowed: 0,
+    }));
+  return { heads: rows(heads), targets: rows(targets) };
+};
 
 async function productionRefresh(
   repo: { root: string; remote: string },
@@ -157,7 +165,8 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     const database = join(await temp(), "activity.sqlite");
-    (await productionRefresh(repo, database, refreshAnswers([repo.merged]))).close();
+    // The old head leaves the slice by the next refresh, so that refresh does not ask about it.
+    (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
     await repo.run("switch", "-q", "--orphan", "rewritten");
     await repo.commit("new first");

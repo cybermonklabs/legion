@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -12,7 +13,7 @@ import { effectResponseSchema } from "./contract";
 import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } from "./mirror";
 import { changeEffectRoutes } from "./route";
 import { readEvidence } from "./source";
-import { migrations, mirrorReader, mirrorStep, writeMirror } from "./storage";
+import { migrations, mirrorReader, mirrorStep, type Window, writeMirror } from "./storage";
 import { origin as makeOrigin } from "./test-origin";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
@@ -175,13 +176,14 @@ test(
       [repo.lost, "200000", 0, at(hour), []],
     ];
     const rows: Record<string, unknown[]> = {
-      heads: [
-        {
-          repository: "example/project",
-          heads: comparisonRuns.map(([head]) => head),
-        },
-      ],
-      targets: [{ repository: "example/project", revisions: [] }],
+      // Each head was received just now, so it is in the slice that the refresh reads.
+      heads: comparisonRuns.map(([head]) => ({
+        repository: "example/project",
+        revision: head,
+        received_ms: String(Date.now()),
+        windowed: 0,
+      })),
+      targets: [],
       changes: [],
       "push-destination": [
         { id: "42", revision: repo.merged, at_ms: at(5_000), through_ms: at(6_000) },
@@ -311,19 +313,19 @@ test(
   gitRowGuardMs
 );
 
-function headsStore(
-  heads: () => string[],
-  seen: Record<string, unknown>[] = [],
-  targets: () => string[] = () => []
-): StoreReader {
+// A store that received each of these heads just now.
+function headsStore(heads: () => string[]): StoreReader {
   return async function* (sql, params, decode) {
-    if (sql.includes("change-effect: targets")) {
-      yield decode({ repository: "example/project", revisions: targets() });
-      return;
-    }
-    if (!sql.includes("change-effect: heads")) throw new Error(`Unexpected store query: ${sql}`);
-    seen.push({ ...params });
-    yield decode({ repository: "example/project", heads: heads() });
+    const kind = sql.match(/^\/\* change-effect: (heads|targets) \*\//)?.[1];
+    if (kind === undefined) throw new Error(`Unexpected store query: ${sql}`);
+    if (kind === "targets") return;
+    for (const revision of heads())
+      yield decode({
+        repository: "example/project",
+        revision,
+        received_ms: String(params.to),
+        windowed: 0,
+      });
   };
 }
 
@@ -495,30 +497,240 @@ test("a mirror step that fails as a whole keeps its rows, and the mirror line sa
   }
 });
 
-test("the refresh asks for the heads of the last sixteen days and of each configured window", async () => {
-  const seen: Record<string, unknown>[] = [];
-  const now = Date.parse("2026-01-10T00:00:00Z");
-  const window = {
-    from: Date.parse("2025-12-01T00:00:00Z"),
-    to: Date.parse("2025-12-08T00:00:00Z"),
+const minute = 60_000;
+const day = 24 * 60 * minute;
+const sha = (n: number) => n.toString(16).padStart(40, "a");
+
+/** One row of the store: a run or push that names a head, or a merge that names a revision. */
+type StoreRow = {
+  kind: "heads" | "targets";
+  revision: string;
+  received: number;
+  written: number;
+  /** When a read first sees the row: after its write when the row reaches a replica late. */
+  visible?: number;
+};
+
+type SliceParams = {
+  repositories: string[];
+  since: number;
+  to: number;
+  recentFrom: number;
+  windowStarts: number[];
+  windowEnds: number[];
+};
+
+// The store's rows as the slice reads take them: of the rows written from `since` until `to` and
+// visible by `to`, those received from `recentFrom` on or inside a window, one row per revision
+// with its latest receipt and whether a receipt is inside a window.
+function sliceStore(rows: readonly StoreRow[], reads: Record<string, unknown>[]): StoreReader {
+  return async function* (sql, params, decode) {
+    const kind = sql.match(/^\/\* change-effect: (heads|targets) \*\//)?.[1];
+    if (kind === undefined) throw new Error(`Unexpected store query: ${sql}`);
+    reads.push({ kind, ...params });
+    const read = params as unknown as SliceParams;
+    const inWindow = (at: number) =>
+      read.windowStarts.some((from, index) => at >= from && at < (read.windowEnds[index] ?? from));
+    const found = new Map<string, { received: number; windowed: boolean }>();
+    for (const row of rows) {
+      if (row.kind !== kind || !read.repositories.includes("example/project")) continue;
+      if (row.written < read.since || row.written >= read.to) continue;
+      if ((row.visible ?? row.written) > read.to) continue;
+      if (row.received < read.recentFrom && !inWindow(row.received)) continue;
+      const before = found.get(row.revision);
+      found.set(row.revision, {
+        received: Math.max(before?.received ?? row.received, row.received),
+        windowed: (before?.windowed ?? false) || inWindow(row.received),
+      });
+    }
+    for (const [revision, row] of found)
+      yield decode({
+        repository: "example/project",
+        revision,
+        received_ms: String(row.received),
+        windowed: row.windowed ? 1 : 0,
+      });
   };
+}
+
+// Git as a mirror that holds every commit it is asked about. For each mirror refresh it records
+// the heads it walks and every revision it is asked about, heads and changes together.
+function askingGit() {
+  const asked: { heads: string[]; revisions: string[] }[] = [];
+  const answer = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+  const git: Git = async (args, _signal, input = "") => {
+    const lines = input.split("\n").filter((line) => line !== "");
+    if (args.includes("clone")) {
+      await mkdir(args.at(-1) ?? "", { recursive: true });
+      return answer("");
+    }
+    if (args.includes("symbolic-ref")) return answer("main\n");
+    if (args.includes("cat-file")) {
+      asked.push({ heads: [], revisions: lines.toSorted() });
+      return answer(lines.map((commit) => `${commit} commit\n`).join(""));
+    }
+    if (args.includes("--stdin")) {
+      const last = asked.at(-1);
+      if (last) last.heads = lines.toSorted();
+      return answer(lines.map((commit) => `${commit}\n`).join(""));
+    }
+    return answer("");
+  };
+  return { git, asked };
+}
+
+// A read model whose Change effect step reads `rows` at the time each refresh names, and the heads
+// and changes each refresh asks the mirror about, or null when it asked none.
+async function sliceModel(rows: readonly StoreRow[], windows: Window[] = []) {
   const model = openModel(":memory:", migrations);
-  const step = mirrorStep({
-    store: headsStore(() => [], seen),
-    git: () => Promise.reject(new Error("offline")),
-    root: "/nonexistent",
+  const { git, asked } = askingGit();
+  const root = await temp();
+  const reads: Record<string, unknown>[] = [];
+  const store = sliceStore(rows, reads);
+  const setting = { windows, repositories: ["example/project"], failing: false };
+  let observedAt = 3;
+  return {
+    reads,
+    setting,
+    async refreshAt(at: number) {
+      const before = asked.length;
+      const step = mirrorStep({
+        store: (sql, params, decode, readSignal) => {
+          if (setting.failing) throw new Error("the store refused the read");
+          return store(sql, params, decode, readSignal);
+        },
+        git,
+        root,
+        repositories: setting.repositories,
+        windows: setting.windows,
+        now: () => at,
+      });
+      await model.refresh(empty, { from: 1, to: 2, observedAt: observedAt++ }, signal, [step]);
+      const last = asked.length > before ? asked.at(-1) : undefined;
+      if (!last) return null;
+      return {
+        heads: last.heads,
+        targets: last.revisions.filter((revision) => !last.heads.includes(revision)),
+      };
+    },
+    close: () => model.close(),
+  };
+}
+
+test("a refresh after a kept read asks the store for what it wrote since then, from 15 minutes before", async () => {
+  const t0 = Date.parse("2026-02-01T00:00:00Z");
+  const window = { from: t0 - 30 * day, to: t0 - 23 * day };
+  const slice = await sliceModel([], [window]);
+  await slice.refreshAt(t0);
+  await slice.refreshAt(t0 + 15 * minute);
+  slice.close();
+  const asked = {
     repositories: ["example/project"],
-    windows: [window],
-    now: () => now,
-  });
-  await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
-  model.close();
-  expect(seen).toHaveLength(1);
-  expect(seen[0]).toMatchObject({
-    repositories: ["example/project"],
-    starts: [now - 16 * 24 * 3_600_000, window.from],
-    ends: [now, window.to],
-  });
+    windowStarts: [window.from],
+    windowEnds: [window.to],
+  };
+  const expected = [
+    { ...asked, since: 0, to: t0, recentFrom: t0 - 16 * day },
+    {
+      ...asked,
+      since: t0 - 15 * minute,
+      to: t0 + 15 * minute,
+      recentFrom: t0 + 15 * minute - 16 * day,
+    },
+  ];
+  for (const kind of ["heads", "targets"])
+    expect(slice.reads.filter((read) => read.kind === kind)).toEqual(
+      expected.map((read) => ({ kind, ...read }))
+    );
+});
+
+test("the heads and merged revisions each refresh asks about equal a full read's at its cutoff", async () => {
+  const t0 = Date.parse("2026-02-01T00:00:00Z");
+  const window = { from: t0 - 30 * day, to: t0 - 23 * day };
+  const rows: StoreRow[] = [
+    // Received before every slice and outside the window: never asked.
+    { kind: "heads", revision: sha(1), received: t0 - 20 * day, written: t0 - 20 * day },
+    // Received inside the window: asked however old it is.
+    { kind: "heads", revision: sha(2), received: t0 - 25 * day, written: t0 - 25 * day },
+    // Leaves the slice a day after the first refresh.
+    { kind: "heads", revision: sha(3), received: t0 - 15 * day, written: t0 - 15 * day },
+    // Received again after the first refresh, which moves its latest receipt.
+    { kind: "heads", revision: sha(4), received: t0 - 60 * minute, written: t0 - 60 * minute },
+    { kind: "heads", revision: sha(4), received: t0 + 10 * minute, written: t0 + 10 * minute },
+    // Written before the second refresh, which cannot see it yet.
+    {
+      kind: "heads",
+      revision: sha(5),
+      received: t0 + 5 * minute,
+      written: t0 + 10 * minute,
+      visible: t0 + 20 * minute,
+    },
+    // Received before the second refresh and written after it.
+    { kind: "heads", revision: sha(6), received: t0 + 14 * minute, written: t0 + 16 * minute },
+    { kind: "targets", revision: sha(7), received: t0 - 2 * day, written: t0 - 2 * day },
+    { kind: "targets", revision: sha(8), received: t0 + minute, written: t0 + 2 * minute },
+  ];
+  const cutoffs = [
+    t0,
+    t0 + 15 * minute,
+    t0 + 30 * minute,
+    t0 + day + 60 * minute,
+    t0 + 16 * day + 30 * minute,
+  ];
+  const kept = await sliceModel(rows, [window]);
+  const answers = [];
+  for (const cutoff of cutoffs) {
+    const incremental = await kept.refreshAt(cutoff);
+    const fresh = await sliceModel(rows, [window]);
+    const full = await fresh.refreshAt(cutoff);
+    fresh.close();
+    expect({ cutoff, ...incremental }).toEqual({ cutoff, ...full });
+    answers.push(incremental);
+  }
+  kept.close();
+  expect(answers).toEqual([
+    { heads: [sha(2), sha(3), sha(4)], targets: [sha(7)] },
+    { heads: [sha(2), sha(3), sha(4)], targets: [sha(7), sha(8)] },
+    { heads: [sha(2), sha(3), sha(4), sha(5), sha(6)], targets: [sha(7), sha(8)] },
+    { heads: [sha(2), sha(4), sha(5), sha(6)], targets: [sha(7), sha(8)] },
+    { heads: [sha(2)], targets: [] },
+  ]);
+});
+
+test("a refresh whose store read failed leaves the next one reading from the last kept read", async () => {
+  const t0 = Date.parse("2026-02-01T00:00:00Z");
+  const slice = await sliceModel([
+    { kind: "heads", revision: sha(3), received: t0 - day, written: t0 - day },
+  ]);
+  await slice.refreshAt(t0);
+  slice.setting.failing = true;
+  await slice.refreshAt(t0 + 15 * minute);
+  slice.setting.failing = false;
+  const third = await slice.refreshAt(t0 + 30 * minute);
+  slice.close();
+  expect(slice.reads.filter((read) => read.kind === "heads").map((read) => read.since)).toEqual([
+    0,
+    t0 - 15 * minute,
+  ]);
+  expect(third?.heads).toEqual([sha(3)]);
+});
+
+test("a change of the case windows or of the repositories reads the whole slice again", async () => {
+  const t0 = Date.parse("2026-02-01T00:00:00Z");
+  const window = { from: t0 - 30 * day, to: t0 - 23 * day };
+  const slice = await sliceModel(
+    [{ kind: "heads", revision: sha(2), received: t0 - 25 * day, written: t0 - 25 * day }],
+    [window]
+  );
+  expect((await slice.refreshAt(t0))?.heads).toEqual([sha(2)]);
+  slice.setting.windows = [];
+  expect((await slice.refreshAt(t0 + 15 * minute))?.heads).toEqual([]);
+  slice.setting.repositories = ["example/project", "example/other"];
+  await slice.refreshAt(t0 + 30 * minute);
+  slice.close();
+  expect(slice.reads.filter((read) => read.kind === "heads").map((read) => read.since)).toEqual([
+    0, 0, 0,
+  ]);
 });
 
 test("git runs with no lazy fetch, no prompt and a low-speed limit", async () => {
