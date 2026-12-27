@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -184,6 +185,7 @@ type issueRestore struct {
 	tx                pgx.Tx
 	issue             string
 	convert           bool
+	idNamespace       uuid.UUID
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
@@ -231,11 +233,11 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
 
 // kept for one release: decisions-step
-func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool) (DecisionIssue, error) {
+func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool, idNamespace uuid.UUID) (DecisionIssue, error) {
 	result := DecisionIssue{Issue: issue}
 	ctx = withOwnerVerified(ctx)
 	r := &issueRestore{
-		service: s, tx: tx, issue: issue, convert: convert, result: &result, present: map[string]*presentEdits{},
+		service: s, tx: tx, issue: issue, convert: convert, idNamespace: idNamespace, result: &result, present: map[string]*presentEdits{},
 		shapedAdded: map[string]map[string][]string{}, readingsWritten: map[string]map[string]bool{},
 	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&r.at); err != nil {
@@ -493,7 +495,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 // kept for one release: decisions-step
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	var live *pmdoc.Node
-	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), _ pmdoc.Form) error {
+	err := r.service.applyLiveOperation(ctx, r.decisions.id, DecisionStepActor, liveWriteOptions{path: pathDecisionsStep}, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), _ pmdoc.Form) error {
 		live = current.Node()
 		return nil
 	})

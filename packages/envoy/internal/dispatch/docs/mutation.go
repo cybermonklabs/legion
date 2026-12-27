@@ -103,7 +103,8 @@ func (op *liveOperation) inBaseForm() liveForm {
 	return liveForm{Form: pmdoc.BaseForm.Within(op.form.Room()), asWritten: op.write.asWritten}
 }
 
-func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
+func (s *Service) openLiveOperation(ctx context.Context, artifactID, path string) (liveOperation, error) {
+	spellRunFrom(ctx).writes(artifactID, path)
 	if s.shuttingDown(artifactID) {
 		return liveOperation{}, ErrServiceUnavailable
 	}
@@ -208,6 +209,7 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 type liveWriteOptions struct {
 	rendered   *renderedTree
 	capRebuild capRebuildKind
+	path       string
 	// kept for one release: decisions-step
 	decisionsStep bool
 	refuse        *batchWrite
@@ -229,7 +231,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 }
 
 func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, actor model.Actor, form liveForm, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
-	op, err := s.openLiveOperation(ctx, artifactID)
+	op, err := s.openLiveOperation(ctx, artifactID, opts.path)
 	if err != nil {
 		return err
 	}
@@ -695,7 +697,7 @@ func (s *Service) admitPastTheBound(refusal error, op liveOperation, before, aft
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record map[string]any) error {
-	op, err := s.openLiveOperation(ctx, artifactID)
+	op, err := s.openLiveOperation(ctx, artifactID, "")
 	if err != nil {
 		return err
 	}
@@ -909,6 +911,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if !joined {
 		return Stored{}, errUnjoined
 	}
+	spellRunFrom(ctx).writes(artifactID, pathSeed)
 	seeded, form, read, losses, err := s.seedRendering(ctx, artifactID, markdown)
 	if err != nil {
 		return Stored{}, err
@@ -965,7 +968,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var written renderedTree
 	var repaired bool
 	var roomRead *pmdoc.Node
-	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload, path: pathReplace}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -2175,7 +2178,7 @@ type batchWrite struct {
 }
 
 func (w *batchWrite) options() liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
+	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, path: pathEdit}
 }
 
 func (w *batchWrite) judgeStored(searches writeSearches, beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
@@ -2317,7 +2320,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		return err
 	}
 	keep := fleetAskAttributes(twoBuilds, ask, "")
-	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err = s.applyLiveOperation(ctx, *ask.BlockArtifactID, actor, liveWriteOptions{path: pathAskBlock}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err

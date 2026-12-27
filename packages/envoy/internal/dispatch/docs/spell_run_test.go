@@ -257,15 +257,19 @@ func TestAMoveThatSearchesUnderItsLockIsCountedAndLoggedOnce(t *testing.T) {
 			var tryErr error
 			var took time.Duration
 			err := service.SpellingTries(context.Background(), func(ctx context.Context) {
+				service.SpellEditBeforeLock(ctx, artifactID, test.ops, &model.EditPrecondition{Document: "another document's token"})
 				run := spellRunFrom(ctx)
-				run.writes(artifactID, pathEdit)
 				run.mu.Lock()
 				run.tries = maxSpellingTries
 				run.mu.Unlock()
 			}, func(ctx context.Context) {
-				started := time.Now()
 				tryErr = editInTry(ctx, service, artifactID, test.ops)
-				took = time.Since(started)
+				run := spellRunFrom(ctx)
+				run.mu.Lock()
+				defer run.mu.Unlock()
+				if run.searched != nil {
+					took = run.searched.took
+				}
 			})
 			if err != nil || test.refused != (tryErr != nil) {
 				t.Fatalf("the request ended with %v, its try with %v, want the try refused: %t", err, tryErr, test.refused)
@@ -278,8 +282,8 @@ func TestAMoveThatSearchesUnderItsLockIsCountedAndLoggedOnce(t *testing.T) {
 			if strings.Count(lines, "\n") != 1 || lossField(lines, "artifact") != artifactID || lossField(lines, "path") != "edit" || err != nil {
 				t.Fatalf("the under-lock lines are %q, want one, naming the edit, its document and its duration_ms", lines)
 			}
-			if searched := time.Duration(logged) * time.Millisecond; searched < took/2 {
-				t.Errorf("the line says %v of a try that took %v, want every search under the lock counted", searched, took)
+			if took == 0 || int64(logged) != took.Milliseconds() {
+				t.Errorf("the line says %d ms and the try searched for %v under its lock, want the same time", logged, took)
 			}
 		})
 	}

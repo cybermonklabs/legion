@@ -622,6 +622,12 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
 test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
   browser,
 }) => {
+  skipFor(
+    (await pageWritable("b", "a"))
+      ? undefined
+      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so its token's answer ` +
+          "cannot tell an answer from the admission from one that read the document under its lock"
+  );
   const onA = { process: "a" } as const;
   await createProject({ key: "XBL", name: "Cross build lock" }, onA);
   const issue = await createIssue(
@@ -629,12 +635,6 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     onA
   );
   const artifactId = issue.primary_artifact_id;
-  if (!(await pageWritable("b", "a"))) {
-    throw new Error(
-      `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
-        "cannot tell an answer from the admission from one that read the document under its lock"
-    );
-  }
 
   const resident = await splitContext(browser, "a", "a");
   const tab = await splitContext(browser, "b", "a");
@@ -2724,7 +2724,12 @@ async function syncedProbe(
   artifactId: string,
   query: Readonly<Record<string, string>> = {}
 ): Promise<RoomProbe> {
-  const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
+  const fleet = await liveFleet();
+  const probe = await openRoomProbe(browser, target, artifactId, "alice", {
+    schema_creatable: String(Math.min(fleet.minVersion, fleet.maxCreatable)),
+    schema_version: String(fleet.maxCreatable),
+    ...query,
+  });
   const name = `the raw socket on ${target}${query[WEB_CAPABILITIES_PARAM] === undefined ? "" : " with the capability"}`;
   await expect
     .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {

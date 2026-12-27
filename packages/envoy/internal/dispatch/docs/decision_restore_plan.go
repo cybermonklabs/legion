@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,7 +72,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 			restore.from, restore.indexed = item.Address, r.askBlocks[r.decisions.id][item.BlockID]
 		}
 		if r.specBlocks[item.BlockID] || r.specRowHolds(item.BlockID, row.ID) {
-			id, err := r.freshBlockID(ctx)
+			id, err := r.freshBlockID(ctx, *row.BlockArtifactID, item.BlockID)
 			if err != nil {
 				return err
 			}
@@ -114,7 +115,7 @@ func (r *issueRestore) planDocumentMoves(ctx context.Context) error {
 		case restore.rowless && r.askBlocks[r.spec.id][id] != "":
 			restore.joins = true
 		case r.specBlocks[id] || r.specRowHolds(id, restore.row.ID):
-			fresh, err := r.freshBlockID(ctx)
+			fresh, err := r.freshBlockID(ctx, r.decisions.id, id)
 			if err != nil {
 				return err
 			}
@@ -308,9 +309,17 @@ func answeredAt(ask model.Ask) time.Time {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) freshBlockID(ctx context.Context) (string, error) {
-	for {
-		id := uuid.NewString()
+func (r *issueRestore) freshBlockID(ctx context.Context, documentID, source string) (string, error) {
+	base := documentID + "\x00" + source
+	for attempt := 0; ; attempt++ {
+		name := base
+		if attempt > 0 {
+			name = base + "\x00" + strconv.Itoa(attempt)
+		}
+		id := uuid.NewSHA1(r.idNamespace, []byte(name)).String()
+		if r.restoreHolds(id) {
+			continue
+		}
 		var held bool
 		if err := r.tx.QueryRow(ctx, `
 			select exists (

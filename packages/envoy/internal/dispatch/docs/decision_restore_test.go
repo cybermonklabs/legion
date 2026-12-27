@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -71,6 +72,11 @@ type restoreIssue struct {
 
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	t.Helper()
+	return newRestoreIssueTo(t, markdown, nil)
+}
+
+func newRestoreIssueTo(t *testing.T, markdown string, logger *slog.Logger) *restoreIssue {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice');
@@ -79,7 +85,7 @@ func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	`); err != nil {
 		t.Fatalf("create the issue: %v", err)
 	}
-	service := newTestServiceOn(t, database)
+	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	issue := &restoreIssue{t: t, database: database, service: service, key: "DOC-1"}
 	issue.spec = issue.document("spec", "spec.md", true, "", markdown)

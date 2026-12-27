@@ -16,9 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,6 +28,10 @@ const (
 	commandPrivateProject = "BAY"
 	commandPrivateAddress = "secret.example"
 	commandNotices        = "Harbour access.\n\nThe notice ends.\n\nNorth gate opens at eight.\n\nThe notice ends.\n"
+	commandTideNotice     = "Keep the tide notice here."
+
+	commandOutsideRepository = "acme/harbour"
+	commandOutsideNumber     = "7"
 
 	commandAdmissionRead = "select plan, row, step, call, answer, effect, reversal"
 	commandLandingSaved  = "insert into going_plan_landings"
@@ -44,7 +50,7 @@ func newCommandPause(t *testing.T) *commandPause {
 	t.Helper()
 	pause := &commandPause{reached: make(chan struct{}), released: make(chan struct{})}
 	pause.resume = sync.OnceFunc(func() { close(pause.released) })
-	t.Cleanup(pause.resume)
+	testcleanup.Add(t, pause.resume)
 	return pause
 }
 
@@ -59,8 +65,9 @@ func (p *commandPause) hold(ctx context.Context) {
 type commandPauseKey struct{}
 
 type commandPauses struct {
-	next   atomic.Pointer[commandPause]
-	marked sync.Map
+	next    atomic.Pointer[commandPause]
+	marked  sync.Map
+	failing atomic.Pointer[string]
 }
 
 func (p *commandPauses) after(t *testing.T, statement, ends string) *commandPause {
@@ -71,7 +78,14 @@ func (p *commandPauses) after(t *testing.T, statement, ends string) *commandPaus
 	return pause
 }
 
+func (p *commandPauses) failNext(statement string) { p.failing.Store(&statement) }
+
 func (p *commandPauses) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if failing := p.failing.Load(); failing != nil && strings.Contains(data.SQL, *failing) && p.failing.CompareAndSwap(failing, nil) {
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
+	}
 	pause := p.next.Load()
 	if pause == nil {
 		return ctx
@@ -99,11 +113,23 @@ func (p *commandPauses) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 
 type commandPreviews struct {
 	contentWriteRecorder
-	around atomic.Pointer[func(func() error) error]
+	around         atomic.Pointer[func(func() error) error]
+	tokenRead      atomic.Pointer[commandPause]
+	failTokenReads atomic.Int64
 }
 
 func (p *commandPreviews) next(around func(preview func() error) error) {
 	p.around.Store(&around)
+}
+
+func (p *commandPreviews) DocumentToken(ctx context.Context, artifactID string) (string, error) {
+	if pause := p.tokenRead.Swap(nil); pause != nil {
+		pause.hold(ctx)
+	}
+	if p.failTokenReads.Add(-1) >= 0 {
+		return "", docs.ErrServiceUnavailable
+	}
+	return p.contentWriteRecorder.DocumentToken(ctx, artifactID)
 }
 
 func (p *commandPreviews) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
@@ -121,10 +147,13 @@ func (p *commandPreviews) PreviewSuggestion(ctx context.Context, artifactID, quo
 
 type commandEndingRun struct {
 	commandDocumentFixture
-	call     commandDocumentCall
-	private  commandDocumentFixture
-	project  string
-	copied   bool
+	call    commandDocumentCall
+	private commandDocumentFixture
+	project string
+	copied  bool
+
+	refusedAlike bool
+
 	pauses   *commandPauses
 	previews *commandPreviews
 }
@@ -193,6 +222,13 @@ func (f commandDocumentFixture) patchIssue(t *testing.T, issue string, fields ma
 	requireCommandStatus(t, "Bob changes the issue", dispatchRequest(t, f.bob, http.MethodPatch, "/api/v1/issues/"+issue, fields, ""), http.StatusOK)
 }
 
+func (r *commandEndingRun) nameIssue(t *testing.T, issue string) {
+	t.Helper()
+	url := externalURL(commandOutsideRepository, commandOutsideNumber)
+	seedExec(t, r.db, "free the outside reference", `delete from issue_external_links where url = $1`, url)
+	seedExec(t, r.db, "point the outside reference at an issue", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+}
+
 func waitingCommandEdit() map[string]any {
 	return map[string]any{"op": "replace", "find": "North gate opens at eight.", "with": pmdoctest.TitledParagraph}
 }
@@ -224,10 +260,13 @@ var (
 	commandPlanReplaced = commandChange{name: "another plan is saved", apply: func(t *testing.T, r *commandEndingRun, moment commandMoment) {
 		t.Helper()
 		if moment == commandWaits && r.call.stage == commandProposal {
-			if saved := r.call.send(t, t.Context()); saved.err != nil || saved.answer.Status != http.StatusOK {
-				t.Fatalf("an identical call did not save the plan: HTTP %d %s (%v)", saved.answer.Status, saved.answer.Body, saved.err)
+			saved := r.call.send(t, t.Context())
+			if (saved.err != nil) != r.refusedAlike || saved.err == nil && saved.answer.Status != http.StatusOK {
+				t.Fatalf("an identical call answered HTTP %d %s (%v), want it refused: %t", saved.answer.Status, saved.answer.Body, saved.err, r.refusedAlike)
 			}
-			return
+			if !r.refusedAlike {
+				return
+			}
 		}
 		if moment == commandWaits && r.call.stage == commandExecution {
 			if copied := r.call.send(t, t.Context()); r.landing(t) == nil {
@@ -271,6 +310,7 @@ func commandAtPlace(t *testing.T, ctx context.Context, r *commandEndingRun) (fun
 func (r *commandEndingRun) letLaterCallsSpell() {
 	r.documents().SetSpellPlacesForTest(1, time.Hour)
 	r.previews.around.Store(nil)
+	r.previews.tokenRead.Store(nil)
 	r.writes.replace(r.writes.canonical.ServeHTTP)
 }
 
@@ -359,6 +399,16 @@ func commandAfterPreview(t *testing.T, ctx context.Context, r *commandEndingRun)
 	}, pause.resume
 }
 
+func commandAtTokenRead(t *testing.T, _ context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
+	t.Helper()
+	pause := newCommandPause(t)
+	r.previews.tokenRead.Store(pause)
+	return func(<-chan commandDocumentAnswer) {
+		t.Helper()
+		testwait.Receive(t, "the preparation's token read", pause.reached)
+	}, pause.resume
+}
+
 func commandAtPreviewAfterConflict(t *testing.T, ctx context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
 	t.Helper()
 	atRoute, conflict := commandAtRoute(commandRouteAnswers(apicode.PreconditionFailed))(t, ctx, r)
@@ -390,14 +440,53 @@ func commandBesideItsCopy(t *testing.T, ctx context.Context, r *commandEndingRun
 }
 
 func commandAnsweredAfterItsWrite(answer http.HandlerFunc) commandPark {
-	return func(t *testing.T, _ context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
+	return func(t *testing.T, ctx context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
 		t.Helper()
-		r.writes.replace(func(w http.ResponseWriter, req *http.Request) {
+		return commandAtRoute(func(w http.ResponseWriter, req *http.Request) {
 			r.writes.canonical.ServeHTTP(httptest.NewRecorder(), req)
 			answer(w, req)
-		})
-		return func(<-chan commandDocumentAnswer) {}, func() {}
+		})(t, ctx, r)
 	}
+}
+
+func commandAtPlaceThenRead(statement string) commandPark {
+	return func(t *testing.T, ctx context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
+		t.Helper()
+		atPlace, spell := commandAtPlace(t, ctx, r)
+		var read *commandPause
+		return func(done <-chan commandDocumentAnswer) {
+				t.Helper()
+				atPlace(done)
+				read = r.pauses.after(t, statement, "")
+				spell()
+				testwait.Receive(t, "the preparation's next read of an issue", read.reached)
+			}, func() {
+				t.Helper()
+				spell()
+				if read != nil {
+					read.resume()
+				}
+			}
+	}
+}
+
+func commandWhileTheReferenceMoves(t *testing.T, ctx context.Context, r *commandEndingRun) (func(<-chan commandDocumentAnswer), func()) {
+	t.Helper()
+	admitted, preview := r.pauses.after(t, commandAdmissionRead, "rollback"), newCommandPause(t)
+	return func(<-chan commandDocumentAnswer) {
+			t.Helper()
+			testwait.Receive(t, "the call's admission", admitted.reached)
+			r.nameIssue(t, r.private.issue)
+			r.previews.next(func(run func() error) error {
+				preview.hold(ctx)
+				return run()
+			})
+			admitted.resume()
+			testwait.Receive(t, "the preview of the other document", preview.reached)
+		}, func() {
+			admitted.resume()
+			preview.resume()
+		}
 }
 
 func commandRouteAnswers(code apicode.Code) http.HandlerFunc {
@@ -409,13 +498,17 @@ func commandRouteFails(w http.ResponseWriter, _ *http.Request) {
 }
 
 type commandOutcome struct {
-	never      string
-	code, says string
-	state      string
-	landed     bool
+	why, covered string
+	code, says   string
+	state        string
+	landed       int
 }
 
-func commandNever(reason string) commandOutcome { return commandOutcome{never: reason} }
+func commandImpossible(why string) commandOutcome { return commandOutcome{why: why} }
+
+func commandCovered(by, why string) commandOutcome { return commandOutcome{covered: by, why: why} }
+
+func (want commandOutcome) runs() bool { return want.why == "" }
 
 func (want commandOutcome) require(t *testing.T, r *commandEndingRun, got commandDocumentAnswer) {
 	t.Helper()
@@ -430,12 +523,17 @@ func (want commandOutcome) require(t *testing.T, r *commandEndingRun, got comman
 		code, text = refused.Code, got.err.Error()
 	}
 	landing := r.landing(t)
-	switch {
-	case want.landed:
+	if want.landed != 0 {
 		if landing == nil {
 			t.Fatalf("the call answered HTTP %d %s %s and nothing landed", status, code, text)
 		}
-		if got.err != nil || status != landing.Answer.Status || !goingplan.SameValue(got.answer.Body, landing.Answer.Body) {
+		if landing.Answer.Status != want.landed {
+			t.Fatalf("the call answered HTTP %d %s %s and landed with HTTP %d %s, want HTTP %d", status, code, text, landing.Answer.Status, landing.Answer.Body, want.landed)
+		}
+	}
+	switch {
+	case want.landed != 0 && want.code == "":
+		if got.err != nil || status != want.landed || !goingplan.SameValue(got.answer.Body, landing.Answer.Body) {
 			t.Fatalf("the call answered HTTP %d %s %s, want its landing: HTTP %d %s", status, code, text, landing.Answer.Status, landing.Answer.Body)
 		}
 	case want.state != "":
@@ -459,7 +557,7 @@ func (want commandOutcome) require(t *testing.T, r *commandEndingRun, got comman
 		if code != want.code || !strings.Contains(text, want.says) {
 			t.Fatalf("the call answered HTTP %d %s %s, want %s that says %q", status, code, text, want.code, want.says)
 		}
-		if landing != nil && !r.copied && want.code != agentwire.CodeRowSkipped {
+		if landing != nil && !r.copied && want.landed == 0 {
 			t.Fatalf("a refused call ended its row: %+v", landing)
 		}
 	}
@@ -469,26 +567,33 @@ func (want commandOutcome) require(t *testing.T, r *commandEndingRun, got comman
 }
 
 type commandEnding struct {
-	name   string
-	never  string
-	stage  commandStage
-	start  func(*testing.T) *commandEndingRun
-	park   commandPark
-	during func(*testing.T, *commandEndingRun)
+	name      string
+	elsewhere commandOutcome
+	stage     commandStage
+	start     func(*testing.T) *commandEndingRun
+	park      commandPark
+	during    func(*testing.T, *commandEndingRun)
+	onCommit  func(*commandEndingRun)
 
 	own                      commandOutcome
 	replaced, stopped, ended commandOutcome
 	retired                  commandOutcome
+	refusedAlike             bool
 
-	commits     string
-	uncommitted string
-	noNextPlan  string
+	commits                 string
+	uncommitted, noNextPlan commandOutcome
 }
+
+func (e commandEnding) title() string { return string(e.stage) + ": " + e.name }
 
 type commandCell struct {
 	moment commandMoment
 	change commandChange
 	want   commandOutcome
+}
+
+func commandCellName(ending string, moment commandMoment, change commandChange) string {
+	return ending + "/" + strings.TrimSpace(string(moment)+" "+change.name)
 }
 
 func (e commandEnding) cells() []commandCell {
@@ -503,21 +608,28 @@ func (e commandEnding) cells() []commandCell {
 	}
 	after := e.own
 	if e.commits == "" {
-		after = commandNever(e.uncommitted)
+		after = e.uncommitted
 	}
 	next := after
-	if e.noNextPlan != "" && after.never == "" {
-		next = commandNever(e.noNextPlan)
+	if e.noNextPlan != (commandOutcome{}) {
+		next = e.noNextPlan
 	}
-	return append(cells,
+	cells = append(cells,
 		commandCell{commandCommitted, commandPlanReplaced, next},
 		commandCell{commandCommitted, commandRunStopped, after},
 		commandCell{commandCommitted, commandAccessEnded, after},
 	)
+	for i, cell := range cells {
+		if by := cell.want.covered; by != "" && !strings.Contains(by, "/") {
+			cells[i].want.covered = commandCellName(by, cell.moment, cell.change)
+		}
+	}
+	return cells
 }
 
 func (e commandEnding) run(t *testing.T, cell commandCell) {
 	r := e.start(t)
+	r.refusedAlike = e.refusedAlike
 	ctx := testwait.Context(t)
 	parked, resume := e.park(t, ctx, r)
 	resume = sync.OnceFunc(resume)
@@ -530,15 +642,22 @@ func (e commandEnding) run(t *testing.T, cell commandCell) {
 	if e.during != nil {
 		e.during(t, r)
 	}
-	if cell.moment == commandCommitted {
+	if cell.moment == commandCommitted || e.onCommit != nil {
 		committed := r.pauses.after(t, e.commits, "commit")
 		resume()
 		testwait.Receive(t, "the call to commit its end", committed.reached)
-		cell.change.apply(t, r, cell.moment)
+		if cell.moment == commandCommitted {
+			cell.change.apply(t, r, cell.moment)
+		}
+		if e.onCommit != nil {
+			e.onCommit(r)
+		}
 		committed.resume()
 	}
 	resume()
-	cell.want.require(t, r, testwait.Receive(t, "the call to answer", done))
+	got := testwait.Receive(t, "the call to answer", done)
+	r.pauses.failing.Store(nil)
+	cell.want.require(t, r, got)
 }
 
 func TestCommandCallAnswersFromItsLockedPassOrItsLanding(t *testing.T) {
@@ -546,21 +665,41 @@ func TestCommandCallAnswersFromItsLockedPassOrItsLanding(t *testing.T) {
 	endings := commandExecutionEndings()
 	endings = append(endings, commandPreviewEndings(commandProposal)...)
 	endings = append(endings, commandPreviewEndings(commandReview)...)
+	runs := make(map[string]bool)
 	for _, ending := range endings {
-		name := string(ending.stage) + ": " + ending.name
-		if ending.never != "" {
-			t.Logf("%s: no change can land beside it: %s", name, ending.never)
+		if !ending.elsewhere.runs() {
+			continue
+		}
+		runs[ending.title()] = true
+		for _, cell := range ending.cells() {
+			runs[commandCellName(ending.title(), cell.moment, cell.change)] = cell.want.runs()
+		}
+	}
+	explain := func(name string, want commandOutcome) {
+		t.Helper()
+		if want.covered == "" {
+			t.Logf("%s: cannot happen: %s", name, want.why)
+			return
+		}
+		if !runs[want.covered] {
+			t.Errorf("%s: %q, which is to cover it, does not run", name, want.covered)
+		}
+		t.Logf("%s: covered by %q: %s", name, want.covered, want.why)
+	}
+	for _, ending := range endings {
+		if !ending.elsewhere.runs() {
+			explain(ending.title(), ending.elsewhere)
 			continue
 		}
 		for _, cell := range ending.cells() {
-			cellName := name + "/" + strings.TrimSpace(string(cell.moment)+" "+cell.change.name)
+			name := commandCellName(ending.title(), cell.moment, cell.change)
 			switch {
 			case cell.want == (commandOutcome{}):
-				t.Errorf("%s: the table states no answer", cellName)
-			case cell.want.never != "":
-				t.Logf("%s: cannot happen: %s", cellName, cell.want.never)
+				t.Errorf("%s: the table states no answer", name)
+			case !cell.want.runs():
+				explain(name, cell.want)
 			default:
-				t.Run(cellName, func(t *testing.T) {
+				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					ending.run(t, cell)
 				})
@@ -571,22 +710,25 @@ func TestCommandCallAnswersFromItsLockedPassOrItsLanding(t *testing.T) {
 
 func commandExecutionEndings() []commandEnding {
 	const (
-		stillApproved  = "nothing is committed: the row keeps its approval"
-		approvedFirst  = "a new plan is refused while a row is approved, and a copy of this call leaves the row approved"
-		copyEndsLease  = "a new plan is refused while a row is approved, and a copy of this call ends the lease that saves one"
-		refreshEnds    = "the refresh ends the lease, and only its holder saves a plan"
-		sameAsLanded   = "the answer is lost only after the commit; until then the call is 'its write lands'"
-		noLongerExists = "the row's target is no longer available"
+		stillApproved = "nothing is committed: the row keeps its approval"
+		approvedFirst = "a new plan is refused while a row is approved, and a copy of this call leaves the row approved"
 	)
 	var (
 		stopped     = commandOutcome{code: agentwire.CodeStaleLease}
-		ended       = commandOutcome{code: agentwire.CodeWriteNotApproved, says: noLongerExists}
+		ended       = commandOutcome{code: agentwire.CodeWriteNotApproved, says: "the row's target is no longer available"}
 		replaced    = commandOutcome{code: agentwire.CodeWriteNotApproved, says: "does not name a row of the run's current plan"}
-		landed      = commandOutcome{landed: true}
 		waitsAgain  = commandOutcome{code: agentwire.CodeRowWaits}
 		failed      = commandOutcome{code: agentwire.CodeCallFailed}
 		unavailable = commandOutcome{code: agentwire.CodeSignInUnavailable}
+		likeLanded  = commandCovered("execution: its write lands", "until it commits, the call is that one")
 	)
+	landed := func(status int) commandOutcome { return commandOutcome{landed: status} }
+	copyEndsLease := func(ending string) commandOutcome {
+		return commandCovered(commandCellName("execution: "+ending, commandWaits, commandRunStopped), "a copy of this call ends its lease, and a new plan needs a later one")
+	}
+	refreshEndsLease := func(ending string) commandOutcome {
+		return commandCovered(commandCellName("execution: "+ending, commandCommitted, commandRunStopped), "the refresh ends the lease that a new plan needs, and its commit fixes the answer")
+	}
 	execution := func(markdown string, changes ...func(*commandEndingRun, *testing.T) agentwire.PlanChange) func(*testing.T) *commandEndingRun {
 		return func(t *testing.T) *commandEndingRun {
 			t.Helper()
@@ -619,16 +761,36 @@ func commandExecutionEndings() []commandEnding {
 		})
 	}
 	const plain, crafted = commandDocumentBefore, commandDocumentBefore + commandDocumentCrafted
+	outside := func(prepare func(*testing.T, *commandEndingRun)) func(*testing.T) *commandEndingRun {
+		return func(t *testing.T) *commandEndingRun {
+			t.Helper()
+			r := newCommandEndingRun(t, plain)
+			r.addPrivateDocument(t)
+			r.project = commandPrivateProject
+			prepare(t, r)
+			r.nameIssue(t, r.issue)
+			r.call = r.prepare(t, commandExecution, agentwire.PlanChange{Tool: commandSuggestTool, Arguments: commandJSON(t, map[string]string{
+				"issue": commandOutsideRepository + "#" + commandOutsideNumber, "quote": commandTideNotice,
+				"replace_with": "Keep the tide notice at the gate.", "body": commandDocumentRationale,
+			})})
+			return r
+		}
+	}
 	endings := []commandEnding{
-		{name: "admission refuses or replays", never: "it reads and decides in one pass under the run's lock, which waits for no place and commits nothing"},
-		{name: "the database fails", never: "no locked pass can read what changed, so the call answers CALL_FAILED and the next call reads the row's landing"},
+		{name: "admission refuses or replays", elsewhere: commandImpossible("one pass under the run's lock reads and decides it, so it neither waits nor commits")},
+		{name: "an unlocked read fails", elsewhere: commandCovered("execution: the document changed and its preview fails", "the locked pass decides after any failed read")},
+		{
+			name: "a read of the locked pass fails", start: execution(plain, edit), park: commandAtRoute(commandRouteAnswers(apicode.InvalidMarkdown)),
+			during: func(_ *testing.T, r *commandEndingRun) { r.pauses.failNext(commandAdmissionRead) },
+			own:    failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
+		},
 		{
 			name: "the reviewer's sign-in cannot be confirmed", start: newLapsingCommandRun,
 			park: commandAtStatement("select p.approver_kind", ""),
 			during: func(t *testing.T, r *commandEndingRun) {
 				seedExec(t, r.db, "age the confirmation", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, commandWitnessAlice)
 			},
-			own: unavailable, replaced: unavailable, stopped: stopped, ended: unavailable, uncommitted: stillApproved,
+			own: unavailable, replaced: unavailable, stopped: stopped, ended: unavailable, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "a needed row did not land", start: then(execution(plain, edit, func(r *commandEndingRun, t *testing.T) agentwire.PlanChange {
@@ -644,14 +806,14 @@ func commandExecutionEndings() []commandEnding {
 				r.call.request.Call++
 			}),
 			park: commandAtStatement(commandAdmissionRead, "rollback"),
-			own:  commandOutcome{code: agentwire.CodeRowSkipped}, replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
+			own:  commandOutcome{code: agentwire.CodeRowSkipped, landed: http.StatusFailedDependency}, replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
 		},
-		{name: "a needed row has not run", never: "admission refuses a row while an earlier one is approved, and an approved plan holds no row that waits"},
-		{name: "a created issue is missing", never: "a create lands with its issue, and a row that needs one that did not land is 'a needed row did not land'"},
+		{name: "a needed row has not run", elsewhere: commandImpossible("admission refuses a row while an earlier one is approved, and an approved plan holds no row that waits")},
+		{name: "a created issue is missing", elsewhere: commandCovered("execution: a needed row did not land", "a create lands with its issue, so where the issue is missing the needed row did not land")},
 		{
 			name: "the document changed", start: then(execution(crafted, suggest), note), park: commandAtPlace,
-			own: waitsAgain, replaced: commandNever(copyEndsLease), stopped: stopped, ended: ended, retired: ended,
-			commits: commandPlanReviewed, noNextPlan: refreshEnds,
+			own: waitsAgain, replaced: copyEndsLease("the document changed"), stopped: stopped, ended: ended, retired: ended,
+			commits: commandPlanReviewed, noNextPlan: refreshEndsLease("the document changed"),
 		},
 		{
 			name: "the document changed and its preview is refused",
@@ -659,59 +821,83 @@ func commandExecutionEndings() []commandEnding {
 				return r.askAfterSecondNotice(t, waitingCommandEdit())
 			}), func(t *testing.T, r *commandEndingRun) { r.nameAddress(t) }),
 			park: commandAtPlace,
-			own:  commandOutcome{code: agentwire.CodeWriteNotApproved, says: commandPrivateAddress}, replaced: commandNever(approvedFirst),
-			stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own:  commandOutcome{code: agentwire.CodeWriteNotApproved, says: commandPrivateAddress}, replaced: commandImpossible(approvedFirst),
+			stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "the document changed and its preview fails", start: then(then(execution(crafted, suggest), note), failPreview), park: commandAtPlace,
-			own: failed, replaced: commandNever(copyEndsLease), stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own: failed, replaced: copyEndsLease("the document changed and its preview fails"), stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "the person may no longer make the change", start: then(execution(plain, edit), func(t *testing.T, r *commandEndingRun) {
 				r.patchIssue(t, r.issue, map[string]string{"status": "done"})
 			}),
 			park: commandAtStatement(commandAdmissionRead, "rollback"),
-			own:  commandOutcome{code: agentwire.CodeWriteNotApproved, says: "can no longer make this change"}, replaced: commandNever(approvedFirst),
-			stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own:  commandOutcome{code: agentwire.CodeWriteNotApproved, says: "can no longer make this change"}, replaced: commandImpossible(approvedFirst),
+			stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
-		{name: "the row no longer translates, or its issue or guarded version is gone", never: "the approved arguments are fixed, so only ended access reaches these: 'the person may no longer make the change/access to the document ends'"},
+		{
+			name: "the row's reference names another document for a while, and its preview is refused", start: outside(func(t *testing.T, r *commandEndingRun) { r.private.nameAddress(t) }),
+			park: commandWhileTheReferenceMoves, during: func(t *testing.T, r *commandEndingRun) { r.nameIssue(t, r.issue) },
+			own: ended, replaced: commandImpossible(approvedFirst), stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
+		},
+		{
+			name: "the row's reference names another document for a while, and its preview is made", start: outside(func(t *testing.T, r *commandEndingRun) {
+				r.private.editAsBob(t, map[string]string{"op": "insert", "after": "end", "markdown": commandTideNotice})
+			}),
+			park: commandWhileTheReferenceMoves, during: func(t *testing.T, r *commandEndingRun) { r.nameIssue(t, r.issue) },
+			own: ended, replaced: commandImpossible(approvedFirst), stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
+		},
+		{name: "the row no longer translates, or its issue or guarded version is gone", elsewhere: commandCovered("execution: the person may no longer make the change", "the same unlocked pass refuses it, and the locked pass decides")},
 		{
 			name: "its write lands", start: execution(crafted, suggest), park: commandAtPlace,
-			own: landed, replaced: replaced, stopped: stopped, ended: ended, retired: ended, commits: commandLandingSaved,
+			own: landed(http.StatusCreated), replaced: replaced, stopped: stopped, ended: ended, retired: ended, commits: commandLandingSaved,
 		},
 		{
 			name: "a copy of the call lands first", start: execution(crafted, suggest), park: commandBesideItsCopy,
-			own: landed, replaced: replaced, stopped: stopped, ended: ended, retired: ended, uncommitted: "the copy committed the landing, and this call commits nothing",
+			own: landed(http.StatusCreated), replaced: replaced, stopped: stopped, ended: ended, retired: ended,
+			uncommitted: commandImpossible("the copy committed the landing, and this call commits nothing"),
+		},
+		{
+			name: "its edit lands and the next read of the landing fails", start: execution(plain, edit), park: commandAtRoute(nil),
+			onCommit: func(r *commandEndingRun) { r.pauses.failNext(commandAdmissionRead) },
+			own:      landed(http.StatusOK), replaced: likeLanded, stopped: likeLanded, ended: likeLanded, commits: commandLandingSaved,
+		},
+		{
+			name: "its edit lands, the route answers 500 and the next read of the landing fails", start: execution(plain, edit), park: commandAnsweredAfterItsWrite(commandRouteFails),
+			onCommit: func(r *commandEndingRun) { r.pauses.failNext(commandAdmissionRead) },
+			own:      commandOutcome{code: agentwire.CodeCallFailed, landed: http.StatusOK}, replaced: likeLanded, stopped: likeLanded, ended: likeLanded, commits: commandLandingSaved,
 		},
 		{
 			name: "its edit lands and the route's answer is cut", start: execution(plain, edit),
 			park: commandAnsweredAfterItsWrite(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, agentwire.CallBodyLimit+1)) }),
-			own:  landed, replaced: commandNever(sameAsLanded), stopped: commandNever(sameAsLanded), ended: commandNever(sameAsLanded), commits: commandLandingSaved,
+			own:  landed(http.StatusOK), replaced: likeLanded, stopped: likeLanded, ended: likeLanded, commits: commandLandingSaved,
 		},
 		{
 			name: "its edit lands and the route answers 500", start: execution(plain, edit), park: commandAnsweredAfterItsWrite(commandRouteFails),
-			own: landed, replaced: commandNever(sameAsLanded), stopped: commandNever(sameAsLanded), ended: commandNever(sameAsLanded), commits: commandLandingSaved,
+			own: landed(http.StatusOK), replaced: likeLanded, stopped: likeLanded, ended: likeLanded, commits: commandLandingSaved,
 		},
-		{name: "the write's own transaction refuses to keep the landing", never: "it refuses what a stop, a new plan or ended access changed: the waiting cells of 'its write lands'"},
+		{name: "the write's own transaction refuses to keep the landing", elsewhere: commandCovered("execution: its write lands", "it refuses what a stop, a new plan or ended access changed while the call waited")},
 		{
 			name: "the write conflicts and the document changed", start: execution(crafted, suggest), park: commandAtPlace, during: note,
-			own: waitsAgain, replaced: replaced, stopped: stopped, ended: ended, commits: commandPlanReviewed, noNextPlan: refreshEnds,
+			own: waitsAgain, replaced: replaced, stopped: stopped, ended: ended, commits: commandPlanReviewed, noNextPlan: refreshEndsLease("the write conflicts and the document changed"),
 		},
 		{
 			name: "the write conflicts and the document is the same", start: execution(plain, edit), park: commandAtRoute(commandRouteAnswers(apicode.PreconditionFailed)),
-			own: landed, replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
+			own: landed(http.StatusConflict), replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
 		},
 		{
 			name: "the write conflicts and the new preview is refused", start: execution(crafted, suggest), park: commandAtPlace,
 			during: func(t *testing.T, r *commandEndingRun) {
 				r.editAsBob(t, map[string]string{"op": "replace", "find": "See the old ferry map.", "with": "The ferry map moved."})
 			},
-			own: landed, replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
+			own: landed(http.StatusConflict), replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
 		},
 		{
 			name: "the write conflicts and the new preview waits", start: execution(plain, suggest), park: commandAtPreviewAfterConflict,
-			own: waitsAgain, replaced: commandNever(copyEndsLease), stopped: stopped, ended: ended,
-			uncommitted: "it commits as 'the write conflicts and the document changed' does",
+			own: waitsAgain, replaced: copyEndsLease("the write conflicts and the new preview waits"), stopped: stopped, ended: ended,
+			uncommitted: commandCovered("execution: the write conflicts and the document changed", "it commits as that call does"),
+			noNextPlan:  refreshEndsLease("the write conflicts and the document changed"),
 		},
 		{
 			name: "the write conflicts and the new preview fails", start: execution(crafted, suggest), park: commandAtPlace,
@@ -719,26 +905,26 @@ func commandExecutionEndings() []commandEnding {
 				r.addNote(t)
 				failPreview(t, r)
 			},
-			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "the issue changed", start: execution(plain, rename), park: commandAtRoute(nil),
 			during: func(t *testing.T, r *commandEndingRun) {
 				r.patchIssue(t, r.issue, map[string]string{"title": "Bob's title"})
 			},
-			own: waitsAgain, replaced: replaced, stopped: stopped, ended: ended, commits: commandPlanReviewed, noNextPlan: refreshEnds,
+			own: waitsAgain, replaced: replaced, stopped: stopped, ended: ended, commits: commandPlanReviewed, noNextPlan: refreshEndsLease("the issue changed"),
 		},
 		{
 			name: "the route refuses the change", start: execution(plain, edit), park: commandAtRoute(commandRouteAnswers(apicode.InvalidMarkdown)),
-			own: landed, replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
+			own: landed(http.StatusBadRequest), replaced: replaced, stopped: stopped, ended: ended, commits: commandLandingSaved,
 		},
 		{
 			name: "the route asks for a retry", start: execution(plain, edit), park: commandAtRoute(commandRouteAnswers(apicode.EditQueueFull)),
-			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "the route answers 500 and nothing landed", start: execution(plain, edit), park: commandAtRoute(commandRouteFails),
-			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: stillApproved,
+			own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
 		},
 	}
 	for i := range endings {
@@ -762,39 +948,50 @@ func newLapsingCommandRun(t *testing.T) *commandEndingRun {
 func commandPreviewEndings(stage commandStage) []commandEnding {
 	const unavailable = "not available to this person"
 	var (
+		title   = string(stage) + ": "
 		review  = stage == commandReview
 		waiting = commandOutcome{state: agentwire.StateWaiting}
 
-		kept     = waiting
-		replaced = waiting
-		stopped  = commandOutcome{code: agentwire.CodeStaleLease}
-		ended    = commandOutcome{code: agentwire.CodeCallRefused, says: unavailable}
-		failed   = commandOutcome{code: agentwire.CodeCallFailed}
-		twice    = commandOutcome{code: agentwire.CodeCallRefused, says: "the document changed while preparing the plan"}
-		refused  = func(says string) commandOutcome {
+		kept       = waiting
+		replaced   = waiting
+		stopped    = commandOutcome{code: agentwire.CodeStaleLease}
+		ended      = commandOutcome{code: agentwire.CodeCallRefused, says: unavailable}
+		failed     = commandOutcome{code: agentwire.CodeCallFailed}
+		unreadable = func(cause error, _ apicode.Code) commandOutcome {
+			return commandOutcome{code: agentwire.CodeCallFailed, says: cause.Error()}
+		}
+		twice   = commandOutcome{code: agentwire.CodeCallRefused, says: "the document changed while preparing the plan"}
+		refused = func(says string) commandOutcome {
 			return commandOutcome{code: agentwire.CodeCallRefused, says: says}
 		}
-		refusedAlike = commandNever("no plan is saved: an identical call is refused as well")
+		refusedAlike = func(own commandOutcome) commandOutcome { return own }
+		likeKept     = commandCovered(title+"the plan is kept", "it commits as that plan does")
+		likeWaiting  = likeKept
+		likeNewer    = commandCovered(title+"the document holds content of a newer build", "the read of the document fails in the same place")
 
-		commits    = commandPlanSaved
-		noNextPlan = ""
+		commits = commandPlanSaved
+		fixed   commandOutcome
 	)
 	if review {
 		kept = commandOutcome{state: "approved"}
 		replaced = commandOutcome{code: apicode.GoingPlanChanged.Name(), says: "read the current plan before reviewing it"}
-		stopped, refusedAlike = replaced, replaced
+		stopped = replaced
 		ended = commandOutcome{code: apicode.GoingPlanReviewInput.Name(), says: unavailable}
 		failed = commandOutcome{code: apicode.InternalError.Name()}
+		unreadable = func(_ error, code apicode.Code) commandOutcome { return commandOutcome{code: code.Name()} }
 		twice = commandOutcome{code: apicode.GoingPlanChanged.Name(), says: "the document changed while reviewing the plan"}
 		refused = func(says string) commandOutcome {
 			return commandOutcome{code: apicode.GoingPlanReviewInput.Name(), says: says}
 		}
-		commits, noNextPlan = commandPlanReviewed, "the review ends the agent's lease, and only its holder saves a plan"
+		refusedAlike = func(commandOutcome) commandOutcome { return replaced }
+		likeWaiting = commandCovered(title+"the changed plan waits again", "it commits as that plan does")
+		commits = commandPlanReviewed
+		fixed = commandCovered(commandCellName(title+"the plan is kept", commandCommitted, commandRunStopped), "the review ends the lease that a new plan needs, and its commit fixes the answer")
 	}
 	const (
-		crafted  = commandDocumentBefore + commandDocumentCrafted
-		nothing  = "nothing is committed"
-		likeKept = "it commits as a plan that is kept, or that waits again, does"
+		crafted = commandDocumentBefore + commandDocumentCrafted
+		nothing = "nothing is committed"
+		closed  = "a closed issue cannot be claimed"
 	)
 	start := func(markdown string, changes func(*testing.T, *commandEndingRun) []agentwire.PlanChange, then ...func(*testing.T, *commandEndingRun)) func(*testing.T) *commandEndingRun {
 		return func(t *testing.T) *commandEndingRun {
@@ -811,18 +1008,36 @@ func commandPreviewEndings(stage commandStage) []commandEnding {
 		return []agentwire.PlanChange{r.suggestChange(t)}
 	}
 	note := func(t *testing.T, r *commandEndingRun) { r.addNote(t) }
+	claimChild := func(t *testing.T, r *commandEndingRun) agentwire.PlanChange {
+		t.Helper()
+		r.private.issue = r.newChild(t, "The harbour's other issue", r.issue)
+		return agentwire.PlanChange{Tool: "dispatch_claim", Arguments: commandJSON(t, map[string]string{"issue": r.private.issue})}
+	}
+	closeChild := func(t *testing.T, r *commandEndingRun) {
+		t.Helper()
+		r.patchIssue(t, r.private.issue, map[string]string{"status": "done"})
+	}
+	breakDocument := func(inject func(*docs.Service, context.Context, string) error) func(*testing.T, *commandEndingRun) {
+		return func(t *testing.T, r *commandEndingRun) {
+			t.Helper()
+			if err := inject(r.documents(), t.Context(), r.artifact); err != nil {
+				t.Fatalf("break the stored document: %v", err)
+			}
+		}
+	}
 	endings := []commandEnding{
-		{name: "the first locked pass is enough", never: "it needs no preview, so it waits for no place, and it commits as 'the plan is kept' does"},
-		{name: "the database fails", never: "no locked pass can read what changed, so the call answers that it failed"},
+		{name: "the first locked pass is enough", elsewhere: commandCovered(title+"the plan is kept", "it needs no preview, so it waits for nothing, and it commits in the same way")},
+		{name: "the database fails", elsewhere: commandCovered(title+"the document service is down", "there a read fails in the preparation, and again under the lock")},
 		{
 			name: "the plan is kept", start: start(crafted, suggest), park: commandAtPlace,
-			own: kept, replaced: replaced, stopped: stopped, ended: ended, commits: commits, noNextPlan: noNextPlan,
+			own: kept, replaced: replaced, stopped: stopped, ended: ended, commits: commits, noNextPlan: fixed,
 		},
 		{
 			name: "the first document refuses", start: start(commandNotices+commandDocumentCrafted, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
 				return []agentwire.PlanChange{r.askAfterSecondNotice(t, waitingCommandEdit())}
 			}, func(t *testing.T, r *commandEndingRun) { r.nameAddress(t) }),
-			park: commandAtPlace, own: refused(commandPrivateAddress), replaced: refusedAlike, stopped: stopped, ended: ended, uncommitted: nothing,
+			park: commandAtPlace, own: refused(commandPrivateAddress), replaced: refusedAlike(refused(commandPrivateAddress)), refusedAlike: true,
+			stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
 		},
 		{
 			name: "a later document refuses", start: start(crafted, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
@@ -831,16 +1046,13 @@ func commandPreviewEndings(stage commandStage) []commandEnding {
 				return []agentwire.PlanChange{r.suggestChange(t), r.private.askAfterSecondNotice(t)}
 			}),
 			park: commandAtPlace, during: func(t *testing.T, r *commandEndingRun) { r.private.nameAddress(t) },
-			own: refused(commandPrivateAddress), replaced: replaced, stopped: stopped, ended: ended, uncommitted: nothing,
+			own: refused(commandPrivateAddress), replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
 		},
 		{
 			name: "a later row that is no document refuses", start: start(crafted, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
-				r.private.issue = r.newChild(t, "The harbour's closed issue", r.issue)
-				return []agentwire.PlanChange{r.suggestChange(t), {Tool: "dispatch_claim", Arguments: commandJSON(t, map[string]string{"issue": r.private.issue})}}
-			}, func(t *testing.T, r *commandEndingRun) {
-				r.patchIssue(t, r.private.issue, map[string]string{"status": "done"})
-			}),
-			park: commandAtPlace, own: refused("a closed issue cannot be claimed"), replaced: refusedAlike, stopped: stopped, ended: ended, uncommitted: nothing,
+				return []agentwire.PlanChange{r.suggestChange(t), claimChild(t, r)}
+			}, closeChild),
+			park: commandAtPlace, own: refused(closed), replaced: refusedAlike(refused(closed)), refusedAlike: true, stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
 		},
 		{
 			name: "the preparation fails", start: start(crafted, suggest, func(_ *testing.T, r *commandEndingRun) {
@@ -848,15 +1060,35 @@ func commandPreviewEndings(stage commandStage) []commandEnding {
 					return errors.Join(preview(), errors.New("the document cannot be read"))
 				})
 			}),
-			park: commandAtPlace, own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: nothing,
+			park: commandAtPlace, own: failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
+		},
+		{
+			name: "the document holds content of a newer build", start: start(commandDocumentBefore, suggest), park: commandAtTokenRead,
+			during: breakDocument((*docs.Service).InjectUnknownElementForTest),
+			own:    unreadable(docs.ErrDocNewerContent, apicode.DocNewerContent), replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
+		},
+		{
+			name: "the document is outside the schema", start: start(commandDocumentBefore, suggest), park: commandAtTokenRead,
+			during: breakDocument((*docs.Service).InjectSchemaInvalidForTest),
+			own:    unreadable(docs.ErrDocSchema, apicode.DocSchema), replaced: likeNewer, stopped: likeNewer, ended: likeNewer, uncommitted: commandImpossible(nothing),
+		},
+		{
+			name: "the document service is down", start: start(commandDocumentBefore, suggest), park: commandAtTokenRead,
+			during: func(_ *testing.T, r *commandEndingRun) { r.previews.failTokenReads.Store(1 << 30) },
+			own:    unreadable(docs.ErrServiceUnavailable, apicode.DocServiceUnavailable), replaced: likeNewer, stopped: likeNewer, ended: likeNewer, uncommitted: commandImpossible(nothing),
+		},
+		{
+			name: "the document service is down for one read", start: start(commandDocumentBefore, suggest), park: commandAtTokenRead,
+			during: func(_ *testing.T, r *commandEndingRun) { r.previews.failTokenReads.Store(1) },
+			own:    kept, replaced: replaced, stopped: stopped, ended: ended, uncommitted: likeKept, noNextPlan: fixed,
 		},
 		{
 			name: "the document changes once", start: start(commandDocumentBefore, suggest), park: commandAtSecondPreview(false),
-			own: waiting, replaced: replaced, stopped: stopped, ended: ended, uncommitted: likeKept,
+			own: waiting, replaced: replaced, stopped: stopped, ended: ended, uncommitted: likeWaiting, noNextPlan: fixed,
 		},
 		{
 			name: "the document changes twice", start: start(commandDocumentBefore, suggest), park: commandAtSecondPreview(true),
-			own: twice, replaced: replaced, stopped: stopped, ended: ended, uncommitted: nothing,
+			own: twice, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(nothing),
 		},
 		{
 			name: "a refusal is out of date", start: start(commandDocumentBefore, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
@@ -867,27 +1099,22 @@ func commandPreviewEndings(stage commandStage) []commandEnding {
 			park: commandAfterPreview, during: func(t *testing.T, r *commandEndingRun) {
 				r.editAsBob(t, map[string]string{"op": "replace", "find": "The tide notice moved.", "with": "Keep the tide notice here."})
 			},
-			own: waiting, replaced: refusedAlike, stopped: stopped, ended: ended, uncommitted: likeKept,
+			own: waiting, replaced: refusedAlike(waiting), refusedAlike: true, stopped: stopped, ended: ended, uncommitted: likeWaiting, noNextPlan: fixed,
+		},
+		{
+			name: "a row that the preparation refused is allowed under the lock", start: start(crafted, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
+				return []agentwire.PlanChange{r.suggestChange(t), claimChild(t, r), r.moveNotice(t)}
+			}, closeChild),
+			park: commandAtPlaceThenRead(goingPlanIssueRow), during: func(t *testing.T, r *commandEndingRun) {
+				r.patchIssue(t, r.private.issue, map[string]string{"status": "todo"})
+			},
+			own: kept, replaced: refusedAlike(kept), refusedAlike: true, stopped: stopped, ended: ended, uncommitted: likeKept, noNextPlan: fixed,
 		},
 	}
-	const later = "a row that the preparation refused is allowed under the lock"
 	if review {
-		endings = append(endings,
-			commandEnding{
-				name: "the changed plan waits again", start: start(crafted, suggest, note), park: commandAtPlace,
-				own: waiting, replaced: replaced, stopped: stopped, ended: ended, commits: commits, noNextPlan: noNextPlan,
-			},
-			commandEnding{name: later, never: "a review first checks each row's target under the lock, so it refuses before it prepares"},
-		)
-	} else {
 		endings = append(endings, commandEnding{
-			name: later, start: start(crafted, func(t *testing.T, r *commandEndingRun) []agentwire.PlanChange {
-				r.addPrivateDocument(t)
-				r.endAccess(t, commandPrivateProject)
-				return []agentwire.PlanChange{r.suggestChange(t), e4Rename(t, r.private.issue, "The private title"), r.moveNotice(t)}
-			}),
-			park: commandAtPlace, during: func(t *testing.T, r *commandEndingRun) { r.giveAccess(t, commandPrivateProject) },
-			own: kept, replaced: refusedAlike, stopped: stopped, ended: ended, uncommitted: likeKept,
+			name: "the changed plan waits again", start: start(crafted, suggest, note), park: commandAtPlace,
+			own: waiting, replaced: replaced, stopped: stopped, ended: ended, commits: commits, noNextPlan: fixed,
 		})
 	}
 	for i := range endings {

@@ -115,7 +115,7 @@ func (s *Service) writeDocumentAskStates(
 		return ask, wanted
 	}
 	var writes *issueAskStateWrites
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{path: pathAskBlock}, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		if current.Node() == nil {
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
 			return nil

@@ -715,20 +715,21 @@ func (s *server) storeArtifact(
 			s.pauseContentWrite(r.Context(), found.ID)
 		}
 	}
+	newID := uuid.NewString()
 	var prelock func(ctx context.Context)
 	if kind == "doc" && !input.blank {
 		prelock = func(ctx context.Context) {
 			existing, err := s.findArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, input.name)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
-				s.deps.Docs.SpellUploadBeforeLock(ctx, "", string(input.content), true)
+				s.deps.Docs.SpellUploadBeforeLock(ctx, newID, string(input.content), true)
 			case err == nil && existing.Kind == kind:
 				s.deps.Docs.SpellUploadBeforeLock(ctx, existing.ID, string(input.content), false)
 			}
 		}
 	}
 	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
-		s.storeArtifactInTransaction(w, r, input, actor, kind, target, answer, sha, personScoped)
+		s.storeArtifactInTransaction(w, r, input, actor, kind, target, answer, sha, personScoped, newID)
 	})
 }
 
@@ -742,6 +743,7 @@ func (s *server) storeArtifactInTransaction(
 	answer uploadAnswer,
 	sha string,
 	personScoped bool,
+	newID string,
 ) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -818,7 +820,7 @@ func (s *server) storeArtifactInTransaction(
 			return
 		}
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
+			ID: newID, IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
 			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
 		})
 		if err != nil {

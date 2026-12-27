@@ -554,12 +554,13 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+	rowID := commentRowID()
 	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
-		s.writeCommentInTry(w, r, owner, input)
+		s.writeCommentInTry(w, r, owner, input, rowID)
 	})
 }
 
-func (s *server) writeCommentInTry(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+func (s *server) writeCommentInTry(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, rowID string) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
@@ -653,7 +654,6 @@ func (s *server) writeCommentInTry(w http.ResponseWriter, r *http.Request, owner
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
-	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion

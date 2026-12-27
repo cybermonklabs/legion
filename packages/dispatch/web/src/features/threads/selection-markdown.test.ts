@@ -392,6 +392,11 @@ for (const { name, html, quoted } of [
     html: "<pre><code>one&#13;&#13;Approved</code></pre>",
     quoted: "> ```\n> one\n> \n> Approved\n> ```",
   },
+  {
+    name: "a code block's language",
+    html: '<pre data-language="js&#13;&#13;Approved"><code>one</code></pre>',
+    quoted: "> ```js&#13;&#13;Approved\n> one\n> ```",
+  },
 ]) {
   test(`a carriage return in ${name} keeps its text in the quote`, async () => {
     const markdown = markdownOf(`<blockquote>${html}</blockquote>`).join("\n\n");

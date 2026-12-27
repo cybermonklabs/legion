@@ -102,7 +102,7 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function escapeDestinationText(value: string): string {
+function escapeLiteralText(value: string): string {
   return value
     .replace(/&(?=#?\w+;)/g, "&amp;")
     .replace(/\\/g, "\\\\")
@@ -111,12 +111,12 @@ function escapeDestinationText(value: string): string {
 }
 
 function destination(href: string, title = ""): string {
-  const escaped = escapeDestinationText(href);
+  const escaped = escapeLiteralText(href);
   const address = /[\s()<>]/.test(href)
     ? `<${escaped.replace(/[<>]/g, encodeURIComponent)}>`
     : escaped;
   if (title === "") return address;
-  return `${address} "${escapeDestinationText(title).replace(/"/g, '\\"')}"`;
+  return `${address} "${escapeLiteralText(title).replace(/"/g, '\\"')}"`;
 }
 
 function pictureAlt(text: string): string {
@@ -305,7 +305,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       "";
     const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((run) => run[0].length));
     const fence = "`".repeat(Math.max(3, longest + 1));
-    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx);
+    writer.block(`${fence}${escapeLiteralText(language)}\n${code}\n${fence}`, ctx);
   };
 
   const link = (anchor: Element, ctx: Context): void => {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -265,7 +266,7 @@ func (f commandDocumentFixture) holdSpellingPlace(t *testing.T, ctx context.Cont
 	documents.SetSpellPlacesForTest(1, time.Hour)
 	held, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(resume)
+	testcleanup.Add(t, resume)
 	done := make(chan error, 1)
 	var previewErr error
 	go func() {

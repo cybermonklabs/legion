@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -141,10 +142,11 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	idNamespace := uuid.New()
 	var result DecisionIssue
 	var err error
 	if runErr := s.documents.SpellingTries(ctx, nil, func(ctx context.Context) {
-		result, err = s.restoreIssueInTry(ctx, issue, work, convert, dryRun)
+		result, err = s.restoreIssueInTry(ctx, issue, work, convert, dryRun, idNamespace)
 	}); runErr != nil {
 		return DecisionIssue{Issue: issue}, runErr
 	}
@@ -152,7 +154,7 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 }
 
 // kept for one release: decisions-step
-func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool, idNamespace uuid.UUID) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
@@ -167,7 +169,7 @@ func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work
 	}
 	joined, ledger := s.documents.joinAtOnce(ctx, tx)
 	defer ledger.Discard()
-	result, err := s.documents.restoreIssueDecisions(joined, tx, issue, work, convert)
+	result, err := s.documents.restoreIssueDecisions(joined, tx, issue, work, convert, idNamespace)
 	if err == nil && !dryRun {
 		if err = ledger.Commit(ctx); err != nil {
 			err = fmt.Errorf("commit the restore of %s: %w", issue, err)

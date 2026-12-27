@@ -1,12 +1,14 @@
-//go:build spellguard
-
 package docs
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const guardedDocument = "- one\n- two\n- three\n\n1. first\n\n   inner\n2. second\n\nAlpha **bold words** omega.\n\n" +
@@ -22,6 +25,7 @@ const guardedDocument = "- one\n- two\n- three\n\n1. first\n\n   inner\n2. secon
 
 type guardedEdit struct {
 	name    string
+	before  []model.EditOp
 	op      model.EditOp
 	refused bool
 }
@@ -39,6 +43,7 @@ func guardedEdits(id func(kind, text string) string) map[string][]guardedEdit {
 			{name: "words", op: model.EditOp{Find: "omega"}},
 			{name: "marked words", op: model.EditOp{Find: "bold words"}},
 			{name: "a list item", op: model.EditOp{Block: id("list_item", "two")}},
+			{name: "a list item keeping an inserted block", before: []model.EditOp{{Op: "insert", Into: at("list_item", "first"), Markdown: "Kept."}}, op: model.EditOp{Block: id("list_item", "first")}},
 			{name: "words that cut an address and hold a searched node", op: model.EditOp{Find: "Beta and https://u.test/pa"}, refused: true},
 		},
 		"insert": {
@@ -83,8 +88,8 @@ func documentEditOps(t *testing.T) []string {
 	return nil
 }
 
-//nolint:paralleltest // it reads and empties the record of every search of the process (pmdoc.SearchViolations), which a search of a test beside it would add to.
-func TestNoEditOperationSearchesUnderItsLock(t *testing.T) {
+func runGuardedEdits(t *testing.T, op string) {
+	t.Helper()
 	service, artifactID, _ := roundTripService(t)
 	holdRoomsResident(t, service)
 	beside, err := pmdoc.Parse(guardedDocument)
@@ -92,6 +97,8 @@ func TestNoEditOperationSearchesUnderItsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := &pmdoc.Node{Type: "doc", Children: slices.Concat([]*pmdoc.Node{pmdoctest.CraftedParagraph()}, beside.Children)}
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
 	for _, block := range doc.Children {
 		if strings.HasPrefix(pmdoc.TextContent(block), "Beta") {
 			block.Children = slices.Insert(block.Children, 1, htmlNode("a\n:::callout"))
@@ -112,30 +119,116 @@ func TestNoEditOperationSearchesUnderItsLock(t *testing.T) {
 		return found
 	}
 	edits := guardedEdits(id)
-	for _, op := range documentEditOps(t) {
-		if len(edits[op]) == 0 {
-			t.Errorf("no case runs the operation %q beside a paragraph that is searched", op)
-		}
-		for _, edit := range edits[op] {
-			t.Run(op+"/"+edit.name, func(t *testing.T) {
-				seedRoom(t, service, artifactID, "Start.\n", doc)
-				edit.op.Op = op
-				ops := []model.EditOp{edit.op}
-				pmdoc.SearchViolations()
-				var tryErr error
-				err := service.SpellingTries(context.Background(), func(ctx context.Context) {
-					service.SpellEditBeforeLock(ctx, artifactID, ops, nil)
-				}, func(ctx context.Context) {
-					tryErr = editInTry(ctx, service, artifactID, ops)
-				})
-				var refusal *ErrFindCrossesSpan
-				if err != nil || edit.refused != errors.As(tryErr, &refusal) || !edit.refused && tryErr != nil {
-					t.Errorf("the edit ended with %v, its last try with %v, want it refused for the span it cuts: %t", err, tryErr, edit.refused)
-				}
-				if violations := pmdoc.SearchViolations(); len(violations) > 0 {
-					t.Errorf("%d searches ran under a lock or with no place, the first:\n%s", len(violations), violations[0])
-				}
+	if len(edits[op]) == 0 {
+		t.Fatalf("no case runs the operation %q beside a paragraph that is searched", op)
+	}
+	for _, edit := range edits[op] {
+		t.Run(edit.name, func(t *testing.T) {
+			seedRoom(t, service, artifactID, "Start.\n", doc)
+			edit.op.Op = op
+			ops := append(slices.Clone(edit.before), edit.op)
+			before := spellingEventCounts(t, registry)
+			pmdoc.SearchViolations()
+			var tryErr error
+			err := service.SpellingTries(context.Background(), func(ctx context.Context) {
+				service.SpellEditBeforeLock(ctx, artifactID, ops, nil)
+			}, func(ctx context.Context) {
+				tryErr = editInTry(ctx, service, artifactID, ops)
 			})
+			var refusal *ErrFindCrossesSpan
+			if err != nil || edit.refused != errors.As(tryErr, &refusal) || !edit.refused && tryErr != nil {
+				t.Errorf("the edit ended with %v, its last try with %v, want it refused for the span it cuts: %t", err, tryErr, edit.refused)
+			}
+			if violations := pmdoc.SearchViolations(); len(violations) > 0 {
+				t.Errorf("%d searches ran under a lock or with no place, the first:\n%s", len(violations), violations[0])
+			}
+			if underLock := spellingEventCounts(t, registry)[spellingEventUnderLock] - before[spellingEventUnderLock]; underLock != 0 {
+				t.Errorf("%d searches ran under the owner lock with nobody else writing; want 0", underLock)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestReplaceEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "replace")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestDeleteEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "delete")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestInsertEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "insert")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestRetypeEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "retype")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestMoveEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "move")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestDeleteRowEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "delete_row")
+}
+
+//nolint:paralleltest // pmdoc.SearchViolations records process-wide searches.
+func TestDeleteColumnEditsSearchBeforeTheirLock(t *testing.T) {
+	runGuardedEdits(t, "delete_column")
+}
+
+func TestEveryDocumentEditOperationHasExactlyOneSearchGuard(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "edit_ops_spellguard_test.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string][]string{}
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Body == nil || !strings.HasPrefix(function.Name.Name, "Test") {
+			continue
 		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			name, ok := call.Fun.(*ast.Ident)
+			if !ok || name.Name != "runGuardedEdits" {
+				return true
+			}
+			if len(call.Args) != 2 {
+				t.Errorf("%s: runGuardedEdits needs one operation", function.Name.Name)
+				return true
+			}
+			operation, ok := call.Args[1].(*ast.BasicLit)
+			if !ok || operation.Kind != token.STRING {
+				t.Errorf("%s: the guarded operation must be a string literal", function.Name.Name)
+				return true
+			}
+			op, err := strconv.Unquote(operation.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen[op] = append(seen[op], function.Name.Name)
+			return true
+		})
+	}
+	for _, op := range documentEditOps(t) {
+		if len(seen[op]) != 1 {
+			t.Errorf("operation %s has guards %v; want exactly one", op, seen[op])
+		}
+		delete(seen, op)
+	}
+	for op, tests := range seen {
+		t.Errorf("guards %v name operation %s, which the document edit tool does not offer", tests, op)
 	}
 }

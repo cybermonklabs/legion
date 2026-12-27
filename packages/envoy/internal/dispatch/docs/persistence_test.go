@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const docsTestParallelism = 6
@@ -43,7 +44,7 @@ func TestMain(m *testing.M) {
 		os.Exit(runHeapPeerChild())
 	}
 	if os.Getenv(rowGroupsGuardChildEnv) != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

@@ -41,9 +41,12 @@ The three share one module, which pins their dependency versions, and one image;
 - A document write spells its markdown, pmdoc's search for a spelling that reads back as the written tree, before it takes its issue's owner lock, holding no lock and no database connection while it spells (`internal/dispatch/docs`).
   Under the lock the write only reuses a spelling of the same tree and seeds; where the tree changed, its transaction rolls back and the write spells and tries again, at most three times, after which a request spells once under the lock and a settlement defers its version.
   So a try's effects before its commit are the transaction's own, which the rollback undoes, and what must outlive a try, such as the spelling it reuses, is kept by the write's run outside the transaction.
+  Whatever a write puts into the document's tree, its ids, times and random parts among it, is made once for the request and kept across its tries: a try that made its own would hold another tree each time, and none would find the spelling of the one before.
+  A request that writes several documents counts a try only at a document it has already reached, so its first stop at each further document costs it none.
   Command-plan previews are prepared outside run transactions and reused only while their resolved document's identity, version and content token still match.
   An approved command takes its serialization lock inside the canonical write transaction, before owner locks, so a spelling-place wait holds neither that lock nor a pooled connection.
   The effect and its exact-key landing commit together after lease, approval and visibility revalidation, and from then on the landing is the call's answer, whatever is read later.
+  Where the route reports no success and the landing cannot be read, the call fails and does not say whether the write landed.
   What an unlocked read finds decides no answer alone: a pass under the run's lock reads the lease, the plan and the person's access again before a call answers without a landing, and before a proposal or a review is kept or refused.
   After a document conflict, the call previews a changed document again and the row waits for a new review.
   A settlement versions the tree it read: edits that land in the room while it spells are the next settlement's, and only another write's commit, a repair due in a room that changed or an update past the decode cap start it again.

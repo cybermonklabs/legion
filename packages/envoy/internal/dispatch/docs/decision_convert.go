@@ -282,8 +282,12 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 	section := converted.section
 	id := section.headingID()
 	if id == "" || r.specBlocks[id] || r.restoreHolds(id) {
+		source := id
+		if source == "" {
+			source = "\x00" + strconv.Itoa(len(r.sections))
+		}
 		var err error
-		if id, err = r.freshBlockID(ctx); err != nil {
+		if id, err = r.freshBlockID(ctx, r.decisions.id, source); err != nil {
 			return err
 		}
 	}

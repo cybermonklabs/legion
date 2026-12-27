@@ -47,6 +47,7 @@ type answerOptions struct {
 
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
 	var previousAnswer *model.AskAnswer
+	var answeredAt time.Time
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
@@ -88,9 +89,11 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			if selected == nil {
 				selected = []string{}
 			}
-			answeredAt, err := ledger.Now(ctx)
-			if err != nil {
-				return model.Ask{}, err
+			if answeredAt.IsZero() {
+				var err error
+				if answeredAt, err = ledger.Now(ctx); err != nil {
+					return model.Ask{}, err
+				}
 			}
 			answer := model.AskAnswer{User: actor.ID, Selected: selected, Text: text, At: answeredAt.UTC(), Act: actor.Act}
 			if options.WriteBlock != nil {

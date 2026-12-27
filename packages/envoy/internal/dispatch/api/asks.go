@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -194,14 +195,15 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (ask model.Ask, advice *writeAdvice, suggestions *displaymodel.Suggestions, opened bool) {
+	rowID := uuid.NewString()
 	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
-		ask, advice, suggestions, opened = s.openAskInTry(w, r, owner, input, readBack, people)
+		ask, advice, suggestions, opened = s.openAskInTry(w, r, owner, input, readBack, people, rowID)
 	})
 	return ask, advice, suggestions, opened
 }
 
 func (s *server) openAskInTry(
-	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string, rowID string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
@@ -274,14 +276,13 @@ func (s *server) openAskInTry(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	var ask model.Ask
+	ask := model.Ask{ID: rowID}
 	var issueSpec *string
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
-		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
+	if err := tx.QueryRow(r.Context(), `select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+		Scan(&ask.CreatedAt, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	rowID := ask.ID
 	var waitingOnPerson string
 	if readBack == nil {
 		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)

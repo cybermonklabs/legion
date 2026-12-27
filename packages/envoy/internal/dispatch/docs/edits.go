@@ -1991,8 +1991,11 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			return nil, invalidSchemaOp("markdown", err)
 		}
 		if out, inserted, err := valid.InsertTableRows(target, op.Markdown, after, budget); err != nil || inserted {
-			if err == nil && backs.judges() {
-				err = tree.w.refuseMisreadWrite(tree.node, out)
+			if err == nil {
+				keepFreshBlockIDs(tree.w, tree.node, out)
+				if backs.judges() {
+					err = tree.w.refuseMisreadWrite(tree.node, out)
+				}
 			}
 			if err != nil {
 				return nil, invalidSchemaOp("markdown", err)
@@ -2326,6 +2329,9 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 		return nil, invalidSchemaOp(target.field, err)
 	}
 	out, err := valid.DeleteBlockKeeping(target.block, target.held)
+	if err == nil {
+		keepFreshBlockIDs(tree.w, tree.node, out)
+	}
 	var kept *pmdoc.KeptBlocksDoNotFitError
 	if errors.As(err, &kept) {
 		advice := "delete those blocks by an operation of their own, or write them outside that block"
@@ -3445,6 +3451,26 @@ func carryReplacedBlockIDs(w writeSearches, next *pmdoc.Node, found matchBlocks,
 func mintFreshBlockID(w writeSearches, block *pmdoc.Node) {
 	block.Attrs.BlockID = pmdoc.Attr[string]{}
 	w.stampFresh(block)
+}
+
+func keepFreshBlockIDs(w writeSearches, before, after *pmdoc.Node) {
+	if spellRunFrom(w.ctx) == nil {
+		return
+	}
+	held := map[string]bool{}
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			held[id] = true
+		}
+		return true
+	})
+	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" && !held[id] {
+			node.SetID("")
+		}
+		return true
+	})
+	w.memo().EnsureBlockIDs(after)
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

@@ -128,7 +128,7 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
 	err = joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
+		op, err := service.openLiveOperation(ctx, artifactID, pathRebuild)
 		if err != nil {
 			return err
 		}

@@ -3,7 +3,8 @@ body: |-
   An approved change of the command bar stays approved when its write is refused only for now,
   such as by a full edit queue, so the same call can run again. Two copies of one call answer
   the saved result only while its reader may still see the document.
-  A call whose write has landed always answers that result, whatever happens to its run after it.
+  The call that made a write answers its result, whatever happens to the run after the write.
+  A copy of that call that comes after the run has stopped still answers `STALE_LEASE`.
   Where the person's access to the document ends while an approved change waits, the call is
   refused with `WRITE_NOT_APPROVED` and the change stays approved, as when the access had ended
   before the call; it could be stored as failed.

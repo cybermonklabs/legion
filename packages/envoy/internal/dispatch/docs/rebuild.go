@@ -34,6 +34,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
+	spellRunFrom(ctx).writes(artifactID, pathRebuild)
 	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err

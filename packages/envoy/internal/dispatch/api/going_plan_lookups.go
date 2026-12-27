@@ -391,6 +391,9 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	documents, base := b.server.deps.Docs, goingDocumentBase{Version: version}
 	if b.previews != nil {
 		if base.Token, err = documents.DocumentToken(ctx, artifact.ID); err != nil {
+			if !b.previewOnly {
+				b.previews[key] = goingDocumentPreview{artifact: artifact.ID, base: base, refused: err}
+			}
 			return shown, err
 		}
 	}

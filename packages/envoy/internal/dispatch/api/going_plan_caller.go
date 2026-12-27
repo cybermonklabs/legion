@@ -81,7 +81,10 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	return rows, nil
 }
 
-var errGoingRowMoved = goingRowDenied("the plan changed while preparing the approved change")
+var (
+	errGoingRowMoved  = goingRowDenied("the plan changed while preparing the approved change")
+	errGoingRowTarget = goingRowDenied("the row's target is no longer available")
+)
 
 var goingRefusedForNow = map[string]bool{
 	apicode.ClaimContended.Name():  true,
@@ -133,13 +136,13 @@ func (a *AgentListener) answerGoingRow(ctx context.Context, request agentwire.Ca
 		return answer, err
 	}
 	end := a.writeGoingRow(ctx, request, *admitted)
-	if end.state == "done" {
+	switch end.state {
+	case "done":
 		return end.landing.Answer, nil
+	case "unknown":
+		return agentwire.CallAnswer{}, end.refused
 	}
 	return a.withAdmittedGoingRow(ctx, request, renewed, func(tx pgx.Tx, current admittedGoingRow) (agentwire.CallAnswer, error) {
-		if current.plan.Version != admitted.plan.Version {
-			return agentwire.CallAnswer{}, errGoingRowMoved
-		}
 		return a.endGoingRow(ctx, tx, request, current, end)
 	})
 }
@@ -175,7 +178,7 @@ func (a *AgentListener) withAdmittedGoingRow(ctx context.Context, request agentw
 		return none, err
 	}
 	if err := goingplan.CheckVisibility(ctx, backend.lookups, row); err != nil {
-		return denied("the row's target is no longer available")
+		return none, errGoingRowTarget
 	}
 	landings, err := goingplan.Landings(ctx, tx, request.Run)
 	if err != nil {
@@ -247,7 +250,14 @@ func (a *AgentListener) writeGoingRow(ctx context.Context, request agentwire.Cal
 	if err != nil {
 		return skip(err.Error())
 	}
-	before, err := backend.observeApproved(ctx, row)
+	observe := func(b *planBackend) (goingplan.Observation, error) {
+		shown, err := b.observeApproved(ctx, row)
+		if shown.Item != "" && (shown.Item != row.Item || shown.Issue != row.Issue) {
+			return goingplan.Observation{}, errGoingRowTarget
+		}
+		return shown, err
+	}
+	before, err := observe(backend)
 	if err != nil {
 		var refused goingplan.Refusal
 		if row.Class == goingtools.DocumentEdit && errors.As(err, &refused) {
@@ -290,9 +300,9 @@ func (a *AgentListener) writeGoingRow(ctx context.Context, request agentwire.Cal
 		mutation.sequence = &issue.LastSeq
 	}
 	var mutationErr error
-	kept := false
+	var kept *goingplan.Landing
 	mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
-		kept = false
+		kept = nil
 		mutationErr = a.checkGoingCallSnapshot(ctx, tx, request, plan)
 		if mutationErr != nil {
 			return errIssueChanged()
@@ -328,14 +338,17 @@ func (a *AgentListener) writeGoingRow(ctx context.Context, request agentwire.Cal
 		if err := goingplan.KeepLanding(ctx, tx, request.Run, landed, "done"); err != nil {
 			return err
 		}
-		kept = true
+		kept = &landed
 		return nil
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
-	if kept {
+	if kept != nil {
 		landings, err := goingplan.Landings(ctx, a.s.deps.Store.Pool, request.Run)
 		if err != nil {
-			return refuse(err)
+			if answer.Status >= http.StatusOK && answer.Status < http.StatusBadRequest {
+				return goingRowEnd{landing: *kept, state: "done"}
+			}
+			return goingRowEnd{state: "unknown", refused: err}
 		}
 		for _, l := range landings {
 			if l.Plan == landing.Plan && l.Row == landing.Row && l.Step == landing.Step && l.Call == landing.Call {
@@ -354,7 +367,7 @@ func (a *AgentListener) writeGoingRow(ctx context.Context, request agentwire.Cal
 		if err != nil {
 			return refuse(err)
 		}
-		fresh, err := reader.observeApproved(ctx, row)
+		fresh, err := observe(reader)
 		var refused goingplan.Refusal
 		switch {
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
