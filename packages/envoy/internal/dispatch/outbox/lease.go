@@ -398,9 +398,9 @@ func (o *Outbox) wakeOnCommits(ctx context.Context) {
 	}
 }
 
-// wakeOnConnectionChange wakes the holder and the standby at every change of its NATS connection,
-// until ctx ends: a standby tries the hold once connected, and a holder resends what a lost
-// connection released, or starts counting natsLossGrace.
+// wakeOnConnectionChange wakes the holder at every change of its NATS connection, until ctx ends: a
+// holder resends what a lost connection released, or starts counting natsLossGrace. A standby waits
+// on the change itself (standby).
 func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 	for {
 		changed := o.deps.Publisher.ConnectionChanged()
@@ -409,7 +409,6 @@ func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 			return
 		case <-changed:
 			o.signal()
-			o.signalStandby()
 		}
 	}
 }
@@ -417,12 +416,17 @@ func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 // standby returns the publisher hold once this process takes it, or nil once ctx ends. While its
 // NATS client is connected and answering it tries the hold at once and after every wake, and arms a
 // timer to the moment the current hold lapses; while it is connected and not answering, it probes
-// again holdRetry later or at the next wake; while it is not connected, it waits for a wake alone,
-// which its connection coming back gives.
+// again holdRetry later or at the next wake; while it is not connected, it waits for a wake alone.
+// Each change of its connection is such a wake. It takes the change's channel before it reads whether
+// the connection is up, so a connection confirmed after that read still wakes it.
 func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 	for {
 		if ctx.Err() != nil {
 			return nil
+		}
+		var changed <-chan struct{}
+		if o.deps.Publisher != nil {
+			changed = o.deps.Publisher.ConnectionChanged()
 		}
 		var lapse clock.Timer
 		var lapsed <-chan time.Time
@@ -446,6 +450,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		}
 		select {
 		case <-ctx.Done():
+		case <-changed:
 		case <-o.standbyWake:
 		case <-lapsed:
 		}

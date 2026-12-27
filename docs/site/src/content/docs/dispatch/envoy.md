@@ -1371,9 +1371,9 @@ subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
 
-`ENVOY_NOTIFICATIONS` allows JetStream fast batches (`allow_batched`) and keeps atomic batches
-(`allow_atomic`) off. The stream's topology row sets the fast-batch setting; a start, a keeper
-pass and the switch to interest retention keep it as the stream holds it and set no value of
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. Dispatch sends fast batches only
+where the setting is on. A start, a keeper pass and the switch to interest retention set no value of
 their own, and a listener of a lower stream generation, whose writes would drop it, leaves the
 stream as it is. A server that knows no fast batch reports no such setting, and the listener's
 writes carry none.

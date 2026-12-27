@@ -1131,6 +1131,45 @@ func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
+// confirmedAsRead is a publisher whose connection is confirmed just after the outbox's first read
+// found it unconnected. No further change follows, so only a channel taken before that read closes.
+type confirmedAsRead struct {
+	recordingPublisher
+	mu        sync.Mutex
+	connected bool
+	changed   chan struct{}
+}
+
+func (p *confirmedAsRead) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.connected
+	if !was {
+		p.connected = true
+		close(p.changed)
+		p.changed = make(chan struct{})
+	}
+	return was
+}
+
+func (p *confirmedAsRead) ConnectionChanged() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.changed
+}
+
+func TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold(t *testing.T) {
+	t.Parallel()
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: &confirmedAsRead{changed: make(chan struct{})}})
+	held := make(chan *duty.Hold, 1)
+	go func() { held <- outbox.standby(t.Context()) }()
+	hold := testwait.Receive(t, "the standby to take the hold of its confirmed connection", held)
+	if hold == nil {
+		t.Fatal("the standby ended with no hold")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+}
+
 // A holder whose client reads connected again when natsLossGrace runs out serves on, though no
 // connection event came: it reads the client's status as the grace ends, keeps the hold and scans,
 // rather than giving the hold up for a loss that is over.

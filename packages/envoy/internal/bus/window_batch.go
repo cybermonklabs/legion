@@ -104,7 +104,8 @@ func (e *BatchStopError) Error() string { return fmt.Sprintf("%s: %v", ErrBatchS
 
 func (e *BatchStopError) Is(target error) bool { return target == ErrBatchStopped }
 
-// BatchesNotAllowed reports a stop the gate made: the stream or its server takes no fast batch.
+// BatchesNotAllowed reports a stop because the stream or its server takes no fast batch, read by the
+// gate or answered by the stream to a message of the batch.
 func (e *BatchStopError) BatchesNotAllowed() bool {
 	return errors.Is(e.Cause, ErrStreamTakesNoBatch) || errors.Is(e.Cause, ErrServerTakesNoBatch)
 }
@@ -379,7 +380,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		if w.answers.isStopped() {
 			go func() {
 				w.closeBatch(publisher, life, wait)
-				w.closeOnNextLife(publisher, life)
+				w.finishClose(publisher, life, wait)
 			}()
 			return
 		}
@@ -388,7 +389,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			cover()
 		}
 		if !publisher.IsClosed() {
-			go w.closeOnNextLife(publisher, life)
+			go w.finishClose(publisher, life, wait)
 		}
 	}()
 	if err := w.fenced(); err != nil {
@@ -505,18 +506,22 @@ func (w *window) closeBatch(publisher fastPublisher, life <-chan struct{}, wait 
 	return ack
 }
 
-func (w *window) closeOnNextLife(publisher fastPublisher, original <-chan struct{}) {
-	if publisher.IsClosed() {
-		return
-	}
-	<-original
+// finishClose ends a batch that closeBatch left open, trying again every reconnectRecheck and at each
+// change of the connection's life, so its acknowledgement subscription never outlasts it: with
+// closeBatch while original, the batch's own life, goes on, since nats.go can refuse one write on a
+// connection that lives, and with endBatchLocally on any later one.
+func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, wait time.Duration) {
 	for !publisher.IsClosed() {
 		_ = waitWhileConnecting(context.Background(), w.conn)
 		life := CurrentLife(w.conn)
 		if w.conn.IsClosed() {
 			return
 		}
-		endBatchLocally(publisher)
+		if life == original {
+			w.closeBatch(publisher, original, wait)
+		} else {
+			endBatchLocally(publisher)
+		}
 		if publisher.IsClosed() {
 			return
 		}

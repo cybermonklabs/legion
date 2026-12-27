@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,5 +190,55 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 				t.Fatalf("setup: the process %s sent event %s on %s, which was to wait", row.name, after, subject)
 			}
 		}
+	}
+}
+
+func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T) {
+	t.Parallel()
+	server, seed, _ := outboxInboxServer(t, "outbox-whole-start", false)
+	_, js := streamCheckBus(t, server.AdminURL)
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: server.URL(), SkipProvision: true, Env: map[string]string{bus.NkeySeedEnvVar: seed},
+	})
+	process.waitHealthy(t)
+	if !process.logged("level=WARN", machineIDSetting+" is unset") {
+		t.Fatalf("no Warn line says that %s is unset", machineIDSetting)
+	}
+	sent := func(what string) {
+		t.Helper()
+		testwait.Until(t, what, func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+	}
+	written := laneEvents("T-1", "before", 1)
+	appendEvents(t, database, broker, written)
+	sent("the first event sent, so the lane after it commits above the highest id read at the take")
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	sends, err := admin.SubscribeSync(bus.NotificationTopicPrefix + ">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	lane := laneEvents("T-1", "lane", 20)
+	appendEvents(t, database, broker, lane)
+	sent("the lane of 20 events sent")
+	requireStoredOnceInOrder(t, server.AdminURL, "T-1", append(written, lane...))
+	replies := repliesOf(t, admin, sends, lane)
+	if len(replies) != 40 || slices.ContainsFunc(replies, func(reply string) bool {
+		return !strings.HasPrefix(reply, natsgo.InboxPrefix) || strings.HasSuffix(reply, fastBatchReplySuffix)
+	}) {
+		t.Fatalf("the lane was answered on %v, want 40 publishes answered one by one under %s", replies, natsgo.InboxPrefix)
 	}
 }

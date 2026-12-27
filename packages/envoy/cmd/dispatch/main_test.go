@@ -1725,9 +1725,6 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 func envGetter(values map[string]string) settingValues {
 	return readSettings(func(key string) (string, bool) {
 		value, set := values[key]
-		if !set && key == machineIDSetting {
-			return "example-dispatch", true
-		}
 		return value, set
 	})
 }

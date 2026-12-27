@@ -671,12 +671,6 @@ func presentSearchArguments(t testing.TB, ctx context.Context, database *store.S
 
 func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
-	read := readCountedBM25ForTest(t, ctx, database, parameters)
-	return searchBM25StatementArguments(arguments, read, true)
-}
-
-func readCountedBM25ForTest(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
-	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
@@ -694,7 +688,7 @@ func readCountedBM25ForTest(t testing.TB, ctx context.Context, database *store.S
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
-	return read
+	return searchBM25StatementArguments(arguments, read, true)
 }
 
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {

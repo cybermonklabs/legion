@@ -95,7 +95,7 @@ func TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		w.closeOnNextLife(ending, w.lifeEnded())
+		w.finishClose(ending, w.lifeEnded(), publishAcknowledgementTimeout)
 	}()
 	proxy.Restore()
 	testwait.Receive(t, "the batch's end", ended)
@@ -306,6 +306,54 @@ func TestALostFastBatchIsEndedWithNoWriteOnItsSubject(t *testing.T) {
 	}
 }
 
+type refusedClose struct {
+	fastPublisher
+	refused atomic.Int32
+}
+
+func (p *refusedClose) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	return nil, errors.New("ack timeout")
+}
+
+func (p *refusedClose) Close(ctx context.Context) (*jetstreamext.BatchAck, error) {
+	if p.refused.Add(1) <= 2 {
+		return nil, errors.New("batch commit failed: i/o timeout")
+	}
+	return p.fastPublisher.Close(ctx)
+}
+
+func TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription(t *testing.T) {
+	t.Parallel()
+	w := fenceClient(t).WindowUntil(nil).(*window)
+	if err := w.pinToSend(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+		t.Fatal(err)
+	}
+	before := w.conn.NumSubscriptions()
+	publisher := &refusedClose{}
+	w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+		fast, err := newOrbitFastPublisher(js, opts...)
+		publisher.fastPublisher = fast
+		return publisher, err
+	}
+	outcome := testwait.Receive(t, "the batch whose commit drew no answer", w.PublishBatchAsync(t.Context(), internalBatchItems()[:3]).Outcome)
+	if !errors.Is(outcome.Err, ErrNotAcknowledged) || outcome.Sent != 3 {
+		t.Fatalf("the batch whose commit drew no answer = %+v, want %v with Sent 3", outcome, ErrNotAcknowledged)
+	}
+	if refused := publisher.refused.Load(); refused < 1 {
+		t.Fatal("control: the batch was never asked to close")
+	}
+	testwait.Until(t, "the batch to be closed with its subscription", func() (int, bool) {
+		open := w.conn.NumSubscriptions()
+		return open, publisher.IsClosed() && open == before
+	})
+	if !w.current() {
+		t.Fatal("control: the window's connection was lost, which ends a batch by itself")
+	}
+}
+
 type refusedCommits struct {
 	fastPublisher
 	refusals []error
@@ -339,7 +387,7 @@ func TestALostFastBatchsRefusedEndIsPacedWithinOneLife(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		w.closeOnNextLife(publisher, endedLife)
+		w.finishClose(publisher, endedLife, publishAcknowledgementTimeout)
 	}()
 	due := start
 	for _, refusal := range refusals {

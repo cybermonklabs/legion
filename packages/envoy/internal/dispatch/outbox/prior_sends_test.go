@@ -71,24 +71,34 @@ func (s *laneScene) waitForMarks(t *testing.T, written []model.Event) {
 	})
 }
 
-func (s *laneScene) requireSentAlone(t *testing.T, since int, written []model.Event) {
+type laneMark struct{ calls, singles int }
+
+// mark is how many batches and single publishes the outbox has made so far.
+func (s *laneScene) mark() laneMark {
+	calls, singles := s.publisher.snapshot()
+	return laneMark{calls: len(calls), singles: len(singles)}
+}
+
+func (s *laneScene) requireSentAlone(t *testing.T, since laneMark, written []model.Event) {
 	t.Helper()
 	calls, singles := s.publisher.snapshot()
-	alone := map[string]int{}
-	for _, single := range singles {
-		alone[single.SourceEventID]++
+	alone := map[[2]string]bool{}
+	for _, single := range singles[since.singles:] {
+		alone[[2]string{single.SourceEventID, single.Topic}] = true
 	}
 	for _, event := range written {
 		id := fmt.Sprint(event.ID)
-		for _, call := range calls[since:] {
+		for _, call := range calls[since.calls:] {
 			for _, item := range call.items {
 				if item.SourceEventID == id {
 					t.Fatalf("event %s, which may have been sent before, went in a fast batch on %s", id, item.Topic)
 				}
 			}
 		}
-		if alone[id] < len(laneSubjects()) {
-			t.Fatalf("event %s was sent alone %d times, want it on each of its %d subjects", id, alone[id], len(laneSubjects()))
+		for _, subject := range laneSubjects() {
+			if !alone[[2]string{id, subject}] {
+				t.Fatalf("event %s was not sent again alone on %s", id, subject)
+			}
 		}
 	}
 }
@@ -166,17 +176,17 @@ func TestEveryEventCommittedBeforeATakeGoesAlone(t *testing.T) {
 			t.Parallel()
 			scene := newLaneScene(t)
 			next, written := row.next(t, scene)
-			before, _ := scene.publisher.snapshot()
+			before := scene.mark()
 			atRest := restReading(t, next)
 			stop := runOn(t, next)
 			defer stop()
 			scene.waitForMarks(t, written)
-			scene.requireSentAlone(t, len(before), written)
+			scene.requireSentAlone(t, before, written)
 			scene.assertStored(t, written, "")
 			atRest("the next holder resting once the earlier holder's events are marked")
 			fresh := scene.append(t, 5, 20, 0, 0)
 			scene.waitForMarks(t, fresh)
-			scene.requireOneCoveredBatch(t, len(before), fresh)
+			scene.requireOneCoveredBatch(t, before.calls, fresh)
 			scene.assertStored(t, append(written, fresh...), "")
 		})
 	}
@@ -196,7 +206,7 @@ func TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore(t *testing.T) {
 			t.Fatal(err)
 		}
 		scene.requireUnmarked(t, lane)
-		before, _ := scene.publisher.snapshot()
+		before := scene.mark()
 		hold := takeHold(t, scene.outbox)
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
@@ -207,7 +217,7 @@ func TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore(t *testing.T) {
 		if end := testwait.Receive(t, "the process giving the hold up", ended); end != stopping {
 			t.Fatalf("take %d ended %q, want %q", take+1, end, stopping)
 		}
-		scene.requireSentAlone(t, len(before), lane)
+		scene.requireSentAlone(t, before, lane)
 		written = append(written, lane...)
 		scene.assertStored(t, written, "")
 	}
@@ -255,12 +265,13 @@ func TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
+	before := scene.mark()
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- next.publish(ctx, hold) }()
 	scene.waitForMarks(t, written)
 	stop()
 	testwait.Receive(t, "the turn to end", ended)
-	scene.requireSentAlone(t, 0, written)
+	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 }
 
@@ -321,8 +332,9 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	scene.requireCovered(t, 40)
 	scene.requireUnmarked(t, written)
 	allow()
+	before := scene.mark()
 	scene.scan(t).await(t)
-	scene.requireSentAlone(t, 1, written)
+	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 }
@@ -348,8 +360,9 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	held.Drop()
 	fresh := scene.append(t, 4, 1, 0, 0)
 	scene.makeDue(t)
+	before := scene.mark()
 	scene.scan(t).await(t)
-	scene.requireSentAlone(t, 0, first)
+	scene.requireSentAlone(t, before, first)
 	scene.requireOneCoveredBatch(t, 0, fresh)
 	scene.assertStored(t, append(first, fresh...), "")
 }
@@ -372,8 +385,9 @@ func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	}
 	lost.Drop()
 	scene.makeDue(t)
+	before := scene.mark()
 	scene.scan(t).await(t)
-	scene.requireSentAlone(t, 0, first)
+	scene.requireSentAlone(t, before, first)
 	scene.requireOneCoveredBatch(t, 0, waiting)
 	scene.assertStored(t, append(first, waiting...), "")
 }
@@ -394,8 +408,9 @@ func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing
 	}
 	lost.Drop()
 	scene.makeDue(t)
+	before := scene.mark()
 	scene.scan(t).await(t)
-	scene.requireSentAlone(t, 1, written[:1])
+	scene.requireSentAlone(t, before, written[:1])
 	scene.requireOneCoveredBatch(t, 1, written[1:])
 	scene.assertStored(t, written, "")
 }
@@ -510,10 +525,11 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	testwait.Receive(t, "the commit of the first holder's batch held at the proxy", held.Held())
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
+	before := next.mark()
 	if end := next.outbox.scan(t.Context(), hold); !end.failed {
 		t.Fatalf("the successor's scan whose record was refused ended %+v, want it failed", end)
 	}
-	next.requireSentAlone(t, 0, written)
+	next.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	next.requireUnmarked(t, written)
 	allow()
@@ -568,10 +584,11 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
+	before := scene.mark()
 	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
 		t.Fatalf("the second take's scan ended %+v", end)
 	}
-	scene.requireSentAlone(t, 1, written)
+	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 }
@@ -627,7 +644,7 @@ func TestAnEarlierTakeThatLandsLateEndsTheTurn(t *testing.T) {
 	stop := runOn(t, New(scene.outbox.deps))
 	defer stop()
 	scene.waitForMarks(t, written)
-	scene.requireSentAlone(t, 0, written)
+	scene.requireSentAlone(t, laneMark{}, written)
 	scene.assertStored(t, written, "")
 }
 
@@ -685,6 +702,6 @@ func TestATakeThatCannotReadThePriorSendsSendsNothing(t *testing.T) {
 	}
 	fake.Set(retryAt)
 	scene.waitForMarks(t, written)
-	scene.requireSentAlone(t, 0, written)
+	scene.requireSentAlone(t, laneMark{}, written)
 	scene.assertStored(t, written, "")
 }

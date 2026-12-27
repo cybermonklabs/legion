@@ -264,18 +264,14 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-var asOfMigrationIndexes = sync.OnceValues(func() (map[string]string, error) {
+var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
 		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := make([]*regexp.Regexp, len(asOfSyntheticVectorIndexes))
-	for i, name := range asOfSyntheticVectorIndexes {
-		creates[i] = regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	}
-	statements := make(map[string]string, len(asOfSyntheticVectorIndexes))
+	bodies := make([][]byte, 0, len(files))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
@@ -284,23 +280,24 @@ var asOfMigrationIndexes = sync.OnceValues(func() (map[string]string, error) {
 		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		body = comment.ReplaceAll(body, nil)
-		for i, name := range asOfSyntheticVectorIndexes {
-			if found := creates[i].Find(body); found != nil {
-				statements[name] = string(found)
-			}
-		}
+		bodies = append(bodies, comment.ReplaceAll(body, nil))
 	}
-	return statements, nil
+	return bodies, nil
 })
 
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
-	statements, err := asOfMigrationIndexes()
+	bodies, err := asOfMigrationBodies()
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement := statements[name]
+	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	statement := ""
+	for _, body := range bodies {
+		if found := creates.Find(body); found != nil {
+			statement = string(found)
+		}
+	}
 	if statement == "" {
 		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
 	}

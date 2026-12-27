@@ -35,7 +35,9 @@ type heldPublisher struct {
 	answered int
 	after    []int
 	again    []string
-	batches  []heldBatch
+	batches  []*heldBatch
+	// afterBatch is, for each plain send, how many batch answers the outbox had read before it.
+	afterBatch []int
 }
 
 type heldAnswer struct {
@@ -45,8 +47,10 @@ type heldAnswer struct {
 }
 
 type heldBatch struct {
-	topics []string
-	answer chan bus.BatchOutcome
+	topics  []string
+	answers []chan error
+	outcome chan bus.BatchOutcome
+	covered int
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -79,13 +83,40 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.topics = append(p.topics, item.Topic)
 	p.answers = append(p.answers, heldAnswer{window: window, answer: answer})
 	p.after = append(p.after, p.answered)
+	read := 0
+	for index := range p.batches {
+		read += p.batchReadLocked(index)
+	}
+	p.afterBatch = append(p.afterBatch, read)
 	return answer
 }
 
-func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) <-chan bus.BatchOutcome {
+func (p *heldPublisher) batchReadLocked(index int) int {
+	batch := p.batches[index]
+	read := 0
+	for _, answer := range batch.answers[:batch.covered] {
+		if len(answer) == 0 {
+			read++
+		}
+	}
+	return read
+}
+
+func (p *heldPublisher) batchRead(index int) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	answer := make(chan bus.BatchOutcome, 1)
+	return p.batchReadLocked(index)
+}
+
+func (p *heldPublisher) sentAfterBatchAnswers() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.afterBatch)
+}
+
+func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) bus.BatchSends {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	topics := make([]string, len(items))
 	for i, item := range items {
 		topics[i] = item.Topic
@@ -95,20 +126,30 @@ func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contr
 	}
 	if window != p.batch {
 		p.again = append(p.again, topics...)
-		answer <- bus.BatchOutcome{Sent: len(items), Stored: len(items)}
-		return answer
+		covered := make(chan bus.BatchOutcome, 1)
+		covered <- bus.BatchOutcome{Sent: len(items), Stored: len(items)}
+		return bustest.FanOutBatch(len(items), covered)
 	}
-	held := make(chan bus.BatchOutcome, 1)
-	p.batches = append(p.batches, heldBatch{topics: topics, answer: held})
-	go func() {
-		select {
-		case outcome := <-held:
-			answer <- outcome
-		case <-ctx.Done():
-			answer <- bus.BatchOutcome{Sent: len(items), Err: ctx.Err()}
+	batch := &heldBatch{topics: topics, outcome: make(chan bus.BatchOutcome, 1)}
+	sends := bus.BatchSends{Outcome: batch.outcome}
+	for range items {
+		answer := make(chan error, 1)
+		batch.answers = append(batch.answers, answer)
+		sends.Answers = append(sends.Answers, answer)
+	}
+	p.batches = append(p.batches, batch)
+	context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		ended := bus.BatchOutcome{Sent: len(items), Stored: batch.covered, Err: ctx.Err()}
+		for i := batch.covered; i < len(items); i++ {
+			batch.answers[i] <- bus.BatchItemAnswer(i, ended)
 		}
-	}()
-	return answer
+		if batch.covered < len(items) {
+			batch.outcome <- ended
+		}
+	})
+	return sends
 }
 
 func (p *heldPublisher) batched() [][]string {
@@ -122,11 +163,21 @@ func (p *heldPublisher) batched() [][]string {
 }
 
 func (p *heldPublisher) cover(index int) {
+	p.coverThrough(index, len(p.batched()[index]))
+}
+
+// coverThrough answers the batch's first n messages as stored, those it answered before included.
+func (p *heldPublisher) coverThrough(index, n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := len(p.batches[index].topics)
-	p.batches[index].answer <- bus.BatchOutcome{Sent: n, Stored: n}
-	p.answered += n
+	batch := p.batches[index]
+	for ; batch.covered < n; batch.covered++ {
+		batch.answers[batch.covered] <- nil
+		p.answered++
+	}
+	if n == len(batch.topics) {
+		batch.outcome <- bus.BatchOutcome{Sent: n, Stored: n}
+	}
 }
 
 type heldWindow struct {
@@ -144,7 +195,7 @@ func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOpti
 }
 
 func (w heldWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
-	return bustest.FanOutBatch(len(items), w.publisher.sendBatch(ctx, w.window, items))
+	return w.publisher.sendBatch(ctx, w.window, items)
 }
 
 func (w heldWindow) Stop() {
