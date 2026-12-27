@@ -25,8 +25,6 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
-// roomCommitTimeout bounds a batch's commit alone, since the batch holds its room's state over it.
-// The writes before it can wait for a lock in PostgreSQL for as long as their caller lets them.
 const roomCommitTimeout = 5 * time.Second
 
 type BrowserUpdate struct {
