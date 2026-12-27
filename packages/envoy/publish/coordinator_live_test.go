@@ -134,7 +134,8 @@ func TestTheRegistryKeepsTheCoordinatorOfAConnectionThatReconnects(t *testing.T)
 	}
 }
 
-// A call that ended leaves nothing of its subject behind, whatever its answer. It catches a
+// A call that ended leaves nothing of its subject behind, whatever its answer. The test runs each
+// send to its end, since Stored can return before its send has reached the coordinator. It catches a
 // coordinator that keeps a subject after an uncertain call, so a daemon's memory grows by one entry
 // for each session it ever wrote to.
 func TestAnEndedCallLeavesNoSubjectBehind(t *testing.T) {
@@ -152,15 +153,13 @@ func TestAnEndedCallLeavesNoSubjectBehind(t *testing.T) {
 	ended, cancel := context.WithCancel(testwait.Context(t))
 	cancel()
 	for i := range 100 {
-		if _, err := p.publish(ended, fmt.Sprintf("notifications.ended.%d", i), "id", nil); err == nil {
+		if _, err := p.send(ended, new(refusalWait), fmt.Sprintf("notifications.ended.%d", i), "id", nil); err == nil {
 			t.Fatal("a publish whose context had ended was stored")
 		}
 	}
-	testwait.Until(t, "the coordinator to hold no subject", func() (int, bool) {
-		p.calls.mu.Lock()
-		defer p.calls.mu.Unlock()
-		return len(p.calls.subjects), len(p.calls.subjects) == 0
-	})
+	if held := len(p.calls.subjects); held != 0 {
+		t.Fatalf("the coordinator holds %d subjects after 100 ended calls, want none", held)
+	}
 }
 
 // The server's refusal of a publish can reach the call just as its wait ends. The call then answers

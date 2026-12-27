@@ -119,9 +119,6 @@ func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *test
 	testwait.Receive(t, "the successor's PING fence written", dial.pings)
 	cancel()
 	requireOutage(t, testwait.Receive(t, "the canceled fence", result), publish.ReasonNoAcknowledgement)
-	for _, sent := range proxy.TakeSubjects(t) {
-		require.NotEqual(t, subject, sent, "a canceled fence must not publish its successor")
-	}
 	proxy.Restore()
 	grant := daemonGrant()
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(s string) bool { return s == subject })
@@ -130,6 +127,8 @@ func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *test
 	go func() { _, err := second.stored(r.ctx, p); result <- err }()
 	testwait.Receive(t, "the retry's PING fence written", dial.pings)
 	testwait.Receive(t, "the retry published only after its fence", heldRetry.Held())
+	sent := slices.DeleteFunc(proxy.TakeSubjects(t), func(s string) bool { return s != subject })
+	require.Len(t, sent, 1, "the publishes of the canceled call and its retry, of which the retry alone publishes")
 	heldRetry.Release()
 	testwait.Receive(t, "the retry's real denial", denials)
 	fake.Advance(publish.DefaultAcknowledgementWait)
