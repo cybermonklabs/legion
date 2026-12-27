@@ -50,24 +50,24 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		taker, takerBoot := h.podRole("LEGION-902", claim.RoleImplementer, 1)
 		h.readyAt(taker, "ses_taker", h.registered(takerBoot, "ses_taker"))
 		m, _ := h.supervisor.Machine(taker)
-		if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: taker, By: supervise.SuspendedByOperator}); err != nil {
+		if err := m.Handle(h.ctx, supervise.RequestEnd{Claim: taker, Reason: "the daemon ended the session"}); err != nil {
 			t.Fatal(err)
 		}
 		stored := h.stored(taker)
 		stored.SessionFile = holderFile
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.supervisor.restart(t, taker)
 		h.runtime.ScriptResume(fake.SpawnResult{Locator: podLocator(taker, "pod-legion-902", 2)})
 		resumes := len(h.runtime.CallsOf("Resume"))
 
-		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(taker)+"/resume", nil)
-		startEnded(h, taker)
+		restarted, _ := h.supervisor.Machine(taker)
+		err := restarted.Handle(h.ctx, supervise.RequestSpawn{Claim: taker})
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {
 			if call.Spec.ResumeSessionFile == holderFile {
-				t.Errorf("the runtime was asked to resume %s's session file %s for %s (resume answered %d %s)",
-					holder, holderFile, taker, recorder.Code, strings.TrimSpace(recorder.Body.String()))
+				t.Errorf("the runtime was asked to resume %s's session file %s for %s (the start answered %v)",
+					holder, holderFile, taker, err)
 			}
 		}
 	})

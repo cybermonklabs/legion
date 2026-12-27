@@ -1,0 +1,18 @@
+# nats-catchup-call-into-serving: the input's first call also crosses into SERVING, so SERVING's imports differ from the empty input's render and its client's publish is stored.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -347,6 +347,9 @@
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+ 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
++		if c.Call == in.CatchupStorageCalls[0].Call {
++			b.service(holder(targets[c.Target].stream), ServingAccount, c.Call, catchupResponse(c))
++		}
+ 	}
+ 
+ 	var disjoint []DisjointPair

@@ -15,7 +15,7 @@ import {
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { ApiError, isDeliveryNotConfigured } from "./client";
+import { ApiError } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
@@ -372,15 +372,18 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive({
       type: "error",
       sub,
-      code: "DELIVERY_NOT_CONFIGURED",
-      message: "delivery is not configured",
+      code: "INVALID_QUERY",
+      message: "query does not parse",
     });
     await settle();
     const result = observer.getCurrentResult();
     expect(result.status).toBe("error");
     expect(result.error).toBeInstanceOf(ApiError);
-    expect(isDeliveryNotConfigured(result.error)).toBe(true);
-    expect((result.error as ApiError).message).toBe("delivery is not configured");
+    expect(result.error).toMatchObject({
+      code: "INVALID_QUERY",
+      message: "query does not parse",
+      status: 400,
+    });
 
     void observer.refetch();
     await settle();
@@ -508,7 +511,6 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
     expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
-    expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 
     jest.setSystemTime(start + 106_000);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -520,38 +522,16 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
   }
 });
 
-test("state is open with the last change time, reconnecting since <t>, or closed", async () => {
+test("state is open, reconnecting since <t>, or closed", async () => {
   jest.useFakeTimers();
   const start = Date.parse("2026-10-12T10:00:00Z");
   jest.setSystemTime(start);
-  expect(live.state()).toEqual({
-    state: "closed",
-    since: null,
-    stuck: false,
-    changedAt: null,
-    verdict: null,
-  });
+  expect(live.state()).toEqual({ state: "closed", since: null, stuck: false });
 
   const { unsubscribe } = observe();
   const { socket, sub } = await opened();
-  socket.receive(snapshot(sub, "40", "2026-10-12T09:58:00Z"));
-  expect(live.state()).toEqual({
-    state: "open",
-    since: null,
-    stuck: false,
-    changedAt: "2026-10-12T09:58:00Z",
-    verdict: null,
-  });
-  socket.receive(merged(sub));
-  expect(live.state().changedAt).toBe("2026-10-01T00:01:00Z");
-
-  const verdict = {
-    type: "freshness" as const,
-    freshness: { ...body.freshness, last_error: "rate limited" },
-    stale: ["prs"],
-  };
-  socket.receive(verdict);
-  expect(live.state().verdict).toEqual({ freshness: verdict.freshness, stale: ["prs"] });
+  socket.receive(snapshot(sub));
+  expect(live.state()).toEqual({ state: "open", since: null, stuck: false });
 
   jest.setSystemTime(start + 5_000);
   socket.drop(1006);
@@ -560,40 +540,6 @@ test("state is open with the last change time, reconnecting since <t>, or closed
   unsubscribe();
   await settle();
   expect(live.state().state).toBe("closed");
-});
-
-test("for each run a delta upserts, an open drill-down's run is read again", async () => {
-  const { unsubscribe } = observe();
-  let runReads = 0;
-  const run = new QueryObserver(queryClient, {
-    queryKey: ["delivery", "run", 42],
-    queryFn: async () => {
-      runReads += 1;
-      return { id: 42, url: "", jobs: [] };
-    },
-  });
-  const stopRun = run.subscribe(() => {});
-  try {
-    const { socket, sub } = await opened();
-    socket.receive(snapshot(sub));
-    await settle();
-    expect(runReads).toBe(1);
-
-    socket.receive(merged(sub));
-    await settle();
-    expect(runReads).toBe(1);
-    socket.receive({
-      ...merged(sub, "42"),
-      items: { runs: { upsert: [{ id: 42 } as never], remove: [] } },
-      counts: {},
-      revs: { items: { runs: { "42": "cccccccccccccccc" } } },
-    });
-    await settle();
-    expect(runReads).toBe(2);
-  } finally {
-    stopRun();
-    unsubscribe();
-  }
 });
 
 test("refreshQueries neither cancels nor invalidates a live query on its first load", async () => {

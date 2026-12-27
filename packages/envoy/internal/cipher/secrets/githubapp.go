@@ -31,6 +31,7 @@ type GitHubApp struct {
 	Listings       *InstallationListings
 	KMS            *KMS
 	KMSKeyVersions map[string]string
+	Log            *slog.Logger
 }
 
 type githubInstallation struct {
@@ -300,11 +301,11 @@ func skipJSONValue(decoder *json.Decoder) error {
 
 func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
 	if token == "" {
-		slog.Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
+		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
 	if revokeErr := m.revokeInstallationToken(ctx, mint, token, installationID); revokeErr != nil {
-		slog.Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
+		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
 
@@ -315,7 +316,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 			continue
 		}
 		if err := m.revokeInstallationToken(ctx, mint, installation.Token, installation.InstallationID); err != nil {
-			slog.Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
+			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
 }
@@ -442,14 +443,14 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		}
 		if req.Check {
 			if revokeErr := m.revokeToken(ctx, mint, token.Token, one.installation.ID); revokeErr != nil {
-				slog.Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
+				m.logger().Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 			}
 			token.Token = ""
 		}
 		if err := heldBy(token, one.repositories, one.asked); err != nil {
 			if !req.Check {
 				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token, one.installation.ID); revokeErr != nil {
-					slog.Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
+					m.logger().Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 				}
 			}
 			return Minted{}, fmt.Errorf("%w: github app %s: installation %d: %w", ErrMintUpstream, appID, one.installation.ID, err)
@@ -614,6 +615,13 @@ func (m GitHubApp) now() time.Time {
 	return time.Now()
 }
 
+func (m GitHubApp) logger() *slog.Logger {
+	if m.Log == nil {
+		return slog.Default()
+	}
+	return m.Log
+}
+
 // Metadata is what Mint would mint for req, without minting it: the installations Mint would mint
 // a token of, their accounts and what each cut leaves out, selected by Mint's own rules
 // (selectInstallations) from the App's installations listing. It makes every refusal Mint makes
@@ -711,7 +719,7 @@ func (m GitHubApp) base() string {
 // from every process.
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
-		githubrate.LogRefusal(slog.Default(), budget, request.URL.Path, status, header, body, whole, m.now())
+		githubrate.LogRefusal(m.logger(), budget, request.URL.Path, status, header, body, whole, m.now())
 	})
 }
 
@@ -739,7 +747,7 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 	}
 	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
 	whole := readErr == nil && len(body) <= mintResponseLimit
-	githubrate.LogRefusal(slog.Default(), installationBudget(installationID), request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
+	githubrate.LogRefusal(m.logger(), installationBudget(installationID), request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 

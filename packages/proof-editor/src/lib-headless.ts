@@ -71,11 +71,9 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 export async function createHeadlessProof(
   options: HeadlessProofOptions = {}
 ): Promise<HeadlessProofEditor> {
-  let currentDoc: ProseMirrorNode | null = null;
-  const schema = await createProofSchema({
+  const schema = createProofSchema({
     blockSchema: options.blockSchema,
     renderBlock: options.renderBlock,
-    viewDoc: () => currentDoc,
     wrapSpec: withCountedRunner,
   });
 
@@ -129,14 +127,10 @@ export async function createHeadlessProof(
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     .use(remarkWithoutEmptyTexts);
-  const serializer = SerializerState.create(
+  const serializeMarkdown = SerializerState.create(
     schema as never,
     serializeProcessor as never
   ) as unknown as (doc: ProseMirrorNode) => string;
-  const serializeMarkdown = (doc: ProseMirrorNode): string => {
-    currentDoc = doc;
-    return serializer(doc);
-  };
 
   return { schema, parseMarkdown, serializeMarkdown };
 }
