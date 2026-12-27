@@ -218,10 +218,8 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 
 func seedTimelineVolume(t *testing.T) *telemetrytest.Store {
 	t.Helper()
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
 	setupStarted := time.Now()
-	store := migratedStoreWith(t, options)
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
 	holdTimelineRefreshes(t, store)
 	timelineIssues(t).send(store)
@@ -387,7 +385,6 @@ func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...str
 }
 
 const (
-	volumeClickHouseMemory = 2 << 30
 	volumeRootIssues       = 1250
 	volumeZNCommentIssues  = 583
 	volumeTLCommentIssues  = 128
