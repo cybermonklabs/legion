@@ -230,3 +230,19 @@ func TestAPutOffRoleMessageWaitsForTheSavedPlace(t *testing.T) {
 	r.noCall(r.retryDue(a, at))
 	r.wantCall(r.step(nativeclient.SavedSourceTold{Now: r.now, Context: a, Ticket: tell.Ticket}), a, "copy 11")
 }
+
+func TestARolesLossReportWaitsForTheContextsOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.holdReads = true
+	open := r.wantCall(r.live(r.liveRole(roleCopy(11, 10))), r.ctx, "copy 11")
+	replaced := one[nativeclient.ReportGap](t, r.replacedIn(r.ctx, 4))
+	read := one[nativeclient.SendCatchup](t, r.run(r.host(replaced.Ticket, nativeclient.HostApplied)))
+	loss := amendedMarker(native.GapKindContextUnknown, r.ctx)
+	loss[native.HeaderMailboxStreamID] = []string{streamB}
+	marker := one[nativeclient.ReportGap](t, r.live(serviceFrame(t, loss, r.mailbox, 1, streamB, read.Request.RequestID, 0, nil)))
+	check := one[nativeclient.SendTail](t, r.host(marker.Ticket, nativeclient.HostApplied))
+	r.noCall(r.host(open.ticket, nativeclient.HostApplied))
+	r.wantCall(r.tailOK(check.Request.RequestID, streamB, 4), r.ctx, native.GapKindStreamReplaced)
+}
