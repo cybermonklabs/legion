@@ -6,10 +6,15 @@ runner=${FORCED_ORDER_RUNNER:-$script_dir/forced-order-run.sh}
 deadline=$script_dir/../../../bazel/sh/deadline.sh
 fixture=$TEST_SRCDIR/$1
 test2json=$TEST_SRCDIR/$2
+fixture_option=${3:?the fixture option is required}
 work=$(mktemp -d "${TEST_TMPDIR:?}/forced-order-run.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/runfiles/_main/fixture/package" "$work/runfiles/_main/binaries"
-ln -s "$fixture" "$work/runfiles/_main/binaries/package.test"
+cat >"$work/runfiles/_main/binaries/package.test" <<SH
+#!/usr/bin/env bash
+exec $(printf '%q ' "$fixture" "$fixture_option")"\$@"
+SH
+chmod +x "$work/runfiles/_main/binaries/package.test"
 ln -s "$test2json" "$work/runfiles/_main/test2json"
 
 run() {

@@ -334,7 +334,7 @@ go_test(
     name = "scripts_test",
     size = "small",
     srcs = ["forced_order_run_fixture_test.go"],
-    data = glob(["testdata/**"]),
+    data = [],  # keep
     fixture_binary = True,
     package_test_files = False,
     tags = [
@@ -351,6 +351,7 @@ with_tools_test(
     args = [
         "$(rlocationpath :scripts_test)",
         "$(rlocationpath //bazel/go:test2json)",
+        "-test.paniconexit0",
     ],
     data = [
         "forced-order-run.sh",
