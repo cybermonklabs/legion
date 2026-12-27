@@ -1784,7 +1784,11 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
-	tx, err := p.pgxFor(ctx).BeginTx(ctx, options)
+	beginCtx := ctx
+	if options.AccessMode != pgx.ReadOnly {
+		beginCtx = context.WithValue(ctx, forWritesKey{}, true)
+	}
+	tx, err := p.pgxFor(ctx).BeginTx(beginCtx, options)
 	if err != nil {
 		return nil, err
 	}

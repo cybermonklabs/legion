@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A write that changes a comment, an ask, a message or an agent's activity holds its issue's lock
+  for a shorter time. Its commit no longer empties the connection's temporary tables, and the
+  settlement of the kept list values reuses its plans. The server makes those tables once for each
+  connection, before the connection's first write. Migration `20261227162500` adds the function
+  `kept_values_begin`, replaces two functions and sets `plan_cache_mode` on a third. It changes no
+  table.
+time: 2026-12-27T16:25:00Z
+custom:
+  Issue: pr6945
