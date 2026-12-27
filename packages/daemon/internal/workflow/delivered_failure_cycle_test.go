@@ -9,22 +9,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestADeliveredFailureLeavesNoCycleBeforeItsCorrection drives the owner's named cycle shape: a's
-// work is on main, its only independent check — c's review — failed it, so a stays passed for
-// good (a failure is never a pass) and its debt moves to corrective work. c proceeds to its merge.
-// If the change could only end, and the corrective next change only start, once every task is
-// done, a would hold the very change that owes its pass. This reads where the issue stands once
-// c's merge lands.
-//
-// Measured: after c's merge the issue is in verifying with c done, a passed and one defect open.
-// startChangeIfDue first starts nothing, for two holds that do not name a: one open run (the retro
-// beside the merge) and checks not yet read. Once the retro reports and the checks are read, the
-// corrective change starts as generation 2 and carries a's defect, although a stays passed in
-// generation 1. Control: a guard that also requires every task done refuses it, and this goes red.
+// TestADeliveredFailureLeavesNoCycleBeforeItsCorrection checks that an input's failed review
+// becomes a defect after protected delivery, so the correction can proceed while the input stays passed.
 func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -32,7 +23,7 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	f.useMergedFailureHead()
 	a := f.pulls["a"]
-	a.State = record.PullRequestMerged
+	a.State, a.Base = record.PullRequestMerged, f.issue.DefaultBranch
 	seedPR(t, f.pool, a)
 	pr := f.pulls["c"]
 	mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
@@ -53,52 +44,46 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		})
 	}
 	settle("settle:after-read")
-	log := func(at string) record.Issue {
-		t.Helper()
-		issue := issueOf(t, f.pool, f.engine, f.issue.Key)
-		tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-		t.Logf("%s: issue phase %s generation %d next change %d; a %s at %+v; c %s at %+v wait %q; mergers of c %d",
-			at, issue.Phase, issue.Generation, issue.NextChange, tasks["a"].State, tasks["a"].Place, tasks["c"].State,
-			tasks["c"].Place, tasks["c"].StepWait, len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "c")))
-		return issue
-	}
-	log("after c's read")
-
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleMerger)
 	merger := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleMerger)
 	merged := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "c", "")
 	merged.Commit, merged.HandoffRecord, merged.Claim, merged.Entry = mergedFailureHead, "merge-report", merger.Claim, merger.Entry.Entry
 	t.Logf("c's merger completion: %+v", completeRaw(t, f.pool, f.engine, merged.HandoffRecord, merged))
 	mustTake(t, "the merge of c's pull request", applyFactsRaw(t, f.pool, f.engine)("merged-c", intake.PullRequestMerged{Repo: pr.Repo,
-		Number: pr.Number, MergeSHA: "merge-c", HeadSHA: mergedFailureHead, Base: pr.Base, MergedAt: stepClock}))
+		Number: pr.Number, MergeSHA: "merge-c", HeadSHA: mergedFailureHead, Base: f.issue.DefaultBranch, MergedAt: stepClock}))
 	settle("settle:after-merge")
-	log("after c's merge")
+	if got := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; got.State != record.TaskPassed {
+		t.Fatalf("after c's merge, a is %s, want passed with its corrective work still owed", got.State)
+	}
 	var open int
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		defects, err := record.NewStore().OpenDefects(context.Background(), tx, f.issue.Key)
 		open = len(defects)
 		return err
 	})
-	t.Logf("open defects after c's merge: %d", open)
+	if open != 1 {
+		t.Fatalf("open defects after c's merge = %d, want one", open)
+	}
 	var started bool
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) (err error) {
 		started, err = f.engine.startChangeIfDue(ctx, tx, f.issue.Key)
 		return err
 	})
-	issue := log("after the next change was asked for")
-	runs := cycleOpenRuns(t, f)
-	t.Logf("startChangeIfDue started %t; open runs %+v", started, runs)
-	_ = issue
-	if len(runs) == 1 {
-		t.Logf("the retro's report: %+v", applyFactsRaw(t, f.pool, f.engine)("retro-report", intake.RetroReport{Issue: f.issue.Key,
-			Claim: runs[0].Claim, Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
+	issue := issueOf(t, f.pool, f.engine, f.issue.Key)
+	if started || issue.Phase != phase.Verifying || issue.Generation != 1 || issue.NextChange != 0 {
+		t.Fatalf("before the retro finishes and checks are read, started = %t, phase = %s, generation = %d, next change = %d; want no start and generation 1 still verifying",
+			started, issue.Phase, issue.Generation, issue.NextChange)
 	}
+	runs := cycleOpenRuns(t, f)
+	if len(runs) != 1 || runs[0].Ref.Kind() != record.PlaceRetro {
+		t.Fatalf("open runs after c's merge = %+v, want its one outstanding retro", runs)
+	}
+	mustTake(t, "the retro's report", applyFactsRaw(t, f.pool, f.engine)("retro-report", intake.RetroReport{Issue: f.issue.Key,
+		Claim: runs[0].Claim, Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
 	answer := answerOf(f.issue.Key, nil)
-	t.Logf("the read of the checks: %+v", applyFactsRaw(t, f.pool, f.engine)("checks-read", intake.CloseChecksRead{Issue: f.issue.Key,
+	mustTake(t, "the read of the checks", applyFactsRaw(t, f.pool, f.engine)("checks-read", intake.CloseChecksRead{Issue: f.issue.Key,
 		Generation: 1, ReadAt: stepClock.Add(time.Second), Answer: &answer}))
 	issue2 := issueOf(t, f.pool, f.engine, f.issue.Key)
-	t.Logf("after the retro's report and the read of the checks: issue phase %s generation %d next change %d; open runs %+v",
-		issue2.Phase, issue2.Generation, issue2.NextChange, cycleOpenRuns(t, f))
 	if issue2.Generation != 2 || issue2.NextChange != 2 {
 		t.Fatalf("the issue stands at generation %d with next change %d once its runs ended and its checks were read; want the corrective change, generation 2, started although a stays passed: a stuck input must not hold the change that owes its pass",
 			issue2.Generation, issue2.NextChange)
@@ -112,29 +97,16 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		t.Errorf("%d next-change notices carry a's defect; want the one: the corrective change is the one that owes a's independent pass", carried)
 	}
 
-	// The corrective task: the architect gives generation 2 a minimal plan through registration — one
-	// task that implements and an independent tester — and its first turn must start.
 	corrective := plan.Task{ID: "a", Text: "Correct the defect a's reviewer found.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}
-	given := applyFactsRaw(t, f.pool, f.engine)("corrective-plan", ownersPlan(t, f.issue.Key, 2, 1, corrective))
-	t.Logf("the corrective plan: %+v", given)
-	if given.Refusal != nil || given.Duplicate {
-		t.Fatalf("the corrective plan was not taken: %+v", given)
-	}
+	mustTake(t, "the corrective plan", applyFactsRaw(t, f.pool, f.engine)("corrective-plan", ownersPlan(t, f.issue.Key, 2, 1, corrective)))
 	firstStep(t, f.pool, f.engine, f.issue.Key)
-	gen2 := issueOf(t, f.pool, f.engine, f.issue.Key)
 	runs2 := cycleOpenRuns(t, f)
-	t.Logf("after the corrective plan: issue phase %s generation %d; open runs %+v", gen2.Phase, gen2.Generation, runs2)
 	if len(runs2) != 1 || runs2[0].Ref.Generation() != 2 || runs2[0].Ref.Task().String() != "a" || runs2[0].Ref.Kind() != record.PlaceStep ||
 		runs2[0].Role != claim.RoleImplementer {
 		t.Fatalf("the open runs after the corrective plan = %+v; want the corrective task's first turn: generation 2, task a, its implementing step", runs2)
 	}
 
-	// The old report cannot pass the corrective work. Generation 1 holds a pass of a at the place
-	// generation 2's tester stands, so its attester resolves to an agent that wrote none of a — the
-	// old evidence at its most dangerous — and generation 2's a has passed its implementation at a
-	// new head. Two checks refuse the old pass, each masking the other: evidence is read per
-	// generation, and a pass of another head is not current. Only a decision blind to both goes red. Until a fresh independent pass of generation 2's a stands, the corrective merge is
-	// refused; once one stands, it is not.
+	// Both the generation and the head identify the work covered by a pass.
 	records := record.NewStore()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "a",
@@ -170,6 +142,141 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	})
 	if !independent("with a fresh pass of generation 2's a by its tester") {
 		t.Errorf("the corrective merge does not read independently attested once its own tester passed it: a fresh independent pass must clear it")
+	}
+}
+
+func TestACorrectiveMergeRequiresAPassForAnInputMergedOnlyIntoItsBranch(t *testing.T) {
+	t.Parallel()
+	for _, decision := range []string{"engine_review_transition", "core_settle"} {
+		t.Run(decision, func(t *testing.T) {
+			for _, tc := range []struct {
+				name           string
+				protected      bool
+				unknownBase    bool
+				inputPass      bool
+				correctionPass string
+				wantStarts     int
+			}{
+				{name: "intermediate_without_input_pass", correctionPass: "head-fix"},
+				{name: "unknown_base_without_input_pass", unknownBase: true, correctionPass: "head-fix"},
+				{name: "protected_without_input_pass", protected: true, correctionPass: "head-fix", wantStarts: 1},
+				{name: "intermediate_with_independent_input_pass", inputPass: true, correctionPass: "head-fix", wantStarts: 1},
+				{name: "protected_with_older_correction_pass", protected: true, correctionPass: "old-head-fix"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					input := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"},
+						state: record.TaskPassed, place: stepPlace(1)}
+					if tc.inputPass {
+						input.steps = append(input.steps, "tester")
+						input.agents = append(input.agents, "test-a")
+						input.place = stepPlace(2)
+					}
+					f := newAttestationFixture(t, input,
+						planTask{id: "fix", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-fix", "rev-fix"},
+							needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+					key := f.issue.Key
+					const protectedBranch = "trunk"
+					seedRecord(t, f.pool, func(tx pgx.Tx) error {
+						_, err := tx.Exec(t.Context(), `update issues set default_branch = $2 where key = $1`, key, protectedBranch)
+						return err
+					})
+					a, fix := f.pulls["a"], f.pulls["fix"]
+					fix.Base = protectedBranch
+					if a.Branch == "" || fix.Branch == "" || fix.Base == "" ||
+						a.Branch == fix.Branch || a.Branch == fix.Base || fix.Branch == fix.Base {
+						t.Fatalf("input branch = %q, correction branch = %q, protected branch = %q, want three distinct branches",
+							a.Branch, fix.Branch, fix.Base)
+					}
+					seedPR(t, f.pool, fix)
+					base := fix.Branch
+					if tc.protected {
+						base = protectedBranch
+					}
+					a.Base = protectedBranch
+					if tc.unknownBase {
+						base, a.Base = "", ""
+					}
+					seedPR(t, f.pool, a)
+					apply := applyFactsRaw(t, f.pool, f.engine)
+					mustTake(t, "the merge of a's pull request", apply("merged-a", intake.PullRequestMerged{
+						Repo: a.Repo, Number: a.Number, HeadSHA: a.HeadSHA, MergeSHA: "merge-a", Base: base, MergedAt: stepClock.Add(time.Second),
+					}))
+					pulls := pullRequestsOf(t, f.pool, key)
+					if got := pulls[a.Number]; got.State != record.PullRequestMerged || !got.MergedAsOwn || got.Base != base || got.Task != "a" {
+						t.Fatalf("input pull after merge intake = %+v, want a's own merged pull into %q", got, base)
+					}
+					if got := pulls[fix.Number]; got.State != record.PullRequestOpen || got.Base != fix.Base || got.Task != "fix" {
+						t.Fatalf("correction pull after merge intake = %+v, want fix's own open pull into %q", got, fix.Base)
+					}
+
+					deliverStart(t, f.pool, key, "fix", claim.RoleReviewer)
+					run := taskRoleRun(t, f.pool, f.engine, key, "fix", claim.RoleReviewer)
+					row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: run.Claim,
+						StepTask: "fix", StepPlace: 2, Entry: run.Entry.Entry, CompletedAt: stepClock,
+						HandoffCommit: fix.HeadSHA, HandoffRecord: "fix-review", HandoffVersion: 1, Verdict: "pass",
+						Decision: &record.ReviewDecision{State: "approved", Head: fix.HeadSHA}}
+					seedRecord(t, f.pool, func(tx pgx.Tx) error {
+						ctx, store := t.Context(), f.engine.store
+						sources := map[string]string{"a": a.HeadSHA}
+						if tc.inputPass {
+							if err := store.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "a",
+								Position: 2, Entry: 1, SourceHead: a.HeadSHA, ReadHead: a.HeadSHA, Verdict: "pass", Report: "original-a-tester"}); err != nil {
+								return err
+							}
+							sources["attestation:a:a:2"] = a.HeadSHA
+						}
+						if err := store.SetJoinedHeads(ctx, tx, key, 1, "a", a.HeadSHA,
+							record.ReadAnswered(map[string]string{"head:a": a.HeadSHA}, "a", map[string]string{})); err != nil {
+							return err
+						}
+						if err := store.SetPassedHead(ctx, tx, key, 1, "fix", fix.HeadSHA); err != nil {
+							return err
+						}
+						joined := map[string]string{"a": a.HeadSHA, "head:fix": fix.HeadSHA}
+						if tc.inputPass {
+							joined["attestation:a:a:2"] = a.HeadSHA
+						}
+						if err := store.SetJoinedHeads(ctx, tx, key, 1, "fix", fix.HeadSHA, record.ReadAnswered(joined, "fix", sources)); err != nil {
+							return err
+						}
+						if err := store.PutPhase(ctx, tx, row); err != nil {
+							return err
+						}
+						if err := store.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "fix", Attester: "fix",
+							Position: 2, Entry: run.Entry.Entry, SourceHead: tc.correctionPass, ReadHead: tc.correctionPass,
+							Verdict: "pass", Report: row.HandoffRecord}); err != nil {
+							return err
+						}
+						since := stepClock
+						return store.SetStepWait(ctx, tx, key, 1, "fix", record.StepWaitAttestation, &since)
+					})
+
+					if decision == "engine_review_transition" {
+						taskMovesRaw(t, f.pool, f.engine, key, "fix", TriggerReviewApproved, "")
+					} else {
+						applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+							return f.engine.coreEvents.Settle(ctx, tx, key, "settle:corrective-merge")
+						})
+					}
+					task := tasksOf(t, f.pool, f.engine, key)["fix"]
+					if starts := len(startsOfTask(t, f.pool, key, claim.RoleMerger, "fix")); starts != tc.wantStarts {
+						t.Fatalf("after a merged into %q, fix queued %d merger starts at %+v with wait %q, want %d",
+							base, starts, task.Place, task.StepWait, tc.wantStarts)
+					}
+					if tc.wantStarts == 0 && (task.Place != stepPlace(2) || task.StepWait != record.StepWaitAttestation) {
+						t.Errorf("fix stands at %+v with wait %q, want its review waiting for attestation", task.Place, task.StepWait)
+					}
+					if tc.wantStarts == 1 {
+						mustTake(t, "the merge of fix's pull request", apply("merged-fix", intake.PullRequestMerged{
+							Repo: fix.Repo, Number: fix.Number, HeadSHA: fix.HeadSHA, MergeSHA: "merge-fix", Base: fix.Base, MergedAt: stepClock.Add(2 * time.Second),
+						}))
+						if got := issueOf(t, f.pool, f.engine, key).Merge; got.Number != fix.Number || got.Head != fix.HeadSHA || got.SHA != "merge-fix" {
+							t.Errorf("merge snapshot = %+v, want fix's pull request #%d at %s", got, fix.Number, fix.HeadSHA)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

@@ -335,6 +335,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
+		t.PullMergedToProtectedBase = record.IssueMergedOnto(pr, issue.DefaultBranch)
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}

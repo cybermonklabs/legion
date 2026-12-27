@@ -94,6 +94,10 @@ func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged
 }
 
+func IssueMergedOnto(pr *PullRequest, base string) bool {
+	return IssueMerged(pr) && base != "" && pr.Base == base
+}
+
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 	return at == phase.Merging && pr != nil && pr.State == PullRequestMerged
 }

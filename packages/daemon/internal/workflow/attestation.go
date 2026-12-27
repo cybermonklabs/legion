@@ -71,11 +71,12 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 func (e *Engine) onMainTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (map[string]bool, error) {
 	on := make(map[string]bool, len(stored.Tasks))
 	for _, task := range stored.Tasks {
-		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		s, _ := scopeOn(issue, stored, task.Task)
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
 		if err != nil {
 			return nil, err
 		}
-		on[task.Task] = merged
+		on[task.Task] = record.IssueMergedOnto(pr, issue.DefaultBranch)
 	}
 	return on, nil
 }

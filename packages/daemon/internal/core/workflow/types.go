@@ -161,6 +161,8 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
+	PullMergedToProtectedBase bool
+
 	PassedHeadOnMain  bool
 	EndedUnmerged     bool
 	ReadCompared      []Input

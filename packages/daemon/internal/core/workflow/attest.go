@@ -160,6 +160,10 @@ func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
 
+func onProtectedBase(t Task) bool {
+	return t.PullMergedToProtectedBase || t.PassedHeadOnMain
+}
+
 func onMainHead(t Task) string {
 	switch {
 	case onMainByOwnPullRequest(t):
@@ -852,17 +856,12 @@ func (st *stepping) mergeAttested(ti int) bool {
 		independentlyAttested(st.s, t)
 }
 
-// mergedImplementations are the implementation tasks a merge of t actually includes: the
-// implementations it joined that are not already on main, and t's own where t implements. An input
-// that a prior merge already delivered is not included in this one. Its own obligations stand where
-// they are — it does not complete on its author's pass, and a failure of it is recorded as a defect
-// whose corrective work owes its own independent pass — but they do not hold a later merge that
-// carries none of its work. Independence is checked on the work this merge includes, never on an
-// unrelated prior merge.
+// mergedImplementations excludes inputs already on the protected base, since their work adds
+// nothing to this delivery. The merging task still owes a pass for its own implementation.
 func mergedImplementations(tasks []Task, t Task) []string {
 	var included []string
 	for _, id := range implementationInputs(tasks, t) {
-		if input, ok := taskOf(tasks, id); ok && onMain(input) {
+		if input, ok := taskOf(tasks, id); ok && onProtectedBase(input) {
 			continue
 		}
 		included = append(included, id)
@@ -1349,7 +1348,7 @@ func attesterCovered(s State, t Task, task string) bool {
 		for _, id := range attestedInputs(s, t, p) {
 			input, _ := taskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
-			covers := a.Verdict == VerdictPass || a.Verdict == VerdictFail && id != task && onMain(input)
+			covers := a.Verdict == VerdictPass || a.Verdict == VerdictFail && id != task && onProtectedBase(input)
 			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
 				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
 				return false
