@@ -795,22 +795,28 @@ func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T
 	r.pass(bound + (21 * time.Minute).Milliseconds())
 	awaitRowAtStored(t, r.store, h)
 	r.pass(bound + (100 * time.Minute).Milliseconds())
-	none("removing the last repairable incomplete alias")
-	if got := r.pub.count(); got != published {
-		t.Fatalf("beside an overflowed alias alone the head published %d more settlements, want none: it is as incomplete as it said", got-published)
-	}
+	answer("the marked head, whose own list lacks what the removed alias may have held")
 	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), overflowed.key()); err != nil {
 		t.Fatal(err)
 	}
 	waitCacheStateMissing(t, r.store, overflowed.owner, overflowed.repo, overflowed.number, overflowed.sha)
 	r.pass(bound + (101 * time.Minute).Milliseconds())
 	awaitRowAtStored(t, r.store, h)
-	r.pass(bound + (102 * time.Minute).Milliseconds())
-	none("removing the overflowed alias")
+	if got := r.pub.count(); got != published {
+		t.Fatalf("the loss of its other records published %d more settlements, want none: the head is as incomplete as it said", got-published)
+	}
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), complete.head(), HeadListing{Runs: []contracts.CIObservation{h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z")}}); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	fake.Set(time.UnixMilli(bound + (103 * time.Minute).Milliseconds()))
+	r.pass(bound + (103 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (104 * time.Minute).Milliseconds())
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 	sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
 	if after.Generation <= incomplete.Generation || after.Hash() != complete.Hash() || !after.SettledEmitted ||
 		!reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
-		t.Fatalf("once no other record leaves the head incomplete it last settled as %+v after %d more settlements: before %+v, after %+v", sum.RunCounts, r.pub.count()-published, incomplete, after)
+		t.Fatalf("GitHub's whole listing settled the head as %+v after %d more settlements: before %+v, after %+v", sum.RunCounts, r.pub.count()-published, incomplete, after)
 	}
 }

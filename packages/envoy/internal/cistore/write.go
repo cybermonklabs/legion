@@ -176,7 +176,7 @@ func (s *Store) evidenceOf(st State) recordEvidence {
 	if st.RunsWhole {
 		evidence.replaced = unmerged(st, view.superseded)
 	} else {
-		evidence.observed = headReport{state: st, view: observed(st, view)}.digest()
+		evidence.observed = digestOf(st, observed(st, view))
 	}
 	return evidence
 }
@@ -311,12 +311,16 @@ func envelopeSize(env contracts.Envelope) (int, error) {
 	return len(data), err
 }
 
-func envelopeBound(key string, env contracts.Envelope) error {
+func publicationBound(key string, env contracts.Envelope, settled State) error {
 	size, err := envelopeSize(env)
 	if err != nil {
 		return err
 	}
-	return boundsRefusal(key, 0, size)
+	record, err := encodeRecord(&settled)
+	if err != nil {
+		return err
+	}
+	return boundsRefusal(key, len(record), size)
 }
 
 var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")

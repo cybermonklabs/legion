@@ -12,7 +12,9 @@ body: |-
   again once it restores the list. Recovery keeps canonical hashes and unchanged
   legacy verification.
   A commit recorded under two spellings of its repository's name reports the runs of
-  both records and waits for a run that either still runs.
+  both records and waits for a run that either still runs. When one of them expires,
+  a run that only it held still holds the commit until it ends, and stays reported
+  as unresolved with its result.
   Settlements name the runs that others replaced in superseded_run_ids. A head whose
   completed suite has no run count from GitHub waits for one, held as "suite's run
   count unknown". A webhook-owned head asks for it through the held-head backoff

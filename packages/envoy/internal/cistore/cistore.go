@@ -266,7 +266,8 @@ type State struct {
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
 	SettledRunsHash  string                       `json:"settled_runs_hash,omitempty"`
-	SettledTogether  *SettledTogether             `json:"settled_together,omitempty"`
+	Others           *OtherRecords                `json:"others,omitempty"`
+	SettledDigest    string                       `json:"settled_digest,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
@@ -1264,8 +1265,8 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 }
 
 // CompleteRead removes every record and fence entry the read found no evidence of: the bucket no
-// longer holds it. The first one of a bucket starts the summary loop's passes, which read a head
-// against its other records and so wait until the copy holds them all.
+// longer holds it. The summary loop reads a head against its other records, so its passes wait for
+// the first complete read of a bucket, and for a copy that can be served (takeChanges).
 func (c ciCache) CompleteRead(read kvwatch.Read) {
 	s := c.s
 	s.mu.Lock()
@@ -1278,12 +1279,7 @@ func (c ciCache) CompleteRead(read kvwatch.Read) {
 			}
 		}
 	}
-	if !s.loaded {
-		s.loaded = true
-		if s.feedAttached {
-			s.wakeSummary()
-		}
-	}
+	s.loaded = true
 }
 
 func (s *Store) decodeLocked(entry kvwatch.Entry) (cachedRecord, bool, error) {
@@ -1433,9 +1429,10 @@ func (s *Store) detachSummary() {
 }
 
 func (s *Store) takeChanges() (keys map[string]struct{}, reset, loaded bool) {
+	served := s.CacheServable()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.loaded {
+	if !s.loaded || !served {
 		return nil, false, false
 	}
 	keys, s.changed = s.changed, nil
@@ -2850,8 +2847,9 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
-// published's SettledTogether is what the settlement reported of the head's records together
-// (headReport), so a later change to another of them settles this one again (rearmOnSiblingNews).
+// published's Others and SettledDigest are what the head's other records held in the settlement and
+// a digest of what it reported (headReport), so a later change to one settles this record again
+// (reviewHead).
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
@@ -2863,7 +2861,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
-			state.SettledEmitted, state.SettledTogether = true, published.SettledTogether
+			state.SettledEmitted, state.Others, state.SettledDigest = true, published.Others, published.SettledDigest
 			if state.Claim.Verify || state.resettles(state.Claim.Hash) {
 				state.verifiedAt(state.Claim.Hash)
 			} else {

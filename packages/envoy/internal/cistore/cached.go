@@ -30,7 +30,7 @@ type cachedRecord struct {
 	runsWhole        bool
 	owesCensus       bool
 	owesCount        bool
-	settledTogether  bool
+	others           bool
 	snapshot         [sha256.Size]byte
 }
 
@@ -60,7 +60,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		runsWhole:        st.RunsWhole,
 		owesCensus:       st.Webhook && !st.RunsWhole && !st.Overflowed,
 		owesCount:        st.Webhook && !st.SettledEmitted && !st.Overflowed && owesCount(st, verdictApp, gaps),
-		settledTogether:  st.SettledTogether != nil,
+		others:           st.Others != nil || st.SettledDigest != "",
 		snapshot:         snapshot,
 	}
 }

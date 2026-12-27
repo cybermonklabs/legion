@@ -333,7 +333,9 @@ A consumer that holds such a run keeps it, unresolved, until a readable settleme
 A settlement without readable details shows none of these runs, and accounts for none.
 The existing record and settlement bounds refuse overflow rather than truncating `check_run_details` or `superseded_run_ids`.
 A settlement reports the runs of each record that a commit has, one per case spelling of its repository's name, and lists every run as unresolved while one of those records cannot be read or overflowed.
-The expiry of one of them settles the commit again only where the last settlement was incomplete.
+The expiry of one of them settles nothing again.
+A run that only the expired record held still holds the commit while it is queued or running, and then stays in later settlements as `unresolved`, with its observed status and conclusion, until another record of the commit holds it or the rules above show it replaced; a full listing that leaves it out proves neither.
+Where the expired record could not be read, was incomplete or had overflowed, its runs were never all known, and every run stays `unresolved` until a full listing.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.

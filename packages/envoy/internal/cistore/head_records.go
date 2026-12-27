@@ -1,10 +1,12 @@
 package cistore
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -91,35 +93,128 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 	return fmt.Errorf("%w: the one under %s names another head (%s/%s#%s@%s)", errUnreadRecord, key, st.Owner, st.Repo, st.Number, st.SHA)
 }
 
-// SettledTogether is what a head's last settlement said where other records of the head had a part in it: the keys of
-// those records, whether they and the head's own record held every run, and a digest of the report.
-type SettledTogether struct {
-	Records []string `json:"records"`
-	Whole   bool     `json:"whole,omitempty"`
-	Digest  string   `json:"digest"`
+// OtherRecords is what the head's other records were seen to hold beyond the head's own record, those that still took
+// observations (Live) apart from those that had overflowed (Stopped), and the keys of those whose runs were not all known
+// (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
+// held keeps its part in every later report of the head (headReport). Only that report reads it: in State.Runs and
+// State.Suites it would move the name-level fields, the readiness rule and the hash that earlier builds read.
+type OtherRecords struct {
+	Partial []string    `json:"partial,omitempty"`
+	Live    RunEvidence `json:"live,omitzero"`
+	Stopped RunEvidence `json:"stopped,omitzero"`
+}
+
+// RunEvidence is a set of check runs with the recorded facts that place them: what the projection of current runs reads.
+type RunEvidence struct {
+	Runs        []Check                 `json:"runs,omitempty"`
+	Suites      map[string]Suite        `json:"suites,omitempty"`
+	SuiteFacts  map[string]SuiteFacts   `json:"suite_facts,omitempty"`
+	JobAttempts map[checkRunID]int      `json:"job_attempts,omitempty"`
+	DroppedRuns map[string][]checkRunID `json:"dropped_runs,omitempty"`
+}
+
+func (e RunEvidence) empty() bool {
+	return len(e.Runs) == 0 && len(e.Suites) == 0 && len(e.SuiteFacts) == 0 && len(e.JobAttempts) == 0 && len(e.DroppedRuns) == 0
+}
+
+func (e RunEvidence) of(own State) State {
+	st := State{Owner: own.Owner, Repo: own.Repo, Number: own.Number, SHA: own.SHA, RunsWhole: true, Runs: map[string][]Check{},
+		Suites: e.Suites, SuiteFacts: e.SuiteFacts, JobAttempts: e.JobAttempts, DroppedRuns: e.DroppedRuns}
+	for _, run := range e.Runs {
+		st.Runs[run.Name] = append(st.Runs[run.Name], run)
+	}
+	return st
+}
+
+func (o *OtherRecords) states(own State) (live, stopped []State) {
+	if o == nil {
+		return nil, nil
+	}
+	if !o.Live.empty() {
+		live = append(live, o.Live.of(own))
+	}
+	if !o.Stopped.empty() {
+		stopped = append(stopped, o.Stopped.of(own))
+	}
+	return live, stopped
+}
+
+func (o *OtherRecords) equal(other *OtherRecords) bool {
+	a, errA := json.Marshal(o)
+	b, errB := json.Marshal(other)
+	return errA == nil && errB == nil && bytes.Equal(a, b)
+}
+
+func beyond(held State, others []State) RunEvidence {
+	var rest RunEvidence
+	if len(others) == 0 {
+		return rest
+	}
+	seen := MergeStates(others...)
+	own := map[checkRunID]Check{}
+	for _, run := range slices.Concat(looseRuns(held), distinctRuns(held)) {
+		own[run.CheckRunID] = run
+	}
+	for _, run := range slices.Concat(distinctRuns(seen), looseRuns(seen)) {
+		if known, holds := own[run.CheckRunID]; run.CheckRunID == 0 || holds && checkOrder(run, known) <= 0 {
+			continue
+		}
+		run.Concluded, run.BeforeCIOKEnd = ConcludedRun{}, CIOKRun{}
+		rest.Runs = append(rest.Runs, run)
+	}
+	slices.SortFunc(rest.Runs, checkOrderByID)
+	rest.Suites = maps.Clone(seen.Suites)
+	maps.DeleteFunc(rest.Suites, func(id string, suite Suite) bool {
+		known, holds := held.Suites[id]
+		return holds && suiteOrder(suite, known) <= 0
+	})
+	rest.SuiteFacts = maps.Clone(seen.SuiteFacts)
+	maps.DeleteFunc(rest.SuiteFacts, func(id string, facts SuiteFacts) bool {
+		return sameFacts(mergeFacts(held.SuiteFacts[id], facts), held.SuiteFacts[id])
+	})
+	rest.JobAttempts = maps.Clone(seen.JobAttempts)
+	maps.DeleteFunc(rest.JobAttempts, func(id checkRunID, attempt int) bool { return attempt <= held.JobAttempts[id] })
+	for suite, ids := range seen.DroppedRuns {
+		added := slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool { return slices.Contains(held.DroppedRuns[suite], id) })
+		if len(added) > 0 {
+			if rest.DroppedRuns == nil {
+				rest.DroppedRuns = map[string][]checkRunID{}
+			}
+			rest.DroppedRuns[suite] = added
+		}
+	}
+	return rest
+}
+
+func sameFacts(a, b SuiteFacts) bool {
+	return a.Name == b.Name && a.Path == b.Path && a.Event == b.Event && a.RunID == b.RunID && a.Listed == b.Listed && slices.Equal(a.Attempts, b.Attempts)
 }
 
 type headReport struct {
 	state     State
 	view      runView
-	records   []string
+	digest    string
+	others    *OtherRecords
+	runsWhole bool
 	waits     bool
 	owesCount bool
 }
 
-func (r headReport) settled() *SettledTogether {
-	return &SettledTogether{Records: r.records, Whole: r.state.RunsWhole, Digest: r.digest()}
+func reportAlone(own State) headReport {
+	report := headReport{state: own, view: viewOf(own), runsWhole: own.RunsWhole}
+	report.digest = digestOf(own, report.view)
+	return report
 }
 
-func (r headReport) digest() string {
+func digestOf(st State, view runView) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "whole %t\n", r.state.RunsWhole)
-	for _, run := range r.view.runs {
+	fmt.Fprintf(h, "whole %t\n", st.RunsWhole)
+	for _, run := range view.runs {
 		if !run.MergeWindow && !run.MergeBot {
 			fmt.Fprintf(h, "run %q %d %q %q %t\n", run.Name, run.CheckRunID, run.Status, run.Conclusion, run.unresolved)
 		}
 	}
-	for _, id := range unmerged(r.state, r.view.superseded) {
+	for _, id := range unmerged(st, view.superseded) {
 		fmt.Fprintf(h, "superseded %d\n", id)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -140,48 +235,76 @@ func unmerged(st State, ids []checkRunID) []checkRunID {
 
 func (s *Store) headReport(key string, own State) (report headReport, shared bool, err error) {
 	siblings := s.siblings(key, own.head())
-	if len(siblings) == 0 {
+	if own.Others != nil {
+		siblings = append(siblings, own.Others.Partial...)
+	}
+	slices.Sort(siblings)
+	siblings = slices.Compact(siblings)
+	if len(siblings) == 0 && own.Others == nil {
 		return headReport{}, false, nil
 	}
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	whole := true
-	live, all := []State{withLooseRuns(own)}, []State{withLooseRuns(own)}
+	self := withLooseRuns(own)
+	present := heldIDs(self)
+	live, stopped := own.Others.states(own)
+	var partial []string
 	for _, sibling := range siblings {
 		st, held, err := s.headRecord(ctx, sibling, own.head())
-		if errors.Is(err, errUnreadRecord) {
-			shared, whole = true, false
-			report.records = append(report.records, sibling)
+		switch {
+		case errors.Is(err, errUnreadRecord):
+			partial = append(partial, sibling)
 			continue
-		}
-		if err != nil {
+		case err != nil:
 			return headReport{}, false, err
-		}
-		if !held {
+		case !held:
 			s.mu.Lock()
 			s.clearUnreadLocked(sibling)
 			s.mu.Unlock()
+			if own.Others != nil && slices.Contains(own.Others.Partial, sibling) {
+				self.RunsWhole = false
+			}
 			continue
 		}
-		shared = true
-		report.records = append(report.records, sibling)
+		if !st.RunsWhole || st.Overflowed {
+			partial = append(partial, sibling)
+		}
+		theirs, theirStopped := st.Others.states(own)
+		live, stopped = append(live, theirs...), append(stopped, theirStopped...)
+		st = withLooseRuns(st)
+		maps.Copy(present, heldIDs(st))
 		if st.Overflowed {
-			whole, st.Overflowed = false, false
-			all = append(all, withLooseRuns(st))
-			continue
+			st.Overflowed = false
+			stopped = append(stopped, st)
+		} else {
+			live = append(live, st)
 		}
-		live, all = append(live, withLooseRuns(st)), append(all, withLooseRuns(st))
 	}
-	if !shared {
-		return headReport{}, false, nil
+	report.runsWhole = self.RunsWhole
+	running := MergeStates(append([]State{self}, live...)...)
+	if rest := (OtherRecords{Partial: partial, Live: beyond(self, live), Stopped: beyond(running, stopped)}); len(partial) > 0 || !rest.Live.empty() || !rest.Stopped.empty() {
+		report.others = &rest
 	}
-	running := MergeStates(live...)
 	gaps := membershipGaps(running, s.verdictApp)
 	report.waits, report.owesCount = waitsOnAnEnd(running) || len(gaps) > 0, owesCount(running, s.verdictApp, gaps)
-	report.state = MergeStates(all...)
-	report.state.RunsWhole = report.state.RunsWhole && whole
+	report.state = MergeStates(append([]State{running}, stopped...)...)
+	report.state.RunsWhole = self.RunsWhole && len(partial) == 0
 	report.view = viewOf(report.state)
+	report.digest = digestOf(report.state, report.view)
+	for i, run := range report.view.runs {
+		if !present[run.CheckRunID] {
+			report.view.runs[i].unresolved = true
+		}
+	}
 	return report, true, nil
+}
+
+func heldIDs(st State) map[checkRunID]bool {
+	ids := map[checkRunID]bool{}
+	for _, run := range slices.Concat(distinctRuns(st), looseRuns(st)) {
+		ids[run.CheckRunID] = true
+	}
+	return ids
 }
 
 func withLooseRuns(st State) State {
@@ -199,8 +322,8 @@ func withLooseRuns(st State) State {
 	return st
 }
 
-func (s *Store) headWaits(key string, head contracts.CIHead) (waits, owesCount bool, err error) {
-	if len(s.siblings(key, head)) == 0 {
+func (s *Store) headWaits(key string, row cachedRecord) (waits, owesCount bool, err error) {
+	if !row.others && len(s.siblings(key, row.CIHead)) == 0 {
 		return false, false, nil
 	}
 	own, _, _, held, err := leaderRecord(context.Background(), s.kv(), key)
@@ -211,15 +334,15 @@ func (s *Store) headWaits(key string, head contracts.CIHead) (waits, owesCount b
 	return report.waits, report.owesCount, err
 }
 
-func (s *Store) rearmOnSiblingNews(key string, row cachedRecord) error {
-	if !row.settledTogether && len(s.siblings(key, row.CIHead)) == 0 {
+func (s *Store) reviewHead(key string, row cachedRecord) error {
+	if !row.others && len(s.siblings(key, row.CIHead)) == 0 {
 		return nil
 	}
 	own, _, _, held, err := leaderRecord(context.Background(), s.kv(), key)
-	if err != nil || !held || !own.SettledEmitted {
+	if err != nil || !held || own.Overflowed {
 		return err
 	}
-	alone := headReport{state: own, view: viewOf(own)}
+	alone := reportAlone(own)
 	report, shared, err := s.headReport(key, own)
 	if err != nil {
 		return err
@@ -227,20 +350,30 @@ func (s *Store) rearmOnSiblingNews(key string, row cachedRecord) error {
 	if !shared {
 		report = alone
 	}
-	told := cmp.Or(own.SettledTogether, alone.settled())
-	lost := slices.ContainsFunc(told.Records, func(record string) bool { return !slices.Contains(report.records, record) })
-	if report.digest() == told.Digest || told.Whole && lost {
+	news := own.SettledEmitted && report.digest != cmp.Or(own.SettledDigest, alone.digest)
+	if !news && report.runsWhole == own.RunsWhole && report.others.equal(own.Others) {
 		return nil
 	}
 	_, _, err = s.casState(key, func(st *State) (bool, error) {
-		if !st.SettledEmitted || st.Generation != own.Generation {
+		if st.SettledEmitted != own.SettledEmitted || st.Generation != own.Generation || st.Overflowed {
 			return false, nil
 		}
-		rearm(st)
-		st.LastEventAt = s.clock.Now().UnixMilli()
-		return true, nil
+		st.Others, st.RunsWhole = report.others, st.RunsWhole && report.runsWhole
+		if news {
+			rearm(st)
+			st.LastEventAt = s.clock.Now().UnixMilli()
+		}
+		raw, err := encodeRecord(st)
+		if err != nil {
+			return false, err
+		}
+		return true, boundsRefusal(key, len(raw), 0)
 	})
-	return err
+	if !errors.Is(err, bus.ErrTooLarge) {
+		return err
+	}
+	s.logger.Error("checks head stopped: its record has no room for what its other records hold", slog.String("sha", own.SHA), slog.String("error", err.Error()))
+	return s.markOverflowed(key)
 }
 
 // HeadListing is GitHub's whole answer for one head: its check runs, those of them the verdict rule keeps off the record
@@ -372,8 +505,7 @@ func takeFacts(st *State, known State) bool {
 	for id, facts := range known.SuiteFacts {
 		held := st.SuiteFacts[id]
 		merged := mergeFacts(held, facts)
-		if merged.Name == held.Name && merged.Path == held.Path && merged.Event == held.Event && merged.RunID == held.RunID &&
-			merged.Listed == held.Listed && slices.Equal(merged.Attempts, held.Attempts) {
+		if sameFacts(merged, held) {
 			continue
 		}
 		if st.SuiteFacts == nil {
