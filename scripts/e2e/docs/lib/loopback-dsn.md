@@ -53,9 +53,8 @@ Stage 1 also uses `psql_env` to create and drop its database.
 `envoy-session-delivery.sh` and `dispatch-session-settings.sh` pass the rebuilt connection string to Dispatch from a subshell.
 They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
 This guard is the first of two frames for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
-The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
-That comment describes the clients and the libpq/pgx compatibility requirement for the raw-DSN proofs and the binary's rewrites.
-It names the URI and loopback cases to exercise when the pgx pin changes.
+The guard uses libpq because a URL parser and libpq can read different hosts from the same raw connection string.
+The daemon driver must also check any rewrite against pgx, the client library it uses to connect.
 `packages/envoy/go.mod` and `packages/daemon/go.mod` define the pinned pgx version.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
@@ -67,7 +66,7 @@ Each call site drops the three before its first connection: in the sweep of the 
 An entry script that checks the DSN before a shared harness must also unset them before that check.
 [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) does this, and [`write-counts.sh`](../write-counts.md#write-countssh) and [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) unset all three before their own calls.
 
-`loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
+`loopback-dsn.py NAME WHAT [--dbname DATABASE] [--reject-sslpassword]` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
 WHAT is what the run does on that server, in a few words, and a refusal about the host ends with it.
 The helper prints the host and exits 0 when libpq reads one loopback host from the DSN: `127.0.0.1`, `localhost` or `::1`.
 Every other answer is a refusal: one line on stderr and exit 1.
@@ -80,7 +79,7 @@ A WHATWG `URL` ends the user name at the last `@` and starts the query at the fi
 Measured with psql 18.6: the first names the port `5432@10.1.2.3`, which psql refuses before it connects anywhere, and the second connects to `localhost (127.0.0.1)`.
 
 `loopback-dsn.py NAME WHAT --dbname DATABASE` prints the connection string that gives a run its own database on the host the DSN names.
-The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), except for `dispatch-delivery-intents.sh`, whose proof-local wrapper discards DSN-derived refusal text.
+The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), except for `dispatch-delivery-intents.sh`, whose proof-local wrapper uses a fixed refusal message.
 The string is the keywords libpq reads from the DSN, with DATABASE as `dbname`, written as `dbname='…' host='…'`: the keyword/value form libpq and pgx read wherever they read a URL.
 It is rebuilt and not appended to.
 A `?dbname=` or `&dbname=` appended to the DSN's own text takes its separator from a `?` that can be inside the user name, where it starts no query, and it breaks a DSN whose text ends in a `?`.
@@ -89,20 +88,17 @@ libpq reads the rebuilt string back before the helper prints it: libpq must read
 Every value reaches that string as libpq decoded it, so this mode also refuses a value that holds a character that does not print: a newline in a password is a line break in a string the caller writes into a file, and a byte that is no UTF-8 text is a surrogate (`U+DCFF` for the byte `0xFF`) that no file carries back to psql.
 A refusal names the database, the host, and every keyword libpq does not read back as the DSN sets it.
 
-The refusals are a character that does not print in the DSN (`str.isprintable()` is false for the C0 controls, DEL, the C1 controls, the bidirectional format characters and the surrogates), a host, `hostaddr` or `service` holding a character that does not print after libpq decodes it, a DSN libpq cannot parse, a DSN with no host, a host list of more than one (libpq connects to the next host when the first does not answer), a `hostaddr` parameter, a `service` parameter (whose entry in `~/.pg_service.conf` can set `hostaddr`, which sends the connection to another address), and a host that is none of the three loopback names.
+The refusals are a character that does not print in the DSN (`str.isprintable()` is false for the C0 controls, DEL, the C1 controls, the bidirectional format characters and the surrogates), a host, `hostaddr` or `service` holding a character that does not print after libpq decodes it, a DSN libpq cannot parse, a DSN with no host, a host list of more than one (libpq connects to the next host when the first does not answer), a nonempty `hostaddr` parameter, a `service` parameter (whose entry in `~/.pg_service.conf` can set `hostaddr`, which sends the connection to another address), and a host that is none of the three loopback names.
 The `service` refusal applies to the keyword's presence, including `service=''` and URL parameters whose decoded name is `service`.
 The `--dbname` mode refuses one more: any keyword whose value holds such a character, since it writes every value back.
-Each refusal names what libpq read — the host, the hostaddr or the service, or else the keyword alone — and prints no other part of the DSN, because the user name and the password are in it.
-It prints a value only where every character of the value prints, so a refusal is one line and writes no escape sequence to the terminal.
+`--reject-sslpassword` refuses a DSN whose parsed keywords include `sslpassword`, even when empty; transports that cannot keep its value out of process arguments use this option.
+Refusals name the field and reason, not the values: malformed user info can become a host, hostaddr, service or host-list value.
 Each value is decoded with `errors="surrogateescape"`, which round-trips every byte, so host mode takes the DSNs libpq takes, whatever bytes a password holds: it writes no value back.
-Where `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
-There is no second, weaker check to fall back on.
 
 `LOOPBACK_LIBPQ`, when present, selects the exact absolute library file for both parsing and any importing SQL client.
-The file must exist and load as libpq.
-An explicitly empty, relative, missing or unloadable path refuses without discovery or fallback.
-When the input is absent, `ctypes.util.find_library("pq")` keeps its normal discovery behavior.
-[`dispatch-delivery-intents.sh`](../dispatch-delivery-intents.md) sets this input to its declared library under Bazel and keeps that library's directory in `LD_LIBRARY_PATH` for its dependencies.
+An explicitly empty, relative, missing or unusable library path refuses without discovery or fallback.
+When the input is absent, `ctypes.util.find_library("pq")` selects libpq; if it finds none, the guard refuses.
+The Bazel tool `loopback_libpq` sets this input to the pinned PostgreSQL client library in the test's runfiles.
 
 # lib/loopback-dsn.sh
 
@@ -125,14 +121,13 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
 ```
 
-- `require_loopback_dsn VAR NAME DSN WHAT`
+- `require_loopback_dsn VAR NAME DSN WHAT [--reject-sslpassword]`
 
   assigns VAR the host libpq reads from DSN, which is `127.0.0.1`, `localhost` or `::1`, and returns 0.
   For a DSN [`lib/loopback-dsn.py`](#libloopback-dsnpy) refuses it assigns VAR that refusal line and returns 1, so each caller ends the run in its own words (`|| fail "$db_host"`, and `|| refuse "$db_host"` in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), whose `refuse` exits 2).
   NAME is the environment variable the caller read DSN from, and it starts the refusal, and WHAT is what the run does on that server, in a few words.
-  The comment above it is the one copy of why every proof asks libpq, which clients the proofs then write the server with, and what a raise of the pinned pgx moves
 
-- `require_loopback_env VAR NAME WHAT`
+- `require_loopback_env VAR NAME WHAT [--reject-sslpassword]`
 
   is `require_loopback_dsn` on the DSN the variable NAME holds, read inside the function rather than passed by its caller.
   A caller's own `require_loopback_dsn VAR NAME "$NAME" WHAT` line carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries the variable's name alone.
