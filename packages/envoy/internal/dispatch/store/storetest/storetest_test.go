@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -202,5 +203,31 @@ func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
 		if !strings.Contains(stopped, source.named) {
 			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
 		}
+	}
+}
+
+func TestATemplatesMigrateGoesOnAfterAStatementTimeout(t *testing.T) {
+	t.Parallel()
+	databaseURL := Empty(t)
+	if err := migrateWith(databaseURL, fstest.MapFS{
+		"migrations/0001_tables.up.sql": {Data: []byte(`create table embeddings (id int, body text); create table search_items (id int, body text); create sequence tries`)},
+		"migrations/0002_slow.up.sql": {Data: []byte(`set local statement_timeout = '200ms';
+			create table slow (id int);
+			select pg_sleep(case nextval('tries') when 1 then 60 else 0 end)`)},
+	}); err != nil {
+		t.Fatalf("migrate a template whose second file times out once: %v", err)
+	}
+	conn, err := pgx.Connect(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	var versions []int32
+	var tries int
+	if err := conn.QueryRow(t.Context(), `select (select array_agg(version::int order by version) from schema_migrations), (select last_value from tries)`).Scan(&versions, &tries); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(versions, []int32{1, 2}) || tries < 2 {
+		t.Errorf("the template records the versions %v after %d runs of 0002_slow.up.sql, want [1 2] after at least 2", versions, tries)
 	}
 }

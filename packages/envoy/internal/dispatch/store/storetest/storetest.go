@@ -210,7 +210,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 
 func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := migrate(ctx, database); err != nil {
+		if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return migrate(ctx, database) }); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {

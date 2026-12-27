@@ -128,3 +128,26 @@ func TestTheLadderUsesABaselineInsteadOfAnOlderRung(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLadderRunsAgainOnlyTheFileThatTimedOut(t *testing.T) {
+	t.Parallel()
+	admin := adminDatabaseURL(t)
+	ladder := ladderOver(t, admin, fstest.MapFS{
+		"migrations/0001_things.up.sql": {Data: []byte(`create table things (id int primary key); create sequence tries`)},
+		"migrations/0002_slow.up.sql": {Data: []byte(`set local statement_timeout = '200ms';
+			create table parts (id int primary key, thing_id int references things (id));
+			select pg_sleep(case nextval('tries') when 1 then 60 else 0 end)`)},
+	})
+	ladder.apply = applyForTemplate
+	database := openTemplateCopy(t, admin, ladder.template(t, admin, 2))
+	if got := versionsOfRows(readVersionRows(t, database)); !slices.Equal(got, []int64{1, 2}) {
+		t.Errorf("the template records the versions %v, want [1 2]", got)
+	}
+	var tries int
+	if err := database.Pool.QueryRow(t.Context(), `select last_value from tries`).Scan(&tries); err != nil {
+		t.Fatal(err)
+	}
+	if tries < 2 {
+		t.Errorf("0002_slow.up.sql ran %d times, want at least 2: once to its timeout and once to its end", tries)
+	}
+}

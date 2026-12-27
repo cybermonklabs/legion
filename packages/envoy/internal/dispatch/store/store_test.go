@@ -1418,7 +1418,7 @@ var migratedTemplates = func() *templateLadder {
 	ladder.useBaseline = true
 	ladder.migrateHead = func(t *testing.T, database *Store) {
 		t.Helper()
-		if err := database.Migrate(context.Background()); err != nil {
+		if err := testdb.RepeatStatementTimeouts(context.Background(), database.Migrate); err != nil {
 			t.Fatalf("migrate the head template using the production baseline: %v", err)
 		}
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
@@ -1529,7 +1529,10 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
+			_, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version))
+			return err
+		}); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1547,7 +1550,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
 	} else {
-		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+		applyAboveWith(t, database, l.migrations(t), from, rung.version, func(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+			return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return l.apply(store, ctx, migrations, migration) })
+		})
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

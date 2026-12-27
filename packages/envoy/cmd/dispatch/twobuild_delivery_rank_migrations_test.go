@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +65,7 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	}
 	defer database.Pool.Close()
 	storetest.WithBuildDeadline(database)
-	return database.MigrateSet(ctx, set)
+	return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return database.MigrateSet(ctx, set) })
 }
 
 func requireDeliveryRankMigrationRecords(t *testing.T, database *store.Store, forward []pgmigrate.Migration, applied bool) {

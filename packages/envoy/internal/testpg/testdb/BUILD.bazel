@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "skip.go",
         "slots.go",
+        "statement_timeout.go",
         "teardown.go",
         "testdb.go",
     ],
@@ -13,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -25,14 +27,18 @@ go_test(
     size = "small",  # keep
     srcs = [
         "slots_test.go",
+        "statement_timeout_test.go",
         "testdb_test.go",
     ],
     embed = [":testdb"],
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_sys//unix",
     ],
 )

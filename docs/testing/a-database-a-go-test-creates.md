@@ -76,6 +76,7 @@ Without a template at or above that baseline, it runs the baseline and the uncov
 It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
 At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
 Templates before the baseline and the down-file walk still apply individual migrations.
+A file that ends at its own `statement_timeout` there runs again, as a shared template's does (`testdb.RepeatStatementTimeouts`, below).
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
@@ -110,6 +111,12 @@ The first 16 hex digits come from the embedded migration files (`store.Migration
 The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
+
+A migration can bound its own statements by a second or less, which a stall of the server's disk outlasts, and a template that fails fails every test that clones it.
+So each builder of a template that several tests share, if it applies such a file, calls its migrate through `testdb.RepeatStatementTimeouts`: after a statement timeout it calls migrate again, at most three times in all, and logs a line that names the file.
+A builder that runs Dispatch's `migrate` command as a process of its own, such as `laneDatabase` (`cmd/dispatch/twobuild_harness_test.go`), runs it once: its tests are about that command, and a second start would hide a first one that failed.
+No other error is repeated, so a file that needs longer than its bound still fails the build.
+A test that migrates a database of its own calls migrate once, except `asof`'s history tests, whose `applyTriggers` repeats too.
 
 `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain`, before the first test, where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
 So the first test of a package that opens a database pays for one clone only.
