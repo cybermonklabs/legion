@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -30,6 +32,74 @@ func (c Config) Backends() []runtime.Backend {
 		}
 	}
 	return backends
+}
+
+func (c Config) CheckCodex() error {
+	if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+		return nil
+	}
+	var env map[string]string
+	switch {
+	case c.Runtime.Kubernetes != nil:
+		block := c.Runtime.Kubernetes
+		env = block.Pod.Env
+		sandbox := block.Sandbox
+		if !sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume {
+			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true")
+		}
+		if err := c.CheckKubernetesCodexIdentity(); err != nil {
+			return fmt.Errorf("worker_backends.implementer: %w", err)
+		}
+		if !codexGatewayProjection(block.Pod) {
+			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a rotating service account token projected at %s", runtime.CodexPodTokenFile)
+		}
+	case c.Runtime.Tmux != nil:
+		env = c.Runtime.Tmux.PaneEnv
+		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
+			return fmt.Errorf("worker_backends.implementer: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", runtime.CodexTokenFileVariable)
+		}
+	}
+	for _, key := range c.ProviderKeys {
+		if runtime.ReplacedByCodex(key.Env) {
+			return fmt.Errorf("worker_backends.implementer: provider_keys.%s would replace the Codex launch's own session environment", key.Env)
+		}
+	}
+	if _, err := runtime.ResolveCodexModel(env[runtime.CodexURLVariable], env[runtime.CodexModelVariable]); err != nil {
+		return fmt.Errorf("worker_backends.implementer: %w", err)
+	}
+	return nil
+}
+
+// CheckKubernetesCodexIdentity checks the broker settings required by a Codex role pod.
+func (c Config) CheckKubernetesCodexIdentity() error {
+	if !c.DispatchTokenBroker {
+		return errors.New("Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential")
+	}
+	k := c.Runtime.Kubernetes
+	if k == nil || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "" {
+		return errors.New("Kubernetes Codex requires runtime.kubernetes.agent_secrets.exchange_audience for its role pod's projected broker identity")
+	}
+	return nil
+}
+
+func codexGatewayProjection(pod PodConfig) bool {
+	for _, mount := range pod.VolumeMounts {
+		if mount.MountPath != filepath.Dir(runtime.CodexPodTokenFile) || mount.SubPath != "" || mount.SubPathExpr != "" {
+			continue
+		}
+		for _, volume := range pod.Volumes {
+			if volume.Name != mount.Name || volume.Projected == nil {
+				continue
+			}
+			for _, source := range volume.Projected.Sources {
+				if token := source.ServiceAccountToken; token != nil &&
+					token.Path == filepath.Base(runtime.CodexPodTokenFile) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
