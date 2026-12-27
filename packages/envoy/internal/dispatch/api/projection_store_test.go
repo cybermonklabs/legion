@@ -39,10 +39,14 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // a row whose node was never written is refused inside the statement that writes it, the real
 // write paths leave every row they insert with its node and its tuples from the transaction that
 // inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended.
+// tuple it appended. The check of the migrations reads files alone, so it runs before
+// newProjectionRun, which skips the test where there is no database.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	t.Run("no migration writes a projected table", func(t *testing.T) {
+		requireNoMigrationWritesAProjection(t)
+	})
 	run := newProjectionRun(t)
 	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
 		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
@@ -70,9 +74,6 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	})
 	t.Run("the kind guard refuses additional catalogue rows and tuple sources", func(t *testing.T) {
 		requireProjectionKindControls(t, ctx, run)
-	})
-	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
 	})
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
