@@ -351,7 +351,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	thread := newOwnerlessThread(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
-	requireBodyPolicy(t, thread, walk.steps)
+	requireBodyPolicy(t, thread, walk)
 	walk.refuseRepeat(t)
 
 	ownerlessBefore, walkFrom := thread.walkStart(t)
