@@ -262,14 +262,15 @@ type planCancellationWrite struct {
 
 func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planCancellationWrite, release func()) bool {
 	const query = `
-		select saved.request_body = $4::jsonb, saved.answer, saved.event_id
+		select saved.request_body = $4::jsonb, saved.answer,
+		       case when cardinality(saved.event_ids) = 0 then array[saved.event_id] else saved.event_ids end
 		from workflow_plan_cancellation_answers saved
 		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
 		where saved.plan_id = $2 and saved.plan_version = $3 and plan.attributes->>'issue' = $1`
 	var same bool
 	var record model.PlanRecord
-	var eventID int64
-	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventID)
+	var eventIDs []int64
+	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -282,7 +283,9 @@ func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Req
 	case !same:
 		writeError(w, r, apicode.PlanInput, "this plan version already recorded a different cancellation write")
 	default:
-		events.ObserveCommittedID(r.Context(), eventID)
+		for _, eventID := range eventIDs {
+			events.ObserveCommittedID(r.Context(), eventID)
+		}
 		WriteJSON(w, http.StatusOK, record)
 	}
 	return true
@@ -294,8 +297,8 @@ func (s *server) commitPlanCancellation(w http.ResponseWriter, r *http.Request, 
 		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
 	if err == nil {
 		_, err = tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
-			(plan_id, plan_version, request_body, answer, event_id)
-			values ($1, $2, $3, $4, $5)`, sent.id, sent.version, sent.body, record, event.ID)
+			(plan_id, plan_version, request_body, answer, event_id, event_ids)
+			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, []int64{event.ID})
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

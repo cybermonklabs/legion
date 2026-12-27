@@ -705,6 +705,9 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: images
+// built with that text keep accepted plan cancellations there, and 20261227072855 keeps it in step
+// with workflow_plan_cancellation_answers, so it stays while such an image can run.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
@@ -712,7 +715,15 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair[0])
 		}
-		if !slices.Equal(workflow.columns, priority.columns) {
+		columns := workflow.columns
+		if pair[1] == "workflow_nodes" {
+			const answers = "plan_cancellation_answers jsonb NO '{}'::jsonb"
+			if !slices.Contains(columns, answers) {
+				t.Errorf("workflow_nodes carries no %q among\n%v", answers, columns)
+			}
+			columns = slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return column == answers })
+		}
+		if !slices.Equal(columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
 		if !slices.Equal(workflow.indexes, priority.indexes) {

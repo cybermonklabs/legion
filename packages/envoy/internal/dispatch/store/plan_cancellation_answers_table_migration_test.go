@@ -1,0 +1,479 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+const (
+	planCancellationAnswersTableMigration = "20261227072855_plan_cancellation_answers_table"
+	planCancellationAnswersTableVersion   = 20261227072855
+	planCancellationAnswersColumnVersion  = 20261225092611
+	// otherTextChecksum is the SHA-256 of the other text of 20261225092611, which made the table and
+	// no column; a runner that applied it records it under the shipped file's name.
+	otherTextChecksum = "5bf1bfd56b83d677d07b1b3b749c801782471c13a8122416027bfbbcd5c8ac1c"
+)
+
+// The statements each image that ships version 20261225092611 runs to keep an accepted plan
+// cancellation, copied from its api.commitPlanCancellation or api.commitPlanDisposition: the
+// column writers keep it in workflow_nodes.plan_cancellation_answers, the table writers in
+// workflow_plan_cancellation_answers. An image may run beside or after this build, so each must
+// still reach the other shape.
+const (
+	columnWriterOneEvent = `update workflow_nodes
+		set plan_cancellation_answers = plan_cancellation_answers ||
+		    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb, 'event_id', $5::bigint))
+		where kind = 'plan' and id = $1`
+	columnWriterEveryEvent = `update workflow_nodes
+		set plan_cancellation_answers = plan_cancellation_answers ||
+		    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
+		        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
+		where kind = 'plan' and id = $1`
+	tableWriterOneEvent = `insert into workflow_plan_cancellation_answers
+		(plan_id, plan_version, request_body, answer, event_id)
+		values ($1, $2, $3, $4, $5)`
+	tableWriterEveryEvent = `insert into workflow_plan_cancellation_answers
+		(plan_id, plan_version, request_body, answer, event_id, event_ids)
+		values ($1, $2, $3, $4, $5, $6)`
+	// tableShapeOfTheOtherText is the schema the other text of version 20261225092611 made.
+	tableShapeOfTheOtherText = `create table workflow_plan_cancellation_answers (
+		  plan_kind text generated always as ('plan'::text) stored not null,
+		  plan_id text not null,
+		  plan_version bigint not null,
+		  request_body jsonb not null,
+		  answer jsonb not null,
+		  event_id bigint not null,
+		  primary key (plan_id, plan_version),
+		  foreign key (plan_kind, plan_id) references workflow_nodes (kind, id) on delete cascade
+		)`
+)
+
+// cancellationAnswer is one accepted plan cancellation: the plan and document version it
+// cancelled under, the request, the answer, the plan event of the write and every event the write
+// committed. ids is nil where the writer kept only the plan event.
+type cancellationAnswer struct {
+	plan    string
+	version int64
+	body    string
+	record  string
+	eventID int64
+	ids     []int64
+}
+
+func (a cancellationAnswer) writeToColumn(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	var err error
+	if a.ids == nil {
+		_, err = store.Pool.Exec(ctx, columnWriterOneEvent, a.plan, a.version, a.body, a.record, a.eventID)
+	} else {
+		_, err = store.Pool.Exec(ctx, columnWriterEveryEvent, a.plan, a.version, a.body, a.record, a.eventID, a.ids)
+	}
+	if err != nil {
+		t.Fatalf("write %s version %d through the column: %v", a.plan, a.version, err)
+	}
+}
+
+func (a cancellationAnswer) writeToTable(t *testing.T, store *Store) {
+	t.Helper()
+	if err := a.tryTable(store); err != nil {
+		t.Fatalf("write %s version %d through the table: %v", a.plan, a.version, err)
+	}
+}
+
+func (a cancellationAnswer) tryTable(store *Store) error {
+	ctx := context.Background()
+	if a.ids == nil {
+		_, err := store.Pool.Exec(ctx, tableWriterOneEvent, a.plan, a.version, a.body, a.record, a.eventID)
+		return err
+	}
+	_, err := store.Pool.Exec(ctx, tableWriterEveryEvent, a.plan, a.version, a.body, a.record, a.eventID, a.ids)
+	return err
+}
+
+// asColumnHoldsIt is the member a column writer leaves under the version's key, as the database
+// prints it: with event_ids where the writer kept every event, without where it kept one.
+func (a cancellationAnswer) asColumnHoldsIt(t *testing.T, store *Store) string {
+	t.Helper()
+	var text string
+	if err := store.Pool.QueryRow(context.Background(), `select (jsonb_build_object('body', $1::jsonb, 'record', $2::jsonb, 'event_id', $3::bigint)
+		|| case when $4::bigint[] is null then '{}'::jsonb else jsonb_build_object('event_ids', to_jsonb($4::bigint[])) end)::text`,
+		a.body, a.record, a.eventID, a.ids).Scan(&text); err != nil {
+		t.Fatalf("print %s version %d as the column holds it: %v", a.plan, a.version, err)
+	}
+	return text
+}
+
+// asTableHoldsIt is the row a table holds, as tableRows prints it.
+func (a cancellationAnswer) asTableHoldsIt(t *testing.T, store *Store) string {
+	t.Helper()
+	var text string
+	ids := a.ids
+	if ids == nil {
+		ids = []int64{}
+	}
+	if err := store.Pool.QueryRow(context.Background(), `select concat_ws(' ', $1::text, $2::bigint, $3::jsonb::text, $4::jsonb::text, $5::bigint, $6::bigint[]::text)`,
+		a.plan, a.version, a.body, a.record, a.eventID, ids).Scan(&text); err != nil {
+		t.Fatalf("print %s version %d as the table holds it: %v", a.plan, a.version, err)
+	}
+	return text
+}
+
+func columnAnswers(t *testing.T, store *Store) []string {
+	t.Helper()
+	return planCancellationRows(t, store, `select concat_ws(' ', plan.id, saved.key, saved.value::text)
+		from workflow_nodes plan, jsonb_each(plan.plan_cancellation_answers) saved
+		where plan.kind = 'plan' order by plan.id, saved.key::bigint`)
+}
+
+// tableAnswers reads the table's rows, also from the other text's table, which has no event_ids:
+// there each row reads as one that kept no event but its plan event.
+func tableAnswers(t *testing.T, store *Store) []string {
+	t.Helper()
+	return planCancellationRows(t, store, `select concat_ws(' ', plan_id, plan_version, request_body::text, answer::text, event_id,
+		  coalesce((select array_agg(id::bigint order by place) from jsonb_array_elements_text(to_jsonb(held)->'event_ids') with ordinality listed (id, place)), '{}')::text)
+		from workflow_plan_cancellation_answers held order by plan_id, plan_version`)
+}
+
+func planCancellationRows(t *testing.T, store *Store, query string) []string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the plan cancellation answers: %v", err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the plan cancellation answers: %v", err)
+	}
+	return read
+}
+
+func expectedColumn(t *testing.T, store *Store, answers ...cancellationAnswer) []string {
+	t.Helper()
+	var lines []string
+	for _, answer := range sortedAnswers(answers) {
+		lines = append(lines, answer.plan+" "+strconv.FormatInt(answer.version, 10)+" "+answer.asColumnHoldsIt(t, store))
+	}
+	return lines
+}
+
+func expectedTable(t *testing.T, store *Store, answers ...cancellationAnswer) []string {
+	t.Helper()
+	var lines []string
+	for _, answer := range sortedAnswers(answers) {
+		lines = append(lines, answer.asTableHoldsIt(t, store))
+	}
+	return lines
+}
+
+func sortedAnswers(answers []cancellationAnswer) []cancellationAnswer {
+	sorted := slices.Clone(answers)
+	slices.SortFunc(sorted, func(a, b cancellationAnswer) int {
+		if c := strings.Compare(a.plan, b.plan); c != 0 {
+			return c
+		}
+		return int(a.version - b.version)
+	})
+	return sorted
+}
+
+func requireAnswers(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s:\n%s\nwant:\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func makePlanNodes(t *testing.T, store *Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, err := store.Pool.Exec(context.Background(), `insert into workflow_nodes
+			(kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('plan', $1, 'plan', 'public', 'live', '{"issue":"CORE-1"}', now(), '{"kind":"session","id":"s1"}', 1)`, id); err != nil {
+			t.Fatalf("make plan node %s: %v", id, err)
+		}
+	}
+}
+
+func recordedVersion(t *testing.T, store *Store, version int) bool {
+	t.Helper()
+	var recorded bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select from schema_migrations where version = $1)`, version).Scan(&recorded); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return recorded
+}
+
+// sampleAnswers are answers of two plans in each shape a column writer leaves: every event, and
+// the plan event alone.
+func sampleAnswers() []cancellationAnswer {
+	return []cancellationAnswer{
+		{plan: "p1", version: 0, body: `{"cancellations":[{"task":"drop","reason":"Out of scope."}]}`, record: `{"id":"p1","generation":2}`, eventID: 5, ids: []int64{5, 6, 7}},
+		{plan: "p1", version: 1, body: `{"cancellations":[{"task":"other","reason":"Done elsewhere."}]}`, record: `{"id":"p1","generation":3}`, eventID: 9},
+		{plan: "p2", version: 3, body: `{"cancellations":[{"task":"x","reason":"Superseded."}]}`, record: `{"id":"p2","generation":1}`, eventID: 11, ids: []int64{11}},
+	}
+}
+
+// A database that recorded the column's text of version 20261225092611 holds each accepted
+// cancellation in workflow_nodes.plan_cancellation_answers. The migration copies each into
+// workflow_plan_cancellation_answers with its request, answer, plan event and every event the write
+// committed, and leaves the column as it was. Control: the table does not exist before the
+// migration, so a reading of it after cannot be a reading of rows that were already there.
+func TestThePlanCancellationAnswersTableTakesEachAnswerTheColumnHolds(t *testing.T) {
+	t.Parallel()
+	store := openMigratedTestStore(t, planCancellationAnswersTableVersion-1)
+	makePlanNodes(t, store, "p1", "p2")
+	answers := sampleAnswers()
+	for _, answer := range answers {
+		answer.writeToColumn(t, store)
+	}
+	before := columnAnswers(t, store)
+	requireAnswers(t, "the column before the migration", before, expectedColumn(t, store, answers...))
+	if tableExists(t, store, "workflow_plan_cancellation_answers") {
+		t.Fatalf("workflow_plan_cancellation_answers exists before %s", planCancellationAnswersTableMigration)
+	}
+	migrateAbove(t, store, planCancellationAnswersTableVersion-1, planCancellationAnswersTableVersion)
+	requireAnswers(t, "the table after the migration", tableAnswers(t, store), expectedTable(t, store, answers...))
+	requireAnswers(t, "the column after the migration", columnAnswers(t, store), before)
+}
+
+// Where both shapes hold an answer for one plan version, the migration keeps the answer once when
+// the two agree and refuses, before it writes anything, when they differ, naming the plan, the
+// version and both answers. A refused run leaves the table's rows, the column and the version
+// table as they were; once the differing row is gone the same migration runs and keeps the agreed
+// answer once. Control: the agreed answer alone does not stop the migration.
+func TestThePlanCancellationAnswersTableRefusesTwoDifferentAnswersBeforeWritingAny(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, planCancellationAnswersTableVersion-1)
+	makePlanNodes(t, store, "p1", "p2")
+	answers := sampleAnswers()
+	for _, answer := range answers {
+		answer.writeToColumn(t, store)
+	}
+	if _, err := store.Pool.Exec(ctx, tableShapeOfTheOtherText); err != nil {
+		t.Fatalf("make the other text's table: %v", err)
+	}
+	agreed := answers[1]
+	agreed.writeToTable(t, store)
+	differing := cancellationAnswer{plan: "p2", version: 3, body: answers[2].body, record: `{"id":"p2","generation":9}`, eventID: 40}
+	differing.writeToTable(t, store)
+	column, table := columnAnswers(t, store), tableAnswers(t, store)
+
+	err := store.applyMigration(ctx, shippedMigrations(t), migrationNamed(t, planCancellationAnswersTableMigration))
+	if err == nil {
+		t.Fatalf("%s ran over two different answers for p2 version 3", planCancellationAnswersTableMigration)
+	}
+	for _, part := range []string{"p2", "3", `"generation": 9`, `"generation": 1`} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("the refusal %q does not name %s", err, part)
+		}
+	}
+	if strings.Contains(err.Error(), `"generation": 3`) {
+		t.Errorf("the refusal %q names the agreed answer of p1 version 1", err)
+	}
+	requireAnswers(t, "the column after the refusal", columnAnswers(t, store), column)
+	requireAnswers(t, "the table after the refusal", tableAnswers(t, store), table)
+	if recordedVersion(t, store, planCancellationAnswersTableVersion) {
+		t.Fatalf("schema_migrations records %d after its refusal", planCancellationAnswersTableVersion)
+	}
+
+	if _, err := store.Pool.Exec(ctx, `delete from workflow_plan_cancellation_answers where plan_id = 'p2'`); err != nil {
+		t.Fatalf("delete the differing row: %v", err)
+	}
+	migrateAbove(t, store, planCancellationAnswersTableVersion-1, planCancellationAnswersTableVersion)
+	requireAnswers(t, "the table once the differing row is gone", tableAnswers(t, store), expectedTable(t, store, answers...))
+	requireAnswers(t, "the column once the differing row is gone", columnAnswers(t, store), column)
+}
+
+// After the migration each writer of either shape runs beside this build, and each answer it keeps
+// reaches the other shape in the same transaction: a column writer's answer becomes a row, with
+// every event it kept, and a table writer's row becomes a member of the column, the plan event
+// alone where the row keeps no other. A write that would give one plan version a second, different
+// answer in either shape is refused and changes neither; writing the same answer again changes
+// nothing. Control: the table writer's row with no event_ids reaches the column without them, as
+// the one-event column writer leaves it, so the comparison tells the two forms apart.
+func TestEachShapeOfAPlanCancellationAnswerReachesTheOtherAfterTheMigration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, planCancellationAnswersTableVersion)
+	makePlanNodes(t, store, "p1")
+	everyColumn := cancellationAnswer{plan: "p1", version: 4, body: `{"cancellations":[{"task":"a","reason":"r4"}]}`, record: `{"v":4}`, eventID: 14, ids: []int64{14, 15}}
+	oneColumn := cancellationAnswer{plan: "p1", version: 5, body: `{"cancellations":[{"task":"a","reason":"r5"}]}`, record: `{"v":5}`, eventID: 16}
+	oneTable := cancellationAnswer{plan: "p1", version: 6, body: `{"cancellations":[{"task":"a","reason":"r6"}]}`, record: `{"v":6}`, eventID: 17}
+	everyTable := cancellationAnswer{plan: "p1", version: 7, body: `{"cancellations":[{"task":"a","reason":"r7"}]}`, record: `{"v":7}`, eventID: 18, ids: []int64{18, 19, 20}}
+	everyColumn.writeToColumn(t, store)
+	oneColumn.writeToColumn(t, store)
+	oneTable.writeToTable(t, store)
+	everyTable.writeToTable(t, store)
+	all := []cancellationAnswer{everyColumn, oneColumn, oneTable, everyTable}
+	requireAnswers(t, "the table", tableAnswers(t, store), expectedTable(t, store, all...))
+	requireAnswers(t, "the column", columnAnswers(t, store), expectedColumn(t, store, all...))
+
+	everyColumn.writeToColumn(t, store)
+	oneTable.writeToColumn(t, store)
+	requireAnswers(t, "the table after the same answers again", tableAnswers(t, store), expectedTable(t, store, all...))
+	requireAnswers(t, "the column after the same answers again", columnAnswers(t, store), expectedColumn(t, store, all...))
+
+	for _, second := range []cancellationAnswer{
+		{plan: "p1", version: 4, body: everyColumn.body, record: `{"v":"other"}`, eventID: 14, ids: []int64{14, 15}},
+		{plan: "p1", version: 6, body: oneTable.body, record: oneTable.record, eventID: 17, ids: []int64{17, 99}},
+	} {
+		var err error
+		if _, err = store.Pool.Exec(ctx, columnWriterEveryEvent, second.plan, second.version, second.body, second.record, second.eventID, second.ids); err == nil {
+			t.Errorf("the column took a second, different answer for %s version %d", second.plan, second.version)
+		} else if !strings.Contains(err.Error(), second.plan) || !strings.Contains(err.Error(), strconv.FormatInt(second.version, 10)) {
+			t.Errorf("the refusal %q does not name %s version %d", err, second.plan, second.version)
+		}
+	}
+	if err := (cancellationAnswer{plan: "p1", version: 5, body: oneColumn.body, record: `{"v":"other"}`, eventID: 16}).tryTable(store); err == nil {
+		t.Errorf("the table took a second, different answer for p1 version 5")
+	}
+	if _, err := store.Pool.Exec(ctx, `update workflow_plan_cancellation_answers set answer = '{"v":"other"}' where plan_id = 'p1' and plan_version = 7`); err == nil {
+		t.Errorf("the table let p1 version 7's row change its answer")
+	} else if !strings.Contains(err.Error(), "p1") || !strings.Contains(err.Error(), "7") {
+		t.Errorf("the refusal %q does not name p1 version 7", err)
+	}
+	requireAnswers(t, "the table after the refused writes", tableAnswers(t, store), expectedTable(t, store, all...))
+	requireAnswers(t, "the column after the refused writes", columnAnswers(t, store), expectedColumn(t, store, all...))
+}
+
+// The migration's down file gives the column every answer the table holds, also one the table
+// took while its writes reached no trigger (a replica session, as a logical replica's apply or a
+// restore runs), and then drops the table, its triggers and their functions, so a column writer
+// writes as it did before the migration. The up file run again rebuilds the same table. Control:
+// before the down file the column lacks the answer written past the triggers.
+func TestThePlanCancellationAnswersTablesDownFileHandsEveryAnswerBackToTheColumn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, planCancellationAnswersTableVersion-1)
+	makePlanNodes(t, store, "p1", "p2")
+	answers := sampleAnswers()
+	for _, answer := range answers {
+		answer.writeToColumn(t, store)
+	}
+	migrateAbove(t, store, planCancellationAnswersTableVersion-1, planCancellationAnswersTableVersion)
+	viaTable := cancellationAnswer{plan: "p1", version: 8, body: `{"cancellations":[{"task":"b","reason":"r8"}]}`, record: `{"v":8}`, eventID: 30, ids: []int64{30, 31}}
+	viaTable.writeToTable(t, store)
+	pastTriggers := cancellationAnswer{plan: "p2", version: 9, body: `{"cancellations":[{"task":"c","reason":"r9"}]}`, record: `{"v":9}`, eventID: 32}
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `set session_replication_role = replica`); err != nil {
+		t.Fatalf("enter a replica session: %v", err)
+	}
+	if _, err := conn.Exec(ctx, tableWriterOneEvent, pastTriggers.plan, pastTriggers.version, pastTriggers.body, pastTriggers.record, pastTriggers.eventID); err != nil {
+		t.Fatalf("write past the triggers: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `reset session_replication_role`); err != nil {
+		t.Fatalf("leave the replica session: %v", err)
+	}
+	conn.Release()
+	all := append(slices.Clone(answers), viaTable, pastTriggers)
+	if column := columnAnswers(t, store); slices.Equal(column, expectedColumn(t, store, all...)) {
+		t.Fatalf("the column holds the answer written past the triggers before the down file ran")
+	}
+	table := tableAnswers(t, store)
+	requireAnswers(t, "the table before the down file", table, expectedTable(t, store, all...))
+
+	if _, err := store.Pool.Exec(ctx, readMigrationText(t, planCancellationAnswersTableMigration+".down.sql")); err != nil {
+		t.Fatalf("run %s.down.sql: %v", planCancellationAnswersTableMigration, err)
+	}
+	if tableExists(t, store, "workflow_plan_cancellation_answers") {
+		t.Fatalf("workflow_plan_cancellation_answers survived its down file")
+	}
+	requireAnswers(t, "the column after the down file", columnAnswers(t, store), expectedColumn(t, store, all...))
+	later := cancellationAnswer{plan: "p1", version: 10, body: `{"cancellations":[{"task":"d","reason":"r10"}]}`, record: `{"v":10}`, eventID: 33, ids: []int64{33}}
+	later.writeToColumn(t, store)
+
+	if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = $1", planCancellationAnswersTableVersion); err != nil {
+		t.Fatalf("delete the version row after the down file: %v", err)
+	}
+	migrateAbove(t, store, planCancellationAnswersTableVersion-1, planCancellationAnswersTableVersion)
+	requireAnswers(t, "the table after the up file again", tableAnswers(t, store), expectedTable(t, store, append(all, later)...))
+}
+
+// A database that recorded the other text of 20261225092611, which made the table and no column,
+// is refused at boot by this set, before anything is written: the shipped file of that version
+// names no replaces line for it, and the refusal names the version. The migration converts such a
+// database once a runner accepts its recorded row, as a replaces line in 20261225092611 would let it:
+// it adds the column and event_ids, keeps each row with no events but its plan event, gives each to
+// the column, and keeps both shapes in step after. Control: the refused run and the accepted one
+// differ only in the identity the version table records.
+func TestADatabaseThatRanTheOtherTextIsRefusedAtBootAndTheMigrationConvertsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, planCancellationAnswersColumnVersion-1)
+	if _, err := store.Pool.Exec(ctx, tableShapeOfTheOtherText); err != nil {
+		t.Fatalf("make the other text's table: %v", err)
+	}
+	migrateAbove(t, store, planCancellationAnswersColumnVersion, planCancellationAnswersTableVersion-1)
+	column := migrationNamed(t, "20261225092611_plan_cancellation_answers")
+	if _, err := store.Pool.Exec(ctx, `insert into schema_migrations (version, name, checksum, applied_checksum) values ($1, $2, $3, $3)`,
+		planCancellationAnswersColumnVersion, column.Name, otherTextChecksum); err != nil {
+		t.Fatalf("record the other text: %v", err)
+	}
+	makePlanNodes(t, store, "p1", "p2")
+	rows := []cancellationAnswer{
+		{plan: "p1", version: 0, body: `{"cancellations":[{"task":"drop","reason":"r0"}]}`, record: `{"v":0}`, eventID: 3},
+		{plan: "p2", version: 2, body: `{"cancellations":[{"task":"drop","reason":"r2"}]}`, record: `{"v":2}`, eventID: 4},
+	}
+	for _, row := range rows {
+		row.writeToTable(t, store)
+	}
+	table := tableAnswers(t, store)
+	requireAnswers(t, "the other text's table", table, expectedTable(t, store, rows...))
+	hasColumn := func() bool {
+		t.Helper()
+		var has bool
+		if err := store.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+			where attrelid = 'workflow_nodes'::regclass and attname = 'plan_cancellation_answers' and not attisdropped)`).Scan(&has); err != nil {
+			t.Fatalf("look for the column: %v", err)
+		}
+		return has
+	}
+
+	err := store.Migrate(ctx)
+	if !pgmigrate.IsRefusal(err) || !strings.Contains(err.Error(), "version "+strconv.Itoa(planCancellationAnswersColumnVersion)+" is recorded as") {
+		t.Fatalf("migrate over the other text = %v; want the refusal of version %d", err, planCancellationAnswersColumnVersion)
+	}
+	requireAnswers(t, "the table after the refusal", tableAnswers(t, store), table)
+	if hasColumn() || recordedVersion(t, store, planCancellationAnswersTableVersion) {
+		t.Fatalf("the refused boot added the column or recorded %d", planCancellationAnswersTableVersion)
+	}
+
+	if _, err := store.Pool.Exec(ctx, `update schema_migrations set checksum = $2, applied_checksum = $2 where version = $1`,
+		planCancellationAnswersColumnVersion, column.Checksum); err != nil {
+		t.Fatalf("record the shipped identity: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate once the runner accepts the recorded row: %v", err)
+	}
+	if !hasColumn() {
+		t.Fatalf("the migration added no column")
+	}
+	requireAnswers(t, "the table after the migration", tableAnswers(t, store), table)
+	requireAnswers(t, "the column after the migration", columnAnswers(t, store), expectedColumn(t, store, rows...))
+	later := cancellationAnswer{plan: "p1", version: 1, body: `{"cancellations":[{"task":"x","reason":"r1"}]}`, record: `{"v":1}`, eventID: 8, ids: []int64{8, 9}}
+	later.writeToColumn(t, store)
+	requireAnswers(t, "the table after a column write", tableAnswers(t, store), expectedTable(t, store, append(rows, later)...))
+}
+
+func migrationNamed(t *testing.T, stem string) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range shippedMigrations(t) {
+		if migration.Name == stem+".up.sql" {
+			return migration
+		}
+	}
+	t.Fatalf("the shipped set holds no %s.up.sql", stem)
+	return pgmigrate.Migration{}
+}
