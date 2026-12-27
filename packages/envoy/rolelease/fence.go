@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -20,26 +21,32 @@ const (
 type TurnKind string
 
 // A turn is a writer's short lease on F(R); a release ends the turn whose sequence it names; a
-// fence is a move's or a recovery's, taken over a live turn. A commit mark says only that the lease
-// of its activation was committed. It outlives every original that the activation imported, so a
-// recovery that finds no lease finds in it that there was one.
+// fence is a move's or a recovery's, taken over a live turn. A commit mark says only that the role has, or
+// had, a lease: that of its activation, or the one that a recovery proved. It outlives every original that
+// the activation imported, so a recovery that finds no lease finds in it that there was one. An unknown
+// mark stops the old path as a commit mark does and proves nothing: a recovery of the lease bucket could
+// not tell whether the role had a lease.
 const (
 	TurnTake    TurnKind = "turn"
 	TurnRelease TurnKind = "release"
 	TurnFence   TurnKind = "fence"
 	TurnCommit  TurnKind = "commit"
+	TurnUnknown TurnKind = "unknown"
 )
 
 // RoleTurn is a message on F(R) as its writer stated it. A turn names its writer and its stated
 // duration, the bound of one write step plus a margin; its end is its server-stored time plus that
-// duration. A release names its writer and the sequence of the turn it releases. A fence and a
-// commit mark name their activation id.
+// duration. A release names its writer and the sequence of the turn, the fence or the unknown mark that it
+// releases. A fence and an activation's commit mark name their activation id. An unknown mark, and the
+// commit mark that a recovery stores for a role that it proved, name in Generation the one that the
+// recovery opened, since no activation stands behind them.
 type RoleTurn struct {
 	Kind         TurnKind
 	Writer       string
 	Duration     time.Duration
 	Releases     uint64
 	ActivationID string
+	Generation   uint64
 }
 
 // EndsAt is the end of a turn stored at storedAt.
@@ -51,6 +58,7 @@ type roleTurnWire struct {
 	DurationMS   *uint64 `json:"duration_ms,omitzero"`
 	Releases     *uint64 `json:"releases,omitzero"`
 	ActivationID *string `json:"activation_id,omitzero"`
+	Generation   *uint64 `json:"generation,omitzero"`
 }
 
 // EncodeRoleTurn encodes a message of F(R). It refuses a message that DecodeRoleTurn would refuse.
@@ -67,6 +75,9 @@ func EncodeRoleTurn(turn RoleTurn) ([]byte, error) {
 	}
 	if turn.ActivationID != "" {
 		wire.ActivationID = new(turn.ActivationID)
+	}
+	if turn.Generation != 0 {
+		wire.Generation = new(turn.Generation)
 	}
 	data, err := encodeCanonical(wire)
 	if err != nil {
@@ -99,19 +110,29 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 			c.fail("member \"duration_ms\" is %d, above the longest duration of %d", ms, longestTurnMS)
 		}
 		turn.Duration = time.Duration(ms) * time.Millisecond
-		if wire.Releases != nil || wire.ActivationID != nil {
-			c.fail("a turn names no released turn and no activation")
+		if wire.Releases != nil || wire.ActivationID != nil || wire.Generation != nil {
+			c.fail("a turn names no released turn, no activation and no generation")
 		}
 	case TurnRelease:
 		turn.Writer = c.text("writer", wire.Writer)
 		turn.Releases = c.counter("releases", wire.Releases, 1)
-		if wire.DurationMS != nil || wire.ActivationID != nil {
-			c.fail("a release names no duration and no activation")
+		if wire.DurationMS != nil || wire.ActivationID != nil || wire.Generation != nil {
+			c.fail("a release names no duration, no activation and no generation")
 		}
-	case TurnFence, TurnCommit:
-		turn.ActivationID = c.hex("activation_id", wire.ActivationID, 32)
+	case TurnFence, TurnCommit, TurnUnknown:
+		if turn.Kind == TurnUnknown || turn.Kind == TurnCommit && wire.Generation != nil {
+			turn.Generation = c.generation("generation", wire.Generation)
+			if wire.ActivationID != nil {
+				c.fail("a recovery's %s mark names an activation", turn.Kind)
+			}
+		} else {
+			turn.ActivationID = c.hex("activation_id", wire.ActivationID, 32)
+			if wire.Generation != nil {
+				c.fail("a %s names a generation", turn.Kind)
+			}
+		}
 		if wire.Writer != nil || wire.DurationMS != nil || wire.Releases != nil {
-			c.fail("a %s names only its activation", turn.Kind)
+			c.fail("a %s names a writer, a duration or a released turn", turn.Kind)
 		}
 	default:
 		c.fail("member \"kind\" is %q, no message of a role fence", turn.Kind)
@@ -123,12 +144,14 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 }
 
 // RoleTurnWrite describes a message of the role fence on its subject F(R): a turn, its release, a
-// fence or a commit mark, conditioned on the subject's last sequence being expect: for a turn or a
-// fence the sequence that the writer read and the decision admitted, for a release its own turn's and
-// for a mark its own fence's. It is outside the registry of write kinds: a refused turn is a turn not
-// taken, which its writer acquires again from a new read of F(R); a refused release leaves its turn
-// to end at its stated end; a refused fence is read again and retried within the move's deadline, or
-// while the recovery's guard stands; and a refused mark is decided again by DecideCommitMark.
+// fence, a commit mark or an unknown mark, conditioned on the subject's last sequence being expect: for a
+// turn or a fence the sequence that the writer read and the decision admitted, for a release its own
+// turn's, for an activation's mark its own fence's and for a recovery's mark the one that it read. It is
+// outside the registry of write kinds: a refused turn is a turn not taken, which its writer acquires again
+// from a new read of F(R); a refused release leaves its turn to end at its stated end; a refused fence is
+// read again and retried within the move's deadline, or while the recovery's guard stands; a refused
+// activation's mark is decided again by DecideCommitMark; and a refused recovery's mark is decided again
+// from a new read.
 func RoleTurnWrite(subject string, turn RoleTurn, expect uint64) (Publish, error) {
 	body, err := EncodeRoleTurn(turn)
 	if err != nil {
@@ -145,12 +168,29 @@ func RoleTurnWrite(subject string, turn RoleTurn, expect uint64) (Publish, error
 		kind = WriteMoveFence
 	case TurnCommit:
 		kind, id = WriteCommitMark, CommitMarkID(turn.ActivationID)
+		if turn.ActivationID == "" {
+			id = RecoveryMarkID(turn.Generation, strings.TrimPrefix(subject, roleFenceSubject))
+		}
+	case TurnUnknown:
+		kind, id = WriteUnknownMark, UnknownMarkID(turn.Generation, strings.TrimPrefix(subject, roleFenceSubject))
 	}
 	return NewPublish(kind, subject, id, nil, body).WithExpectedLastSubjectSequence(expect), nil
 }
 
 // CommitMarkID is the message id of an activation's commit mark.
 func CommitMarkID(activationID string) string { return "role-commit:" + activationID }
+
+// RecoveryMarkID is the message id of the commit mark that the recovery into generation stores for role. It
+// names both, so that one recovery repeats no mark and the next one, or another role's, is not taken for a
+// repeat.
+func RecoveryMarkID(generation uint64, role string) string {
+	return "role-commit:" + generationToken(generation) + ":" + role
+}
+
+// UnknownMarkID is the message id of the unknown mark that the recovery into generation stores for role.
+func UnknownMarkID(generation uint64, role string) string {
+	return "role-unknown:" + generationToken(generation) + ":" + role
+}
 
 // StoredTurn is a message of F(R) as the leader stored it.
 type StoredTurn struct {
@@ -195,10 +235,11 @@ func (l FenceLog) Last() FenceRead {
 	return FenceRead{Subject: l.Subject, Sequence: last.Sequence, Message: &last.RoleTurn, StoredAt: last.StoredAt}
 }
 
-// Find returns the last message of kind that names activationID, or nil.
+// Find returns the last message of kind that names activationID, or nil. It never finds a recovery's mark,
+// which names no activation.
 func (l FenceLog) Find(kind TurnKind, activationID string) *StoredTurn {
 	for _, m := range slices.Backward(l.Messages) {
-		if m.Kind == kind && m.ActivationID == activationID {
+		if m.Kind == kind && activationID != "" && m.ActivationID == activationID {
 			return &m
 		}
 	}

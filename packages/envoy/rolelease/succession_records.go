@@ -8,12 +8,20 @@ const SessionCopyTTL = 72 * time.Hour
 
 // SuccessionLink is a succession link from Successor back to Predecessor, stored at
 // link.<successor>.<predecessor> in envoy_role_succession: its creation time and its recorded end,
-// which the sweep writes back. A link that does not decode permits no read and no delete.
+// which the sweep writes back. A link that a take made in place of an ended one, whose row was still
+// there, keeps in FirstCreatedAt when the first of these links was made and in PriorEnd the end of the one
+// before it; both are zero otherwise. Final says that the end can no longer move, so that a lost
+// checkpoint revives no link. RowUntil is until when the row of an ended link stays, zero while nobody
+// has written it. A link that does not decode permits no read and no delete.
 type SuccessionLink struct {
-	Successor   string
-	Predecessor string
-	CreatedAt   time.Time
-	End         time.Time
+	Successor      string
+	Predecessor    string
+	CreatedAt      time.Time
+	End            time.Time
+	FirstCreatedAt time.Time
+	PriorEnd       time.Time
+	RowUntil       time.Time
+	Final          bool
 }
 
 // SuccessionCheckpoint is the succession bucket's sweep checkpoint, at the reserved key checkpoint:
@@ -40,10 +48,14 @@ const (
 )
 
 type successionLinkWire struct {
-	Successor   *string `json:"successor,omitzero"`
-	Predecessor *string `json:"predecessor,omitzero"`
-	CreatedAt   *string `json:"created_at,omitzero"`
-	End         *string `json:"end,omitzero"`
+	Successor      *string `json:"successor,omitzero"`
+	Predecessor    *string `json:"predecessor,omitzero"`
+	CreatedAt      *string `json:"created_at,omitzero"`
+	End            *string `json:"end,omitzero"`
+	FirstCreatedAt *string `json:"first_created_at,omitzero"`
+	PriorEnd       *string `json:"prior_end,omitzero"`
+	RowUntil       *string `json:"row_until,omitzero"`
+	Final          *bool   `json:"final,omitzero"`
 }
 
 type successionCheckpointWire struct {
@@ -56,12 +68,19 @@ type successionCheckpointWire struct {
 // EncodeSuccessionLink encodes the link stored at key. It refuses a link that DecodeSuccessionLink
 // would refuse.
 func EncodeSuccessionLink(key string, link SuccessionLink) ([]byte, error) {
-	data, err := encodeCanonical(successionLinkWire{
-		Successor:   new(link.Successor),
-		Predecessor: new(link.Predecessor),
-		CreatedAt:   new(formatFixedTime(link.CreatedAt)),
-		End:         new(formatFixedTime(link.End)),
-	})
+	wire := successionLinkWire{
+		Successor:      new(link.Successor),
+		Predecessor:    new(link.Predecessor),
+		CreatedAt:      new(formatFixedTime(link.CreatedAt)),
+		End:            new(formatFixedTime(link.End)),
+		FirstCreatedAt: optionalTime(link.FirstCreatedAt),
+		PriorEnd:       optionalTime(link.PriorEnd),
+		RowUntil:       optionalTime(link.RowUntil),
+	}
+	if link.Final {
+		wire.Final = new(true)
+	}
+	data, err := encodeCanonical(wire)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +90,16 @@ func EncodeSuccessionLink(key string, link SuccessionLink) ([]byte, error) {
 	return data, nil
 }
 
+func optionalTime(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	return new(formatFixedTime(t))
+}
+
 // DecodeSuccessionLink strictly decodes the link stored at key: its sessions are its key's, and its
-// end is no earlier than its creation.
+// end is no earlier than its creation. The first creation and the prior end stand together and in the
+// order in which they happened, and a final end names until when its row stays.
 func DecodeSuccessionLink(key string, data []byte) (SuccessionLink, error) {
 	info, err := keyOf(KindSuccessionLink, key)
 	if err != nil {
@@ -89,6 +116,16 @@ func DecodeSuccessionLink(key string, data []byte) (SuccessionLink, error) {
 		Predecessor: c.text("predecessor", wire.Predecessor),
 		CreatedAt:   c.time("created_at", wire.CreatedAt),
 		End:         c.time("end", wire.End),
+		Final:       c.flag("final", wire.Final),
+	}
+	for _, optional := range []struct {
+		member string
+		value  *string
+		to     *time.Time
+	}{{"first_created_at", wire.FirstCreatedAt, &link.FirstCreatedAt}, {"prior_end", wire.PriorEnd, &link.PriorEnd}, {"row_until", wire.RowUntil, &link.RowUntil}} {
+		if optional.value != nil {
+			*optional.to = c.time(optional.member, optional.value)
+		}
 	}
 	switch {
 	case c.err != nil:
@@ -96,6 +133,14 @@ func DecodeSuccessionLink(key string, data []byte) (SuccessionLink, error) {
 		c.fail("the link names %s to %s, and its key %s to %s", link.Successor, link.Predecessor, successor, predecessor)
 	case link.End.Before(link.CreatedAt):
 		c.fail("the link ends before its creation")
+	case (wire.FirstCreatedAt == nil) != (wire.PriorEnd == nil):
+		c.fail("the first creation of a replaced link and the end of the link that it replaced stand only together")
+	case wire.PriorEnd != nil && (link.PriorEnd.Before(link.FirstCreatedAt) || link.CreatedAt.Before(link.PriorEnd)):
+		c.fail("the replaced link ended at %s, outside %s to %s", *wire.PriorEnd, *wire.FirstCreatedAt, *wire.CreatedAt)
+	case wire.RowUntil != nil && link.RowUntil.Before(link.End):
+		c.fail("the link's row leaves before the link's end")
+	case link.Final && wire.RowUntil == nil:
+		c.fail("the link's end is final, and it does not say until when its row stays")
 	}
 	if c.err != nil {
 		return SuccessionLink{}, c.err

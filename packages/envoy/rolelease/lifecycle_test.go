@@ -207,9 +207,9 @@ func lifeClaim(ctx context.Context, b *leasetest.Bucket, presence rolelease.Pres
 }
 
 func lifeClaimRequest(session, process string, mode rolelease.ClaimMode) rolelease.ClaimRequest {
-	return rolelease.ClaimRequest{
-		Session: session, ClientInstanceID: process, Context: clContext(5), Projects: []string{recProject, s2Bravo}, Mode: mode, Coordinator: true,
-	}
+	return claimIn(rolelease.ClaimRequest{
+		Session: session, ClientInstanceID: process, Projects: []string{recProject, s2Bravo}, Mode: mode, Coordinator: true,
+	}, 5)
 }
 
 func lifeNextClaim(ctx context.Context, b *leasetest.Bucket, presence *leasetest.Presence, issued []rolelease.Pair) error {

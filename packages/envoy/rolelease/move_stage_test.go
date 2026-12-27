@@ -56,7 +56,8 @@ func s3HeldBy(b *leasetest.Bucket, lease rolelease.RoleRecord, holder rolelease.
 	}
 	active := *lease.Lease.Active
 	active.Pair = holder.Pair
-	active.Holder = &rolelease.Holder{Session: holder.Session, ClientInstanceID: holder.Process, LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(time.Now().UTC())}
+	held := clHolder(holder.Session, holder.Process, 1, time.Now().UTC())
+	active.Holder = &held
 	return s3PutLease(b, rolelease.Lease{Generation: lease.Lease.Generation, Role: lease.Lease.Role, Active: &active})
 }
 
@@ -660,7 +661,8 @@ func s3StageFaults(real s3Impl) []recFault[s3Impl] {
 					active.Holder = nil
 					if a.Holder != nil {
 						active.Pair = a.Holder.Pair
-						active.Holder = &rolelease.Holder{Session: a.Holder.Session, ClientInstanceID: a.Holder.Process, LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(recNow)}
+						held := clHolder(a.Holder.Session, a.Holder.Process, 1, recNow)
+						active.Holder = &held
 					}
 					a.Lease.Lease.Active = &active
 				}

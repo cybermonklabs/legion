@@ -1,7 +1,9 @@
 package rolelease
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -47,14 +49,27 @@ func (t *RecordTime) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Lease is the strict value of the key lease.<generation>.<role>: exactly one of Activating and
-// Active. Activating grants no holder, epoch or position authority; only Active does. Generation
+// Lease is the strict value of the key lease.<generation>.<role>: Activating, Active, Active beside
+// Undecided, or Undecided alone. Activating grants no holder, epoch or position authority; only Active
+// does. Undecided alone is no lease, grants no epoch and proves nothing. Generation
 // and Role repeat the key's tokens, and a value whose tokens differ from its key's refuses.
 type Lease struct {
 	Generation uint64      `json:"generation"`
 	Role       string      `json:"role"`
 	Activating *Activating `json:"activating,omitzero"`
 	Active     *Active     `json:"active,omitzero"`
+	Undecided  *Undecided  `json:"undecided,omitzero"`
+}
+
+// Undecided marks a role that no recovery could decide, because no build reads one message: the copy at
+// Sequence of the mailbox stream, or an old-lane message of the notification stream that the look for a
+// staged or imported copy met. StreamID says which. While the mark stands, both of the role's paths are
+// closed. PossibleLoss is whether a recovery that set or carried the mark can have lost a record. Once
+// true it stays true, since the role is then decided as in such a recovery.
+type Undecided struct {
+	StreamID     string `json:"stream_id"`
+	Sequence     uint64 `json:"sequence"`
+	PossibleLoss bool   `json:"possible_loss"`
 }
 
 // Mover names who prepared an Activating lease: the operator's cohort cut or the role service's
@@ -178,7 +193,37 @@ type Active struct {
 	PendingImport      *ImportDescriptor       `json:"pending_import,omitzero"`
 	Recovered          *RecoveryRef            `json:"recovered,omitzero"`
 	SweepWatermark     *StreamPosition         `json:"sweep_watermark,omitzero"`
+	OwedLinks          []OwedLink              `json:"owed_links,omitzero"`
 	Projects           map[string]ProjectState `json:"projects"`
+}
+
+// OwedLink is a claim's note that the succession link from the session that took the role back to the one
+// that held it is not decided yet. Every later write of the lease keeps it until the link is written or
+// refused.
+type OwedLink struct {
+	Successor   string     `json:"successor"`
+	Predecessor string     `json:"predecessor"`
+	ClaimedAt   RecordTime `json:"claimed_at"`
+}
+
+// MaxOwedLinks is the most notes of owed links that one lease holds. Notes pile up only while the
+// succession bucket refuses links, and a lease has to stay below the size of one message. Only a take from
+// another session owes a link, so a release, a reap and a claim by the holder's own session never meet the
+// bound.
+const MaxOwedLinks = 16
+
+// ErrOwedLinksFull refuses a take from another session on a lease that already holds MaxOwedLinks notes.
+// The take writes nothing at all, its mark in the holder's suspend record included, and its claim is
+// answered unavailable.
+var ErrOwedLinksFull = errors.New("rolelease: the lease already owes the most succession links that it holds")
+
+// RoomForOwedLink is ErrOwedLinksFull where the lease holds no room for the note of one more take. A take
+// asks it before its first write, since the mark in the suspend record comes before the lease.
+func (a *Active) RoomForOwedLink() error {
+	if len(a.OwedLinks) >= MaxOwedLinks {
+		return fmt.Errorf("%w: %d", ErrOwedLinksFull, len(a.OwedLinks))
+	}
+	return nil
 }
 
 // UnknownContext is what a lease states for the live-push context of a holder that a first move took
@@ -187,14 +232,78 @@ type Active struct {
 const UnknownContext = "unknown"
 
 // Holder is the holder of an Active lease: its session, its stable process identity (empty for
-// an empty-id process of the session), the live-push context of its latest claim or UnknownContext,
-// the time of its last granted claim, and its hand-back mark.
+// an empty-id process of the session), the live-push context of its latest claim or UnknownContext, what
+// that context sees, the time of its last granted claim, and its hand-back mark. Context is nil exactly
+// where the live-push context is unknown.
 type Holder struct {
-	Session          string     `json:"session"`
-	ClientInstanceID string     `json:"client_instance_id"`
-	LivePushContext  string     `json:"live_push_context"`
-	ClaimedAt        RecordTime `json:"claimed_at"`
-	HandBack         *HandBack  `json:"hand_back,omitzero"`
+	Session          string       `json:"session"`
+	ClientInstanceID string       `json:"client_instance_id"`
+	LivePushContext  string       `json:"live_push_context"`
+	Context          *HolderScope `json:"context,omitzero"`
+	ClaimedAt        RecordTime   `json:"claimed_at"`
+	HandBack         *HandBack    `json:"hand_back,omitzero"`
+}
+
+// MaxContextScopeBytes is the longest scope text of a context that a lease records.
+const MaxContextScopeBytes = 64
+
+// HolderScope is what decides what a context sees, as its authenticated claim showed it: the scope, the
+// read-only flag and the projects, each once and in bytewise order. The context's id is a digest that
+// covers them and the session, so they never change for one id.
+type HolderScope struct {
+	Scope    string   `json:"scope"`
+	ReadOnly bool     `json:"read_only"`
+	Projects []string `json:"projects"`
+}
+
+// NewHolderScope returns the scope of a context of session as a lease records it, and the context's id. It
+// refuses what no lease records.
+func NewHolderScope(session, scope string, readOnly bool, projects []string) (string, HolderScope, error) {
+	recorded := HolderScope{Scope: scope, ReadOnly: readOnly, Projects: slices.Compact(slices.Sorted(slices.Values(projects)))}
+	if recorded.Projects == nil {
+		recorded.Projects = []string{}
+	}
+	id, err := native.ContextID(session, scope, readOnly, recorded.Projects)
+	if err == nil {
+		err = recorded.check(session, id)
+	}
+	if err != nil {
+		return "", HolderScope{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	return id, recorded, nil
+}
+
+func (s HolderScope) check(session, context string) error {
+	if !isRecordText(s.Scope) || len(s.Scope) > MaxContextScopeBytes {
+		return fmt.Errorf("the scope %q is not 1 to %d bytes of plain text", s.Scope, MaxContextScopeBytes)
+	}
+	if len(s.Projects) > native.MarkProjectsMax {
+		return fmt.Errorf("the scope names %d projects, more than %d", len(s.Projects), native.MarkProjectsMax)
+	}
+	for n, project := range s.Projects {
+		switch {
+		case !keyProjectPattern.MatchString(project):
+			return fmt.Errorf("the scope names %q, which is no project key", project)
+		case n > 0 && project <= s.Projects[n-1]:
+			return fmt.Errorf("the scope names project %s twice or out of order", project)
+		}
+	}
+	if id, err := native.ContextID(session, s.Scope, s.ReadOnly, s.Projects); err != nil || id != context {
+		return fmt.Errorf("the context %q is not the id of its scope in session %s", context, session)
+	}
+	return nil
+}
+
+func checkHolderContext(session, context string, scope *HolderScope) error {
+	switch known := context != UnknownContext; {
+	case known && !native.ValidContextID(context):
+		return fmt.Errorf("the live-push context %q is not a context id", context)
+	case known != (scope != nil):
+		return fmt.Errorf("the live-push context %q has a scope: %t; every context but an unknown one has it", context, scope != nil)
+	case !known:
+		return nil
+	}
+	return scope.check(session, context)
 }
 
 // PushContext returns the context whose live subject gets the holder's live push, and false while the
@@ -441,15 +550,27 @@ func (l *Lease) check(key string) error {
 	if l.Generation == 0 || l.Generation > MaxGeneration {
 		return c.refuse("the generation %d is not from 1 to 2^26-1", l.Generation)
 	}
+	if u := l.Undecided; u != nil {
+		if err := c.position("undecided", StreamPosition{StreamID: u.StreamID, Sequence: u.Sequence}); err != nil {
+			return err
+		}
+		if u.Sequence == 0 {
+			return c.refuse("the undecided mark names sequence 0")
+		}
+	}
 	switch {
 	case l.Activating != nil && l.Active != nil:
 		return c.refuse("the value is both Activating and Active")
+	case l.Activating != nil && l.Undecided != nil:
+		return c.refuse("an Activating value holds an undecided mark")
 	case l.Activating != nil:
 		return c.activating(l.Activating)
 	case l.Active != nil:
 		return c.active(l.Active)
+	case l.Undecided != nil:
+		return nil
 	default:
-		return c.refuse("the value is neither Activating nor Active")
+		return c.refuse("the value is none of Activating, Active and Undecided")
 	}
 }
 
@@ -588,6 +709,9 @@ func (c leaseCheck) active(a *Active) error {
 			return err
 		}
 	}
+	if err := c.owedLinks(a.OwedLinks); err != nil {
+		return err
+	}
 	for project, state := range a.Projects {
 		if err := c.project(a, project, state); err != nil {
 			return err
@@ -603,14 +727,37 @@ func (c leaseCheck) holder(h *Holder) error {
 	if !isClientInstanceID(h.ClientInstanceID) {
 		return c.refuse("the holder's client_instance_id %q is not a process identity", h.ClientInstanceID)
 	}
-	if _, known := h.PushContext(); known && !native.ValidContextID(h.LivePushContext) {
-		return c.refuse("the live-push context %q is not a context id", h.LivePushContext)
+	if err := checkHolderContext(h.Session, h.LivePushContext, h.Context); err != nil {
+		return c.refuse("the holder: %w", err)
 	}
 	if err := c.time("active/holder/claimed_at", h.ClaimedAt); err != nil {
 		return err
 	}
 	if h.HandBack != nil {
 		return c.time("active/holder/hand_back/age_base", h.HandBack.AgeBase)
+	}
+	return nil
+}
+
+func (c leaseCheck) owedLinks(links []OwedLink) error {
+	switch {
+	case links != nil && len(links) == 0:
+		return c.refuse("the list of owed links is empty; a lease that owes none omits it")
+	case len(links) > MaxOwedLinks:
+		return c.refuse("%w: %d", ErrOwedLinksFull, len(links))
+	}
+	for n, link := range links {
+		if !native.ValidNativeSessionID(link.Successor) || !native.ValidNativeSessionID(link.Predecessor) || link.Successor == link.Predecessor {
+			return c.refuse("the owed link from %q to %q is not between two sessions", link.Successor, link.Predecessor)
+		}
+		if err := c.time("active/owed_links/claimed_at", link.ClaimedAt); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(links[:n], func(o OwedLink) bool {
+			return o.Successor == link.Successor && o.Predecessor == link.Predecessor && time.Time(o.ClaimedAt).Equal(time.Time(link.ClaimedAt))
+		}) {
+			return c.refuse("the owed link from %s to %s stands twice for one claim", link.Successor, link.Predecessor)
+		}
 	}
 	return nil
 }

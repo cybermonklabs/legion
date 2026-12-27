@@ -248,3 +248,38 @@ func TestRecreationEmptiesABucketAndARestoreBringsBackItsOwnCut(t *testing.T) {
 		}
 	})
 }
+
+func TestAPurgeTakesNoVersionAboveTheOneThatItsCallerRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		journal := leasetest.NewJournal()
+		b := leasetest.NewBucket(testBucket, journal)
+		purge := func(key string, through uint64) error {
+			return b.Purge(t.Context(), rolelease.Purge{Bucket: testBucket, Key: key, Through: through, Kind: rolelease.WriteOldPathOpening})
+		}
+		read := b.Put(rolelease.RebuiltClosedKey, []byte("5"))
+		later := b.Put(rolelease.RebuiltClosedKey, []byte("6"))
+		if err := purge(rolelease.RebuiltClosedKey, read); err != nil {
+			t.Fatal(err)
+		}
+		if entry := mustGet(t, b, rolelease.RebuiltClosedKey); entry.Revision != later {
+			t.Errorf("a purge through %d left %+v; want the later put at %d", read, entry, later)
+		}
+		b.SetMaxBytes(1)
+		b.LoseNextAnswer()
+		if err := purge(rolelease.RebuiltClosedKey, later); !errors.Is(err, rolelease.ErrAnswerLost) {
+			t.Errorf("a purge whose answer is lost answers %v", err)
+		}
+		if absent, err := b.Absent(t.Context(), rolelease.RebuiltClosedKey); err != nil || !absent || b.LastSequence() != later {
+			t.Errorf("after its purge the key is absent %t, %v, at sequence %d; want it gone with no message stored", absent, err, b.LastSequence())
+		}
+		if _, ok := b.Peek(rolelease.RebuiltClosedKey); ok {
+			t.Error("the purge left a delete marker")
+		}
+		if err := b.Purge(t.Context(), rolelease.Purge{Bucket: rolelease.SuccessionBucket, Key: rolelease.RebuiltClosedKey, Through: later}); err == nil {
+			t.Error("a purge for another bucket is answered")
+		}
+		if landed := journal.Of(rolelease.WriteOldPathOpening); len(landed) != 2 || landed[1].Keys[0] != rolelease.RebuiltClosedKey {
+			t.Errorf("the journal records the purges %+v", landed)
+		}
+	})
+}

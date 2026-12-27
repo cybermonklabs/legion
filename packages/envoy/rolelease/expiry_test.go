@@ -703,7 +703,8 @@ func TestStaleReceiptSettlesNothing(t *testing.T) {
 	settleStale := s2Real().with(func(i *s2Impl) {
 		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			read = rewriteRead(read, func(l *rolelease.Lease) {
-				l.Active.Holder.Session, l.Active.Holder.ClientInstanceID, l.Active.Pair = req.Session, req.ClientInstanceID, req.Pair
+				taken := holderIn(rolelease.Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, ClaimedAt: l.Active.Holder.ClaimedAt}, 1)
+				l.Active.Holder, l.Active.Pair = &taken, req.Pair
 			})
 			return rolelease.DecideReceipt(read, req, e, scan)
 		}
