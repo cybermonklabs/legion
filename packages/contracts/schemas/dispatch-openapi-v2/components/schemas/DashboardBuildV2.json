@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "build_floor": {
+      "type": "integer"
+    },
     "entry": {
       "type": "string"
     },
@@ -10,7 +13,8 @@
   },
   "required": [
     "entry",
-    "serving"
+    "serving",
+    "build_floor"
   ],
   "type": "object"
 }

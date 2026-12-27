@@ -865,6 +865,19 @@ const dispatchFrameSchemaJSON = `{
               },
               "created_at": {
                 "type": "string"
+              },
+              "error_session_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "shown_as_comment": {
+                "type": "boolean"
               }
             },
             "required": [

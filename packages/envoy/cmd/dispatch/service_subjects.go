@@ -9,9 +9,22 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
+const (
+	privacyStoresSetting    = "DISPATCH_PRIVACY_STORES"
+	listenerAccountsSetting = "DISPATCH_LISTENER_ACCOUNTS"
+)
 
 func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.PrivacyStores, error) {
+	return namedServiceSubjects(privacyStoresSetting, "store", raw, issuers, issuersJudged)
+}
+
+func listenerAccounts(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.ListenerAccounts, error) {
+	return namedServiceSubjects(listenerAccountsSetting, "machine id", raw, issuers, issuersJudged)
+}
+
+func namedServiceSubjects(
+	setting, kind, raw string, issuers []oidc.NamedIssuer, issuersJudged bool,
+) (map[api.ServiceSubject]string, error) {
 	var names, entries []string
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
@@ -22,26 +35,26 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 		entry = strings.TrimSpace(entry)
 		subject, _, _ := strings.Cut(entry, "=")
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
-			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
+			return nil, fmt.Errorf("%s entry %d must be <%s>/<subject> or <%s>/<subject>=<issuer name>", setting, index+1, kind, kind)
 		}
 		names, entries = append(names, name), append(entries, entry)
 	}
 	if len(entries) == 0 || !issuersJudged {
 		return nil, nil
 	}
-	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
+	subjects, err := serviceSubjects(setting, entries, issuers)
 	if err != nil {
 		return nil, err
 	}
-	stores := make(api.PrivacyStores, len(subjects))
+	named := make(map[api.ServiceSubject]string, len(subjects))
 	for index, subject := range subjects {
 		name := names[index]
-		if previous, held := stores[subject]; held && previous != name {
-			return nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
+		if previous, held := named[subject]; held && previous != name {
+			return nil, fmt.Errorf("%s entry for %s %q assigns a service account to more than one %s", setting, kind, name, kind)
 		}
-		stores[subject] = name
+		named[subject] = name
 	}
-	return stores, nil
+	return named, nil
 }
 
 func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]api.ServiceSubject, error) {

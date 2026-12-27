@@ -101,6 +101,7 @@ func readCommentSends(
 		select `+schema.sendFactsSQL("d")+`,
 		       d.state = 'pending' or d.state in `+model.DeliveryTakenStatesSQL+`
 		         or coalesce(d.unknown_result, false) or d.error_session_id is not null
+		         or `+model.WithheldAttemptSQL("d")+`
 		from comment_deliveries d
 		where d.comment_id = $1 and ($2::text[] is null or d.target = any($2))
 		order by d.created_at, d.attempt, d.target

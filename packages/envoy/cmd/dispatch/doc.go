@@ -393,7 +393,7 @@
 //
 // envoy_dispatch_listener_floor_probes_admitted_total{hub} counts the listener floor probes that
 // the NATS hub admitted. A process that presents a service token to the hub probes at its start and
-// every 5 minutes, once release 1's migration has armed the database. A probe is one connection
+// every 5 minutes, once the later release's migration has armed the database. A probe is one connection
 // whose name carries a listener protocol marker below the floor, closed as soon as it is admitted.
 // The auth service of a hub in which the floor is in force refuses it, so any increase means that
 // the hub also admits an old listener. hub is the host and port of the first server that NATS_URLS
@@ -644,9 +644,10 @@
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
 //     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx), and the rows of the
-//     attempts another writer changes, in their sender's order (attemptRowLocks). Also the Inbox's
-//     rows, under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's
-//     dismissals of them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     attempts another writer changes, in their sender's order (attemptRowLocks), and then those of
+//     the attempts that a listener's report can change (reportedSide.lock). Also the Inbox's rows,
+//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's

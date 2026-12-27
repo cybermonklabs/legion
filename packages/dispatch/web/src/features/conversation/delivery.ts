@@ -110,6 +110,14 @@ export function rowAnsweredWithError(row: {
   return row.state === "failed" && row.envelope_id !== null;
 }
 
+export function rowShownAsComment(row: {
+  readonly reply_id: string | null;
+  readonly shown_as_comment?: boolean;
+  readonly state: string;
+}): boolean {
+  return row.shown_as_comment === true && row.state === "sent" && row.reply_id === null;
+}
+
 const unlessRestarted = "unless the session restarted since it was sent";
 
 function insideDuplicateWindow(createdAt: string, now: number): boolean {
@@ -131,6 +139,9 @@ export function resendable(deleted: PostDeletion | null | undefined): boolean {
 }
 
 export const duplicateText = `Delivered by an earlier attempt, so not delivered again ${unlessRestarted}`;
+
+export const shownAsCommentText =
+  "Shown as an ordinary comment. This agent cannot answer side questions until its plugin is updated. To ask now, mention it in a new comment.";
 
 export const endedByDeleteText = "Ended by the post's delete";
 

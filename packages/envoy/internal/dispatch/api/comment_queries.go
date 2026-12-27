@@ -752,7 +752,7 @@ type commentScopes struct {
 	readerBound bool
 }
 
-const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz, null::text, null::boolean`
 
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
@@ -791,7 +791,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	var commentID string
 	var mention model.Mention
 	mentioned := slices.Concat([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-		nil, nil, nil, nil, nil, nil, nil}, afterDelivery)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil}, afterDelivery)
 	var body, block *string
 	var bound pgtype.Bool
 	var scoped []any
@@ -854,7 +854,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]com
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]

@@ -45,6 +45,8 @@ export const commentDeliveryFields = {
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  error_session_id: z.string().nullable().optional(),
+  shown_as_comment: z.boolean().optional(),
 };
 
 export const WrittenCommentDeliverySchema = z.strictObject(commentDeliveryFields).readonly();

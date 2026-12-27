@@ -25,10 +25,11 @@ func deletedSinceTheCut(deletedAt *time.Time, cut asof.Cut) bool {
 
 func leaveOutUndatedAttempts[Attempt any](ctx context.Context, place string, attempts []Attempt, state func(Attempt) string, members []string) {
 	for index, attempt := range attempts {
+		at := place + "/deliveries/" + strconv.Itoa(index) + "/"
+		leaveOut(ctx, at+"error_session_id", at+"shown_as_comment")
 		if state(attempt) != "" {
 			continue
 		}
-		at := place + "/deliveries/" + strconv.Itoa(index) + "/"
 		named := make([]string, len(members))
 		for member := range members {
 			named[member] = at + members[member]

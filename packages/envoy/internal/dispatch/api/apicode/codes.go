@@ -997,10 +997,11 @@ var (
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
 	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
-	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
+	// ServiceCallerRequired refuses a route that only a service may call to an authenticated caller
 	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects. The rule is the api package's
-	// provesServiceAlone (covered_repositories.go).
+	// path, whose set holds the repositories of private projects, by the api package's
+	// provesServiceAlone (covered_repositories.go), and POST /api/v2/delivery-reports, by its list of
+	// listener accounts (delivery_reports.go).
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 

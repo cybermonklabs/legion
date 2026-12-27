@@ -90,6 +90,8 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "deliveries/*/requested_by": "who asked for each delivery",
   "deliveries/*/delivery": "the delivery mode of each delivery",
   "deliveries/*/session_id": "the session of each delivery",
+  "deliveries/*/error_session_id": "which session answered each delivery with an error",
+  "deliveries/*/shown_as_comment": "whether each delivery was shown as an ordinary comment",
   snoozed_until: "snoozes",
   "/items/*/thread": "the threads",
   "/counts/asks_waiting": "the waiting ask count",

@@ -177,6 +177,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/attempt_rows.go":                          {"attemptRowLocks"},
+	"internal/dispatch/api/delivery_reports.go":                      {"lock"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},

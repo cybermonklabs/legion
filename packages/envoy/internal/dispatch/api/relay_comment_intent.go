@@ -208,6 +208,10 @@ func (c *commentRelay) ownerEvent() model.Event {
 	return commentDeliveryReceipt(c.comment, c.actor, model.CommentDelivery{})
 }
 
+func (c *commentRelay) lockRow(ctx context.Context, tx pgx.Tx) error {
+	return lockCommentAttemptTx(ctx, tx, c.intent.PostID, c.intent.Target, c.intent.Attempt)
+}
+
 func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error) {
 	intent := c.intent
 	if c.superseded {
@@ -220,7 +224,7 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 			  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 			  and d.state = 'pending'
 			  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.error_session_id, coalesce(d.shown_as_comment, false)`,
 			intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 			in.attemptState, in.failure, intent.ID,
 		))
@@ -234,6 +238,7 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, kept_sequence = nullif($13::bigint, 0), state = $6, error = $7, duplicate = $8,
+		    shown_as_comment = d.shown_as_comment or $14::boolean,
 		    session_id = case when $10::boolean then $11::text else d.session_id end,
 		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
 		from delivery_intents i
@@ -241,10 +246,10 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		  and d.state = 'pending'
 		  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.error_session_id, coalesce(d.shown_as_comment, false)`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, resolveError, int64(in.keptSequence),
+		answered, sessionID, resolveError, int64(in.keptSequence), in.shown,
 	))
 	return c.settled(row, true), err
 }

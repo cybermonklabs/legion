@@ -32,6 +32,7 @@ type bootConfig struct {
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
 	PrivacyStores                 api.PrivacyStores
+	ListenerAccounts              api.ListenerAccounts
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string

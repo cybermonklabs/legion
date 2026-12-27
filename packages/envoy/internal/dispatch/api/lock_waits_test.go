@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Each lock a request writer of this package takes waits for its holder past the role's default
@@ -80,6 +81,11 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
 		return lockCommentAttemptTx(ctx, tx, comment, "role:reviewer", 1)
 	}
+	reported := func(ctx context.Context, tx pgx.Tx) error {
+		post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message}
+		return sendSchema{}.reportedSide(post.Kind).lock(ctx, tx,
+			listenerwire.DeliveryReport{Post: post, Target: "session:ses_lock_waits", Attempt: 1})
+	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockInboxAgentThreads(ctx, tx, login, []string{message})
@@ -104,6 +110,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
 		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
+		{Name: "a reported message's attempts (reportedSide.lock)", Hold: reported, Wait: reported},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},

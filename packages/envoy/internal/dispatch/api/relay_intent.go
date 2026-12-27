@@ -171,6 +171,7 @@ func (s *server) tryIntent(
 		attemptState:  attemptState,
 		envelopeID:    answer.outcome.envelopeID,
 		keptSequence:  answer.outcome.keptSequence,
+		heldEventID:   answer.outcome.heldEventID,
 		duplicate:     answer.outcome.duplicate,
 		failure:       failure,
 		updateAttempt: true,
@@ -190,6 +191,7 @@ type relayedAttempt interface {
 	answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error)
 	post() listenerwire.DispatchPost
 	ownerEvent() model.Event
+	lockRow(ctx context.Context, tx pgx.Tx) error
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
 	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
 }
@@ -251,6 +253,8 @@ type relaySettle struct {
 	attemptState  string
 	envelopeID    *string
 	keptSequence  uint64
+	heldEventID   string
+	shown         bool
 	duplicate     bool
 	failure       *string
 	updateAttempt bool
@@ -299,6 +303,20 @@ func (s *server) settleRelayIntent(
 		if expired != nil {
 			in.attemptState, in.failure, in.envelopeID, in.keptSequence = model.DeliveryStateFailed, expired, nil, 0
 			intentState, lastError = model.IntentFailed, expired
+		}
+		if in.heldEventID != "" {
+			if err := attempt.lockRow(ctx, tx); err != nil {
+				return model.IntentOutcome{}, err
+			}
+			reported, err := store.ReadDeliveryFrameReport(ctx, tx, attempt.post().ID, in.heldEventID)
+			if err != nil {
+				return model.IntentOutcome{}, err
+			}
+			in.shown = reported.ShownAsComment
+			if reported.WithheldReason != "" {
+				in.attemptState, in.failure, in.envelopeID, in.keptSequence = model.DeliveryStateFailed, &reported.WithheldReason, nil, 0
+				intentState, lastError = model.IntentFailed, in.failure
+			}
 		}
 		row, err := settledAttempt{}, pgx.ErrNoRows
 		if !in.answeredOnly {

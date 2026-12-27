@@ -53,10 +53,11 @@ func (s *server) privacyStoreOf(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
+	subject, proven := provenServiceSubject(caller)
+	if !proven {
 		return "", nil
 	}
-	return s.deps.PrivacyStores[ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}], nil
+	return s.deps.PrivacyStores[subject], nil
 }
 
 func (s *server) requirePrivacyStore(w http.ResponseWriter, r *http.Request, storeName string) bool {

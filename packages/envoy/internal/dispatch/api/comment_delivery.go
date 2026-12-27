@@ -672,7 +672,7 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 	fields := []any{
 		&attempt.CommentID, &attempt.Target, &attempt.Attempt, &attempt.Delivery, &attempt.SessionID,
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
-		&attempt.ReplyID, &attempt.CreatedAt,
+		&attempt.ReplyID, &attempt.CreatedAt, &attempt.ErrorSessionID, &attempt.ShownAsComment,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err
@@ -1140,6 +1140,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		attempt.ErrorSessionID = &actor.ID
 		WriteJSON(w, http.StatusOK, attempt)
 		return
 	}

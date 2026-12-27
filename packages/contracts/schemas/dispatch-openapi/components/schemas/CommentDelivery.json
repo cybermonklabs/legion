@@ -28,6 +28,12 @@
         "string"
       ]
     },
+    "error_session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "reply_id": {
       "type": [
         "null",
@@ -45,6 +51,9 @@
         "null",
         "string"
       ]
+    },
+    "shown_as_comment": {
+      "type": "boolean"
     },
     "state": {
       "type": "string"
@@ -68,7 +77,9 @@
     "error",
     "resolve_error",
     "reply_id",
-    "created_at"
+    "created_at",
+    "error_session_id",
+    "shown_as_comment"
   ],
   "type": "object"
 }

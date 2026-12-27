@@ -28,6 +28,8 @@ export const messageDeliveryFields = {
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
   withdrawn_at: z.string().nullable().optional(),
+  error_session_id: z.string().nullable().optional(),
+  shown_as_comment: z.boolean().optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();

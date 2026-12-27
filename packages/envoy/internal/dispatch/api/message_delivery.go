@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -79,7 +80,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	s.awaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
-		settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, attempt.Attempt)
+		settled, err := s.loadReturnedAttempt(ctx, s.deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}
@@ -400,6 +401,10 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.addAttemptFacts(ctx, tx, &accepted); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -996,6 +1001,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if err := s.addAttemptFacts(r.Context(), tx, &attempt); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		response = attempt
 	case input.Error != nil:
@@ -1010,6 +1019,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		if paired {
 			if err := recordErrorSession(r.Context(), tx, message.ID, address, &actor.ID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := s.addAttemptFacts(r.Context(), tx, &updated); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1226,6 +1239,52 @@ func loadMessageDeliveryAttempt(ctx context.Context, q queryer, messageID string
 	`, messageID, attempt))
 }
 
+func (s *server) loadReturnedAttempt(ctx context.Context, q queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+	loaded, err := loadMessageDeliveryAttempt(ctx, q, messageID, attempt)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	err = s.addAttemptFacts(ctx, q, &loaded)
+	return loaded, err
+}
+
+func (s *server) addAttemptFacts(ctx context.Context, q queryer, attempts ...*model.MessageDelivery) error {
+	if _, atCut := asof.CutFrom(ctx); atCut || len(attempts) == 0 {
+		return nil
+	}
+	paired, err := s.deps.Store.HasColumn(ctx, q, "comment_deliveries", "post_attempt")
+	if err != nil || !paired {
+		return err
+	}
+	type address struct {
+		post    string
+		attempt int
+	}
+	named := make(map[address]*model.MessageDelivery, len(attempts))
+	posts := make([]string, len(attempts))
+	for index, attempt := range attempts {
+		named[address{attempt.MessageID, attempt.Attempt}], posts[index] = attempt, attempt.MessageID
+	}
+	rows, err := q.Query(ctx, `
+		select comment_id::text, post_attempt, error_session_id, coalesce(shown_as_comment, false)
+		from comment_deliveries
+		where comment_id = any($1::uuid[]) and post_attempt is not null and (error_session_id is not null or shown_as_comment)
+	`, posts)
+	if err != nil {
+		return err
+	}
+	var at address
+	var errorSession *string
+	var shown bool
+	_, err = pgx.ForEachRow(rows, []any{&at.post, &at.attempt, &errorSession, &shown}, func() error {
+		if attempt := named[at]; attempt != nil {
+			attempt.ErrorSessionID, attempt.ShownAsComment = errorSession, shown
+		}
+		return nil
+	})
+	return err
+}
+
 func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
 	deliveries := make(map[string][]model.MessageDelivery, len(messageIDs))
 	for _, id := range messageIDs {
@@ -1249,7 +1308,16 @@ func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageID
 		}
 		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
 	}
-	return deliveries, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var loaded []*model.MessageDelivery
+	for _, attempts := range deliveries {
+		for index := range attempts {
+			loaded = append(loaded, &attempts[index])
+		}
+	}
+	return deliveries, s.addAttemptFacts(ctx, q, loaded...)
 }
 
 func (s *server) hydrateWrittenMessage(ctx context.Context, q queryer, message *model.Message) error {
