@@ -2,14 +2,19 @@ package bus
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,10 +124,30 @@ func endedWrites() []endedCall {
 			_, err := c.client.PublishCursorAt(ctx, endedSubject, []byte("next"), 1)
 			return err
 		}},
+		{"a stored publish with a message id, which the bus sends again on an ordinary client", func(ctx context.Context, c *endedCase) error {
+			_, err := c.client.publishStoredRaw(ctx, endedSubject, []byte("next"), nats.Header{nats.MsgIdHdr: []string{rand.Text()}})
+			return err
+		}},
 		{"RequestOnConnection of UpdateWithin", func(ctx context.Context, c *endedCase) error {
 			_, err := RequestOnConnection(ctx, c.client, func(bound context.Context) (uint64, error) {
 				return c.kv.UpdateWithin(bound, "key", []byte("next"), 1)
 			})
+			return err
+		}},
+		{"UpdateWithin under its caller's watch, as inside RequestOnConnection", func(ctx context.Context, c *endedCase) error {
+			_, err := c.kv.UpdateWithin(context.WithValue(ctx, watchedRequestKey{}, true), "key", []byte("next"), 1)
+			return err
+		}},
+		{"BoundedOn of UpdateWithin", func(ctx context.Context, c *endedCase) error {
+			_, _, err := BoundedOn(ctx, c.kv, func() (uint64, error) { return c.kv.UpdateWithin(ctx, "key", []byte("next"), 1) })
+			return err
+		}},
+		{"BoundedOn of Update", func(ctx context.Context, c *endedCase) error {
+			_, _, err := BoundedOn(ctx, c.kv, func() (uint64, error) { return c.kv.Update("key", []byte("next"), 1) })
+			return err
+		}},
+		{"BoundedOnConnection of UpdateWithin", func(ctx context.Context, c *endedCase) error {
+			_, _, err := BoundedOnConnection(ctx, c.client, func() (uint64, error) { return c.kv.UpdateWithin(ctx, "key", []byte("next"), 1) })
 			return err
 		}},
 		{"RequestOnConnection of PublishCursorAt", func(ctx context.Context, c *endedCase) error {
@@ -167,6 +192,10 @@ func endedReads() []endedCall {
 			_, err := RequestOnConnection(ctx, c.client, func(bound context.Context) (*nats.Msg, error) { return streamInfo(bound, c) })
 			return err
 		}},
+		{"BoundedOn of GetFromLeader", func(ctx context.Context, c *endedCase) error {
+			_, _, err := BoundedOn(ctx, c.kv, func() (nats.KeyValueEntry, error) { return c.kv.GetFromLeader(ctx, "key") })
+			return err
+		}},
 		{"RequestOnConnection with a lock held", func(ctx context.Context, c *endedCase) error {
 			_, err := RequestOnConnection(WithLockHeld(ctx), c.client, func(bound context.Context) (*nats.Msg, error) { return streamInfo(bound, c) })
 			return err
@@ -180,6 +209,21 @@ func endedReads() []endedCall {
 
 // saysEnded reports whether err is ErrConnectionEnded and neither a loss that a caller waits out nor
 // a write that the server may have stored.
+// endedHandleReads are reads through the JetStream handle of the client, which the client no longer
+// names once its owner has closed it.
+func endedHandleReads() []endedCall {
+	return []endedCall{
+		{"StreamInfo", func(ctx context.Context, c *endedCase) error {
+			_, err := c.client.JS().StreamInfo(endedStream, nats.Context(ctx))
+			return err
+		}},
+		{"OpenKeyValue", func(ctx context.Context, c *endedCase) error {
+			_, err := OpenKeyValue(ctx, c.client.Connection(), c.client.JS(), endedBucket)
+			return err
+		}},
+	}
+}
+
 func saysEnded(err error) bool {
 	return errors.Is(err, ErrConnectionEnded) && !errors.Is(err, ErrRequestLostWithConnection) && !errors.Is(err, ErrUnacknowledged)
 }
@@ -271,9 +315,170 @@ func TestAWriteInFlightWhenAClientWithoutReconnectDropsAnswersUnacknowledged(t *
 	}
 }
 
+// RequestOnConnection waits for its request's own answer once the drop is seen, however long that takes,
+// since only that answer says whether the server may hold a write.
+func TestARequestThatADropCutsOffIsWaitedForUntilItsOwnAnswer(t *testing.T) {
+	t.Parallel()
+	c := startEndedCase(t, WithoutReconnect())
+	held := c.proxy.WithholdPublishAck(endedStream, 2)
+	seen, answer := make(chan struct{}), make(chan struct{})
+	answered := make(chan error, 1)
+	ctx := testwait.Context(t)
+	go func() {
+		_, err := RequestOnConnection(ctx, c.client, func(bound context.Context) (uint64, error) {
+			revision, err := c.kv.UpdateWithin(bound, "key", []byte("next"), 1)
+			<-bound.Done()
+			close(seen)
+			<-answer
+			return revision, err
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the write's acknowledgement to be held", held.Held())
+	c.proxy.Cut()
+	testwait.Receive(t, "the request to see the drop", seen)
+	testwait.Quiet(t, "the answer of RequestOnConnection", answered, 50*time.Millisecond,
+		"an answer that comes too early is the fault, and nothing in the client marks that it goes on waiting")
+	close(answer)
+	if err := testwait.Receive(t, "the answer of RequestOnConnection", answered); !errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrConnectionEnded) {
+		t.Errorf("RequestOnConnection of the write that the drop cut off = %v, want ErrUnacknowledged and not ErrConnectionEnded", err)
+	}
+}
+
+// Without a reconnect there is nothing to recover: a recovery would fail and log an error at each of
+// its attempts until the owner closed the client.
+func TestAClientWithoutReconnectStartsNoRecoveryAfterADrop(t *testing.T) {
+	t.Parallel()
+	var records logtest.Recorder
+	c := startEndedCase(t, WithoutReconnect(), WithLogger(slog.New(&records)))
+	conn := c.client.Connection()
+	c.drop(t)
+	testwait.Until(t, "the client to have handled its connection's close", func() (struct{}, bool) {
+		c.client.mu.Lock()
+		defer c.client.mu.Unlock()
+		return struct{}{}, c.client.lastClosed == conn
+	})
+	c.client.Close()
+	c.client.eventWork.Wait()
+	for _, record := range records.Records() {
+		if strings.HasPrefix(record.Message, "envoy nats recovery") {
+			t.Errorf("the ended client logged %q, want no recovery", record.Message)
+		}
+	}
+}
+
+func TestAHandleOfAClientWithoutReconnectNamesTheEndOfItsConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range endedHandleReads() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := startEndedCase(t, WithoutReconnect())
+			if err := row.call(testwait.Context(t), c); err != nil {
+				t.Fatalf("the call while connected: %v", err)
+			}
+			c.drop(t)
+			if err := row.call(testwait.Context(t), c); !saysEnded(err) {
+				t.Errorf("the call once the connection is down = %v, want ErrConnectionEnded alone", err)
+			}
+		})
+	}
+}
+
+// A request of the JetStream API that is no known read, a core publish whose flush had no answer and a
+// request on a subject that the bus does not know may each have done their work on the server.
+func TestARequestInFlightThatIsNoReadAnswersUnacknowledged(t *testing.T) {
+	t.Parallel()
+	purge := jsAPI("STREAM.PURGE", endedStream)
+	for _, row := range []struct {
+		name, request string
+		call          func(context.Context, *endedCase) error
+	}{
+		{"a purge by APIRequester", purge, func(ctx context.Context, c *endedCase) error {
+			_, err := c.client.APIRequester().RequestWithContext(ctx, purge, []byte(`{"filter":"`+endedSubject+`","seq":2}`))
+			return err
+		}},
+		{"a purge by APIRequester in RequestOnConnection", purge, func(ctx context.Context, c *endedCase) error {
+			_, err := RequestOnConnection(ctx, c.client, func(bound context.Context) (*nats.Msg, error) {
+				return c.client.APIRequester().RequestWithContext(bound, purge, []byte(`{"filter":"`+endedSubject+`","seq":2}`))
+			})
+			return err
+		}},
+		{"a delete by APIRequester", jsAPI("STREAM.MSG.DELETE", endedStream), func(ctx context.Context, c *endedCase) error {
+			_, err := c.client.APIRequester().RequestWithContext(ctx, jsAPI("STREAM.MSG.DELETE", endedStream), []byte(`{"seq":1}`))
+			return err
+		}},
+		{"PurgeStream", purge, func(ctx context.Context, c *endedCase) error {
+			return c.client.JS().PurgeStream(endedStream, nats.Context(ctx))
+		}},
+		{"a request of another service", "service.unknown", func(ctx context.Context, c *endedCase) error {
+			_, err := c.client.APIRequester().RequestWithContext(ctx, "service.unknown", nil)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := startEndedCase(t, WithoutReconnect())
+			held := c.proxy.Withhold(row.request, "")
+			answered := make(chan error, 1)
+			ctx := testwait.Context(t)
+			go func() { answered <- row.call(ctx, c) }()
+			testwait.Receive(t, "the proxy to hold the request", held.Held())
+			c.proxy.Cut()
+			if err := testwait.Receive(t, "the request that the drop cut off", answered); !errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrConnectionEnded) || errors.Is(err, ErrRequestLostWithConnection) {
+				t.Errorf("the request in flight = %v, want ErrUnacknowledged and neither ErrConnectionEnded nor ErrRequestLostWithConnection", err)
+			}
+		})
+	}
+	t.Run("a core publish whose flush had no answer", func(t *testing.T) {
+		t.Parallel()
+		c := startEndedCase(t, WithoutReconnect())
+		c.proxy.FreezeServerReplies()
+		answered := make(chan error, 1)
+		ctx := testwait.Context(t)
+		sent := c.client.Connection().Stats().OutMsgs
+		go func() { answered <- c.client.PublishCoreContext(ctx, "core.subject", contracts.Envelope{}) }()
+		testwait.Until(t, "the publish to be written", func() (uint64, bool) {
+			out := c.client.Connection().Stats().OutMsgs
+			return out, out > sent
+		})
+		c.proxy.Cut()
+		if err := testwait.Receive(t, "the publish that the drop cut off", answered); !errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrConnectionEnded) {
+			t.Errorf("the core publish = %v, want ErrUnacknowledged and not ErrConnectionEnded", err)
+		}
+	})
+}
+
+// A request on a connection that no client owns still answers an error once the connection has ended.
+func TestARequestOnAnEndedConnectionWithoutAClientAnswersAnError(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(*nats.Conn, *testnats.Proxy)
+	}{
+		{"closed", func(conn *nats.Conn, _ *testnats.Proxy) { conn.Close() }},
+		{"dropped", func(_ *nats.Conn, proxy *testnats.Proxy) { proxy.Cut() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			proxy := testnats.StartProxy(t, uri)
+			conn := testnats.Connect(t, proxy.URL(), nats.NoReconnect())
+			if _, err := RequestConfirmedOnConn(testwait.Context(t), conn, jsAPI("INFO"), nil); err != nil {
+				t.Fatalf("the request while connected: %v", err)
+			}
+			closed := conn.StatusChanged(nats.CLOSED)
+			row.end(conn, proxy)
+			testwait.Receive(t, "the connection to close", closed)
+			if _, err := RequestConfirmedOnConn(testwait.Context(t), conn, jsAPI("INFO"), nil); err == nil || errors.Is(err, ErrConnectionEnded) {
+				t.Errorf("the request on the ended connection = %v, want an error that is no ErrConnectionEnded", err)
+			}
+		})
+	}
+}
+
 func TestAReadInFlightWhenAClientWithoutReconnectDropsAnswersConnectionEnded(t *testing.T) {
 	t.Parallel()
-	for _, row := range endedReads() {
+	for _, row := range slices.Concat(endedReads(), endedHandleReads()) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := startEndedCase(t, WithoutReconnect())
@@ -369,11 +574,8 @@ func TestAClientWithoutReconnectRunsNoCredentialKeeper(t *testing.T) {
 				testwait.Receive(t, "the keeper to run", kept)
 				return
 			}
-			select {
-			case <-kept:
-				t.Fatal("the keeper ran beside a connection made without reconnect")
-			case <-time.After(200 * time.Millisecond):
-			}
+			testwait.Quiet(t, "the keeper beside a connection made without reconnect", kept, 200*time.Millisecond,
+				"the client starts a keeper on a goroutine of its own, and leaves no mark where it starts none")
 		})
 	}
 }

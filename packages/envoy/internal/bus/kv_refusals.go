@@ -11,7 +11,8 @@ import (
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
-	return refusedBy(kv.owner, subjects, call)
+	value, err := refusedBy(kv.owner, subjects, call)
+	return value, kv.owner.readConnectionError(err)
 }
 
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {

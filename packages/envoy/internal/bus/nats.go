@@ -2192,7 +2192,7 @@ func sendUnanswered(err error) bool {
 }
 
 func unacknowledged(err error, mayHold bool) error {
-	if !mayHold {
+	if !mayHold || errors.Is(err, ErrUnacknowledged) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrUnacknowledged, err)
@@ -2290,7 +2290,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
 		resend = true
-	case !c.withoutReconnect && !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
+	case !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
 		resend = true
 	}
 	if resend {
@@ -2306,9 +2306,6 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
-		}
-		if c.withoutReconnect && mayHold && errors.Is(err, ErrConnectionEnded) {
-			err = nats.ErrConnectionClosed
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}

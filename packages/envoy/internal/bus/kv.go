@@ -71,12 +71,19 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 }
 
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+	owner := clientOwning(conn)
+	if owner != nil {
+		if err := owner.connectionReady(ctx, conn); err != nil {
+			return KeyValue{}, err
+		}
+	}
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
 	if err != nil {
-		return KeyValue{}, err
+		return KeyValue{}, owner.readConnectionError(err)
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	opened, err := wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return opened, owner.readConnectionError(err)
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
@@ -332,7 +339,7 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
-	return entry, kvAnswer(key, err)
+	return entry, kvAnswer(key, kv.owner.readConnectionError(err))
 }
 
 type LatestEntry struct {
@@ -598,6 +605,10 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 				return answered(got)
 			}
 			err := ctx.Err()
+			if err == nil && followed.client != nil && followed.client.withoutReconnect {
+				lost = nil
+				continue
+			}
 			if err == nil {
 				err = jetStreamCallLost(followed.client, nil)
 			}
@@ -662,7 +673,8 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // waiting within ctx while the connection's status record still reports it up.
 // On a client made with WithoutReconnect, a connection down when the send is due answers
 // ErrConnectionEnded and sends nothing, and a request the drop cuts off is waited for until its own
-// answer, which keeps an ErrUnacknowledged it carries and is ErrConnectionEnded otherwise.
+// answer, which says whether it was a read. One that ends with nats.go's bare close may have been a
+// write, and answers ErrUnacknowledged.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -708,12 +720,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if sentNothingWhileDown(ctx, got.err) {
 			return got.value, got.err
 		}
-		// A request that answers it may have stored something keeps that answer: on a client made
-		// with WithoutReconnect the loss would read as ErrConnectionEnded, which says it changed
-		// nothing.
-		if client.withoutReconnect && errors.Is(got.err, ErrUnacknowledged) {
-			return got.value, got.err
-		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
@@ -738,8 +744,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if client.withoutReconnect {
 		// Without reconnect the drop closes the connection, and nats.go's close answers every
-		// request in flight, so the request's own answer comes and says whether it was a write
-		// that may have stored its message.
+		// request in flight, so the request's own answer comes and says what the drop did to it.
 		select {
 		case got := <-answers:
 			return answered(got)
@@ -830,7 +835,7 @@ func natsKeyValid(key string) bool {
 
 func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry, error) {
 	entry, err := refusedAfterOn(kv, kv.revisionSubjects, watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.GetRevision(key, revision) }))
-	return entry, kvAnswer(key, err)
+	return entry, kvAnswer(key, kv.owner.readConnectionError(err))
 }
 
 func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
@@ -899,7 +904,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 		return watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
 	})
 	if err != nil {
-		return nil, kvAnswer(key, legacyAnswer(err))
+		return nil, kvAnswer(key, legacyAnswer(kv.owner.readConnectionError(err)))
 	}
 	return jetstreamEntry{entry}, nil
 }

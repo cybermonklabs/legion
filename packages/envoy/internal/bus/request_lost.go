@@ -343,7 +343,7 @@ func (w connWatch) closedUnder(err error) bool {
 
 func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool) {
 	var lost *connectionLost
-	if err == nil || ctx.Err() != nil || errors.As(err, &lost) {
+	if err == nil || ctx.Err() != nil || errors.As(err, &lost) || namesItsEnd(err) && w.client != nil && w.client.withoutReconnect {
 		return err, false
 	}
 	if lostWithConnection(bounded) {
@@ -357,10 +357,7 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 
 func (c *Client) lostOrClosed(cause error, unsent bool) error {
 	if c != nil && c.withoutReconnect {
-		if unsent {
-			return ErrConnectionEnded
-		}
-		return fmt.Errorf("%w: %w", ErrConnectionEnded, nats.ErrConnectionClosed)
+		return endedLoss(unsent)
 	}
 	if c == nil || !c.stopped() {
 		return &connectionLost{client: c, unsent: unsent, cause: cause}
@@ -383,7 +380,7 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 }
 
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
-	if c.withoutReconnect {
+	if c != nil && c.withoutReconnect {
 		return fmt.Errorf("bus: request to %q: %w", subject, ErrConnectionEnded)
 	}
 	if closed, read := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.IsClosed); read && closed {

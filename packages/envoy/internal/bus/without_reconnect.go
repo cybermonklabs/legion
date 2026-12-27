@@ -3,15 +3,18 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 )
 
 // ErrConnectionEnded is the answer of a call on a client made with WithoutReconnect whose
-// connection is down or dropped under it, and the call changed nothing on the server: it sent
-// nothing, or it was a read. No retry on the same client can succeed. A write sent before the drop
-// whose acknowledgement did not come answers ErrUnacknowledged instead, never this. It never
-// matches ErrRequestLostWithConnection, whose callers wait for a reconnect.
+// connection is down or dropped under it, and the call changed nothing on the server: it was never
+// sent, or it is one that the bus knows for a read. No retry on the same client can succeed. Any
+// other call that was sent and had no answer before the drop answers ErrUnacknowledged instead,
+// since the server may have done it: a write, and a request whose subject the bus does not know. It
+// never matches ErrRequestLostWithConnection, whose callers wait for a reconnect.
 var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and a client without reconnect dials no other")
 
 // WithoutReconnect binds a client to its first connection: nats.go does not reconnect it in place,
@@ -19,6 +22,10 @@ var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and
 // answers ErrConnectionEnded. A caller whose attempt must not continue on a later connection, which
 // could reach a store restored since the attempt read it, dials a new client instead. Connect
 // refuses it beside WithConnectInBackground, whose first connection nats.go retries in place.
+//
+// Two kinds of call answer nats.go's own error in place of the bus's, which says nothing about what
+// the server did: a method of JS that the bus does not wrap, such as DeleteMsg, and any method of a
+// handle that JS gave before the owner closed the client.
 func WithoutReconnect() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.withoutReconnect = true })
 }
@@ -42,13 +49,40 @@ func (c *Client) connectionReady(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
+// endedLoss is the answer of a call that the end of its connection cut off on a client made with
+// WithoutReconnect.
+func endedLoss(unsent bool) error {
+	if unsent {
+		return ErrConnectionEnded
+	}
+	return unacknowledged(nats.ErrConnectionClosed, true)
+}
+
+// namesItsEnd reports whether err already says what the end of the connection did to its call.
+func namesItsEnd(err error) bool {
+	return errors.Is(err, ErrConnectionEnded) || errors.Is(err, ErrUnacknowledged)
+}
+
 // readConnectionError names err, a read's answer: on a client made with WithoutReconnect a close is
 // ErrConnectionEnded whether it came before the read or during it, since a read stores nothing.
 func (c *Client) readConnectionError(err error) error {
-	if c != nil && c.withoutReconnect && closeAnswer(err) {
+	if c != nil && c.withoutReconnect && (errors.Is(err, ErrConnectionEnded) || closeAnswer(err)) {
 		return ErrConnectionEnded
 	}
 	return err
+}
+
+// readRequests are the requests of the JetStream API that change nothing on the server.
+var readRequests = []string{
+	"INFO", "STREAM.INFO.", "STREAM.NAMES", "STREAM.LIST", "STREAM.MSG.GET.", "DIRECT.GET.",
+	"CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.",
+}
+
+func isReadRequest(subject string) bool {
+	call, api := strings.CutPrefix(subject, "$JS.API.")
+	return api && slices.ContainsFunc(readRequests, func(read string) bool {
+		return call == read || strings.HasSuffix(read, ".") && strings.HasPrefix(call, read)
+	})
 }
 
 // endedWrite makes write, a write to kv's bucket. On a client made with WithoutReconnect whose
@@ -63,8 +97,8 @@ func endedWrite[T any](ctx context.Context, kv KeyValue, write func(context.Cont
 		return zero, err
 	}
 	value, err := write(ctx)
-	if errors.Is(err, ErrConnectionEnded) || closeAnswer(err) {
-		err = unacknowledged(nats.ErrConnectionClosed, true)
+	if closeAnswer(err) && !namesItsEnd(err) {
+		err = endedLoss(false)
 	}
 	return value, err
 }
