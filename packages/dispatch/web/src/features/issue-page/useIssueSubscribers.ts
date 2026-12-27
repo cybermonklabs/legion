@@ -1,14 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 
-import { api } from "../../api/client";
+import { api, unsubscribeIssueRequest } from "../../api/client";
 import { readWithinBound } from "../../api/read-bound";
 import type { Subscriber } from "../../api/types";
+import { unsubscribeWriteName } from "../issue/unsubscribe-words";
+import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import { useCachedAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
 import { retryRead } from "./details-error";
-import { CONTROL_LABELS } from "./page-words";
 
 export interface IssueSubscribers {
   readonly counted: boolean;
@@ -32,11 +33,15 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const lastFailure = useRef<unknown>(null);
   if (subscribers.error !== null) lastFailure.current = subscribers.error;
   const unsubscribe = useKeyedWrite({
-    write: (sessionId: string, bounds) => api.unsubscribeIssueSession(issueKey, sessionId, bounds),
-    method: "DELETE",
+    ...unsubscribeWrite,
+    request: (sessionId: string) => unsubscribeIssueRequest(issueKey, sessionId),
+    write: (sessionId, bounds) => api.unsubscribeIssueSession(issueKey, sessionId, bounds),
     inline: true,
     label: (sessionId) =>
-      `${agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title)} ${CONTROL_LABELS.unsubscribed_from} ${issueKey}`,
+      unsubscribeWriteName(
+        agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title),
+        issueKey
+      ),
     reread: () =>
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issueKey] })),
   });

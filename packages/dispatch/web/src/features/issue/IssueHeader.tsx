@@ -10,6 +10,7 @@ import {
   isSubscriberNotFound,
   issuePatchRequest,
   removedEvenIfGone,
+  unsubscribeIssueRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -87,6 +88,8 @@ import {
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { unsubscribeFailure, unsubscribeWriteName } from "./unsubscribe-words";
+import { unsubscribeWrite } from "./unsubscribe-write";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
@@ -139,15 +142,22 @@ export function IssueHeader({
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useKeyedWrite({
-    method: "DELETE",
-    write: (sessionId: string, bounds) =>
+    ...unsubscribeWrite,
+    request: (sessionId: string) => unsubscribeIssueRequest(issue.key, sessionId),
+    write: (sessionId, bounds) =>
       removedEvenIfGone(
         api.unsubscribeIssueSession(issue.key, sessionId, bounds),
         isSubscriberNotFound
       ),
     inline: true,
     label: (sessionId) =>
-      `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
+      unsubscribeWriteName(
+        agentText.sessionText(
+          sessionId,
+          subscriberList.find((row) => row.session_id === sessionId)?.title
+        ),
+        issue.key
+      ),
     reread: () =>
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
@@ -782,10 +792,7 @@ export function IssueHeader({
       ) : null}
       {unsubscribe.isError ? (
         <QueryError
-          message={
-            stoppedNote(unsubscribe, "this agent's unsubscribe", "made") ??
-            "Could not unsubscribe this agent."
-          }
+          message={unsubscribeFailure(unsubscribe.error)}
           onRetry={unsubscribe.retry}
           retrying={unsubscribe.isPending}
         />

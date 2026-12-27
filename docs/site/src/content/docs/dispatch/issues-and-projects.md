@@ -364,8 +364,14 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
-  to one and tells it so.
+- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+  program to end its subscription, after you confirm, and the program tells the agent. The agent
+  stays in the list and reads **Unsubscribe requested** until its program reports that it ended the
+  subscription. You cannot take a request back, and it also ends a subscription that the agent makes
+  later, before its program acts. If a request stays, restart the agent with an up-to-date plugin: a
+  plugin that can confirm requests reads yours when it starts. If it still stays, ask the agent. If
+  the agent never comes back, you need do nothing. A project document lists its subscribers the same
+  way.
 - **Referenced by** lists every issue, document, ask, comment, and message that links here.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.

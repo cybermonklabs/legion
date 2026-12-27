@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; the one Retry below is a bare click for that reason.
+import type { QueryClient } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
@@ -66,10 +67,7 @@ test("AskRecipients says an unsubscribe the reader stopped may have been made, n
     await unsubscribePlatformPo(page.user, true);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unsubscribe", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();
@@ -122,11 +120,10 @@ test("AskRecipients takes an unsubscribe answered SUBSCRIBER_NOT_FOUND as the un
   }
 });
 
-async function retryTheRefusal() {
-  await userOnFakeClock().click(
-    within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })
-  );
+async function retryTheRefusal(queryClient: QueryClient) {
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
   await tick(1_000);
+  await onRealTurns(() => queryClient.isMutating() === 0, "the Retry's read");
 }
 
 test("AskRecipients retries a stopped unfollow on the ask it was pressed on after the card moves to another ask", async () => {
@@ -142,10 +139,7 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
 
     page.rerender({ askId: "ask-2" });
     removeFollower.mockImplementation(async () => {});
-    // press runs, so the row presses Retry inside act and waits there until that read is done.
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
-    await tick(1_000);
-    await onRealTurns(() => page.queryClient.isMutating() === 0, "the Retry's read");
+    await retryTheRefusal(page.queryClient);
 
     expect(removeFollower).toHaveBeenCalledTimes(stopped + 1);
     const again = removeFollower.mock.calls.at(-1);
@@ -174,7 +168,7 @@ test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on
 
     page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
     unsubscribeIssueSession.mockResolvedValue(undefined);
-    await retryTheRefusal();
+    await retryTheRefusal(page.queryClient);
 
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(stopped + 1);
     const again = unsubscribeIssueSession.mock.calls.at(-1);

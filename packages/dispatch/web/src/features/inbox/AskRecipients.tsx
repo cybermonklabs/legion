@@ -6,7 +6,10 @@ import {
   isFollowerNotFound,
   isSubscriberNotFound,
   removedEvenIfGone,
+  unsubscribeArtifactRequest,
+  unsubscribeIssueRequest,
   type WriteBounds,
+  type WriteRequest,
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -18,6 +21,18 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
+import {
+  UNFOLLOW_WHILE_REQUESTED,
+  UNSUBSCRIBE,
+  UNSUBSCRIBE_REQUESTED,
+  UNSUBSCRIBE_REQUESTED_NOTE,
+  UNSUBSCRIBE_SENDING,
+  unsubscribeFailure,
+  unsubscribeQuestion,
+  unsubscribeWiderTooltip,
+  unsubscribeWriteName,
+} from "../issue/unsubscribe-words";
+import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
@@ -38,6 +53,7 @@ interface OwnerSubscription {
   list: () => Promise<Subscriber[]>;
   noun: "issue" | "document";
   remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
+  request: (sessionId: string) => WriteRequest<void>;
 }
 
 function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
@@ -49,6 +65,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
       list: () => api.getIssueSubscribers(key),
       noun: "issue",
       remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
+      request: (sessionId) => unsubscribeIssueRequest(key, sessionId),
     };
   }
   if (owner.artifact_id !== undefined && owner.artifact_id !== null) {
@@ -59,6 +76,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
       list: () => api.getArtifactSubscribers(id),
       noun: "document",
       remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
+      request: (sessionId) => unsubscribeArtifactRequest(id, sessionId),
     };
   }
   return undefined;
@@ -153,7 +171,7 @@ export function reachRows({
 
 type Confirming =
   | { kind: "follower"; sessionId: string }
-  | { kind: "subscriber"; sessionId: string };
+  | { kind: "subscriber"; sessionId: string; subscription: OwnerSubscription };
 
 export function AskRecipients({
   askId,
@@ -213,24 +231,22 @@ export function AskRecipients({
       ),
   });
   const unsubscribe = useKeyedWrite({
-    method: "DELETE",
-    write: async (
-      press: { sessionId: string; subscription: OwnerSubscription | undefined },
-      bounds
-    ) => {
-      if (press.subscription === undefined) {
-        throw new Error("Ask recipients unsubscribe requires an owner.");
-      }
-      await removedEvenIfGone(
-        press.subscription.remove(press.sessionId, bounds),
-        isSubscriberNotFound
-      );
-    },
+    ...unsubscribeWrite,
+    request: (press: { sessionId: string; subscription: OwnerSubscription }) =>
+      press.subscription.request(press.sessionId),
+    write: (press, bounds) =>
+      removedEvenIfGone(press.subscription.remove(press.sessionId, bounds), isSubscriberNotFound),
     label: (press) =>
-      `${text.cached.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
+      unsubscribeWriteName(
+        text.cached.sessionText(
+          press.sessionId,
+          subscribers.find((row) => row.session_id === press.sessionId)?.title
+        ),
+        press.subscription.label
+      ),
     reread: (press) =>
       holdUnsubscribeThrough(
-        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
+        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription.id]),
         null
       ),
   });
@@ -248,7 +264,6 @@ export function AskRecipients({
 
   const followerLabel = (sessionId: string): string =>
     text.cached.sessionText(sessionId, undefined);
-  const viaLabel = subscription === undefined ? "" : `via ${subscription.noun} subscription`;
   const issueReach = (sessionId: string): string | undefined => {
     if (sessionId === claimant) {
       return "A person's answer and replies still reach them through the claim.";
@@ -262,7 +277,11 @@ export function AskRecipients({
     return undefined;
   };
   const stillReachesUnfollowed = (sessionId: string): string => {
-    if (subscription !== undefined && subscriberRows.some((row) => row.session_id === sessionId)) {
+    const row = subscriberRows.find((each) => each.session_id === sessionId);
+    if (row?.unsubscribe_requested === true) {
+      return issueReach(sessionId) ?? UNFOLLOW_WHILE_REQUESTED;
+    }
+    if (subscription !== undefined && row !== undefined) {
       return `Its answer and replies still reach them through the ${subscription.noun} subscription.`;
     }
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
@@ -321,11 +340,13 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {subscribers.length === 0 ? null : (
+      {subscription === undefined || subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>
+            via {subscription.noun} subscription
+          </p>
           <ul
-            aria-label={`Via ${subscription?.noun} subscription`}
+            aria-label={`Via ${subscription.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
           >
             {subscribers.map((subscriber) => (
@@ -333,24 +354,26 @@ export function AskRecipients({
                 <span title={tooltips ? subscriber.session_id : undefined}>
                   <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                 </span>
-                {subscriber.removable ? (
+                {subscriber.unsubscribe_requested === true ? (
+                  <span className="text-xs italic">{UNSUBSCRIBE_REQUESTED}</span>
+                ) : subscriber.removable ? (
                   <button
                     className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
-                      setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
+                      setConfirming({
+                        kind: "subscriber",
+                        sessionId: subscriber.session_id,
+                        subscription,
+                      })
                     )}
                     type="button"
                   >
-                    {unsubscribe.isPending ? "Unsubscribing…" : "Unsubscribe"}
+                    {unsubscribe.isPending ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
                   </button>
                 ) : (
                   <span
                     className="text-xs italic"
-                    title={
-                      tooltips
-                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
-                        : undefined
-                    }
+                    title={tooltips ? unsubscribeWiderTooltip(subscriber.via) : undefined}
                   >
                     via {subscriber.via}
                   </span>
@@ -358,6 +381,9 @@ export function AskRecipients({
               </li>
             ))}
           </ul>
+          {subscribers.some((subscriber) => subscriber.unsubscribe_requested === true) ? (
+            <p className={`mt-2 text-xs ${textMutedOnSurface}`}>{UNSUBSCRIBE_REQUESTED_NOTE}</p>
+          ) : null}
         </>
       )}
       {subscribersQuery.isError ? (
@@ -382,9 +408,7 @@ export function AskRecipients({
       {unsubscribe.isError ? (
         <div className="mt-2">
           <QueryError
-            message={
-              stoppedNote(unsubscribe, "the unsubscribe", "made") ?? "Could not unsubscribe."
-            }
+            message={unsubscribeFailure(unsubscribe.error)}
             onRetry={unsubscribe.retry}
             retrying={unsubscribe.isPending}
           />
@@ -392,7 +416,6 @@ export function AskRecipients({
       ) : null}
       {unsettled === undefined ? null : (
         <div className="mt-2">
-          {}
           <QueryError message={`${RECIPIENTS_NOT_LOADED} ${unsettled}.`} />
         </div>
       )}
@@ -410,16 +433,20 @@ export function AskRecipients({
         />
       ) : (
         <UnsubscribeDialog
-          message={[
-            `Unsubscribe ${text.sessionText(confirming.sessionId, subscribers.find((row) => row.session_id === confirming.sessionId)?.title)} from ${subscription?.label}?`,
-            issueReach(confirming.sessionId),
-            "They will be told.",
-          ]
-            .filter((part) => part !== undefined)
-            .join(" ")}
+          message={unsubscribeQuestion(
+            text.sessionText(
+              confirming.sessionId,
+              subscribers.find((row) => row.session_id === confirming.sessionId)?.title
+            ),
+            confirming.subscription.label,
+            issueReach(confirming.sessionId)
+          )}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unsubscribe.mutate({ sessionId: confirming.sessionId, subscription });
+            unsubscribe.mutate({
+              sessionId: confirming.sessionId,
+              subscription: confirming.subscription,
+            });
             setConfirming(undefined);
           }}
         />

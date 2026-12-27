@@ -492,10 +492,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     await unsubscribePlanner(view.user, true);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this agent's unsubscribe", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();

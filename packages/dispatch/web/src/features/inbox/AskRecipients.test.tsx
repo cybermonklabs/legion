@@ -791,6 +791,39 @@ test("AskRecipients tells the human an unfollowed session still hears the ask th
   }
 });
 
+test.each([
+  ["issue", { artifact_id: null, issue_key: "CORE-1" }],
+  ["document", { artifact_id: "artifact-1", issue_key: null }],
+] as const)(
+  "AskRecipients says an unfollowed session with an open unsubscribe request on the %s can still hear the ask until it is confirmed",
+  async (_noun, owner) => {
+    const page = await renderRecipients({
+      props: { claimant: "fedcba9876543210", owner },
+      subscribers: [
+        subscriber("0123456789abcdef", "Planner", { unsubscribe_requested: true }),
+        subscriber("fedcba9876543210", "Tester", { unsubscribe_requested: true }),
+      ],
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      const [requested, claiming] = within(section).getAllByRole("button", { name: "Unfollow" });
+      await page.user.click(requested as HTMLElement);
+      const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+      expect(dialog.querySelector("p")?.textContent).toBe(
+        "Unfollow session:01234567… from this ask? Its answer and replies can still reach them until the unsubscribe is confirmed. They will be told."
+      );
+      await page.user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+      await page.user.click(claiming as HTMLElement);
+      expect(screen.getByRole("dialog", { name: "Unfollow" })).toHaveTextContent(
+        "A person's answer and replies still reach them through the claim. They will be told."
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
 test("AskRecipients reads a project document's subscribers for a document-owned ask", async () => {
   const page = await renderRecipients({
     props: { owner: { artifact_id: "artifact-9", issue_key: null } },
@@ -1015,7 +1048,9 @@ test("AskRecipients tells the human an unfollowed or unsubscribed session may st
     await page.user.click(within(follower).getByRole("button", { name: "Cancel" }));
 
     await page.user.click(within(section).getByRole("button", { name: "Unsubscribe" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent(`${maybe} They will be told.`);
+    expect(screen.getByRole("dialog").querySelector("p")?.textContent).toBe(
+      `Unsubscribe Platform PO from CORE-1? ${maybe} The agent's program ends the subscription when it gets your request, and tells the agent. A request also ends a subscription the agent makes later, however much later. You cannot take a request back.`
+    );
   } finally {
     page.unmount();
   }
@@ -1126,7 +1161,7 @@ test("AskRecipients tells the human an unfollowed or unsubscribed role holder st
     ).not.toBeInTheDocument();
     await subscribed.user.click(within(section).getByRole("button", { name: "Unsubscribe" }));
     expect(screen.getByRole("dialog")).toHaveTextContent(
-      "A person's answer and replies still reach them through the route. They will be told."
+      "Unsubscribe Platform PO from CORE-1? A person's answer and replies still reach them through the route. The agent's program ends the subscription"
     );
   } finally {
     subscribed.unmount();
@@ -1176,14 +1211,14 @@ test("AskRecipients lists a subscribed claimant or route session once, as a subs
     await page.user.click(buttons[0] as HTMLElement);
     const claimed = screen.getByRole("dialog");
     expect(claimed).toHaveTextContent(
-      "A person's answer and replies still reach them through the claim. They will be told."
+      "Unsubscribe Implementer from CORE-1? A person's answer and replies still reach them through the claim. The agent's program ends the subscription"
     );
     await page.user.click(within(claimed).getByRole("button", { name: "Cancel" }));
 
     await page.user.click(buttons[1] as HTMLElement);
     const routedDialog = screen.getByRole("dialog");
     expect(routedDialog).toHaveTextContent(
-      "A person's answer and replies still reach them through the route. They will be told."
+      "Unsubscribe Routed from CORE-1? A person's answer and replies still reach them through the route. The agent's program ends the subscription"
     );
     await page.user.click(within(routedDialog).getByRole("button", { name: "Cancel" }));
 

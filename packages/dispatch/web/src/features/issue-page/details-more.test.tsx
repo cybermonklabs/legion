@@ -459,7 +459,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
 
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not request the unsubscribe."
+    );
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(1);
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "planner", keyedAttempt);
 
@@ -512,7 +514,9 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not request the unsubscribe."
+    );
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
 
     await userEvent.click(retry);
@@ -724,6 +728,57 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
       document.activeElement,
       "the reader's own Unsubscribe went with its agent, and the focus did not go to the next agent's"
     ).toBe(reviewerOff);
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test("an Unsubscribe that turns into its request's mark hands the focus to the next agent's Unsubscribe, past the agents marked already", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed: Subscriber[] = [{ ...SUBSCRIBER, unsubscribe_requested: true }, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      subscribed = subscribed.map((one) =>
+        one.session_id === session ? { ...one, unsubscribe_requested: true } : one
+      );
+    }
+  );
+  const view = renderPeople();
+  const marks = () => screen.queryAllByText("Unsubscribe requested").length;
+  const press = async (control: HTMLElement | undefined) => {
+    if (control === undefined) throw new Error("the agent's Unsubscribe is not drawn");
+    await userEvent.click(control);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+  };
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await userEvent.click(subscribers);
+    const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    expect(marks()).toBe(1);
+
+    await press(testerOff);
+    await waitFor(() => expect(marks()).toBe(2));
+    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
+    expect(
+      document.activeElement,
+      "the tester's Unsubscribe turned into the mark, and the focus did not go to the reviewer's"
+    ).toBe(reviewerOff ?? null);
+
+    await press(reviewerOff);
+    await waitFor(() => expect(marks()).toBe(3));
+    expect(
+      document.activeElement,
+      "no agent keeps an Unsubscribe, and the focus did not go to the Subscribers control"
+    ).toBe(subscribers);
   } finally {
     view.unmount();
     getIssueSubscribers.mockRestore();

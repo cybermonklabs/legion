@@ -156,6 +156,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
+  readonly retryAnewNote?: string;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -179,6 +180,10 @@ export function writeDraft(write: Write): string | undefined {
     return undefined;
   }
   return kind?.draft?.(write);
+}
+
+export function retryAnewNote(write: Write): string | undefined {
+  return kinds.get(write.kind)?.retryAnewNote;
 }
 
 export const plainWrite = defineWriteKind<null>({
@@ -312,7 +317,7 @@ export function pressStillReaders(press: WritePress): boolean {
 }
 
 function issueOfPath(path: string | undefined): string | undefined {
-  const match = path === undefined ? null : /^\/api\/v1\/issues\/([^/?]+)/u.exec(path);
+  const match = path === undefined ? null : /^\/api\/v[12]\/issues\/([^/?]+)/u.exec(path);
   return match === null ? undefined : decodeURIComponent(match[1] ?? "");
 }
 
@@ -509,7 +514,7 @@ export class Writes {
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
-        keyed: spec.keyed ?? goesUnderKey(request === undefined ? spec.method : request.method),
+        keyed: spec.keyed ?? goesUnderKey(request ?? { method: spec.method }),
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -682,7 +687,7 @@ export class Writes {
         issue: issueOfPath(request.path),
         joined: this.#nextJoin(),
         key,
-        keyed: goesUnderKey(request.method),
+        keyed: goesUnderKey(request),
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -939,10 +944,11 @@ export class Writes {
       this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
       return;
     }
+    const carried = this.#carried.get(kept.key);
     const refusal = refusalFrom(
       refused ?? { kind: "interrupted" },
       kept.key,
-      this.#carried.get(kept.key) ?? null,
+      carried === undefined ? null : { ...request, method: carried },
       now
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };

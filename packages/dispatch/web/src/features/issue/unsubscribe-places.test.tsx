@@ -1,0 +1,739 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { collectTypeScriptSources } from "@legion/design/checks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import * as ts from "typescript";
+
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { statesOf } from "../../__tests__/registry-states";
+import { signedInClient } from "../../__tests__/reloaded-write";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { refreshQueries } from "../../api/query-refresh";
+import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "../../api/types";
+import { activityDescription } from "../activity/activity-model";
+import { DocumentRuntime } from "../doc/runtime";
+import { DocumentPage } from "../document/DocumentPage";
+import { renderRecipients } from "../inbox/ask-recipients-fixture";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { DetailsPeople } from "../issue-page/details-more";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { MarginProvider } from "../margin/margin-context";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
+import { eventDescription } from "./event-description";
+import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
+import { IssueHeader } from "./IssueHeader";
+import { stateForIssue } from "./pins";
+
+const AGENT = "0123456789abcdef";
+
+const PLANNER: Subscriber = {
+  last_seen: 1,
+  live: true,
+  removable: true,
+  session_id: AGENT,
+  title: "Planner",
+  topics: [],
+};
+
+const NOTE =
+  "Unsubscribe requested: the agent's program has not confirmed it yet. If this stays, restart the agent with an up-to-date plugin. A plugin that can confirm requests acts on yours when it starts. If it still stays, ask the agent. If the agent never comes back, you need do nothing.";
+
+const WHAT_A_REQUEST_DOES =
+  "The agent's program ends the subscription when it gets your request, and tells the agent. A request also ends a subscription the agent makes later, however much later. You cannot take a request back.";
+
+const NOT_TAKEN = "Could not request the unsubscribe.";
+
+const SAME_KEY =
+  "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
+
+const NEW_REQUEST = "A Retry makes a new request, which also ends a subscription made since.";
+
+const LOST = "Your unsubscribe request may have been saved.";
+
+const ISSUE: IssueDetails = { ...issueDetails(), artifacts: [] };
+
+const DOCUMENT: Artifact = {
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: null,
+  kind: "doc",
+  name: "Design notes",
+  primary: false,
+  project: "CORE",
+  ref_key: "CORE/design-notes",
+  session_id: null,
+  slug: "design-notes",
+  versions: [
+    {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-09-10T00:00:00Z",
+      named: false,
+      number: 1,
+      summary: null,
+    },
+  ],
+};
+
+let listed: Subscriber[] = [PLANNER];
+
+interface Sent {
+  readonly keepalive: boolean | undefined;
+  readonly key: string | null;
+  readonly path: string;
+}
+
+let sent: Sent[] = [];
+let answer: () => Promise<Response> = () => Promise.reject(new Error("no answer was given"));
+let mocks: Pick<Mock<() => unknown>, "mockRestore">[] = [];
+
+const taken = async (): Promise<Response> => new Response(null, { status: 202 });
+const lost = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  listed = [PLANNER];
+  sent = [];
+  const network = globalThis.fetch;
+  const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.method !== "DELETE") return network(input, init);
+    sent.push({
+      keepalive: init.keepalive,
+      key: new Headers(init.headers).get("Idempotency-Key"),
+      path: String(input),
+    });
+    return answer();
+  };
+  mocks = [
+    spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+  ];
+});
+
+afterEach(() => {
+  for (const mock of mocks) mock.mockRestore();
+  window.localStorage.removeItem(ALICE_DETAILS_KEY);
+});
+
+interface OpenPlace {
+  readonly client: QueryClient;
+  readonly close: () => void;
+  readonly container: HTMLElement;
+}
+
+function pageClient(): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return client;
+}
+
+function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
+  return render(
+    <MemoryRouter initialEntries={[at]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>{ui}</MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+async function openHeader(): Promise<OpenPlace> {
+  const client = pageClient();
+  const restoreReads = mockHeaderReads();
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const view = drawn(
+    client,
+    <IssueHeader
+      documentArtifact={undefined}
+      isClosed={false}
+      issue={ISSUE}
+      priorityWrite={idlePriorityWrite}
+      state={stateForIssue(undefined, ISSUE.key)}
+    />
+  );
+  const user = userEvent.setup();
+  await openIssueDetails(user);
+  await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
+  return {
+    client,
+    close: () => {
+      view.unmount();
+      subscribers.mockRestore();
+      restoreReads();
+    },
+    container: view.container,
+  };
+}
+
+async function openDetails(): Promise<OpenPlace> {
+  const client = pageClient();
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const view = drawn(
+    client,
+    <NoTooltips>
+      <DetailsPeople issue={ISSUE} state={undefined} />
+    </NoTooltips>
+  );
+  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?1/u }));
+  return {
+    client,
+    close: () => {
+      view.unmount();
+      subscribers.mockRestore();
+    },
+    container: view.container,
+  };
+}
+
+async function openDocument(): Promise<OpenPlace> {
+  const client = pageClient();
+  const reads = [
+    spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Design notes",
+      token: "sha256:design-notes",
+      unsettled: false,
+      version: 1,
+    }),
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "listArtifactAsks").mockResolvedValue([]),
+    spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: DOCUMENT.id, kind: "artifact" }),
+    }),
+    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => listed),
+  ];
+  const { connections, runtime, sync } = fakeDocumentRuntime({ text: "# Design notes" });
+  const view = drawn(
+    client,
+    <DocumentRuntime.Provider value={runtime}>
+      <Routes>
+        <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+      </Routes>
+    </DocumentRuntime.Provider>,
+    "/projects/CORE/documents/design-notes"
+  );
+  await screen.findByTestId("artifact-header");
+  await waitFor(() => expect(connections).toHaveLength(1));
+  sync();
+  await screen.findByRole("region", { name: "Subscribed agents" });
+  return {
+    client,
+    close: () => {
+      view.unmount();
+      for (const read of reads) read.mockRestore();
+    },
+    container: view.container,
+  };
+}
+
+async function openQuestion(owner: {
+  readonly artifact_id: string | null;
+  readonly issue_key: string | null;
+}): Promise<OpenPlace> {
+  const page = await renderRecipients({
+    client: pageClient(),
+    props: { followers: [], owner },
+    subscribers: listed,
+  });
+  page.getIssueSubscribers.mockImplementation(async () => listed);
+  page.getArtifactSubscribers.mockImplementation(async () => listed);
+  return { client: page.queryClient, close: page.unmount, container: document.body };
+}
+
+interface ListPlace {
+  readonly files: readonly string[];
+  readonly from: string;
+  readonly name: string;
+  readonly open: () => Promise<OpenPlace>;
+  readonly owner: Pick<DispatchEvent, "artifact_id" | "issue_key">;
+  readonly path: string;
+  readonly saved: string;
+}
+
+const ON_ISSUE = {
+  from: "CORE-1",
+  owner: { artifact_id: null, issue_key: "CORE-1" },
+  path: `/api/v2/issues/CORE-1/subscribers/${AGENT}`,
+  saved: "CORE-1",
+} as const;
+
+const ON_DOCUMENT = {
+  owner: { artifact_id: DOCUMENT.id, issue_key: null },
+  path: `/api/v2/artifacts/${DOCUMENT.id}/subscribers/${AGENT}`,
+} as const;
+
+const LIST = ["features/issue/SubscribedAgents.tsx", "features/issue/UnsubscribeDialog.tsx"];
+
+const LISTS: ListPlace[] = [
+  {
+    ...ON_ISSUE,
+    files: [...LIST, "features/issue/IssueHeader.tsx"],
+    name: "the issue page's header",
+    open: openHeader,
+  },
+  {
+    ...ON_ISSUE,
+    files: [
+      ...LIST,
+      "features/issue-page/details-more.tsx",
+      "features/issue-page/useIssueSubscribers.ts",
+    ],
+    name: "the issue page's Details",
+    open: openDetails,
+  },
+  {
+    ...ON_DOCUMENT,
+    files: [...LIST, "features/document/DocumentPage.tsx"],
+    from: "CORE/design-notes",
+    name: "a project document",
+    open: openDocument,
+    saved: "Design notes",
+  },
+  {
+    ...ON_ISSUE,
+    files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
+    name: "a question on an issue",
+    open: () => openQuestion(ON_ISSUE.owner),
+  },
+  {
+    ...ON_DOCUMENT,
+    files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
+    from: "this document",
+    name: "a question on a document",
+    open: () => openQuestion(ON_DOCUMENT.owner),
+    saved: "this document",
+  },
+];
+
+const LINES = [
+  {
+    file: "features/activity/activity-model.ts",
+    line: activityDescription,
+    name: "the activity and the history",
+  },
+  {
+    file: "features/issue/event-description.ts",
+    line: eventDescription,
+    name: "a pinned event and an event's body",
+  },
+];
+
+const WORDS = "features/issue/unsubscribe-words.ts";
+
+const SAYS_NOTHING = [
+  "api/client.ts",
+  "api/event-refresh.ts",
+  "features/issue/unsubscribe-write.ts",
+] as const;
+
+const ACTS =
+  /^(?:unsubscribe_requested|unsubscribe(?:Artifact|Issue)(?:Request|Session)|UnsubscribeDialog)$/u;
+
+function unsubscribeIn(path: string, source: string): { place: boolean; words: string[] } {
+  const file = ts.createSourceFile(
+    path,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+  const words: string[] = [];
+  let place = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const from = node.moduleSpecifier;
+      if (ts.isStringLiteral(from) && from.text.endsWith("/unsubscribe-words")) place = true;
+      return;
+    }
+    if (ts.isIdentifier(node) && ACTS.test(node.text)) place = true;
+    if (
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddleOrTemplateTail(node) ||
+      ts.isJsxText(node)
+    ) {
+      if (/^subscription\./u.test(node.text)) place = true;
+      else if (/unsubscri/iu.test(node.text) && node.text !== "unsubscribe") {
+        words.push(node.text.trim());
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return { place, words };
+}
+
+const SOURCES = collectTypeScriptSources(join(import.meta.dir, "..", ".."), "")
+  .map(([path, disk]) => ({ path, source: readFileSync(disk, "utf8") }))
+  .filter(({ source }) => /unsubscri|subscription\./iu.test(source));
+
+test("each place that shows an unsubscribe, or sends one, has a row in this file", () => {
+  const places = SOURCES.filter(
+    ({ path, source }) => path !== WORDS && unsubscribeIn(path, source).place
+  );
+  expect(places.map(({ path }) => path).sort()).toEqual(
+    [
+      ...new Set([
+        ...LISTS.flatMap(({ files }) => files),
+        ...LINES.map(({ file }) => file),
+        ...SAYS_NOTHING,
+      ]),
+    ].sort()
+  );
+});
+
+test("no file but the words' own holds a sentence about an unsubscribe", () => {
+  const sentences = SOURCES.flatMap(({ path, source }) =>
+    path === WORDS ? [] : unsubscribeIn(path, source).words.map((words) => ({ path, words }))
+  );
+  expect(sentences).toEqual([]);
+});
+
+test("a new place is found by its event, its write, its mark, its dialog or the words it takes, and its own words are read", () => {
+  const found = (source: string) => unsubscribeIn("features/new/New.tsx", source);
+  expect({
+    dialog: found("const drawn = <UnsubscribeDialog onCancel={cancel} />;").place,
+    event: found('const gone = event.type === "subscription.removed" ? "Left" : null;').place,
+    mark: found("const open = row.unsubscribe_requested === true;").place,
+    otherSubscription: found('store.subscribe(draw); send({ type: "unsubscribe", sub });'),
+    prefix: found('const line = type.startsWith("subscription.") ? "Left" : null;').place,
+    takesTheWords: found('import { LIST } from "../issue/unsubscribe-words";').place,
+    words: found(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
+      'const line = `${agent} unsubscribed`; const row = <b title="Unsubscribe it">Was unsubscribed</b>;'
+    ).words,
+    write: found("await api.unsubscribeIssueSession(key, id, bounds);").place,
+  }).toEqual({
+    dialog: true,
+    event: true,
+    mark: true,
+    otherSubscription: { place: false, words: [] },
+    prefix: true,
+    takesTheWords: true,
+    words: ["unsubscribed", "Unsubscribe it", "Was unsubscribed"],
+    write: true,
+  });
+});
+
+function subscriptionEvent(
+  type: "subscription.remove_requested" | "subscription.removed",
+  payload: Record<string, unknown> = {},
+  owner: ListPlace["owner"] = ON_ISSUE.owner
+): DispatchEvent {
+  return {
+    ...owner,
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-09-24T07:00:00Z",
+    id: 10,
+    notify: true,
+    payload: { by: { id: "alice", kind: "user" }, session_id: AGENT, topics: [], ...payload },
+    project: "CORE",
+    seq: 10,
+    type,
+  } as DispatchEvent;
+}
+
+test.each(LINES)("$name say unsubscribed for the program's report alone", ({ line }) => {
+  const agent = { sessionId: AGENT, storedTitle: undefined };
+  const requested = ["Unsubscribe requested for ", agent];
+  expect({
+    halfDone: line(subscriptionEvent("subscription.remove_requested", { pending: true })),
+    olderBuild: line(subscriptionEvent("subscription.removed", { request_event_id: 9 })),
+    notReported: line(
+      subscriptionEvent("subscription.removed", { reported: false, request_event_id: 9 })
+    ),
+    reported: line(
+      subscriptionEvent("subscription.removed", { reported: true, request_event_id: 9 })
+    ),
+    request: line(subscriptionEvent("subscription.remove_requested")),
+  }).toEqual({
+    halfDone: requested,
+    notReported: requested,
+    olderBuild: requested,
+    reported: ["Unsubscribed ", agent],
+    request: requested,
+  });
+});
+
+async function confirmUnsubscribe(page: OpenPlace, user: UserEvent): Promise<void> {
+  const place = within(page.container);
+  await user.click(place.getByRole("button", { name: "Unsubscribe" }));
+  await user.click(
+    within(place.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
+      name: "Confirm",
+    })
+  );
+}
+
+function alertText(page: OpenPlace): string | null {
+  const alert = within(page.container).queryByRole("alert");
+  return alert === null ? null : (alert.querySelector("p") ?? alert).textContent;
+}
+
+function feed(page: OpenPlace, event: DispatchEvent): void {
+  act(() => refreshQueries(page.client, eventRefreshTargets(event, "alice")));
+}
+
+test.each(LISTS)(
+  "$name says requested from the press to the program's report, and what to do meanwhile",
+  async (place) => {
+    const held = Promise.withResolvers<Response>();
+    answer = () => held.promise;
+    const page = await place.open();
+    const drawnPlace = within(page.container);
+    const user = userEvent.setup();
+    try {
+      expect(drawnPlace.queryByText(NOTE)).toBeNull();
+      await user.click(drawnPlace.getByRole("button", { name: "Unsubscribe" }));
+      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      expect(dialog.querySelector("p")?.textContent).toBe(
+        `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
+      );
+      expect(sent).toEqual([]);
+      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+
+      expect(await drawnPlace.findByRole("button", { name: "Requesting…" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await waitFor(() =>
+        expect(sent).toEqual([{ keepalive: true, key: expect.any(String), path: place.path }])
+      );
+      expect(
+        writesOf(page.client)
+          .rows()
+          .map((write) => write.label)
+      ).toEqual([`Unsubscribe requested for Planner from ${place.saved}`]);
+
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await act(async () => held.resolve(await taken()));
+      expect(await drawnPlace.findByText("Unsubscribe requested")).toBeVisible();
+      expect(drawnPlace.queryByRole("button", { name: /unsubscribe|requesting/iu })).toBeNull();
+      expect(drawnPlace.getAllByText(NOTE)).toHaveLength(1);
+      expect(alertText(page)).toBeNull();
+      expect(page.container.textContent).not.toMatch(/unsubscribed/iu);
+      expect(sent).toHaveLength(1);
+
+      listed = [];
+      feed(
+        page,
+        subscriptionEvent(
+          "subscription.removed",
+          { reported: true, request_event_id: 9 },
+          place.owner
+        )
+      );
+      await waitFor(() => expect(drawnPlace.queryByText("Unsubscribe requested")).toBeNull());
+      expect(drawnPlace.queryByText(NOTE)).toBeNull();
+      expect(drawnPlace.queryByText("Planner")).toBeNull();
+    } finally {
+      await act(async () => held.resolve(await taken()));
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name takes the button from a second person once another person's request is stored",
+  async (place) => {
+    const page = await place.open();
+    const drawnPlace = within(page.container);
+    try {
+      expect(drawnPlace.getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      feed(page, subscriptionEvent("subscription.remove_requested", {}, place.owner));
+      expect(await drawnPlace.findByText("Unsubscribe requested")).toBeVisible();
+      expect(drawnPlace.queryByRole("button", { name: "Unsubscribe" })).toBeNull();
+      expect(drawnPlace.getAllByText(NOTE)).toHaveLength(1);
+      expect(sent).toEqual([]);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)("$name says that Dispatch did not take a request it refuses", async (place) => {
+  answer = async () =>
+    Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+  const page = await place.open();
+  try {
+    await confirmUnsubscribe(page, userEvent.setup());
+    await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+    expect(within(page.container).queryByText("Unsubscribe requested")).toBeNull();
+  } finally {
+    page.close();
+  }
+});
+
+test.each(LISTS)(
+  "$name sends one press under one key, its Retry included, and says when a Retry is a new request",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    const retry = () => within(page.container).getByRole("button", { name: "Retry" });
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await confirmUnsubscribe(page, user);
+      await stopTheLateWrite(page.client);
+      expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
+      const repeats = sent.length;
+      expect(repeats).toBeGreaterThan(1);
+
+      await user.click(retry());
+      await stopTheLateWrite(page.client);
+      expect(sent.length).toBeGreaterThan(repeats);
+      expect(new Set(sent.map(({ key }) => key))).toEqual(new Set([sent[0]?.key ?? "no key"]));
+      expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
+
+      const underOneKey = sent.length;
+      await jump(IDEMPOTENCY_KEY_TTL_MS);
+      await user.click(retry());
+      await tick(0);
+      expect(sent).toHaveLength(underOneKey);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await user.click(retry());
+      await tick(1_000);
+      expect(sent).toHaveLength(underOneKey + 1);
+      expect(sent.at(-1)).toEqual({
+        keepalive: true,
+        key: expect.any(String),
+        path: place.path,
+      });
+      expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
+      expect(alertText(page)).toBeNull();
+      expect(within(page.container).getByText("Unsubscribe requested")).toBeVisible();
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name takes a repeat answered KEY_COMMITTED as a request that was sent",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    try {
+      jest.useFakeTimers();
+      await confirmUnsubscribe(page, userOnFakeClock());
+      await tick(0);
+      expect(sent).toHaveLength(1);
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      answer = async () =>
+        Response.json({ code: "KEY_COMMITTED", error: "already made" }, { status: 409 });
+      await tick(5_000);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.key).toBe(sent[0]?.key ?? "no key");
+      expect(alertText(page)).toBeNull();
+      expect(within(page.container).getByText("Unsubscribe requested")).toBeVisible();
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name says that a request may have been saved where Dispatch refuses its repeat after a lost answer",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    try {
+      jest.useFakeTimers();
+      await confirmUnsubscribe(page, userOnFakeClock());
+      await tick(0);
+      expect(sent).toHaveLength(1);
+      answer = async () =>
+        Response.json({ code: "SESSION_SCOPE", error: "not yours to remove" }, { status: 403 });
+      await tick(5_000);
+      expect(sent).toHaveLength(2);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each([
+  ["the usual note, and the Retry goes under the key of the press", 0, SAME_KEY, true],
+  [
+    "that a Retry makes a new request once the key has run out",
+    IDEMPOTENCY_KEY_TTL_MS,
+    NEW_REQUEST,
+    false,
+  ],
+] as const)(
+  "after a reload, a press whose answer got lost says %s",
+  async (_says, age, note, same) => {
+    answer = lost;
+    const page = await openDocument();
+    let reloaded: RenderResult | undefined;
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await confirmUnsubscribe(page, user);
+      await tick(SEND_DEADLINE_MS + 1_000);
+      const key = sent[0]?.key ?? "no key";
+      reloadKeepingWrites(page.close, KEPT_SEND_RESUME_MS + 1);
+      await jump(age);
+      const before = sent.length;
+      answer = taken;
+      const client = signedInClient();
+      reloaded = render(
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      act(() => writesOf(client).resume("alice"));
+      expect(
+        screen.getByText(
+          `Not confirmed: Unsubscribe requested for Planner from Design notes — it may have been saved. ${note}`
+        )
+      ).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(sent.slice(before)).toEqual([
+        { keepalive: true, key: expect.any(String), path: ON_DOCUMENT.path },
+      ]);
+      expect(sent.at(-1)?.key === key).toBe(same);
+    } finally {
+      realClock();
+      reloaded?.unmount();
+      page.close();
+    }
+  }
+);

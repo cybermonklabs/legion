@@ -684,8 +684,12 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
   **Unfollow** removes one, after you confirm.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
-  on the issue or document. **Unsubscribe** stops delivery to one, after you confirm. A session
-  subscribed through a wider topic shows that topic and has no control.
+  on the issue or document. **Unsubscribe** asks the agent's program to end the subscription, after
+  you confirm. The session stays in the list and reads **Unsubscribe requested** in place of the
+  button until its program reports that it ended the subscription. Until then the answer and replies
+  can still reach it. [The issue's header](/legion/dispatch/issues-and-projects/#the-header) says
+  what to do when a request stays. A session subscribed through a wider topic shows that topic and
+  has no control.
 
 Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads

@@ -5,13 +5,26 @@ import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
-import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  pageMutedText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
+import {
+  UNSUBSCRIBE,
+  UNSUBSCRIBE_REQUESTED,
+  UNSUBSCRIBE_REQUESTED_NOTE,
+  UNSUBSCRIBE_SENDING,
+  UNSUBSCRIBE_WIDER,
+  unsubscribeQuestion,
+  unsubscribeWiderTooltip,
+} from "./unsubscribe-words";
 
 const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
-const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed disabled:cursor-not-allowed disabled:opacity-50`;
+const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50 disabled:cursor-not-allowed disabled:opacity-50`;
 
 export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
@@ -59,30 +72,44 @@ export function SubscribedAgents({
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (
               <span className="text-xs italic" {...page.pageChrome}>
-                {page.STATE_LINES.subscription_wider}
+                {UNSUBSCRIBE_WIDER}
               </span>
             )}
-            <button
-              className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
-              disabled={!subscriber.removable}
-              {...heldPress(unsubscribing === subscriber.session_id, () =>
-                setConfirming(subscriber)
-              )}
-              title={
-                subscriber.removable || !tooltips
-                  ? undefined
-                  : `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
-              }
-              type="button"
-            >
-              {unsubscribing === subscriber.session_id ? "Unsubscribing…" : "Unsubscribe"}
-            </button>
+            {subscriber.unsubscribe_requested === true ? (
+              <span className="text-xs italic" {...page?.pageChrome}>
+                {UNSUBSCRIBE_REQUESTED}
+              </span>
+            ) : (
+              <button
+                className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
+                disabled={!subscriber.removable}
+                {...heldPress(unsubscribing === subscriber.session_id, () =>
+                  setConfirming(subscriber)
+                )}
+                title={
+                  subscriber.removable || !tooltips
+                    ? undefined
+                    : unsubscribeWiderTooltip(subscriber.via)
+                }
+                type="button"
+              >
+                {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
+              </button>
+            )}
           </li>
         ))}
       </ul>
+      {subscribers.some((subscriber) => subscriber.unsubscribe_requested === true) ? (
+        <p
+          className={`mt-2 text-xs ${page === null ? textMutedOnSurface : pageMutedText}`}
+          {...page?.pageChrome}
+        >
+          {UNSUBSCRIBE_REQUESTED_NOTE}
+        </p>
+      ) : null}
       {confirming === undefined ? null : (
         <UnsubscribeDialog
-          message={`Unsubscribe ${confirmingLabel} from ${ownerLabel}? They will be told.`}
+          message={unsubscribeQuestion(confirmingLabel, ownerLabel)}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
             onUnsubscribe(confirming.session_id);

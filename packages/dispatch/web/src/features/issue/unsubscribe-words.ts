@@ -1,0 +1,59 @@
+import type { DispatchEvent } from "../../api/types";
+import type { SentencePart } from "../activity/SentenceParts";
+import { endedWithoutVerdict, retryNote } from "../writes/keyed-write";
+import { DEFAULT_MADE } from "../writes/write-words";
+
+export const UNSUBSCRIBE = "Unsubscribe";
+
+export const UNSUBSCRIBE_SENDING = "Requesting…";
+
+export const UNSUBSCRIBE_REQUESTED = "Unsubscribe requested";
+
+export const UNSUBSCRIBE_REQUESTED_NOTE = `${UNSUBSCRIBE_REQUESTED}: the agent's program has not confirmed it yet. If this stays, restart the agent with an up-to-date plugin. A plugin that can confirm requests acts on yours when it starts. If it still stays, ask the agent. If the agent never comes back, you need do nothing.`;
+
+export const UNSUBSCRIBE_AGAIN_NOTE =
+  "A Retry makes a new request, which also ends a subscription made since.";
+
+export const UNSUBSCRIBE_WIDER =
+  "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.";
+
+export const UNFOLLOW_WHILE_REQUESTED =
+  "Its answer and replies can still reach them until the unsubscribe is confirmed.";
+
+export function unsubscribeWiderTooltip(via: string | undefined): string {
+  return `Subscribed only via ${via}, which also covers other issues and documents — cannot unsubscribe just this one`;
+}
+
+export function unsubscribeQuestion(agent: string, from: string, reach?: string): string {
+  return [
+    `Unsubscribe ${agent} from ${from}?`,
+    ...(reach === undefined ? [] : [reach]),
+    "The agent's program ends the subscription when it gets your request, and tells the agent.",
+    "A request also ends a subscription the agent makes later, however much later.",
+    "You cannot take a request back.",
+  ].join(" ");
+}
+
+export function unsubscribeWriteName(agent: string, from: string): string {
+  return `${UNSUBSCRIBE_REQUESTED} for ${agent} from ${from}`;
+}
+
+export function unsubscribeFailure(error: unknown): string {
+  return error instanceof Error && endedWithoutVerdict(error)
+    ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_AGAIN_NOTE)}`
+    : "Could not request the unsubscribe.";
+}
+
+type SubscriptionEvent = Extract<
+  DispatchEvent,
+  { type: "subscription.remove_requested" | "subscription.removed" }
+>;
+
+/** The line of a request, or of the program's report: a `subscription.removed` with no
+ *  `reported: true` is a request that an older build of Dispatch took. */
+export function unsubscribeEventLine({ payload, type }: SubscriptionEvent): SentencePart[] {
+  const agent = { sessionId: payload.session_id, storedTitle: undefined };
+  return type === "subscription.removed" && payload.reported === true
+    ? ["Unsubscribed ", agent]
+    : [`${UNSUBSCRIBE_REQUESTED} for `, agent];
+}

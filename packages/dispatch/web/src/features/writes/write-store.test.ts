@@ -228,6 +228,26 @@ test("one key per press, reused by every attempt the store makes", async () => {
   });
 });
 
+test.each([
+  ["/api/v1/issues/CORE-1", "CORE-1"],
+  ["/api/v2/issues/CORE-1/subscribers/planner", "CORE-1"],
+  ["/api/v2/artifacts/artifact-1/subscribers/planner", undefined],
+])("a write to %s is a write of the issue %s", async (path, issue) => {
+  const { writes } = storeOf();
+  const answer = Promise.withResolvers<unknown>();
+  const saved = writes.run({
+    detail: null,
+    kind: plainWrite,
+    label: "Planner",
+    presentation: "indicator",
+    request: { method: "DELETE", path },
+    write: () => answer.promise,
+  });
+  expect(row(writes)?.issue).toBe(issue);
+  answer.resolve({});
+  await saved;
+});
+
 test("a write of an issue tells that issue's listeners as it goes out and settles", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();

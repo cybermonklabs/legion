@@ -20,7 +20,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { DocumentPage } from "./DocumentPage";
 
 beforeAll(async () => {
@@ -294,7 +294,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   }
 });
 
-test("shows Subscribed agents and unsubscribes after confirming the dialog", async () => {
+test("shows Subscribed agents and requests an unsubscribe after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
@@ -319,7 +319,10 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
   );
   const unsubscribeArtifactSession = spyOn(api, "unsubscribeArtifactSession").mockImplementation(
     async () => {
-      currentSubscribers = [];
+      currentSubscribers = currentSubscribers.map((row) => ({
+        ...row,
+        unsubscribe_requested: true,
+      }));
     }
   );
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
@@ -360,7 +363,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
     await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent(
-      "Unsubscribe Planner (live) from CORE/design-notes? They will be told."
+      "Unsubscribe Planner (live) from CORE/design-notes? The agent's program ends the subscription when it gets your request, and tells the agent."
     );
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
@@ -371,9 +374,8 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
         keyedAttempt
       )
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
-    );
+    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
+    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
     unsubscribeArtifactSession.mockRestore();
@@ -447,10 +449,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     await userOnFakeClock().click(page.confirm);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();
@@ -609,7 +608,9 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await confirmUnsubscribe(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not unsubscribe this agent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not request the unsubscribe."
+    );
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await waitFor(() =>

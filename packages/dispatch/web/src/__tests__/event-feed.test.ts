@@ -2474,11 +2474,7 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
-test.each(
-  Object.entries(eventsByType).filter(
-    ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
-  )
-)(
+test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
   (type, incoming) => {
     const refreshed = refreshedReads(incoming);
@@ -2490,6 +2486,24 @@ test.each(
     if (whole !== undefined) {
       expect([...refreshed].sort()).toEqual([...whole].sort());
     }
+  }
+);
+
+test.each(["subscription.remove_requested", "subscription.removed"] as const)(
+  "%s reads the subscribers of its own issue or document again, which a question's card reads too",
+  (type) => {
+    const refreshed = (owner: Partial<DispatchEvent>) => {
+      const client = new QueryClient();
+      const lists = ["CORE-1", "CORE-2", "artifact-1", "artifact-2"];
+      for (const list of lists) client.setQueryData(["subscribers", list], []);
+      refreshQueries(
+        client,
+        eventRefreshTargets(event(type, { session_id: "s1" }, owner), "alice")
+      );
+      return lists.filter((list) => client.getQueryState(["subscribers", list])?.isInvalidated);
+    };
+    expect(refreshed({})).toEqual(["CORE-1"]);
+    expect(refreshed(documentOwner)).toEqual(["artifact-1"]);
   }
 );
 

@@ -3022,7 +3022,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3059,7 +3059,7 @@ test("the People section counts the subscribed agents and unsubscribes one after
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog, "Unsubscribe asked for no Confirm").toBeVisible();
       await expect(dialog).toContainText(
-        `Unsubscribe Worker (e2e) from ${key}? They will be told.`
+        `Unsubscribe Worker (e2e) from ${key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
       );
       expect(
         (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER),
@@ -3067,7 +3067,10 @@ test("the People section counts the subscribed agents and unsubscribes one after
       ).toBe(false);
       await dialog.getByRole("button", { name: "Confirm" }).click();
 
-      await expect(details.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+      await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+      await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+      await expect(listed).toContainText("the agent's program has not confirmed it yet");
+      await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3133,7 +3136,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
         { method: "DELETE" }
       );
       await leaving.focus();

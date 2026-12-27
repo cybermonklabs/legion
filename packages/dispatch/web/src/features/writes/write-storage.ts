@@ -3,6 +3,7 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 import {
   ApiError,
   goesUnderKey,
+  type SentRequest,
   WRITE_METHODS,
   type WriteMethod,
   type WriteRequest,
@@ -52,7 +53,10 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
+export type KeptRequest = Pick<
+  WriteRequest,
+  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
+> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 export interface KeptWrite {
@@ -101,6 +105,7 @@ const keptRequestFields = {
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
+  underKey: shape.optional(shape.oneOf(true)),
 };
 
 const keptRequestShape = shape.either(
@@ -147,7 +152,7 @@ export function keptRefusal(error: Error): KeptRefusal {
 export function refusalFrom(
   kept: KeptRefusal,
   key: string,
-  carried: WriteMethod | null,
+  carried: SentRequest | null,
   now: number
 ): Error {
   const spent = keySpent(carried, key, now);
@@ -249,11 +254,11 @@ export class WriteStorage {
       const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
-      const method = write.request?.method ?? carried;
+      const request = write.request ?? (carried === null ? null : { method: carried });
       loaded.push({
         ...write,
         carried,
-        keyed: keyed ?? (method === null || goesUnderKey(method)),
+        keyed: keyed ?? (request === null || goesUnderKey(request)),
         made: made ?? DEFAULT_MADE,
         ...(subject === undefined ? {} : { subject }),
       });

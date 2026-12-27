@@ -13,6 +13,7 @@ import {
   NetworkError,
   RequestTimeoutError,
   requestTimeoutMessage,
+  type SentRequest,
   UnreadableAnswerError,
   type WriteBounds,
   type WriteMethod,
@@ -46,7 +47,7 @@ export function keyExpired(key: string, now: number): boolean {
   return minted !== undefined && now - minted >= IDEMPOTENCY_KEY_TTL_MS;
 }
 
-export function keySpent(carried: WriteMethod | null, key: string, now: number): boolean {
+export function keySpent(carried: SentRequest | null, key: string, now: number): boolean {
   return carried !== null && goesUnderKey(carried) && keyExpired(key, now);
 }
 
@@ -65,8 +66,8 @@ export function unkeyedStoppedError(): SendStoppedError {
   );
 }
 
-export function stoppedErrorFor(method: WriteMethod | null): SendStoppedError {
-  if (method !== null && !goesUnderKey(method)) return unkeyedStoppedError();
+export function stoppedErrorFor(request: SentRequest | null): SendStoppedError {
+  if (request !== null && !goesUnderKey(request)) return unkeyedStoppedError();
   return new SendStoppedError();
 }
 
@@ -123,11 +124,16 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
   return error;
 }
 
-export function retryNote(keyed: boolean, refusal: Error, made: string): string {
+export function retryNote(
+  keyed: boolean,
+  refusal: Error,
+  made: string,
+  anew: string = expiredRetryNote(made)
+): string {
   if (!keyed) {
     return UNKEYED_RETRY_NOTE;
   }
-  return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : expiredRetryNote(made);
+  return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : anew;
 }
 
 export type StoppedControl =
@@ -144,21 +150,22 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
     return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const note = retryNote(goesUnderKey(control.method), control.stopped, made);
+  const note = retryNote(goesUnderKey({ method: control.method }), control.stopped, made);
   return `${lead}${pressed} ${note}`;
 }
 
 export interface RowWrite {
+  readonly anew?: string;
   readonly keyed: boolean;
   readonly label: string;
   readonly made: string;
 }
 
 export function notConfirmedRowNote(
-  { keyed, label, made }: RowWrite,
+  { anew, keyed, label, made }: RowWrite,
   stopped: SendStoppedError
 ): string {
-  return `${notConfirmedRowText(label, made)} ${retryNote(keyed, stopped, made)}`;
+  return `${notConfirmedRowText(label, made)} ${retryNote(keyed, stopped, made, anew)}`;
 }
 
 export function notSentRowNote(
@@ -251,7 +258,7 @@ export async function writeUnderKey<T>(
 ): Promise<T | null> {
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
-  let underKey: WriteMethod | null = carried;
+  let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
   let unanswered = false;
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
@@ -262,7 +269,7 @@ export async function writeUnderKey<T>(
     ) {
       throw new OneRequestPerWriteError(first, request);
     }
-    underKey = request.method;
+    underKey = request;
     sent?.(request);
   };
   const ownRoute = (how: Reachable, route: string | undefined) =>
@@ -286,7 +293,7 @@ export async function writeUnderKey<T>(
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
         if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
-          throw stoppedErrorFor(first?.method ?? underKey);
+          throw stoppedErrorFor(first ?? underKey);
         }
         const gone = error instanceof ApiError && error.status === 404;
         if (gone && unanswered && first?.method === "DELETE") return null;

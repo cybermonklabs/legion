@@ -43,6 +43,7 @@ import {
   readGitHubSnippetMetadata,
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
+  WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -240,6 +241,12 @@ const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
 
+const WEB_CAPABILITIES = [
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
+  WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
+].join(",");
+
 export { REFERENCE_TARGETS_MAX };
 
 export const REFERENCE_TARGETS_MAX_QUERY_CHARS = 12_000;
@@ -266,8 +273,8 @@ export const WRITE_METHODS = ["DELETE", "PATCH", "POST", "PUT"] as const;
 
 export type WriteMethod = (typeof WRITE_METHODS)[number];
 
-export function goesUnderKey(method: WriteMethod): boolean {
-  return method === "POST" || method === "PATCH";
+export function goesUnderKey({ method, underKey }: SentRequest): boolean {
+  return underKey === true || method === "POST" || method === "PATCH";
 }
 
 declare const answeredWith: unique symbol;
@@ -280,8 +287,11 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
+  readonly underKey?: true;
   readonly [answeredWith]?: T;
 }
+
+export type SentRequest = Pick<WriteRequest, "method" | "underKey">;
 
 export interface WriteBounds extends RequestBounds {
   readonly key: string;
@@ -609,6 +619,28 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
 
 export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
+}
+
+export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/issues/{key}/subscribers/{session_id}", {
+      key,
+      session_id: sessionId,
+    }),
+    underKey: true,
+  };
+}
+
+export function unsubscribeArtifactRequest(id: string, sessionId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/artifacts/{id}/subscribers/{session_id}", {
+      id,
+      session_id: sessionId,
+    }),
+    underKey: true,
+  };
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
@@ -1111,10 +1143,7 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-        [
-          DISPATCH_WEB_CAPABILITIES_HEADER,
-          `${WEB_CAPABILITY_DOCUMENT_DELETE},${WEB_CAPABILITY_SEND_AT_COMMIT}`,
-        ],
+        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
@@ -1203,11 +1232,11 @@ export class DispatchApiClient {
     timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
-    const keyed = goesUnderKey(method);
+    const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
     const keepalive =
-      (!keyed || pageGoing) &&
+      (method === "DELETE" || method === "PUT" || pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
@@ -2167,11 +2196,7 @@ export class DispatchApiClient {
     sessionId: string,
     bounds: WriteBounds
   ): Promise<void> {
-    await this.remove(
-      "/api/v1/artifacts/{id}/subscribers/{session_id}",
-      { id, session_id: sessionId },
-      bounds
-    );
+    await this.send(unsubscribeArtifactRequest(id, sessionId), bounds);
   }
 
   getIssueReferences(
@@ -2315,11 +2340,7 @@ export class DispatchApiClient {
     sessionId: string,
     bounds: WriteBounds
   ): Promise<void> {
-    await this.remove(
-      "/api/v1/issues/{key}/subscribers/{session_id}",
-      { key, session_id: sessionId },
-      bounds
-    );
+    await this.send(unsubscribeIssueRequest(key, sessionId), bounds);
   }
 
   getMyState() {
