@@ -1746,6 +1746,7 @@ api.riskInput lens issue
 api.riskInput prevented_by issue
 api.riskInput prevention none
 api.riskInput visibility none
+api.runReportReturnInput reason none
 api.searchOpenedHitInput id issue
 api.searchOpenedHitInput kind none
 api.searchOpenedHitInput rank none
@@ -2041,6 +2042,7 @@ path going-requests/{id} none
 path going-runs/{id} none
 path handoffs/{phase} none
 path issues/{key} issue
+path launches/{number} none
 path machine-logins/{id} none
 path marks/{id} issue
 path marks/{kind} none
@@ -2059,7 +2061,10 @@ path pull-request-attestations/{place} none
 path pull-request-attestations/{repo} none
 path pull-request-attestations/{task} none
 path push-subscriptions/{id} none
+path report-applications/{receipt} none
+path report-returns/{receipt} none
 path results/{id} none
+path runs/{run} none
 path search-records/{id} none
 path signins/{id} none
 path spec-sources/{owner} none
@@ -2068,4 +2073,19 @@ path steps/{id} none
 path subscribers/{session_id} none
 path threads/{id} none
 path versions/{number} none
+report.Binding binding_id none
+report.Binding session none
+report.Binding start none
+report.Submission after_receipt none
+report.Submission binding_id none
+report.Submission body none
+report.Submission commit none
+report.Submission failed_tasks[] none
+report.Submission launch none
+report.Submission rating none
+report.Submission rating_reason none
+report.Submission return_to none
+report.Submission session none
+report.Submission summary none
+report.Submission verdict none
 wire.MachineLookupRequest code none

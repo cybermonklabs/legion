@@ -180,13 +180,13 @@ func (p *BatchPlan) Waits() int { return len(p.waits) }
 
 // ColdStatements answers the distinct texts of lift span wait that conn has not prepared, and
 // none in the query exec modes that prepare nothing apart. It sends nothing.
-func (p *BatchPlan) ColdStatements(conn *pgx.Conn, wait int) []string {
+func (p *BatchPlan) ColdStatements(ctx context.Context, conn *pgx.Conn, wait int) []string {
 	if !preparesApart(conn) {
 		return nil
 	}
 	var cold []string
 	for _, sql := range p.waits[wait].texts {
-		cold = appendUnprepared(conn, cold, sql)
+		cold = appendUnprepared(ctx, conn, cold, sql)
 	}
 	return cold
 }

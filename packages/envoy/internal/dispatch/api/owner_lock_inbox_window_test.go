@@ -1108,7 +1108,10 @@ func (trace *inboxRollTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, 
 	trace.StatementGate.TraceQueryEnd(ctx, conn, data)
 }
 
-func (trace *inboxRollTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (trace *inboxRollTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		ctx = trace.StatementGate.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	}
 	return ctx
 }
 

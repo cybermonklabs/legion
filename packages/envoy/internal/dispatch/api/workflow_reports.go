@@ -119,6 +119,9 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 		return
 	}
 	if err := refuseMissingIssue(ctx, s.deps.Store.Pool, target.issue); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "issue not found")
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}

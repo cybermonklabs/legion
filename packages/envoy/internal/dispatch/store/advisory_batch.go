@@ -62,7 +62,7 @@ func (e *advisoryExecution) prepare(ctx context.Context, conn *pgx.Conn, wait in
 	if status != 'I' && status != 'T' {
 		return nil
 	}
-	cold := e.plan.ColdStatements(conn, wait)
+	cold := e.plan.ColdStatements(ctx, conn, wait)
 	if len(cold) == 0 {
 		return nil
 	}

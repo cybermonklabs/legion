@@ -117,18 +117,20 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roles.NewBuckets(client, roles.Windows{})
+	relay := outbox.New(outbox.Deps{
+		Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders, KeptLanes: client,
+		Intents: served.background().RelayIntent,
+	})
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client,
-			Intents: served.background().RelayIntent,
-		}).Run(ctx)
+		relay.Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})
+	awaitPublishing(t, relay)
 	issue := createInteractionIssue(t, handler, "TEST", "A future reviewer", "before")
 	role := legionclaim.RoleToken("test", issue.Key, "reviewer")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{

@@ -29,6 +29,7 @@ type createProofFixture struct {
 	Primary         []string
 	ReplayMoves     []string
 	AckRowFields    []string
+	PathRowFields   map[string]string
 	Source          string
 	NaturalIdentity string
 	Acknowledgement func(*testing.T, *httptest.ResponseRecorder)
@@ -183,6 +184,7 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 	}
 	fixtures = append(fixtures, nativeCreateProofFixtures()...)
 	fixtures = append(fixtures, workflowCreateProofFixtures()...)
+	fixtures = append(fixtures, runReportCreateProofFixtures()...)
 	fixtures = append(fixtures, additionalCreateProofFixtures(routes)...)
 	fixtures = append(fixtures, correctionCreateProofFixtures()...)
 	fixtures = append(fixtures, importCreateProofFixtures()...)

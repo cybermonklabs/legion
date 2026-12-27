@@ -65,11 +65,11 @@ func aMentionThePreviousBuildDelivered(
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
-	runRelayBeside(t, deployed)
 	testcleanup.Add(t, func() {
 		stopNext()
 		waitBackgroundOf(t, deployed)
 	})
+	runRelayBeside(t, deployed)
 	return deployedMention{
 		handler: mux, database: database, served: deployed, listener: state, comment: comment.ID,
 	}

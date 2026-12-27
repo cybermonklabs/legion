@@ -184,6 +184,10 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 	if got := s.undeclared(maps.Keys(reasoned)); !slices.Equal(got, []guardSite{gone}) {
 		t.Errorf("reasons that name no function = %v, want %v alone", got, gone)
 	}
+	holdsFunction, holdsNone, noField := guardSite{"docs", "schemaAdmission.canWrite"}, guardSite{"docs", "schemaAdmission.key"}, guardSite{"docs", "schemaAdmission.renamed"}
+	if got := s.undeclared(slices.Values([]guardSite{holdsFunction, holdsNone, noField})); !slices.Equal(got, []guardSite{holdsNone, noField}) {
+		t.Errorf("reasons that name no field holding a function = %v, want %v and %v", got, holdsNone, noField)
+	}
 }
 
 var postgresNotify = regexp.MustCompile(`(?i)\bpg_notify\s*\(|^\s*notify\s`)

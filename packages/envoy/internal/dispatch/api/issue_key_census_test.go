@@ -57,16 +57,17 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 			if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.route() != issueKeyMarkRoute {
 				continue
 			}
+			param, setup := "key", step.Setup
+			if step.route() == issueKeyMarkRoute {
+				marks := step.Setup(t, tour)
+				if marks.Path["kind"] != "issue" {
+					continue
+				}
+				param, setup = "id", func(*testing.T, *routeTour) tourRequest { return marks }
+			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
-				param := "key"
-				if step.route() == issueKeyMarkRoute {
-					if request.Path["kind"] != "issue" {
-						t.Skipf("marks a %s, which is no issue", request.Path["kind"])
-					}
-					param = "id"
-				}
+				request := setup(t, tour)
 				unborn := issues.key(t, projectOfKey(t, request.Path[param]))
 				request.Path = maps.Clone(request.Path)
 				request.Path[param] = unborn

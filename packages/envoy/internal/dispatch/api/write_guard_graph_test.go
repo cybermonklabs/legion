@@ -42,6 +42,11 @@ func (s *writeGuardGraph) undeclared(sites iter.Seq[guardSite]) []guardSite {
 			declared[fn.guardSite()] = true
 		}
 	}
+	for _, source := range s.sources {
+		if !s.testPackages[source.importPath] {
+			s.declareFunctionFields(source, declared)
+		}
+	}
 	var out []guardSite
 	for site := range sites {
 		if !declared[site] {
@@ -54,10 +59,35 @@ func (s *writeGuardGraph) undeclared(sites iter.Seq[guardSite]) []guardSite {
 	return out
 }
 
+// declareFunctionFields adds to declared the site fieldSite gives each field of a struct type that
+// source declares and that holds a function.
+func (s *writeGuardGraph) declareFunctionFields(source moduleSource, declared map[guardSite]bool) {
+	pkg := strings.TrimPrefix(source.importPath, guardDispatch)
+	ast.Inspect(source.file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		structure, ok := spec.Type.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		for _, field := range structure.Fields.List {
+			if _, holdsFunction := s.info.TypeOf(field.Type).Underlying().(*types.Signature); !holdsFunction {
+				continue
+			}
+			for _, name := range field.Names {
+				declared[guardSite{pkg, spec.Name.Name + "." + name.Name}] = true
+			}
+		}
+		return true
+	})
+}
+
 func (s *writeGuardGraph) refuseUndeclared(t *testing.T, table string, sites iter.Seq[guardSite]) {
 	t.Helper()
 	for _, site := range s.undeclared(sites) {
-		t.Errorf("%s names %s.%s, which no code declares: delete the entry, or read the function that took its place and name that one", table, site.pkg, site.function)
+		t.Errorf("%s names %s.%s, which no code declares as a function or as a field that holds one: delete the entry, or read what took its place and name that", table, site.pkg, site.function)
 	}
 }
 

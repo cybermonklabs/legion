@@ -108,7 +108,7 @@ func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.Que
 	if !preparesApart(conn) {
 		return nil
 	}
-	cold := unprepared(conn, statements)
+	cold := unprepared(ctx, conn, statements)
 	if len(cold) == 0 {
 		return nil
 	}
@@ -142,22 +142,18 @@ func execSimple(ctx context.Context, conn *pgx.Conn, sql string) error {
 	return err
 }
 
-var ended = func() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
-}()
-
-func unprepared(conn *pgx.Conn, statements []*pgx.QueuedQuery) []string {
+func unprepared(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQuery) []string {
 	var cold []string
 	for _, q := range statements {
-		cold = appendUnprepared(conn, cold, q.SQL)
+		cold = appendUnprepared(ctx, conn, cold, q.SQL)
 	}
 	return cold
 }
 
-func appendUnprepared(conn *pgx.Conn, cold []string, sql string) []string {
+func appendUnprepared(ctx context.Context, conn *pgx.Conn, cold []string, sql string) []string {
 	if !slices.Contains(cold, sql) {
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
 		if _, err := conn.Prepare(ended, sql, sql); err != nil {
 			cold = append(cold, sql)
 		}

@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -73,7 +71,7 @@ func TestDocumentRoomLockIsTakenOncePerTransaction(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got := roomLockStatements(trace, tx.Conn(), room, start); got != 1 {
+			if got := roomLockStatements(trace, room, start); got != 1 {
 				t.Fatalf("room SQL takes in one transaction = %d, want 1 across cached, consumed and sealed phases", got)
 			}
 			if err := tx.Rollback(ctx); err != nil {
@@ -88,7 +86,7 @@ func TestDocumentRoomLockIsTakenOncePerTransaction(t *testing.T) {
 			if err := lockDocumentRoom(ctx, fresh, room); err != nil {
 				t.Fatal(err)
 			}
-			if got := roomLockStatements(trace, fresh.Conn(), room, start); got != 1 {
+			if got := roomLockStatements(trace, room, start); got != 1 {
 				t.Fatalf("room SQL takes in a fresh transaction using the old context = %d, want 1", got)
 			}
 			ledger.Discard()
@@ -99,14 +97,11 @@ func TestDocumentRoomLockIsTakenOncePerTransaction(t *testing.T) {
 	}
 }
 
-func roomLockStatements(trace *statementTracer, conn *pgx.Conn, room string, since int) int {
+func roomLockStatements(trace *statementTracer, room string, since int) int {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	count := 0
 	for _, trip := range trace.trips[since:] {
-		if trip.conn != conn {
-			continue
-		}
 		for _, statement := range trip.statements {
 			if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext($1))") && statement.names(room) {
 				count++

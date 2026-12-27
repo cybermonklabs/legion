@@ -17,6 +17,7 @@ import (
 
 var rawWriteExceptions = map[guardSite]string{
 	{"docs", "PgVersioned.writeCompaction"}:     "Compaction() folds document history in a snapshot and takes the room lock only to write, on the pool reserved for compaction.",
+	{"docs", "schemaAdmission.canWrite"}:        "A socket's write check reads the caller's access to the room's project on the room-appends connection the append holds; it writes nothing.",
 	{"docs", "forgetCompactionCandidate"}:       "Compaction() removes a background sweep entry after rechecking it under the room lock.",
 	{"docs", "PgVersioned.appendRoomTx"}:        "RoomAppends() pipelines browser updates and the session lock on a connection reserved for room workers.",
 	{"duty", "recordPassOn"}:                    "Leases().For reserves the worker's lease connection; this row records the boundary the leased pass has served.",

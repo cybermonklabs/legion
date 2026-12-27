@@ -606,3 +606,43 @@ func unclaimedSettled(t *testing.T, database *store.Store, commentID, target str
 	}
 	return unclaimed
 }
+
+// A relay started beside a test holds the publisher hold before the start returns, so a later
+// relayBesideOnce finds it and starts no second relay.
+func TestARelayBesideATestHoldsTheHoldBeforeItsStartReturns(t *testing.T) {
+	t.Parallel()
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := testwait.Context(t)
+	taking, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taking.Rollback(context.Background())
+	if _, err := taking.Exec(ctx, `
+		insert into duty_holds (name, holder, token, expires_at, token_write)
+		values ('dispatch-outbox', gen_random_uuid(), 'another', now() + interval '6 seconds', gen_random_uuid())
+	`); err != nil {
+		t.Fatal(err)
+	}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runRelayBeside(t, served)
+	}()
+	storetest.WaitForLockWaiters(t, taking, 1)
+	select {
+	case <-returned:
+		t.Fatal("the start returned while the relay's take waited")
+	default:
+	}
+	if err := taking.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the relay's start to return once it holds the hold", returned)
+	relayBesideOnce(t, database)
+	for _, quiet := range quietServersOn(database.Pool.Config().ConnConfig.Database) {
+		if quiet.relaying.Load() {
+			t.Error("relayBesideOnce started a second relay beside the one that holds the hold")
+		}
+	}
+}
