@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -43,20 +44,21 @@ type healthAnswer struct {
 }
 
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
-	var interestsRead atomic.Bool
+	var ready firstReadiness
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthzDeadline)
 		defer cancel()
 		answered := make(chan healthAnswer, 1)
 		go func() {
-			d := deps.Load()
-			if d == nil {
-				if names := missing.required(); len(names) > 0 {
-					answered <- waitingForBuckets(names)
-					return
-				}
+			if d := deps.Load(); d != nil {
+				answered <- listenerHealth(ctx, d, missing, &ready)
+				return
 			}
-			answered <- startingHealth(ctx, listenerHealth(ctx, d, missing, &interestsRead), starting)
+			if names := missing.required(); len(names) > 0 {
+				answered <- waitingForBuckets(names)
+				return
+			}
+			answered <- startingHealth(ctx, starting)
 		}()
 		var answer healthAnswer
 		select {
@@ -72,16 +74,15 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 	}
 }
 
-func startingHealth(ctx context.Context, answer healthAnswer, starting *atomic.Pointer[bus.Client]) healthAnswer {
-	if answer.body.Status != listenerwire.HealthStarting || starting == nil {
-		return answer
+func startingHealth(ctx context.Context, starting *atomic.Pointer[bus.Client]) healthAnswer {
+	if starting != nil {
+		ctx, cancel := context.WithTimeout(ctx, healthzBudget)
+		defer cancel()
+		if refused := startingSelectionHealth(ctx, starting.Load()); refused != nil {
+			return healthAnswer{http.StatusServiceUnavailable, *refused}
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, healthzBudget)
-	defer cancel()
-	if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
-		return healthAnswer{http.StatusServiceUnavailable, *body}
-	}
-	return answer
+	return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthStarting}}
 }
 
 func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
@@ -91,16 +92,85 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 	return d.consumers.consumers.SelectionHealth(ctx)
 }
 
-func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets, interestsRead *atomic.Bool) healthAnswer {
-	if d == nil || !interestCopyRead(d, interestsRead) {
-		return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthStarting}}
+type firstReadiness struct {
+	interests, sessions, lease, selection atomic.Bool
+}
+
+func latched(fact *atomic.Bool, proven func() bool) bool {
+	if fact.Load() {
+		return true
 	}
-	unhealthy := func(body listenerwire.Health) healthAnswer {
-		body.Status = listenerwire.HealthUnhealthy
-		return healthAnswer{http.StatusServiceUnavailable, body}
+	if !proven() {
+		return false
 	}
+	fact.Store(true)
+	return true
+}
+
+func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healthAnswer) healthAnswer {
+	interests := latched(&f.interests, func() bool { return d.registry == nil || d.registry.Servable() == nil })
+	sessions := latched(&f.sessions, func() bool { return d.sessions.Servable() == nil })
+	lease := latched(&f.lease, func() bool {
+		report := d.receiver.report()
+		return report.NoLease || report.Lease.Ready
+	})
+	held := listenerwire.Health{Status: listenerwire.HealthStarting}
+	selection := latched(&f.selection, func() bool {
+		unadmitted := selectionUnadmitted(ctx, d.client)
+		if unadmitted != nil {
+			held = *unadmitted
+		}
+		return unadmitted == nil
+	})
+	if interests && sessions && lease && selection {
+		return answer
+	}
+	switch reported := answer.body.Error; {
+	case strings.Contains(reported, held.Error):
+		held.Error = reported
+	case reported != "":
+		held.Error += "; " + reported
+	}
+	held.MissingBuckets, held.ReceiveFailingMS = answer.body.MissingBuckets, answer.body.ReceiveFailingMS
+	return healthAnswer{http.StatusServiceUnavailable, held}
+}
+
+func selectionUnadmitted(ctx context.Context, client *bus.Client) *listenerwire.Health {
+	if client.ConsumerNames() != consumernames.ModeFresh {
+		return nil
+	}
+	state, err := client.SelectionStore().State(ctx)
+	if err == nil {
+		err = consumernames.Admit(state)
+	}
+	if err == nil {
+		return nil
+	}
+	if refused := startingSelectionHealth(ctx, client); refused != nil {
+		return refused
+	}
+	return &listenerwire.Health{
+		Status: listenerwire.HealthStarting,
+		Error:  dependencyUnavailable("session consumer selection bucket "+consumernames.SessionBucket, err),
+	}
+}
+
+func unhealthy(body listenerwire.Health) healthAnswer {
+	body.Status = listenerwire.HealthUnhealthy
+	return healthAnswer{http.StatusServiceUnavailable, body}
+}
+
+func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets, ready *firstReadiness) healthAnswer {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, storeRequestWaitOr(healthzBudget))
 	defer cancel()
+	answer := runningHealth(ctx, d, missing)
+	if answer.code != http.StatusOK {
+		return answer
+	}
+	return ready.hold(ctx, d, answer)
+}
+
+func runningHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) healthAnswer {
 	if err := busAnswers(ctx, d); err != nil {
 		return unhealthy(listenerwire.Health{Error: "nats unavailable"})
 	}
@@ -141,35 +211,65 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
-	report := d.receiver.report()
+	return receiveHealth(ctx, response, d, held)
+}
+
+func carryLease(response *listenerwire.Health, report receiveReport) {
 	if report.NoLease {
 		response.Lease = listenerwire.LeaseUnavailable
 	}
-	if report.State != receiveActive {
-		response.Role = listenerwire.RoleStandby
-		response.ActiveInstance = report.Lease.ActiveInstance
-		if report.State != receiveStandby {
-			response.Receive = report.State.String()
-		}
-		if report.Deliverer {
-			response.Status = listenerwire.HealthDegraded
-		}
-		if report.Failing > 0 {
-			response.Error = "durable consumer unavailable: " + report.FailingReason
-			failing := report.Failing.Milliseconds()
-			response.ReceiveFailingMS = &failing
-			if report.Stuck || report.Refused {
-				return unhealthy(response)
-			}
-			response.Status = listenerwire.HealthDegraded
-		}
-		return okAnswer(ctx, response, d, held)
+	if report.Lease.FailingReason != "" {
+		carryReport(response, "delivery lease", errors.New(report.Lease.FailingReason))
+		failing := report.Lease.Failing.Milliseconds()
+		response.ReceiveFailingMS = &failing
 	}
-	response.Role = listenerwire.RoleActive
+}
+
+func standbyHealth(ctx context.Context, response listenerwire.Health, report receiveReport, d *listenerDeps, held []string) healthAnswer {
+	response.Role = listenerwire.RoleStandby
+	response.ActiveInstance = report.Lease.ActiveInstance
+	if report.State != receiveStandby {
+		response.Receive = report.State.String()
+	}
+	if report.Deliverer {
+		response.Status = listenerwire.HealthDegraded
+	}
+	carryLease(&response, report)
+	if report.Failing > 0 {
+		carryReport(&response, "durable consumer", errors.New(report.FailingReason))
+		failing := max(report.Failing, report.Lease.Failing).Milliseconds()
+		response.ReceiveFailingMS = &failing
+		if report.Stuck || report.Refused {
+			return unhealthy(response)
+		}
+	}
+	return okAnswer(ctx, response, d, held)
+}
+
+func boundHere(report receiveReport, info *nats.ConsumerInfo) bool {
+	return report.SubscriptionValid && info.PushBound && report.deliversHere(info)
+}
+
+func receiveHealth(ctx context.Context, response listenerwire.Health, d *listenerDeps, held []string) healthAnswer {
+	report := d.receiver.report()
+	if report.State != receiveActive {
+		return standbyHealth(ctx, response, report, d, held)
+	}
 	if !report.SubscriptionValid {
 		return unhealthy(listenerwire.Health{Role: listenerwire.RoleActive, Error: "subscription inactive"})
 	}
 	consumerInfo, err := durableInfo(ctx, d.client, d.receiver.consumer)
+	if err == nil && !boundHere(report, consumerInfo) {
+		if waitErr := d.clk().Sleep(ctx, durableProbeConfirm); waitErr != nil {
+			return dependencyHealth("durable consumer", waitErr, true)
+		}
+		consumerInfo, err = durableInfo(ctx, d.client, d.receiver.consumer)
+	}
+	if report = d.receiver.report(); report.State != receiveActive {
+		return standbyHealth(ctx, response, report, d, held)
+	}
+	response.Role = listenerwire.RoleActive
+	carryLease(&response, report)
 	var unknown listenerwire.Health
 	if err != nil {
 		unknown = listenerwire.Health{ConsumerNames: "UNKNOWN", ConsumerNamesUnknown: fmt.Sprintf(
@@ -183,25 +283,13 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	case err != nil && (ctx.Err() != nil || errors.Is(err, bus.ErrRequestLostWithConnection)):
 		return dependencyHealthWith("durable consumer", err, true, unknown)
 	case err != nil:
-		response.Status = listenerwire.HealthDegraded
-		response.Error = "durable consumer unavailable: " + err.Error()
-	case !report.deliversHere(consumerInfo):
+		carryReport(&response, "durable consumer", err)
+	case !boundHere(report, consumerInfo):
 		return dependencyHealth("durable consumer", errDurableUnbound, true)
 	default:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
 	return okAnswer(ctx, response, d, held)
-}
-
-func interestCopyRead(d *listenerDeps, read *atomic.Bool) bool {
-	if read.Load() {
-		return true
-	}
-	if d.registry != nil && d.registry.Servable() != nil {
-		return false
-	}
-	read.Store(true)
-	return true
 }
 
 func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.RoleClaimRepair {

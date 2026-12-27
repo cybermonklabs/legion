@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -2809,18 +2810,11 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 	}
 }
 
-// A receive term that ends and comes back to the same listener, as a lease that lapsed and was
-// resumed does, restarts a session's consumer only once the run the ended term stopped has handed
-// that session's frames back. The stopped run's naks name the consumer, and a restart at the ack
-// floor creates it again under the same name (the fixed naming mode): a nak that reaches the new
-// consumer after it delivered that message to the new term's relay, and before that frame was
-// answered, is applied to that delivery, so the session is sent the message once more, behind the
-// messages of higher sequences. The row holds the stopped run's hand-over (handOverBegins) for
-// 2 s after the term comes back and then lets it go: the new term sends the session each message
-// once, as a first delivery of the consumer it created again, and nothing more.
 func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRelayRigOnFakeClock(t)
+	rig, _ := newRelayRigOnFakeClock(t, func(relays *sessionRelays) {
+		relays.beforeOwnershipDrain = relays.pruneStopped
+	})
 	sessionID := "ses_relay_term_back_" + id.New()
 	handingBack, release := make(chan struct{}), make(chan struct{})
 	var began sync.Once
@@ -2875,6 +2869,49 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 			t.Fatalf("the new term sent seq %d as delivery %s, want its first from the consumer it created again: %v", frame.seq, delivered, sent)
 		}
 	}
+	t.Run("the loop tick forgets returned runs but keeps unfinished handovers", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(relayCancelListenerStopping)
+			returned, handingBack := make(chan struct{}), make(chan struct{})
+			close(returned)
+			relays := &sessionRelays{
+				ctx:      ctx,
+				delivery: &sessionDelivery{},
+				sessions: rig.harness.sessions,
+				loopDone: make(chan struct{}),
+				wake:     make(chan struct{}, 1),
+				stopped: map[string]<-chan struct{}{
+					"ses_returned":     returned,
+					"ses_handing_back": handingBack,
+				},
+			}
+			go relays.loop()
+			synctest.Wait()
+			<-time.After(relayPruneInterval - time.Nanosecond)
+			synctest.Wait()
+			if len(relays.stopped) != 2 {
+				t.Fatalf("before its prune tick the loop retained %d stopped runs, want both", len(relays.stopped))
+			}
+			<-time.After(time.Nanosecond)
+			synctest.Wait()
+			if _, kept := relays.stopped["ses_returned"]; kept {
+				t.Fatal("the loop's prune tick retained a returned run")
+			}
+			if relays.stopped["ses_handing_back"] != handingBack || len(relays.stopped) != 1 {
+				t.Fatalf("the loop's prune tick retained %d runs, want only the unfinished handover", len(relays.stopped))
+			}
+			close(handingBack)
+			<-time.After(relayPruneInterval)
+			synctest.Wait()
+			if len(relays.stopped) != 0 {
+				t.Fatalf("the next prune tick retained %d runs after every handover returned", len(relays.stopped))
+			}
+			cancel(relayCancelListenerStopping)
+			<-relays.loopDone
+		})
+	})
 }
 
 func holdReplies(t *testing.T, rig *relayRig) (arrived, reading <-chan struct{}, letGo func()) {
@@ -2885,20 +2922,12 @@ func holdReplies(t *testing.T, rig *relayRig) (arrived, reading <-chan struct{},
 		arriving.Do(func() { close(first) })
 		<-let
 	}
-	rig.relays.replyReadWait = time.Hour
 	rig.relays.delivery.consumers.SetReadObserver(func() { reached.Do(func() { close(waiting) }) })
 	letGo = func() { letting.Do(func() { close(let) }) }
 	t.Cleanup(letGo)
 	return first, waiting, letGo
 }
 
-// A relay whose receipt wait passes while the session's answer to its frame is delivered to the
-// listener's connection and not yet read reads that answer before it judges the session silent:
-// the frame is acked, the relay does not pause, and the session is not sent the message again. A
-// listener process stopped past the receipt wait wakes to both at once, and whichever of its relay
-// and its reply handler runs first must not decide whether the session sees the message twice. The
-// row holds the reply at the start of the reply handler (holdReplies) while it moves the relay's
-// clock past the receipt wait, and lets it go once the relay's read waits for it.
 func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -2923,11 +2952,6 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.
 	standIn.none(t, 2*time.Second)
 }
 
-// A relay whose term ends while the session's answer to its frame is delivered to the listener's
-// connection and not yet read reads that answer before it hands its frames back: the frame is
-// acked, not naked, so the session is not sent the message again by whichever listener relays it
-// next. The row holds the reply at the start of the reply handler (holdReplies) while it ends the
-// term, and lets it go once the hand-over's read waits for it.
 func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)

@@ -521,8 +521,10 @@ func (s *SessionConsumers) EndReplay(ctx context.Context, held func(name string)
 	return err
 }
 
-// lists both modes through this one call. complete has ListSessionConsumers' meaning: usable
-// entries from an incomplete scan cannot prove another consumer absent.
+// SessionConsumerSets lists the session consumers the stream holds, by session. In the fresh mode
+// a session has each consumer its metadata names, current and retired alike, and in the fixed mode
+// its one consumer. complete has ListSessionConsumers' meaning: usable entries from an incomplete
+// scan cannot prove another consumer absent.
 func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string][]*jetstream.ConsumerInfo, bool, error) {
 	if s.fresh == nil {
 		listed, complete, err := s.ListSessionConsumers(ctx)

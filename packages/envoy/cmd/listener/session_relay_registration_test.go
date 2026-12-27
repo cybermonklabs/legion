@@ -1,0 +1,342 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func standbyRegistrationRig(t *testing.T, active *relayRig, options ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOn(t, relayRigClient(t, active.url), active.url, options...)
+}
+
+func relayRegistrationBarrier(t *testing.T, rig *relayRig, run *relayRun) {
+	t.Helper()
+	mark := rig.deps.consumers.mark()
+	rig.relays.registered(run.sessionID, false, mark, relayConsumerFloor{})
+	testwait.Until(t, fmt.Sprintf("the original run to receive wake %d", mark), func() (uint64, bool) {
+		select {
+		case <-run.done:
+			t.Fatal("the relay replaced the original run instead of waking it")
+			return 0, false
+		case got := <-run.resume:
+			return got, got >= mark
+		default:
+			return 0, false
+		}
+	})
+}
+
+func relayRunHolding(t *testing.T, rig *relayRig, frame relayedFrame) *relayRun {
+	t.Helper()
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
+	return run
+}
+
+func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		standby bool
+	}{
+		{name: "a new epoch through the standby", standby: true},
+		{name: "the active pods own registration restarts once"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigPatient(t)
+			answering := rig.sessionConsumerRig
+			if row.standby {
+				answering = standbyRegistrationRig(t, rig)
+			}
+			const sessionID = "ses_replicated_epoch"
+			agent := contracts.LegacyAgentSubject(sessionID)
+			standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string {
+				return []string{bus.RelayReplyReceived}
+			})
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			first, _ := rig.storeEvent(t, agent)
+			frame := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, first)
+			old := relayRunHolding(t, rig, frame)
+			second, _ := rig.storeEvent(t, agent)
+			requireFrames(t, standIn.receive(t, 1), second)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+
+			answering.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+			again := standIn.receive(t, 2)
+			requireFrames(t, again, first, second)
+			run := relayRunHolding(t, rig, again[0])
+			if run == old {
+				t.Fatal("the new epoch kept the old relay run")
+			}
+			awaitEnded(t, old)
+			relayRegistrationBarrier(t, rig, run)
+			before := rig.sessionConsumer(t, sessionID)
+			entry := rig.entry(t, sessionID)
+			rig.relays.onChange(session.Change{SessionID: sessionID, Previous: &entry, Entry: &entry})
+			relayRegistrationBarrier(t, rig, run)
+			requireSameConsumer(t, "a delayed watch of the same registration", before, rig.sessionConsumer(t, sessionID))
+			marker, _ := rig.storeEvent(t, agent)
+			requireFrames(t, standIn.receive(t, 1), marker)
+		})
+	}
+
+	t.Run("a late consumer create restarts the same epoch after the relay ended", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		standby := standbyRegistrationRig(t, rig)
+		const sessionID = "ses_replicated_ended"
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+		held := holdCreates(t, standby, sessionID, nil)
+		fake := clocktest.New(time.Now())
+		standby.deps.clock, standby.deps.consumers.clock = fake, fake
+		landed := make(chan string, 1)
+		standby.deps.consumers.afterLand = func(id string) { landed <- id }
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		registerInBackground(standby, sessionID, answers)
+		testwait.Receive(t, "the standby's consumer create to start", held.entered)
+		grace := fake.Now().Add(consumerCreateGrace)
+		fake.AwaitArmedAt(t, "the standby registration's create grace", grace)
+		fake.Set(grace)
+		decodeSubscribed(t, "the standby registration before its create landed", testwait.Receive(t, "the standby's answer", answers))
+		owner := &outcomeRig{relayRig: rig}
+		owner.awaitRelay(t, sessionID, "attempt its missing consumer", func(view relayView) bool { return view.owner != "" })
+		old := owner.ownerOf(t, sessionID)
+		awaitEnded(t, old)
+		before, revision, err := standby.deps.sessions.GetRevision(sessionID)
+		if err != nil {
+			t.Fatalf("read the entry written before the create: %v", err)
+		}
+		item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		held.let()
+		testwait.Receive(t, "the late create's landing", landed)
+		after, rewritten, err := standby.deps.sessions.GetRevision(sessionID)
+		if err != nil || rewritten <= revision || after.Epoch != before.Epoch || after.AdmissionToken != before.AdmissionToken {
+			t.Fatalf("the late create left entry %+v at revision %d (%v), want the same registration rewritten after %d", after, rewritten, err, revision)
+		}
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, item)
+		if run := relayRunHolding(t, rig, frame); run == old {
+			t.Fatal("the late create did not replace the ended relay run")
+		}
+	})
+
+	t.Run("a standby registration repair creates after the active relay ended", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		standby := standbyRegistrationRig(t, rig)
+		fake := clocktest.New(time.Now())
+		standby.deps.clock, standby.deps.consumers.clock = fake, fake
+		rewrites := newSessionRewrites(standby.deps.sessions, clock.Real(), nil, standby.harness.config.logger)
+		standby.deps.consumers.rewrites = rewrites
+		t.Cleanup(func() {
+			rewrites.stopping()
+			rewrites.close()
+			rewrites.await(testwait.Context(t))
+		})
+		const sessionID = "ses_standby_registration_repair"
+		agent := contracts.LegacyAgentSubject(sessionID)
+		start, err := standby.deps.consumers.consumers.Ensure(testwait.Context(t), sessionID, []string{agent}, 0)
+		if err != nil {
+			t.Fatalf("create the consumer before the session registers: %v", err)
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		var deleted atomic.Bool
+		standby.deps.consumers.afterRegisterFilter = func() {
+			if deleted.CompareAndSwap(false, true) {
+				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, start.Name); err != nil {
+					t.Errorf("delete the consumer before the registration writes its entry: %v", err)
+				}
+			}
+		}
+		repair := newCausePause(t, sessionID)
+		standby.deps.consumers.beforeRepairPlan = func() { repair.hold(sessionID) }
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		registerInBackground(standby, sessionID, answers)
+		testwait.Receive(t, "the standby registration to write its entry before repairing the consumer", repair.reached)
+		if !deleted.Load() {
+			t.Fatal("the consumer was not deleted before the entry was written")
+		}
+		before, revision, err := standby.deps.sessions.GetRevision(sessionID)
+		if err != nil {
+			t.Fatalf("read the registration's first entry write: %v", err)
+		}
+		owner := &outcomeRig{relayRig: rig}
+		owner.awaitRelay(t, sessionID, "attempt its missing consumer before the repair", func(view relayView) bool { return view.owner != "" })
+		old := owner.ownerOf(t, sessionID)
+		awaitEnded(t, old)
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+		item, _ := rig.storeEvent(t, agent)
+		repair.release()
+		decodeSubscribed(t, "the standby registration whose repair recreated the consumer", testwait.Receive(t, "the standby registration's answer", answers))
+		rewrites.await(testwait.Context(t))
+		after, rewritten, err := standby.deps.sessions.GetRevision(sessionID)
+		if err != nil || rewritten <= revision || after.Epoch != before.Epoch || after.AdmissionToken != before.AdmissionToken {
+			t.Fatalf("the registration repair left entry %+v at revision %d (%v), want the same registration rewritten after %d", after, rewritten, err, revision)
+		}
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, item)
+		if run := relayRunHolding(t, rig, frame); run == old {
+			t.Fatal("the standby registration repair kept the ended active run")
+		}
+	})
+
+	t.Run("a same epoch registration restarts an ended relay", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		standby := standbyRegistrationRig(t, rig)
+		const sessionID = "ses_replicated_ended_heartbeat"
+		agent := contracts.LegacyAgentSubject(sessionID)
+		if _, err := standby.deps.registry.Upsert(store.Interest{
+			SessionID: sessionID, MachineID: "test-machine",
+		}, []string{agent}); err != nil {
+			t.Fatalf("store the session's interest: %v", err)
+		}
+		if err := standby.deps.sessions.Put(sessionID, session.SessionEntry{
+			MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "epoch-1", SelfSubscribed: true,
+		}); err != nil {
+			t.Fatalf("store the registration before its consumer exists: %v", err)
+		}
+		owner := &outcomeRig{relayRig: rig}
+		owner.awaitRelay(t, sessionID, "attempt its missing consumer", func(view relayView) bool { return view.owner != "" })
+		old := owner.ownerOf(t, sessionID)
+		awaitEnded(t, old)
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+		standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		item, _ := rig.storeEvent(t, agent)
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, item)
+		if run := relayRunHolding(t, rig, frame); run == old {
+			t.Fatal("the same-epoch registration kept the ended relay run")
+		}
+	})
+
+	t.Run("the same epoch wakes a paused relay", func(t *testing.T) {
+		t.Parallel()
+		rig, fake := newRelayRigOnFakeClock(t)
+		standby := standbyRegistrationRig(t, rig)
+		const sessionID = "ses_replicated_paused"
+		standIn, first, second, deadline := pauseSessionRelay(t, rig, fake, sessionID)
+		requireRelayStillPaused(t, fake, deadline, standIn)
+		standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		probe := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{probe}, first)
+		standIn.silent.Store(false)
+		standIn.reply(probe, bus.RelayReplyReceived)
+		standIn.reply(probe, bus.RelayReplyDone)
+		frame := standIn.receive(t, 1)[0]
+		if frame.item.EventID == first.EventID {
+			frame = standIn.receive(t, 1)[0]
+		}
+		requireFrames(t, []relayedFrame{frame}, second)
+		requireOnePause(t, rig, sessionID)
+	})
+
+	t.Run("a same epoch heartbeat leaves a running relay alone", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		standby := standbyRegistrationRig(t, rig)
+		const sessionID = "ses_replicated_heartbeat"
+		standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string {
+			return []string{bus.RelayReplyReceived}
+		})
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, item)
+		run := relayRunHolding(t, rig, frame)
+		before := rig.sessionConsumer(t, sessionID)
+		standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		entry := standby.entry(t, sessionID)
+		testwait.Until(t, "the active pod to hear the standby's heartbeat", func() (string, bool) {
+			got := rig.entry(t, sessionID)
+			return got.AdmissionToken, got.AdmissionToken == entry.AdmissionToken
+		})
+		relayRegistrationBarrier(t, rig, run)
+		requireSameConsumer(t, "the standby's same-epoch heartbeat", before, rig.sessionConsumer(t, sessionID))
+		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		requireFrames(t, standIn.receive(t, 1), marker)
+	})
+}
+
+func TestALateConsumerCreateRewritesOnlyTheEntryThatStillStands(t *testing.T) {
+	t.Parallel()
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed=%t", removed), func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := newSessionConsumerRig(t, session.WithSessionBucketWrap(probe.wrap))
+			fake := clocktest.New(time.Now())
+			rig.deps.clock, rig.deps.consumers.clock = fake, fake
+			const sessionID = "ses_late_create_entry_race"
+			raw, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+			if err != nil {
+				t.Fatalf("open the session bucket: %v", err)
+			}
+			var racing atomic.Bool
+			var raced atomic.Int32
+			var newer []byte
+			probe.beforeUpdate = func(key string) {
+				if key != sessionID || !racing.CompareAndSwap(true, false) {
+					return
+				}
+				raced.Add(1)
+				if removed {
+					if err := raw.Delete(key); err != nil {
+						t.Errorf("remove the entry before the late rewrite: %v", err)
+					}
+				} else if _, err := raw.Put(key, newer); err != nil {
+					t.Errorf("store a newer registration before the late rewrite: %v", err)
+				}
+			}
+			landed := make(chan string, 1)
+			rig.deps.consumers.afterLand = func(id string) { landed <- id }
+			held := holdCreates(t, rig, sessionID, nil)
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			registerInBackground(rig, sessionID, answers)
+			testwait.Receive(t, "the consumer create to start", held.entered)
+			grace := fake.Now().Add(consumerCreateGrace)
+			fake.AwaitArmedAt(t, "the registration's create grace", grace)
+			fake.Set(grace)
+			decodeSubscribed(t, "the registration before its create landed", testwait.Receive(t, "the registration's answer", answers))
+			entry := rig.entry(t, sessionID)
+			entry.Epoch, entry.AdmissionToken, entry.Title = "epoch-newer", "newer-registration", "the newer registration"
+			newer, err = json.Marshal(entry)
+			if err != nil {
+				t.Fatalf("encode the newer registration: %v", err)
+			}
+			racing.Store(true)
+			held.let()
+			testwait.Receive(t, "the late create's landing after the entry race", landed)
+			if got := raced.Load(); got != 1 {
+				t.Fatalf("the late entry write met %d races, want one", got)
+			}
+			stored, err := raw.Get(sessionID)
+			if removed {
+				if !errors.Is(err, natsgo.ErrKeyNotFound) && !errors.Is(err, natsgo.ErrKeyDeleted) {
+					t.Fatalf("the late create brought back the removed entry: %v, %v", stored, err)
+				}
+			} else if err != nil || !bytes.Equal(stored.Value(), newer) {
+				t.Fatalf("the late create replaced the newer registration: entry %v, error %v", stored, err)
+			}
+		})
+	}
+}

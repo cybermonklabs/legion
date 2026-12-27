@@ -9,7 +9,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -108,7 +107,7 @@ func TestLeaseRenewalAfterAnOutageResumes(t *testing.T) {
 	kv := leaseBucket(t)
 	var fail atomic.Bool
 	clock := newFakeLeaseClock()
-	a := testLease(bus.NewKeyValue(faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a := testLease(boundedLegacyLeaseKV(kv, faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}), "pod-a", productionLeaseConfig(), clock.now)
 	a.step()
 	drainChanges(a)
 
@@ -163,7 +162,7 @@ func TestLeaseRenewalAfterAnOutageResumes(t *testing.T) {
 func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
-	cfg := leaseConfig{renewEvery: 20 * time.Millisecond, ttl: 100 * time.Millisecond, margin: 20 * time.Millisecond, standbyPoll: 10 * time.Millisecond, receiveLost: 50 * time.Millisecond}
+	cfg := leaseConfig{renewEvery: 100 * time.Millisecond, ttl: 500 * time.Millisecond, margin: 100 * time.Millisecond, standbyPoll: 50 * time.Millisecond, receiveLost: 250 * time.Millisecond}
 	clock := newFakeLeaseClock()
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))

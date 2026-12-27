@@ -260,20 +260,10 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewInbox() }
 
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
-	before := s.client.Connection().LastError()
-	if _, err := s.client.SubscribeCore(subject, handler); err != nil {
-		return err
-	}
-	conn := s.client.Connection()
-	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
-		return err
-	}
-	if after := conn.LastError(); !SameError(after, before) {
-		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject {
-			return fmt.Errorf("bus: NATS refused the reply subscription %q: %w", subject, after)
-		}
-	}
-	return nil
+	_, err := s.client.SubscribeAccepted(context.Background(), s.client.Connection, subject, func() (*nats.Subscription, error) {
+		return s.client.SubscribeCore(subject, handler)
+	})
+	return err
 }
 
 // ReadDelivered returns once every message the server had delivered to the connection when it was

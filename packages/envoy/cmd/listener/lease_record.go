@@ -11,6 +11,8 @@ import (
 type leaseFields struct {
 	Holder         string    `json:"holder"`
 	Boot           string    `json:"boot"`
+	AcquisitionID  string    `json:"acquisition_id"`
+	Subscribed     bool      `json:"subscribed"`
 	DeliverSubject string    `json:"deliver_subject"`
 	ServiceSince   time.Time `json:"service_since,omitzero"`
 	AcquiredAt     time.Time `json:"acquired_at,omitzero"`
@@ -25,6 +27,10 @@ type leaseRecord struct {
 	leaseFields
 	unknown map[string]json.RawMessage
 }
+
+func (r leaseRecord) id() string { return r.Boot + "/" + r.AcquisitionID }
+
+func (r leaseRecord) bound() bool { return r.Subscribed || r.StaleBinding }
 
 func decodeLeaseRecord(data []byte) (leaseRecord, error) {
 	var record leaseRecord

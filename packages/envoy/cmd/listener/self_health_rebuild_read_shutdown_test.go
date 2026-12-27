@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The monitor's rebuild must stop on SIGTERM even if its read of the durable has no answer: the
-// rebuild's resubscribe (durableReceiver.resubscribe, through ensureListenerDurable) sends every
-// request of the durable under the monitor's context, which the stop cancels first. A resubscribe
-// whose read did not take that context would hold the monitor until the read's own wait ended, and
-// the shutdown would log its still-running warning instead.
-//
-// The listener reaches NATS through the relay, which counts the listener's reads of its durable and
-// runs a hook at a given one (pause), and the proxy behind it, which keeps the rebuild's read from
-// the server while every other request crosses (testnats.Proxy.Withhold). The listener's request
-// wait is held (heldWindowsListenerBinary, whose route budget scales it), so the read never ends by
-// itself.
 func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredRead(t *testing.T) {
 	t.Parallel()
 	const machine = "self-health-unanswered-read"
@@ -76,8 +66,11 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredRead(t *testing.T) {
 		t.Fatalf("the monitor did not enter its rebuild with the read held:\n%s", output)
 	}
 
-	listener.Terminate(t)
+	terminated := listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM during the self-health rebuild's unanswered read")
+	if took := time.Since(terminated); took >= 5*time.Second {
+		t.Fatalf("exit after SIGTERM took %s, want < 5s", took)
+	}
 	output := listener.Output.String()
 	for _, line := range []string{shutdownSignalLine, "envoy-listener shutdown complete"} {
 		if !strings.Contains(output, line) {

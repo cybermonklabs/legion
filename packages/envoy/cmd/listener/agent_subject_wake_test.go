@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	aloneProcessWindow      = time.Hour
-	aloneProcessAckWait     = 2 * aloneProcessWindow
+	aloneProcessWindow      = 10 * time.Second
+	alonePublishAckWait     = time.Hour
+	aloneProcessAckWait     = 2 * time.Hour
 	processStoreRequestWait = 2 * time.Hour
 	aloneWindow             = 20 * time.Millisecond
 	aloneMachineA           = "alone-a"
@@ -311,7 +312,7 @@ func aloneListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() +
+		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + alonePublishAckWait.String() +
 			" -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String() + " -X main.storeRequestWaitBuild=" + processStoreRequestWait.String() +
 			" -X main.sendRequestBudgetBuild=" + processStoreRequestWait.String()},
 	})
@@ -752,9 +753,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		item, seq := rig.store(t, sessionID)
 
 		rig.requireAcknowledged(t, rig.b, seq, 1)
-		first := rig.requireWaited(t, rig.a, seq)
+		rig.requireWaited(t, rig.a, seq)
 		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, rig.a, seq, 2)
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)
@@ -797,14 +797,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 
 	unowned := func(t *testing.T, sessionID string) {
 		item, seq := rig.store(t, sessionID)
-		var firsts []ackRecord
 		for _, listener := range rig.listeners() {
-			firsts = append(firsts, rig.requireWaited(t, listener, seq))
+			rig.requireWaited(t, listener, seq)
 		}
 		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		for _, first := range firsts {
-			rig.acks.redeliverNow(t, first)
-		}
 		for _, listener := range rig.listeners() {
 			rig.requireAcknowledged(t, listener, seq, 2)
 		}
@@ -975,9 +971,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		})
 
 		rig.requireAcknowledged(t, rig.b, seq, 1)
-		first := rig.requireWaited(t, rig.a, seq)
+		rig.requireWaited(t, rig.a, seq)
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, rig.a, seq, 2)
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)

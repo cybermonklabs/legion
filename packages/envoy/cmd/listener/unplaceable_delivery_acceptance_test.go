@@ -237,6 +237,7 @@ func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg
 	if cfg.clock == nil {
 		cfg.clock = heldToTheGiveUp(t)
 	}
+	cfg.now = func() time.Time { return time.Now().Add(cfg.agentWait()) }
 	return startDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target)
 }
 
@@ -604,6 +605,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 		harness := unplaceableHarness(t)
 		cfg := harness.config
 		cfg.unplaceableRetryWindow = capWait
+		cfg.now = func() time.Time { return time.Now().Add(capWait) }
 		held := newUnplaceableDeferrals(capWait)
 		preloadDeferrals(t, held, preload)
 		cfg.deferredUnplaceable = held
@@ -635,7 +637,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 			run, held, acks := start(t, tc.target, tc.preload)
 			harness := run.harness
 			if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
-				t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a wake reported at once - its one wait is spent", second)
+				t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a wake reported at once - the message is older than the wait", second)
 			}
 			if got := len(deliveryRecords(t, harness.logs.String(), "listener agent wake reported")); got != 1 {
 				t.Fatalf("%d wake lines once the redelivery was acknowledged, want its one:\n%s", got, harness.logs.String())
@@ -644,7 +646,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 				t.Fatalf("the set holds %d slots after the redelivery, want the %d it started with - the redelivery gave back a slot it never took, or took one it does not wait for", got, tc.preload)
 			}
 			if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != -1 {
-				t.Fatalf("%s = %d, want no series at all - the handler NAKed a redelivery whose wait is spent", nakedCounter, got)
+				t.Fatalf("%s = %d, want no series at all - the handler NAKed a redelivery older than the wait", nakedCounter, got)
 			}
 		})
 	}

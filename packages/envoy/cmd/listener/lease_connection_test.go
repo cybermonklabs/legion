@@ -161,7 +161,7 @@ func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAga
 	electing.electing.Store(true)
 	var logs lockedBuffer
 	var reopens atomic.Int32
-	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs), func(context.Context) (bus.KeyValue, error) {
+	l := newLease(boundedLegacyLeaseKV(kv, electing), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs), func(context.Context) (bus.KeyValue, error) {
 		reopens.Add(1)
 		return kv, nil
 	})

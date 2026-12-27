@@ -51,7 +51,7 @@ func (r *durableReceiver) alarm(reason string, waited time.Duration) {
 
 func (r *durableReceiver) failed(attempt time.Time, err error) bool {
 	now := time.Now()
-	refused := errors.Is(err, bus.ErrPublishDenied)
+	refused := errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrSubscriptionRefused)
 	r.mu.Lock()
 	if r.failingSince.IsZero() {
 		r.failingSince = attempt

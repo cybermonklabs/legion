@@ -25,9 +25,9 @@ const heldProbe = 100 * time.Millisecond
 // dial and the connect init after it, which a route that drops the pod's packets leaves hanging
 // for the connect timeout, and durableReceiver.begin holds the receiver's lock across the
 // subscribe that waits for that same lock. The row holds the receiver's lock until the lease has
-// let go, and watches for the first moment nats.go lets its connection's lock go: each read of
-// the signal and each round of the lease must return while the receiver's lock is held and before
-// that moment. The lease reads a fake clock the row moves past receiveLost, so no round waits on
+// let go. A read of the signal counts only where nats.go still holds its connection's lock
+// heldProbe after the read returned, and a read still waiting signalReadBound into the hold fails
+// the row. The lease reads a fake clock the row moves past receiveLost, so no round waits on
 // the wall clock. It catches a signal that reads bus.Client.Connected, which reads
 // nats.Conn.Status, and takes the receiver's lock: the lease loop then stalls for as long as each
 // dial hangs, its renewals lapse instead of its release landing, and a standby takes the expired
@@ -73,6 +73,7 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 		testwait.Receive(t, what+" to return while the receiver's lock is held", returned)
 	}
 
+	const signalReadBound = 5 * heldProbe
 	var up, answeredWhileHeld bool
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the receive signal to read down, and to answer once while nats.go holds its connection's lock", func() bool {
 		connection := make(chan struct{})
@@ -86,10 +87,22 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 			return !up && answeredWhileHeld
 		case <-time.After(heldProbe):
 		}
-		whileReceiverHeld("a read of the receive signal", func() { up = rig.receiver.receiveUp() })
+		read := make(chan struct{})
+		go func() {
+			defer close(read)
+			up = rig.receiver.receiveUp()
+		}()
+		select {
+		case <-read:
+		case <-connection:
+			testwait.Receive(t, "a read of the receive signal to return while the receiver's lock is held", read)
+			return false
+		case <-time.After(signalReadBound):
+			t.Fatalf("a read of the receive signal still waited after %s while nats.go held its connection's lock", signalReadBound)
+		}
 		select {
 		case <-connection:
-		default:
+		case <-time.After(heldProbe):
 			answeredWhileHeld = true
 		}
 		return !up && answeredWhileHeld

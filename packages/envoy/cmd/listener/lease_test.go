@@ -163,7 +163,7 @@ func (k overwrittenTakeKV) Create(key string, value []byte) (uint64, error) {
 func TestLeaseTakeOverwrittenBeforeItsReadBackIsNotHeld(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
-	a := testLease(bus.NewKeyValue(overwrittenTakeKV{KeyValue: kv.Legacy()}, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+	a := testLease(boundedLegacyLeaseKV(kv, overwrittenTakeKV{KeyValue: kv.Legacy()}), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
 	if wait := a.step(); wait != 0 {
 		t.Fatalf("step after an overwritten take waits %s, want 0: read the record again at once", wait)
 	}
@@ -252,7 +252,7 @@ func TestALeaseTakeWhoseReadBackLagsHoldsTheLease(t *testing.T) {
 				putLease(t, kv, `{"holder":"pod-b","boot":"fedcba9876543210","released":true}`)
 			}
 			lagging := &laggingCopyKV{KeyValue: kv.Legacy(), lags: 2}
-			a := testLease(bus.NewKeyValue(lagging, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+			a := testLease(boundedLegacyLeaseKV(kv, lagging), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
 
 			if wait := a.step(); wait != leaseRenewEvery {
 				t.Fatalf("step after a take whose read back lagged waits %s, want the renewal interval %s", wait, leaseRenewEvery)
@@ -291,7 +291,7 @@ func TestALeaseTakeWhoseReadBackStaysBehindReadsAgainAfterAStandbyPoll(t *testin
 				putLease(t, kv, `{"holder":"pod-b","boot":"fedcba9876543210","released":true}`)
 			}
 			lagging := &laggingCopyKV{KeyValue: kv.Legacy(), lags: leaseReadBackTries}
-			a := testLease(bus.NewKeyValue(lagging, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+			a := testLease(boundedLegacyLeaseKV(kv, lagging), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
 
 			if wait := a.step(); wait != leaseStandbyPoll {
 				t.Fatalf("step after a take whose read back stayed behind waits %s, want the standby poll %s", wait, leaseStandbyPoll)
@@ -329,7 +329,7 @@ func TestALeaseRenewalThatFailsPastItsValiditySignalsTheLapseAtOnce(t *testing.T
 	kv := leaseBucket(t)
 	clock := newFakeLeaseClock()
 	failing := &failingRenewalKV{KeyValue: kv.Legacy(), stall: func() { clock.advance(leaseTTL) }}
-	a := testLease(bus.NewKeyValue(failing, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a := testLease(boundedLegacyLeaseKV(kv, failing), "pod-a", productionLeaseConfig(), clock.now)
 	a.step()
 	drainChanges(a)
 
@@ -380,7 +380,7 @@ func TestALeaseReleaseSignalsTheChangeBeforeItsWrite(t *testing.T) {
 			kv := leaseBucket(t)
 			clock := newFakeLeaseClock()
 			held := &heldReleaseKV{KeyValue: kv.Legacy(), started: make(chan struct{}), letGo: make(chan struct{})}
-			a := testLease(bus.NewKeyValue(held, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+			a := testLease(boundedLegacyLeaseKV(kv, held), "pod-a", productionLeaseConfig(), clock.now)
 			a.step()
 			drainChanges(a)
 			released := make(chan struct{})
@@ -581,16 +581,10 @@ func TestLeaseReleasedRecordIsTakenAtTheNextPollKeepingServiceSince(t *testing.T
 	}
 }
 
-// A Release whose context has already ended writes the release all the same once the lease's loop
-// has stopped: the receiver's own stop calls Release again with the shutdown context a graceful
-// stop can have overrun (durableReceiver.Stop, after the hand-back's own release timed out at
-// handBackReleaseWait), and a record left unreleased is taken only once its TTL runs out, with
-// the ack wait's cap - a graceful stop delivering like a hard one. The rule: a loop that has
-// already stopped is read again once ctx has ended (closedWithin selects over done
-// and ctx, then reads done again), so a stop that did everything it owed writes the release
-// whatever its context says, where the select alone would leave it to Go's pick between two ready
-// channels.
-func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T) {
+// A release whose context has already ended writes nothing and says so, and stays owed: the
+// receiver's own stop calls Release again (durableReceiver.Stop, after the hand-back's), and that
+// one, inside its budget, marks the record released.
+func TestLeaseAReleasePastItsBudgetIsStillOwedToTheNextStop(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
 	clock := newFakeLeaseClock()
@@ -604,12 +598,22 @@ func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T)
 		expired, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		if err := l.Release(expired); err != nil {
-			t.Fatalf("release %d with an expired context: %v", run+1, err)
+		if err := l.Release(expired); err == nil {
+			t.Fatalf("release %d with an expired context reported success", run+1)
 		}
 		record, _ := readLease(t, kv)
+		if record.Released {
+			t.Fatalf("release %d wrote after its budget ended", run+1)
+		}
+		budget, cancel := context.WithTimeout(context.Background(), listenerStateRequestWait)
+		err := l.Release(budget)
+		cancel()
+		if err != nil {
+			t.Fatalf("release %d with a fresh budget: %v", run+1, err)
+		}
+		record, _ = readLease(t, kv)
 		if !record.Released || record.Holder != "pod-a" {
-			t.Fatalf("release %d with an expired context left the record %+v, want it marked released", run+1, record.leaseFields)
+			t.Fatalf("release %d forgot the earlier obligation: %+v", run+1, record.leaseFields)
 		}
 	}
 }

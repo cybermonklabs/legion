@@ -27,10 +27,10 @@ func (s *receiveSignal) backUp()   { s.up.Store(true) }
 
 // A holder whose receive connection stays down releases the record once it has been down for the
 // bound, and not before: its renewals land all the while, so nothing but the signal ends the
-// term. The record it releases is unsettled and carries a stale binding - the dead connection's
-// subscription can still be bound at the server - so the pod that takes it settles beside that
-// binding. The pod that released it takes it back from no poll while the connection is down, and
-// stands by again once it is up.
+// term. The record it releases is unsettled and says its holder was subscribed - the dead
+// connection's subscription can still be bound at the server - so the pod that takes it settles
+// beside that binding. The pod that released it takes it back from no poll while the connection is
+// down, and stands by again once it is up.
 func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBound(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
@@ -38,6 +38,8 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	signal := newReceiveSignal()
 	a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
 	setReceiveSignal(a, signal.get)
+	a.step()
+	a.Subscribed(a.Status().Term)
 	a.step()
 	if !a.Holding() {
 		t.Fatal("pod-a did not take the lease")
@@ -69,8 +71,8 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 		t.Fatal("the release signalled no change, so the receive loop would not end its term")
 	}
 	record, _ := readLease(t, kv)
-	if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.StaleBinding {
-		t.Fatalf("record = %+v, want pod-a's released record, unsettled, with a stale binding", record.leaseFields)
+	if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.Subscribed {
+		t.Fatalf("record = %+v, want pod-a's released record, unsettled, its holder subscribed", record.leaseFields)
 	}
 
 	for waited := time.Duration(0); waited < 2*leaseTTL; waited += leaseStandbyPoll {
@@ -86,22 +88,24 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	if !a.Holding() {
 		t.Fatal("the pod took no record once its receive connection was back")
 	}
-	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle {
-		t.Fatalf("status = %+v, want a term taken from the released record that must settle", status)
+	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle || !status.StaleBinding {
+		t.Fatalf("status = %+v, want a term taken from the released record that must settle beside a stale binding", status)
 	}
 }
 
 type releaseGateKV struct {
 	natsgo.KeyValue
-	fail    bool
-	reached chan struct{}
-	gate    chan struct{}
-	updates atomic.Int32
+	fail     bool
+	reached  chan struct{}
+	gate     chan struct{}
+	updates  atomic.Int32
+	releases atomic.Int32
 }
 
 func (k *releaseGateKV) Update(key string, value []byte, last uint64) (uint64, error) {
 	k.updates.Add(1)
 	if record, err := decodeLeaseRecord(value); err == nil && record.Released {
+		k.releases.Add(1)
 		if k.fail {
 			return 0, natsgo.ErrTimeout
 		}
@@ -120,8 +124,10 @@ func receiveLostHolder(t *testing.T, gate *releaseGateKV) (*lease, *fakeLeaseClo
 	gate.KeyValue = kv.Legacy()
 	clock := newFakeLeaseClock()
 	signal := newReceiveSignal()
-	a := testLease(bus.NewKeyValue(gate, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a := testLease(boundedLegacyLeaseKV(kv, gate), "pod-a", productionLeaseConfig(), clock.now)
 	setReceiveSignal(a, signal.get)
+	a.step()
+	a.Subscribed(a.Status().Term)
 	a.step()
 	drainChanges(a)
 	signal.down()
@@ -193,8 +199,8 @@ func TestAReceiveLostReleaseStandsThePodDownBeforeItWritesTheRelease(t *testing.
 			t.Fatal("the release signalled no change, so the receive loop would not end its term")
 		}
 		record, entry := readLease(t, kv)
-		if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.StaleBinding || entry.Revision() == renewed.Revision() {
-			t.Fatalf("record = %+v at revision %d, want pod-a's released record over revision %d, unsettled, with a stale binding",
+		if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.Subscribed || entry.Revision() == renewed.Revision() {
+			t.Fatalf("record = %+v at revision %d, want pod-a's released record over revision %d, unsettled, its holder subscribed",
 				record.leaseFields, entry.Revision(), renewed.Revision())
 		}
 	})
@@ -204,6 +210,7 @@ func TestAReceiveLostReleaseStandsThePodDownBeforeItWritesTheRelease(t *testing.
 		a, clock, kv := receiveLostHolder(t, gate)
 		_, renewed := readLease(t, kv)
 		before := gate.updates.Load()
+		beforeReleases := gate.releases.Load()
 
 		if wait := a.step(); wait != leaseStandbyPoll || a.Holding() {
 			t.Fatalf("after a release the bucket did not take pod-a waits %s holding %v, want the standby poll %s and no hold", wait, a.Holding(), leaseStandbyPoll)
@@ -218,8 +225,8 @@ func TestAReceiveLostReleaseStandsThePodDownBeforeItWritesTheRelease(t *testing.
 				t.Fatalf("pod-a holds the lease %s after a release the bucket did not take", waited+leaseStandbyPoll)
 			}
 		}
-		if writes := gate.updates.Load() - before; writes != 1 {
-			t.Fatalf("pod-a sent %d writes of the record from its release on, want the release alone and no renewal", writes)
+		if writes, releases := gate.updates.Load()-before, gate.releases.Load()-beforeReleases; writes < 1 || writes != releases {
+			t.Fatalf("pod-a sent %d writes after deciding to release, %d releases; want only release retries and no renewal", writes, releases)
 		}
 		record, entry := readLease(t, kv)
 		if record.Released || record.Holder != "pod-a" || entry.Revision() != renewed.Revision() {
@@ -272,8 +279,9 @@ func TestLeaseHolderKeepsTheLeaseWhenItsReceiveConnectionComesBackInsideTheBound
 }
 
 // A standby whose receive connection is down takes no record: not an absent one, and not one that
-// has lain unchanged for the ttl. It reads the record all the while, so its /healthz still names
-// the holder, and takes one again once the connection is back.
+// has lain unchanged for the ttl. It reads the record all the while, so /healthz names the holder
+// until the record has stood unchanged for the ttl, and it takes a record again only a ttl after the
+// connection is back.
 func TestLeaseStandbyTakesNoRecordWhileItsReceiveConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
@@ -291,6 +299,10 @@ func TestLeaseStandbyTakesNoRecordWhileItsReceiveConnectionIsDown(t *testing.T) 
 	}
 
 	putLease(t, kv, `{"holder":"pod-gone","boot":"0011223344556677","released":false}`)
+	b.step()
+	if active := b.Status().ActiveInstance; active != "pod-gone" {
+		t.Fatalf("the standby names active instance %q, want the record's holder pod-gone: it reads the record while it takes none", active)
+	}
 	for waited := time.Duration(0); waited < 2*leaseTTL; waited += leaseStandbyPoll {
 		b.step()
 		if b.Holding() {
@@ -298,8 +310,8 @@ func TestLeaseStandbyTakesNoRecordWhileItsReceiveConnectionIsDown(t *testing.T) 
 		}
 		clock.advance(leaseStandbyPoll)
 	}
-	if active := b.Status().ActiveInstance; active != "pod-gone" {
-		t.Fatalf("the standby names active instance %q, want the record's holder pod-gone: it reads the record while it takes none", active)
+	if active := b.Status().ActiveInstance; active != "" {
+		t.Fatalf("the standby names active instance %q %s after its record last changed, want none past the ttl %s", active, 2*leaseTTL, leaseTTL)
 	}
 
 	signal.backUp()

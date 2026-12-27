@@ -126,16 +126,16 @@ var ListenerLogSignals = []LogSignal{
 		filters: []struct{ name, pattern string }{
 			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "lease holder cannot deliver from the durable" }`},
 		},
-		description: "An Envoy listener holding its machine's delivery lease has gone 135 s or more without " +
-			"receiving from its durable consumer (`lease holder cannot deliver from the durable`), so " +
-			"nothing on the machine's durable reaches its sessions; read the line's `consumer`, `reason` " +
-			"and `waited_ms` in %s. Reason `another subscriber holds the durable's push binding`: usually " +
-			"a listener build from before the delivery lease still running; find it with `nats consumer " +
-			"info ENVOY_NOTIFICATIONS listener-<machine id>` (push_bound; with ENVOY_CONSUMER_NAMES=fresh, " +
-			"the consumer that key `durable.listener-<machine id>` of `envoy_session_consumers` names) and " +
-			"stop it. Any other reason is a failed read, create, update or subscribe of the durable: the " +
-			"holder gives the lease up to another task, unless the NATS grant refuses it (`durable consumer " +
-			"refused by the NATS grant; retrying`); the line repeats every 5 min while it lasts.",
+		description: "An Envoy listener has failed for 135 s (`lease holder cannot deliver from the durable`, " +
+			"again every 5 min); read `reason` and `waited_ms` in %s. A reason naming a pod and lease call: " +
+			"that pod cannot read, take or renew its lease. All pods logging it means no delivery; a " +
+			"standby can log it while the active pod delivers. Check `/healthz` and the NATS grant for " +
+			"`envoy_listener`. Reason `another subscriber holds the durable's push binding`: usually " +
+			"a build from before the lease still runs. Find it with `nats consumer info ENVOY_NOTIFICATIONS " +
+			"listener-<machine id>` (push_bound; with ENVOY_CONSUMER_NAMES=fresh, the consumer that key " +
+			"`durable.listener-<machine id>` of `envoy_session_consumers` names) and stop it. Any other " +
+			"reason: a durable call failed. The holder gives the lease up, but keeps it if the NATS " +
+			"grant refuses the call.",
 	},
 	{
 		alarm:  "bucket-missing",

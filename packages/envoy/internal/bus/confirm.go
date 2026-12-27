@@ -203,8 +203,10 @@ func publishDenial(err error, subject string) error {
 }
 
 // SameError reports whether a and b are the same error value. nats.go records each permissions
-// rather than panicking. A caller that reads a connection's last error before and after a request
-// asks it whether the request drew a new one (cmd/listener's bucketRefusal among them).
+// violation as a new error, so a denial never equals the error it replaced. A value that cannot be
+// compared, such as a struct with a slice in it, counts as different rather than panicking. A
+// caller that reads a connection's last error before and after a request asks it whether the
+// request drew a new one (cmd/listener's bucketRefusal among them).
 func SameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b

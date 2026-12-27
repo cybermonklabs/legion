@@ -916,7 +916,7 @@ func main() {
 	consumer := bus.ListenerDurable(cfg.MachineID)
 	if _, err := listenerDurable(starting, client, consumer); errors.Is(err, errListenerDurableRefused) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
-		client.Conn.Close()
+		client.Connection().Close()
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the receive loop retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
@@ -933,18 +933,16 @@ func main() {
 	}
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
 	awaitBuckets := func() error {
-		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
+		return awaitCopiedBuckets(starting, logger, client.JS, copied, missing)
 	}
 	if err := awaitBuckets(); err != nil {
 		log.Fatalf("await the copied KV buckets: %v", err)
 	}
 	relayLog := newRelayLog(cfg.RelayLog, logger, process)
 	bindings := &bindEvidenceHolder{log: relayLog}
-	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
-		log.Fatalf("read the server's time at the listener's start: %v", err)
-	} else {
-		bindings.started(at)
-	}
+	bindings.started(runStartStep(serverTimeStep(logger, grantName(edge)), func() (time.Time, error) {
+		return client.StreamInfoTime(bus.Stream)
+	}))
 	var ciStore *cistore.Store
 	var ciLane webhook.CILane
 	var renames ghrename.Renames
@@ -985,7 +983,7 @@ func main() {
 			row, declared := ciLaneRow()
 			if !declared {
 				logger.Error(webhook.CILaneEnvVar+"=on: the topology table declares no "+topology.CIEventsStream+" stream", slog.String("stream", topology.CIEventsStream))
-				client.Conn.Close()
+				client.Connection().Close()
 				os.Exit(1)
 			}
 			openCIEventsStream(starting, client.APIRequester(), row, logger)
@@ -1050,11 +1048,7 @@ func main() {
 	}
 	cacheReadyCancel()
 	if copiesEnabled {
-		epoch := &ciCopyEpoch{logger: logger}
-		if err := epoch.bind(starting, client.Conn); err != nil {
-			log.Fatalf("open the CI copy stream identity: %v", err)
-		}
-		client.AddReconnectHook(epoch.bind)
+		epoch := openCICopyEpoch(starting, client, logger)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
 		}, webhook.WithCICopies(true, epoch.Load, epoch.Refresh))
@@ -1114,12 +1108,14 @@ func main() {
 	}
 	sessionCacheReadyCancel()
 
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	agentsConn := client.Connection()
+	legionAgents := openLegionAgentRegistry(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
+	knownConn := client.Connection()
 	known, knownErr := session.OpenKnownSessions(
 		starting,
-		client.Conn,
+		knownConn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
@@ -1145,14 +1141,13 @@ func main() {
 
 	caches := listenerCaches(registry, sessions, ciStore, missing)
 	hookListenerKVWatchers(client, caches)
-	client.AddReconnectHook(legionAgents.reconnect)
-	client.AddDrainHook(legionAgents.close)
-	client.AddDisconnectHook(known.Disconnected)
-	client.AddReconnectHook(knownSessionMoveHook(known, logger))
-	client.AddDrainHook(known.EndWatch)
 	movesCtx, stopMoves := context.WithCancel(context.Background())
 	client.AddDrainHook(func(context.Context) { stopMoves() })
-	brokerTokenAuth.follow(movesCtx, client, logger)
+	hookOpenedStore(movesCtx, client, logger, "legion agent registry", agentsConn, legionAgents.reconnect)
+	client.AddDrainHook(legionAgents.close)
+	client.AddDisconnectHook(known.Disconnected)
+	hookOpenedStore(movesCtx, client, logger, "known-session store", knownConn, knownSessionMoveHook(known, logger))
+	client.AddDrainHook(known.EndWatch)
 	censusCtx, stopCensus := context.WithCancel(context.Background())
 	go absence.Run(censusCtx, sessions, known)
 	client.AddDrainHook(func(context.Context) { stopCensus() })
@@ -1257,7 +1252,7 @@ func main() {
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
-		client.Conn.Close()
+		client.Connection().Close()
 		os.Exit(1)
 	}
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
@@ -1349,7 +1344,7 @@ func main() {
 		timing:   productionReceiveConfig(),
 		bindings: bindings,
 	})
-	client.AddReconnectHook(receiver.reconnected)
+	brokerTokenAuth.follow(movesCtx, client, logger)
 
 	ready := &listenerDeps{
 		client:        client,
@@ -1417,6 +1412,7 @@ func main() {
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
 	}
+	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds
 	receiver.Start(loops.start)
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")

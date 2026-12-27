@@ -264,7 +264,7 @@ func (c heldRewatch) Rewatch(ctx context.Context, conn *natsgo.Conn) error {
 }
 
 // A pod that has been Ready stays Ready while its interest copy reads its bucket again: only the
-// copy's first read gates /healthz (interestCopyRead). The NATS server goes away and comes back, as
+// copy's first read gates /healthz (firstReadiness). The NATS server goes away and comes back, as
 // a blip does to every pod of the machine at once; the copy stops following its bucket at the
 // disconnect and is past its stale bound when NATS answers again, and the reconnect hook's read of
 // the interest bucket is held (heldRewatch). Through the outage /healthz answers 503, as it does

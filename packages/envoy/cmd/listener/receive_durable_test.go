@@ -160,8 +160,9 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 	handle, _ := recordingHandler()
 	startReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming()).awaitState(t, receiveActive, 10*time.Second)
 	standby := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-	waitFor(t, "the standby to read pod-a's lease", func() bool {
-		return standby.lease.Status().ActiveInstance == "pod-a"
+	waitFor(t, "the standby to observe pod-a renew its lease", func() bool {
+		status := standby.lease.Status()
+		return status.Ready && status.ActiveInstance == "pod-a"
 	})
 
 	registry, err := store.Open(t.Context(), bustest.Fixture(standby.client.Conn), store.WithReplicas(1))
@@ -174,6 +175,12 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the interest copy: %v", err)
+	}
+	if err := sessions.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the session copy: %v", err)
+	}
 	caches := listenerCaches(registry, sessions, nil, nil)
 	logs := &cmdtest.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -361,7 +368,7 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 	})
 	active.awaitState(t, receiveStandby, 10*time.Second)
 	code, body := get()
-	if code != http.StatusOK || body["status"] != "degraded" || body["role"] != "standby" || body["active_instance"] != "pod-a" {
-		t.Fatalf("a lapsed holder's /healthz = %d %v, want 200 degraded, role standby, active_instance pod-a", code, body)
+	if code != http.StatusOK || body["status"] != "degraded" || body["role"] != "standby" || body["active_instance"] != nil {
+		t.Fatalf("a lapsed holder's /healthz = %d %v, want 200 degraded, role standby and no current holder", code, body)
 	}
 }

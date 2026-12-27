@@ -133,11 +133,6 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 	return info, "", nil
 }
 
-func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable, nil, "")
-	return info, err
-}
-
 func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
 	if client.ConsumerNames() == consumernames.ModeFresh {
 		physical, err := ensureFreshDurable(ctx, client, consumer, acquisition, own)

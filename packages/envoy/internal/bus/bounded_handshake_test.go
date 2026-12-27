@@ -78,6 +78,42 @@ func untilSubscriptions(t *testing.T, conn *nats.Conn, before int, what string) 
 		func() (int, bool) { n := conn.NumSubscriptions(); return n, n == before })
 }
 
+func TestSubscriptionAcceptanceAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	hold.HoldReconnectUntilEnded(t, conn)
+	answers := hold.AnswersWithinAttempt(t, conn, "subscription acceptance during a held handshake", func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+		defer cancel()
+		sub, err := client.SubscribeAccepted(ctx, client.Connection, "accepted.after.handshake", func() (*nats.Subscription, error) {
+			return conn.SubscribeSync("accepted.after.handshake")
+		})
+		if sub != nil {
+			_ = sub.Unsubscribe()
+		}
+		return err
+	})
+	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("subscription acceptance during the held handshake = %v, want its deadline", err)
+	}
+	releaseUntilConnected(t, hold, conn)
+	sub, err := client.SubscribeAccepted(testwait.Context(t), client.Connection, "accepted.after.handshake", func() (*nats.Subscription, error) {
+		return conn.SubscribeSync("accepted.after.handshake")
+	})
+	if err != nil {
+		t.Fatalf("subscription acceptance after the handshake = %v, want success", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.Publish("accepted.after.handshake", []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	message, err := sub.NextMsgWithContext(testwait.Context(t))
+	if err != nil || string(message.Data) != "after" {
+		t.Fatalf("accepted subscription after the handshake = %v, %v, want the published message", message, err)
+	}
+}
+
 func untilPending(t *testing.T, sub *nats.Subscription, what string) {
 	t.Helper()
 	testwait.Until(t, what+" (the last read is how many messages the inbox held)", func() (int, bool) {

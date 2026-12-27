@@ -116,6 +116,7 @@ func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (merge
 
 type mergeStateReadiness struct {
 	listener atomic.Pointer[mergestate.Listener]
+	missed   atomic.Bool
 	opened   chan struct{}
 }
 
@@ -124,7 +125,12 @@ func newMergeStateReadiness() *mergeStateReadiness {
 }
 
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
-	if listener := s.listener.Load(); listener != nil {
+	listener := s.listener.Load()
+	if listener == nil {
+		s.missed.Store(true)
+		listener = s.listener.Load()
+	}
+	if listener != nil {
 		return listener.Observe(ctx, event, body)
 	}
 	return nil
@@ -134,6 +140,9 @@ func (s *mergeStateReadiness) open(ctx context.Context, listener *mergestate.Lis
 	defer close(s.opened)
 	if retryMergeState(ctx, open, logger) {
 		s.listener.Store(listener)
+		if s.missed.Load() {
+			retryMergeState(ctx, listener.RefreshSubscribed, logger)
+		}
 	}
 }
 

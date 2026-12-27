@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -18,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+var standbyWatch = flag.Duration("standbywatch", 0, "keep a production listener in standby for this duration before takeover (0 disables)")
 
 // A short drop: the active pod's link is cut for 2 s, under the lease's 5 s. It reconnects and
 // renews in time, so it stays the machine's active pod and the standby never delivers: every
@@ -164,9 +167,9 @@ func mpRequireSingleElectedPod(t *testing.T, first, last int) {
 // SIGKILL of the active pod while it has a message in hand, on a session T that refuses every
 // frame of that pod's relay, and a second message to T queued behind it on T's own consumer. The
 // standby takes over: both of T's messages and every message published after the kill reach their
-// sessions within 15 s, each session's in the order they were published and each once, or twice
-// where the successor's relay logged that it sent the message again (requireOnceUnlessResent),
-// under its own event id (requireKnown), and the standby lists the registered sessions throughout.
+// sessions within 15 s, each session's in the order they were published and each once
+// (requireOnce), under its own event id (requireKnown), and the standby lists the registered
+// sessions throughout.
 // It catches a take-over that leaves the queued message, and any message the server pushed to the
 // killed pod as it died, to the 60 s ack wait, so those come after the newer ones, and late. What
 // waits behind the frame in hand is T's own consumer's: another session's messages do not queue
@@ -277,7 +280,11 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	}) {
 		t.Fatalf("%s to %s was delivered more than twice", overDelivered.event, overDelivered.session)
 	}
-	serving.requireOnceUnlessResent(t, messages, b)
+	if stall == 0 {
+		serving.requireOnce(t, messages)
+	} else {
+		serving.requireOnceUnlessResent(t, messages, b)
+	}
 	serving.requireKnown(t, messages)
 	mpWaitActive(t, b, time.Second)
 	watch.requireServed(t, killed)
@@ -472,12 +479,24 @@ func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
 }
 
 func TestTwoPodsStandbyStaysHealthyPastTheDurableCutoff(t *testing.T) {
-	const cutoff = 12 * time.Second
-	uri := mpNATS(t)
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.durableTakeoverAlarmAfterBuild=" + cutoff.String()},
+	t.Run("short observation", func(t *testing.T) {
+		const cutoff = 12 * time.Second
+		binary := cmdtest.BuildCommand(t, cmdtest.Command{
+			Name:  "envoy-listener",
+			Flags: []string{"-ldflags", "-X main.durableTakeoverAlarmAfterBuild=" + cutoff.String()},
+		})
+		mpStandbyThenTakeOver(t, binary, cutoff+time.Second)
 	})
+	if *standbyWatch > 0 {
+		t.Run("production timing", func(t *testing.T) {
+			mpStandbyThenTakeOver(t, cmdtest.Build(t, "envoy-listener"), *standbyWatch)
+		})
+	}
+}
+
+func mpStandbyThenTakeOver(t *testing.T, binary string, wait time.Duration) {
+	t.Helper()
+	uri := mpNATS(t)
 	a, b := mpStartPair(t, binary, uri)
 	serving := mpStartNATSSessions(t, uri)
 	const sessionID = "ses_mp_standby_waits"
@@ -485,7 +504,7 @@ func TestTwoPodsStandbyStaysHealthyPastTheDurableCutoff(t *testing.T) {
 	watch := mpWatchSessions(t, b, sessionID)
 	started := time.Now()
 
-	for time.Since(started) < cutoff+time.Second {
+	for time.Since(started) < wait {
 		select {
 		case <-b.Exited:
 			t.Fatalf("%s exited %s into its standby", b.instance, time.Since(started).Round(time.Second))
@@ -499,7 +518,7 @@ func TestTwoPodsStandbyStaysHealthyPastTheDurableCutoff(t *testing.T) {
 	if status, body := b.health(); status != http.StatusOK || body.Role != listenerwire.RoleStandby {
 		t.Fatalf("%s's /healthz after %s as a standby: %d %+v, want 200 role standby", b.instance, time.Since(started).Round(time.Second), status, body)
 	}
-	t.Logf("%s stayed healthy in standby past the %s durable cutoff", b.instance, cutoff)
+	t.Logf("%s stayed healthy in standby for %s", b.instance, time.Since(started).Round(time.Millisecond))
 
 	signalled := a.Terminate(t)
 	mpWaitActive(t, b, mpGracefulBound)

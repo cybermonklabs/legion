@@ -299,6 +299,9 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	}
 	for {
 		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		if repair.created && !repair.gone {
+			m.rewriteAfterCreate(ctx, d, sessionID)
+		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			return repair
 		}
@@ -371,10 +374,7 @@ const (
 // that builds no target, or whose create failed or did not answer, asks for that rewrite where it
 // meets it (sessionRewrites), the rewrite's own leader read deciding whether the entry stands; and
 // a repair whose pass created the consumer leaves the rewrite to the delete, which makes it once
-// this returns (deleteConsumer), so it asks for none at a fence end left unconfirmed either. The
-// steps of a repair after a registration, or after the landing of a create its registration
-// answered before it landed (repairAfterCreate), ask for none: the registration's entry write moved
-// the revision.
+// this returns (deleteConsumer), so it asks for none at a fence end left unconfirmed either.
 //
 // The result records the last target revision, whether its consumer call was confirmed, whether
 // any pass created a consumer, whether a pass found no record of the session (gone), the fence's
@@ -1094,18 +1094,6 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	}
 }
 
-// land is the landing of a create whose registration answered before it ended (runCreate). A
-// create that failed is logged at WARN, naming the session, the start its registration was
-// answered and the cause; runCreate kept that start, and the session's next registration creates
-// the consumer there and says why (keptCreate). A create that landed is repaired as a
-// registration's confirm repairs its consumer (repairRegistered), under the session's lock and on
-// a bound of its own (createBound): the registrations made while it was in flight
-// skipped their confirm (registerPass), since that repair would have sent a second create. The
-// lock serializes it with any registration's confirm, a relay restart and a delete. A repair that
-// finds the session gone - a delete or a stop since the registration - does nothing more: no
-// consumer call and no relay. Otherwise the relay starts once the lock is let go
-// (sessionRelay.registered), so delivery begins only once the consumer is there, from the start the
-// registration was answered.
 func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *consumerCreate) {
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
@@ -1128,9 +1116,19 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 			break
 		}
 	}
+	heard := m.mark()
 	unlock()
 	if m.relay != nil {
-		m.relay.registered(sessionID, true, m.mark(), relayConsumerFloor{})
+		m.relay.registered(sessionID, true, heard, relayConsumerFloor{})
+	}
+	m.rewriteAfterCreate(ctx, d, sessionID)
+}
+
+func (m *sessionDelivery) rewriteAfterCreate(ctx context.Context, d *listenerDeps, sessionID string) {
+	_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
+	if outcome != session.RewriteLanded && outcome != session.RewriteEntryGone {
+		logRewriteFailed(m.logger, sessionID, outcome, err)
+		m.rewrites.ask(sessionID)
 	}
 }
 

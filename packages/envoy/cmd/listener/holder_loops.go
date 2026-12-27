@@ -31,34 +31,13 @@ type holderLoops struct {
 	mergeStateDone               <-chan struct{}
 }
 
-// start starts a term's loops under ctx, which the term's end cancels, and returns a channel per
-// loop that closes once it has returned.
-//
-// The interest reaper cross-references envoy_sessions with envoy_interests (permanent) to stop the
-// rows of gone sessions, each once more than store.InterestReapGrace plus store.InterestRefreshAge
-// (15 minutes) has passed since the later of its last write and its session's last heartbeat
-// (sessionLastHeartbeat), keeping its subscriptions for the next registration. It deletes rows
-// with nothing to keep and rows past the session's life (store.StoppedInterestRetention plus
-// store.InterestRefreshAge). The role-claim reaper ends the claims of holders whose sessions are
-// gone.
-//
-// The live window is what the role claim reaper weighs a claim against twice, because the two
-// grants it makes are both that long. A claim the bucket held before the machine's service start
-// gets one live window from that start to register again, not one bucket maximum age. The window
-// is what makes a session live to every other reader; a maximum age raised past the gone horizon
-// would hold a dead holder's claim after the reaper found it gone. A claim the hand-back marked
-// takes none of that grace: no registration renews it, so the grace could only hold the role past
-// its renewal's window. Every claim, restored or not, is kept while its own holder answered for it
-// inside one live window, so a holder that goes on renewing its claim keeps its role even where
-// the session id it registered under has left the bucket - which is what a second process that
-// resumes that id and then deregisters it leaves behind (store.Registry.ReapRoleClaims).
-//
-// The role claim reaper runs at its own period and not the session reaper's: what it waits for is
-// what that reaper decides, but a pass of it is what takes a gone holder's role away, and an
-// operator who shortens the session reaper's period to settle the bucket's maximum age sooner is
-// not asking for that (the two defaults say why). Each pass is judged against this listener's own
-// live window, not counted, so the period moves when a gone holder's role is freed and nothing
-// else.
+func (h *holderLoops) observeSessionConsumerEnds(ctx context.Context) func() {
+	if h == nil || h.sweep == nil {
+		return func() {}
+	}
+	return h.sweep.observeEnds(ctx, h.deps.sessions)
+}
+
 func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 	d := h.deps
 	done := []<-chan struct{}{
@@ -77,7 +56,7 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),
 		startKeptRoleSweep(ctx, *d.delivery, roleWakeInterval,
 			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
-		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep, d.sessions,
+		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
 	}
 	if d.repositories != nil {

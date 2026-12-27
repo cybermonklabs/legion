@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -18,20 +19,6 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-// The start rule asks its classes in one order for every step (startStep.classify). Each row is a
-// step built by the constructor main's start calls (connectListenerStep, startStoreStep,
-// spentProofStep, deliveryLeaseStep, ciEventsStreamStep, startConnectionStep) and one failure of
-// it, so a step that drops one of its readers or its copies fails a row. Two rows pin where two
-// copies of the rule once disagreed:
-//   - a store open the server answered from its cluster's state while the connection's last error
-//     changed to a refusal of one of the store's buckets is the cluster's state: a request the
-//     grant refuses gets no answer, so the answer says the server took the open, and the refusal
-//     was another request's on the same connection. The store's own loop once asked the grant
-//     first and logged the grant's line for it.
-//   - a later connection whose last try the server refused, in an error that also wraps a NATS
-//     that did not answer, ends the start: the credential is asked before every class that tries
-//     again, as the main connect asks it. The later connections' own loop once asked it after a
-//     NATS that did not answer and tried such a connect again for as long as the pod ran.
 func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	t.Parallel()
 	buckets := []string{bus.InterestBucket, bus.RoleClaimBucket}
@@ -45,8 +32,14 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	spentProof := spentProofStep(nil, listenerGrant, 3, &stepConn{})
 	deliveryLease := deliveryLeaseStep(3, nil, start, &stepConn{})
 	ciLane := ciEventsStreamStep(nil, 3)
+	serverTime := serverTimeStep(nil, listenerGrant)
+	ciCopies := ciCopyEpochStep(nil)
 	noPeers := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10005, Description: "no suitable peers for placement"}
 	maxStreams := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10027, Description: "maximum number of streams reached"}
+	serverFailed := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10051, Description: "stream read failed"}
+	readRefused := func(stream string) error {
+		return fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+stream, natsgo.ErrPermissionViolation)
+	}
 	ciAnswer := func(status int, code uint16, description string) error {
 		return fmt.Errorf("read stream %s: %w", ciLaneStreamName, &reconcile.APIError{Code: status, ErrCode: code, Description: description})
 	}
@@ -84,6 +77,16 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the CI events stream answered with insufficient resources", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, 10023, "insufficient resources"), want: classClusterState},
 		{name: "the CI events stream's read nothing answered", step: ciLane, err: fmt.Errorf("read stream %s: %w", ciLaneStreamName, context.DeadlineExceeded), want: classUnreachable},
 		{name: "the CI events stream's read the hub refused as asked", step: ciLane, err: ciAnswer(http.StatusBadRequest, 10039, "jetstream not enabled for account"), want: classOther},
+		{name: "the read of the server's time nothing answered", step: serverTime, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "the read of the server's time answered from the cluster's state", step: serverTime, err: noPeers, want: classClusterState},
+		{name: "the read of the server's time refused by the grant", step: serverTime, err: readRefused(bus.Stream), want: classGrantRefused},
+		{name: "the read of the server's time the server failed", step: serverTime, err: serverFailed, want: classAccountState},
+		{name: "the read of the server's time that found no stream", step: serverTime, err: natsgo.ErrStreamNotFound, want: classOther},
+		{name: "the CI copies stream's identity nothing answered", step: ciCopies, err: fmt.Errorf("read ENVOY_CI_COPIES stream identity: %w", context.DeadlineExceeded), want: classUnreachable},
+		{name: "the CI copies stream's identity answered from the cluster's state", step: ciCopies, err: noPeers, want: classClusterState},
+		{name: "the CI copies stream's identity refused by the grant", step: ciCopies, err: readRefused("ENVOY_CI_COPIES"), want: classGrantRefused},
+		{name: "the CI copies stream's identity the server failed", step: ciCopies, err: serverFailed, want: classAccountState},
+		{name: "the CI copies stream's identity with no creation time", step: ciCopies, err: errors.New("ENVOY_CI_COPIES stream info has no valid creation time"), want: classOther},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.step.classify(row.err).class; got != row.want {

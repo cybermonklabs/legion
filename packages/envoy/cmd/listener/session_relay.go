@@ -555,6 +555,7 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 
 type relayRun struct {
 	sessionID         string
+	epoch             string
 	id                string
 	cancel            context.CancelCauseFunc
 	endedFor          atomic.Uint32
@@ -924,7 +925,11 @@ func (m *sessionRelays) onChange(change session.Change) {
 		m.moves.cacheChanged(change.SessionID)
 	}
 	if m.owned.Load() {
-		m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
+		if entry := change.Entry; entry != nil && entry.Delivery == session.DeliveryConsumer && entry.MachineID == m.machineID {
+			m.registered(change.SessionID, false, m.delivery.mark(), relayConsumerFloor{})
+		} else {
+			m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
+		}
 	}
 }
 
@@ -1091,6 +1096,14 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.gaps.notWanted(sessionID, why, revision)
 		return
 	}
+	epochChanged := false
+	if entry, err := m.sessions.Get(sessionID); err == nil && run != nil && run.epoch != entry.Epoch {
+		epochChanged = true
+		run.epoch = entry.Epoch
+		event |= relayRestart | relayResume
+		heard := m.delivery.mark()
+		notice.heard, notice.woke = max(notice.heard, heard), max(notice.woke, heard)
+	}
 	_, registering := m.registering[sessionID]
 	cause := startCauseOf(m.gaining, event, registering)
 	if event&relayRestart != 0 {
@@ -1107,7 +1120,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		if event&relayResume != 0 && run.owes(notice.woke) {
 			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
 		}
-	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
+	case epochChanged || event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.stop(m.ctx, relayCancelNewEpoch)
 		m.start(sessionID, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
@@ -1301,6 +1314,9 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
 	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
+	if entry, err := m.sessions.Get(sessionID); err == nil {
+		run.epoch = entry.Epoch
+	}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()

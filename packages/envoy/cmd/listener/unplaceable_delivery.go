@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -105,10 +107,21 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 	return max(cfg.unplaceableRetryWindow, 0)
 }
 
+func (cfg listenerDeliveryHandlerConfig) noRecordWait(metadata *nats.MsgMetadata) time.Duration {
+	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver {
+		return 0
+	}
+	window := cfg.agentWait()
+	if metadata.NumDelivered == 1 {
+		return window
+	}
+	return min(window, window-cfg.now().Sub(metadata.Timestamp))
+}
+
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
-		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
-			sendAgentMessageBack(cfg, message, item, sessionID)
+	if wait := cfg.noRecordWait(message.metadata); wait > 0 {
+		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
+			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
 			return
 		}
 		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
@@ -193,7 +206,11 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 }
 
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	sendAgentMessageBackAfter(cfg, message, item, sessionID, cfg.agentWait())
+}
+
+func sendAgentMessageBackAfter(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, wait time.Duration) {
 	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
-	message.retryAfter(cfg.agentWait())
+	message.retryAfter(wait)
 }

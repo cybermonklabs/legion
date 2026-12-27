@@ -266,17 +266,6 @@ func TestASIGTERMOnAStandbyIsAnOrderedShutdown(t *testing.T) {
 	}
 }
 
-// A SIGTERM that comes while the receive loop's read of the durable waits for an answer the server
-// does not give stops the listener at once, not when the read's own wait ends: the receive stop
-// cancels the loop, whose every request of the durable runs under its context
-// (durableReceiver.prepare), and the listener logs the signal at INFO and nothing of the ended read
-// (no ERROR, no "durable consumer read failed; retrying" after the signal, and no receive loop left
-// running at the stop).
-// The pod waits out a pre-lease build's binding (durableHeldElsewhere), reading the durable every
-// poll; the proxy then keeps every read of the durable from the server (testnats.Proxy.Withhold),
-// so the next read is sent and never answered, while every other request crosses. The listener's
-// request wait is held (heldWindowsListenerBinary, whose route budget scales it), so the read never
-// ends by itself, and a stop that waited for it would not exit and fail the row at its give-up.
 func TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
 	t.Parallel()
 	const machineID = "sigterm-unanswered-read"
@@ -295,8 +284,11 @@ func TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener(t *tes
 	testwait.Receive(t, "the receive loop to send a read of the durable the proxy keeps from the server", withheld.Held())
 
 	signalled := len(listener.Output.String())
-	listener.Terminate(t)
+	terminated := listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM while the receive loop waits for its read of the durable")
+	if took := time.Since(terminated); took >= 5*time.Second {
+		t.Fatalf("exit after SIGTERM took %s, want < 5s", took)
+	}
 	output := listener.Output.String()
 	var signals int
 	for line := range strings.SplitSeq(output, "\n") {

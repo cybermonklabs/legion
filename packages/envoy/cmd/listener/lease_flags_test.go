@@ -220,29 +220,6 @@ func remakeListenerState(t *testing.T, kv bus.KeyValue) {
 	}
 }
 
-// A listener state bucket whose stream is deleted while the pods run, and made again empty by the
-// reopen of the first pod to find it gone, holds no record while the holder's term still runs: the
-// holder's next renewal finds its record gone and it steps down, dropping what it had in hand, which
-// the durable sends again only at its ack wait. The pod that takes the absent record must settle,
-// holding what it receives until those messages are in its hands, or it delivers newer messages
-// before them and a session's order breaks. So a pod that has read or written a record of the key,
-// or seen the bucket's stream answer no call, takes an absent record as one carrying unsettled: the
-// old holder after its step-down, a standby that read the holder's record whether or not it saw the
-// bucket gone, and a pod that saw the bucket gone before it read any record.
-//
-// Such a pod takes the absent record only at its first poll a full ttl after it first found it
-// absent, as it takes an unreleased record that has stayed unchanged that long. The old holder holds
-// until the start of its last renewal before the loss + ttl - margin, however its later renewals
-// fail, and a term that settles subscribes to the durable at once, beside any binding: a take any
-// sooner has two pods holding, both subscribed to the durable and both relaying its sessions. Here
-// pod-a is not stepped after the loss unless a row says so, so it holds as long as a holder whose
-// every later call fails would, and no two pods may hold at once after any step. Before, such a pod
-// took the absent record at its first poll, while pod-a held for up to 4 s more.
-//
-// A pod that has done neither takes an absent record at once and does not settle, as a machine's
-// first pod does. pod-a still holds then, but that term counts a push binding as a pre-lease build's
-// and waits it out before it subscribes or relays (durableReceiver.serve), and pod-a's own
-// subscription is such a binding, so the two do not both receive.
 func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -251,14 +228,28 @@ func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *t
 		lose   func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease
 	}{
 		{name: "the holder after its renewal found its record gone", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease {
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			b.step()
+			until := a.Status().ValidUntil
 			dropListenerState(t, kv)
 			clock.advance(leaseRenewEvery)
 			a.step()
 			remakeListenerState(t, kv)
-			clock.advance(leaseRenewEvery)
+			b.step()
+			clock.advance(until.Sub(clock.now()) - time.Nanosecond)
 			a.step()
+			b.step()
+			if !a.Holding() || b.Holding() {
+				t.Fatalf("just before the old validity ended: pod-a %+v, pod-b %+v", a.Status(), b.Status())
+			}
+			clock.advance(time.Nanosecond)
 			if a.Holding() {
-				t.Fatalf("pod-a still holds after its renewal on the bucket made again: %+v", a.Status())
+				t.Fatalf("pod-a still holds at the end of its validity: %+v", a.Status())
+			}
+			a.step()
+			b.step()
+			if b.Holding() {
+				t.Fatalf("pod-b took the absent record before its full TTL: %+v", b.Status())
 			}
 			return a
 		}},
@@ -398,11 +389,25 @@ func TestLeaseTimesAnAbsentRecordOnlyAcrossPollsThatEachFindItAbsent(t *testing.
 		}},
 		{name: "its own take", end: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, b *lease, _ *receiveSignal) {
 			pollUntilHeld(t, b, clock)
+			other := testLease(kv, "pod-c", productionLeaseConfig(), clock.now)
+			other.step()
+			until := b.Status().ValidUntil
 			deleteLease(t, kv)
-			clock.advance(leaseRenewEvery)
+			other.step()
+			clock.advance(until.Sub(clock.now()) - time.Nanosecond)
 			b.step()
+			other.step()
+			if !b.Holding() || other.Holding() {
+				t.Fatalf("just before the validity ended: pod-b %+v, pod-c %+v", b.Status(), other.Status())
+			}
+			clock.advance(time.Nanosecond)
 			if b.Holding() {
-				t.Fatalf("pod-b still holds after its renewal found its record deleted: %+v", b.Status())
+				t.Fatalf("pod-b still holds at the end of its validity: %+v", b.Status())
+			}
+			b.step()
+			other.step()
+			if other.Holding() {
+				t.Fatalf("pod-c took the absent record before its full TTL: %+v", other.Status())
 			}
 		}},
 	} {

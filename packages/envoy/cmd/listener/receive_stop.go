@@ -17,12 +17,19 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
 	r.relays.setOwned(false)
+	if t.stopObserving != nil {
+		t.stopObserving()
+	}
+	var status leaseStatus
+	if r.lease != nil {
+		status = r.lease.Status()
+	}
 	switch {
 	case ctx.Err() == nil:
 		r.endLost(ctx, t)
 	case r.lease == nil:
 		r.endWithoutLease(t)
-	case r.lease.Holding() && r.lease.Status().Term == t.leaseTerm:
+	case status.Holding && status.Term == t.leaseTerm:
 		r.handBack(t)
 	default:
 		r.endLost(ctx, t)
@@ -77,19 +84,37 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 func (r *durableReceiver) handBack(t *receiveTerm) {
 	t.stopHandling()
 	r.settleInHand(t, handBackCancel{delay: r.timing.handBackDelay})
+	r.mu.Lock()
+	budget := r.stopBudget
+	r.mu.Unlock()
+	if budget == nil {
+		budget = context.Background()
+	}
 	t.handBack(r.timing.handBackDelay)
 	r.lease.Unsettle(t.leaseTerm)
 	r.mu.Lock()
 	conn := t.conn
 	r.mu.Unlock()
 	_ = conn.FlushTimeout(receiveFlushWait)
-	releaseCtx, cancel := context.WithTimeout(context.Background(), handBackReleaseWait)
+	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()
 	if err != nil {
 		r.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 	}
-	r.drain(t)
+	drained := r.drainComplete(t)
+	if drained {
+		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
+		if clearCtx.Err() == nil {
+			info, readErr := listenerDurable(clearCtx, r.client, r.consumer)
+			if clearCtx.Err() == nil {
+				if err := r.lease.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
+					r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+				}
+			}
+		}
+		cancel()
+	}
 	t.close()
 	handedBack, renaked, dropped := t.handBackCounts()
 	fields := []slog.Attr{
@@ -118,25 +143,34 @@ func cancelledRetryDelay(ctx context.Context) time.Duration {
 
 func (r *durableReceiver) drain(t *receiveTerm) *nats.Conn {
 	r.mu.Lock()
-	sub, conn := t.sub, t.conn
+	conn := t.conn
+	r.mu.Unlock()
+	r.drainComplete(t)
+	return conn
+}
+
+func (r *durableReceiver) drainComplete(t *receiveTerm) bool {
+	r.mu.Lock()
+	sub := t.sub
 	t.sub = nil
 	r.mu.Unlock()
 	if sub == nil {
-		return nil
+		return true
 	}
 	closed := sub.StatusChanged(nats.SubscriptionClosed)
 	if sub.Drain() != nil {
 		_ = sub.Unsubscribe()
-		return conn
+		return false
 	}
 	wait := time.NewTimer(handBackDrainWait)
 	defer wait.Stop()
 	select {
 	case <-closed:
+		return true
 	case <-wait.C:
 		_ = sub.Unsubscribe()
+		return false
 	}
-	return conn
 }
 
 func (r *durableReceiver) settleInHand(t *receiveTerm, cause error) {

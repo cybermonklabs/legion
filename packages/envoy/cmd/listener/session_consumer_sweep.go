@@ -54,16 +54,31 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 	return sweep
 }
 
-func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
+func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
 		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
 	}
-	context.AfterFunc(ctx, ends.OnLapse(sweep.lapsed))
-	context.AfterFunc(ctx, ends.OnDelete(delivery.keepObserved))
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
 		delivery.retryFailedDeletes(ctx, deps)
 		sweep.pass(ctx)
 	})
+}
+
+func (s *sessionConsumerSweep) observeEnds(ctx context.Context, ends sessionRecordEnds) func() {
+	if s == nil {
+		return func() {}
+	}
+	stopLapse := ends.OnLapse(s.lapsed)
+	stopDelete := ends.OnDelete(s.delivery.keepObserved)
+	stop := sync.OnceFunc(func() {
+		stopLapse()
+		stopDelete()
+	})
+	onCancel := context.AfterFunc(ctx, stop)
+	return func() {
+		onCancel()
+		stop()
+	}
 }
 
 func (s *sessionConsumerSweep) lapsed(string) {

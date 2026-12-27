@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// The bucket is created with the configured replicas, file storage, one value per key and a
-// MaxAge of 20 minutes (listenerStateMaxAge): it holds the lease records alone.
 func TestListenerStateBucketIsCreatedAtTheConfiguredReplicas(t *testing.T) {
 	t.Parallel()
 	t.Run("one replica", func(t *testing.T) {
@@ -52,10 +51,6 @@ func TestListenerStateBucketIsCreatedAtTheConfiguredReplicas(t *testing.T) {
 	})
 }
 
-// A bucket an earlier build created with a shorter MaxAge is raised to listenerStateMaxAge when
-// a listener opens it: a create that finds the bucket there changes nothing of it, so without the
-// raise a deployment that ran an earlier build would drop a killed holder's record at that build's
-// shorter age, and a pod starting after it would count a push binding as a pre-lease build's.
 func TestOpeningTheListenerStateBucketRaisesAnEarlierBuildsMaxAge(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -80,14 +75,11 @@ func TestOpeningTheListenerStateBucketRaisesAnEarlierBuildsMaxAge(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
-	if info.Config.MaxAge != listenerStateMaxAge {
-		t.Fatalf("the bucket keeps a record for %s after the open, want %s", info.Config.MaxAge, listenerStateMaxAge)
+	if info.Config.MaxAge != topology.ListenerStateMaxAge {
+		t.Fatalf("the bucket keeps a record for %s after the open, want %s", info.Config.MaxAge, topology.ListenerStateMaxAge)
 	}
 }
 
-// A user whose grant lacks the bucket is refused with errListenerStateRefused, naming the bucket
-// and the grant; once the grant has it the same connection opens the bucket and takes the lease;
-// a connection error is not the refusal.
 func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	// Not parallel: the refusal must arrive inside the open's 1.5 s (3 waits of 500 ms).
 	seed, public := testnats.User(t)
@@ -125,12 +117,6 @@ func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	}
 }
 
-// A reopen of the bucket the NATS grant refuses logs each try at ERROR, the later ones as well as
-// the first: every try sends its refused request again, which the server refuses with a violation of
-// its own, and nats.go records each violation as a new last error (bus.SameError), so the open of
-// each try reads the refusal across it (openListenerState). The row has the grant lose the bucket
-// and the lease's connection close, and its reopen, built as main builds it (openDeliveryLease),
-// dial the connection again and open the bucket on it, refused at two tries in a row.
 func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -171,7 +157,7 @@ func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 			}
 			conn = redialled
 		}
-		return openListenerState(ctx, conn, 1, listenerStateRequestWait)
+		return openListenerState(ctx, conn, 1, 100*time.Millisecond)
 	})
 	l.Start(t.Context(), nil)
 	awaitLeaseLogged(t, "pod-refused to hold the lease", 10*time.Second, &logs, l.Holding)
@@ -179,16 +165,19 @@ func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 	grant.Grant(t, "_INBOX.>", "$JS.API.INFO")
 	first.Close()
 	refused := func() []map[string]any { return linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{}) }
-	awaitLeaseLogged(t, "two reopen tries the grant refused", time.Minute, &logs, func() bool { return len(refused()) >= 2 })
+	awaitLeaseLogged(t, "two reopen tries the grant refused", 3*time.Second, &logs, func() bool { return len(refused()) >= 2 })
 	for i, try := range refused() {
 		if try["level"] != "ERROR" || !strings.Contains(fmt.Sprint(try["error"]), "lacks the grant for KV bucket "+bus.ListenerStateBucket) {
 			t.Fatalf("reopen try %d = %v, want an ERROR naming the missing grant; the lease logged:\n%s", i+1, try, logs.String())
 		}
 	}
+	for i, want := range []string{"1s", "2s"} {
+		if got := refused()[i]["retry_in"]; got != want {
+			t.Fatalf("reopen try %d retry_in = %v, want %s; the lease logged:\n%s", i+1, got, want, logs.String())
+		}
+	}
 }
 
-// Only a violation of a subject of the listener state bucket, as the open's own error or as a
-// last error that changed across the open, is the refusal.
 func TestListenerStateBucketRefusalClassification(t *testing.T) {
 	t.Parallel()
 	violation := func(subject string) error {

@@ -95,6 +95,9 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the session copy: %v", err)
+	}
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
@@ -143,6 +146,9 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the session copy: %v", err)
+	}
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}

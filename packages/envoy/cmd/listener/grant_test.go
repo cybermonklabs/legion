@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func registerThroughListener(t *testing.T, listener *listenerProcess, body listenerwire.SubscribeRequest) {
@@ -183,8 +184,8 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if err != nil {
 		t.Fatalf("open the listener state bucket of an earlier build's age under %s's grant: %v", leaseTestMachine, err)
 	}
-	if info, err := adminJS.StreamInfo(stream); err != nil || info.Config.MaxAge != listenerStateMaxAge {
-		t.Fatalf("%s after the open: %v (%v), want its age raised to %s", stream, info, err, listenerStateMaxAge)
+	if info, err := adminJS.StreamInfo(stream); err != nil || info.Config.MaxAge != topology.ListenerStateMaxAge {
+		t.Fatalf("%s after the open: %v (%v), want its age raised to %s", stream, info, err, topology.ListenerStateMaxAge)
 	}
 
 	clock := newFakeLeaseClock()

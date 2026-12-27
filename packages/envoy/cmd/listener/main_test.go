@@ -2059,18 +2059,7 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 	}
 }
 
-// A durable an operator replaces while the listener runs, with one the policy refuses (here one
-// with an idle heartbeat), is refused when the next term reads it (durableReceiver.serve, prepare),
-// and the listener stops by itself: it logs durableRefusedLine at ERROR naming the durable and the
-// setting, sends itself SIGTERM and shuts down in order, within 3 s of what began that term. The
-// term begins with the lease's loss: the operator also deletes the lease record, so the holder's
-// next renewal, at most a second away (leaseRenewEvery), finds it gone, and the pod steps down and
-// takes the absent record again once every poll has found it absent for the ttl, at the first poll
-// past it (lease.absentLost); the refusal and the shutdown after it took 0.06 s measured. A
-// main.go whose refused callback sends no signal fails the row: the listener logs the line and runs
-// on, receiving nothing.
 func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
-	// Not parallel: it must stop within 3 s of a term that begins up to 6.5 s after the deletion.
 	const machineID = "refused-durable-mid-term"
 	uri := testnats.URL(t)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID)
@@ -2099,7 +2088,7 @@ func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
 		t.Fatalf("delete the lease record: %v", err)
 	}
 
-	const bound = leaseRenewEvery + leaseTTL + leaseStandbyPoll + 3*time.Second
+	const bound = (leaseTTL - leaseMargin) + leaseTTL + leaseStandbyPoll + 3*time.Second
 	select {
 	case <-listener.Exited:
 	case <-time.After(bound):

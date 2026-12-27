@@ -51,6 +51,7 @@ const (
 	classConnectionLimit
 	classUnreachable
 	classAccountState
+	classSubjectsOverlap
 	classOther
 	classEdgeStreamMissing
 	classReleaseRefused
@@ -86,6 +87,7 @@ type startStep struct {
 	unreachable       startLine
 	accountState      func(err error) (code int, ok bool)
 	accountLine       string
+	overlap           startLine
 	other             startLine
 	answered          func()
 	ends              func(err error)
@@ -169,6 +171,9 @@ func (s *startStep) classify(err error) startFailure {
 			return startFailure{class: classAccountState, code: code}
 		}
 	}
+	if s.overlap.msg != "" && overlapRefusal(last) {
+		return startFailure{class: classSubjectsOverlap}
+	}
 	return startFailure{class: classOther}
 }
 
@@ -202,6 +207,9 @@ func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
 		s.admit()
 		attrs := slices.Concat(s.what, []slog.Attr{slog.Int("code", failure.code)})
 		backoff.sleep(s.logger, classAccountState, slog.LevelError, s.accountLine, err, attrs...)
+	case classSubjectsOverlap:
+		s.admit()
+		backoff.sleep(s.logger, classSubjectsOverlap, slog.LevelError, s.overlap.msg, err, s.overlap.attrs...)
 	default:
 		if s.other.msg == "" {
 			s.ends(err)
@@ -259,6 +267,8 @@ const (
 
 const connectionLimitLine = "NATS connect refused by a connection limit; retrying"
 
+const streamOverlapLine = "notification stream refused because another stream holds its subjects; retrying"
+
 const (
 	listenerStateOpenFailedLine        = "listener state bucket open failed; retrying"
 	listenerStateCredentialRefusedLine = "listener state bucket connection's credential refused at start; trying again"
@@ -311,6 +321,13 @@ func connectionLimitRefusal(err error) bool {
 
 var errServerConnectionLimit = errors.New("nats: maximum connections exceeded")
 
+const streamSubjectsOverlapCode nats.ErrorCode = 10065
+
+func overlapRefusal(err error) bool {
+	var answer *nats.APIError
+	return errors.As(err, &answer) && answer.ErrorCode == streamSubjectsOverlapCode
+}
+
 func connectListener(cfg config.Service, edge *edgeGrant, instance string, logger *logging.Logger, start *natsStart) *bus.Client {
 	return runStartStep(connectListenerStep(cfg, edge, logger, start), func() (*bus.Client, error) {
 		return connectListenerBus(cfg, edge, instance, start)
@@ -345,6 +362,7 @@ func connectListenerStep(cfg config.Service, edge *edgeGrant, logger *logging.Lo
 		unreachable:  startLine{msg: "NATS connect failed; retrying"},
 		accountState: bus.AccountStateAnswer,
 		accountLine:  streamAccountStateLine,
+		overlap:      startLine{msg: streamOverlapLine, attrs: []slog.Attr{stream}},
 		answered:     start.admitted,
 		ends:         func(err error) { endStartOnNATS(err, start) },
 		hooks:        []startHook{edgeStreamMissing},
@@ -386,7 +404,7 @@ func endStartOnNATS(err error, start *natsStart) {
 func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, what string, buckets []string, replicas int, open func(*nats.Conn) (T, error)) T {
 	try := &storeTry{}
 	return runStartStep(startStoreStep(logger, grant, what, buckets, replicas, try), func() (T, error) {
-		try.conn = client.Conn
+		try.conn = client.Connection()
 		try.before = try.conn.LastError()
 		store, err := open(try.conn)
 		try.after = try.conn.LastError()
@@ -396,6 +414,7 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, wh
 
 func startStoreStep(logger *logging.Logger, grant, what string, buckets []string, replicas int, try *storeTry) startStep {
 	named := slog.String("buckets", strings.Join(buckets, ","))
+	failed := startLine{msg: what + " open failed; retrying", attrs: []slog.Attr{named}}
 	return startStep{
 		logger:       logger,
 		what:         []slog.Attr{named},
@@ -409,9 +428,10 @@ func startStoreStep(logger *logging.Logger, grant, what string, buckets []string
 			return violation, []slog.Attr{slog.String("bucket", bucket), slog.String("grant", grant)}
 		},
 		grantLine:    storeBucketRefusedLine,
-		unreachable:  startLine{msg: what + " open failed; retrying", attrs: []slog.Attr{named}},
+		unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
 		accountLine:  storeBucketAccountStateLine,
+		overlap:      failed,
 		ends: func(err error) {
 			logger.Error(what+" open failed", named, slog.String("error", err.Error()))
 			try.close()
@@ -423,13 +443,14 @@ func startStoreStep(logger *logging.Logger, grant, what string, buckets []string
 func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *logging.Logger, grant string, tokens *brokerTokens, replicas int, givesBack bool) {
 	opened := &stepConn{}
 	runStartStep(spentProofStep(logger, grant, replicas, opened), func() (struct{}, error) {
-		opened.conn = client.Conn
+		opened.conn = client.Connection()
 		return struct{}{}, tokens.open(ctx, opened.conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
 	})
 }
 
 func spentProofStep(logger *logging.Logger, grant string, replicas int, opened *stepConn) startStep {
 	bucket := slog.String("bucket", bus.DPoPProofBucket)
+	failed := startLine{msg: "spent-proof bucket open failed; retrying", attrs: []slog.Attr{bucket}}
 	return startStep{
 		logger:       logger,
 		what:         []slog.Attr{bucket},
@@ -442,9 +463,10 @@ func spentProofStep(logger *logging.Logger, grant string, replicas int, opened *
 			return err, []slog.Attr{bucket, slog.String("grant", grant)}
 		},
 		grantLine:    spentProofBucketRefusedLine,
-		unreachable:  startLine{msg: "spent-proof bucket open failed; retrying", attrs: []slog.Attr{bucket}},
+		unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
 		accountLine:  spentProofBucketAccountStateLine,
+		overlap:      failed,
 		ends: func(err error) {
 			logger.Error("spent-proof bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
@@ -521,6 +543,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
 		accountLine:  listenerStateAccountStateLine,
+		overlap:      failed,
 		ends: func(err error) {
 			logger.Error("listener state bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
@@ -569,6 +592,30 @@ func startConnectionStep(logger *logging.Logger, start *natsStart, failedLine, e
 		},
 		hooks: []startHook{release},
 	}
+}
+
+func startReadStep(logger *logging.Logger, grant, what, stream, endedLine string) startStep {
+	named := slog.String("stream", stream)
+	return startStep{
+		logger:       logger,
+		what:         []slog.Attr{named},
+		clusterState: bus.ClusterStateAnswer,
+		grantRefusal: func(err error) (error, []slog.Attr) {
+			if !errors.Is(err, bus.ErrPublishDenied) {
+				return nil, nil
+			}
+			return err, []slog.Attr{named, slog.String("grant", grant)}
+		},
+		grantLine:    what + " refused by the NATS grant; retrying",
+		unreachable:  startLine{msg: what + " read failed; retrying", attrs: []slog.Attr{named}},
+		accountState: bus.AccountStateAnswer,
+		accountLine:  what + " refused by the NATS account's limits or the server's state; retrying",
+		ends:         func(err error) { log.Fatalf("%s: %v", endedLine, err) },
+	}
+}
+
+func serverTimeStep(logger *logging.Logger, grant string) startStep {
+	return startReadStep(logger, grant, "notification stream", bus.Stream, "read the server's time at the listener's start")
 }
 
 var grantViolation = regexp.MustCompile(`(Publish|Subscription) to "([^"]*)"`)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -80,6 +81,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	rig.held = newUnplaceableDeferrals(capWait)
 	preloadDeferrals(t, rig.held, opts.preload)
 	cfg.deferredUnplaceable = rig.held
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
 	if opts.grant != nil {
 		cfg.consumerGrant = opts.grant
 	}
@@ -218,6 +220,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	cfg.consumerHold = capWait
 	held := newUnplaceableDeferrals(capWait)
 	cfg.deferredUnplaceable = held
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
 	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
 		acks: watchAcks(t, listenerURL), held: held, server: server}
 	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,

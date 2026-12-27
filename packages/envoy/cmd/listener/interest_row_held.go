@@ -64,11 +64,6 @@ var (
 	interestRowHeldCauses = []string{rowAbsent, rowUndecodable}
 )
 
-func serveInterestRowHeld(met *metrics.Registry, delivery *sessionDelivery) {
-	delivery.interestRowHeld = newInterestRowHeldCounter(met)
-	serveInterestRowsHeld(met, delivery)
-}
-
 func newInterestRowHeldCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(interestRowHeldMetric, "Rebuilds of a session consumer's filter held because the session's interest row was missing (cause: absent, or undecodable) while the session was not gone, each logged at ERROR, by the writer that held it (writer); a held relay restart counts again at each retry. envoy_listener_interest_rows_held is the sessions held now")
 	for _, writer := range interestRowHeldWriters {

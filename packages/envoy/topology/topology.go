@@ -43,6 +43,10 @@ const (
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
 )
 
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
+
 const measureSubjects = "envoy-measure.>"
 
 const measureMaxBytes = 1 << 20
@@ -145,7 +149,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      20 * time.Minute,
+				TTL:      ListenerStateMaxAge,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},

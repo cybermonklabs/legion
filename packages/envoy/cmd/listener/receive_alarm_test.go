@@ -420,14 +420,13 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 // Two pods of one machine, each connected as the machine's nkey user holding exactly the grant
 // envoy-infra renders for a listener. pod-x takes the lease while a pre-lease build binds the
 // durable and waits that binding out; then its lease connection stalls past the lease's validity,
-// so its term ends with the lease lost rather than given up. pod-y takes the expired record,
-// receives beside the old build's binding, and dies hard (its connections cut, no release) with a
-// message in hand. pod-x takes pod-y's expired record: the lease reports it no resume of pod-x's
-// own record (leaseStatus.Resumed), so the binding pod-x once waited out counts for nothing and
-// the term settles, holding what it receives until the dead pod's message is back at its ack wait
-// and delivering that before the newer one. A flag that outlived a term ended by losing the
-// lease would keep the term from settling, and pod-x would deliver the newer message first, the
-// dead pod's one ack wait later.
+// so its term ends with the lease lost rather than given up. pod-x never subscribed, so its record
+// says so, and pod-y, which takes that record as an expired one, waits the old build's binding out
+// in its turn. The old build exits, pod-y receives, and dies hard (its connections cut, no release)
+// with a message in hand. pod-x takes pod-y's expired record: the binding pod-x once waited out
+// counts for nothing and the term settles, holding what it receives until the dead pod's message is
+// back at its ack wait and delivering that before the newer one. A term that did not settle would
+// deliver the newer message first, the dead pod's one ack wait later.
 func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-lost-lease"
@@ -471,8 +470,9 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	if strings.Contains(x.logs.String(), "giving the listener lease up") {
 		t.Fatalf("pod-x gave the lease up; this row ends its term by losing the lease:\n%s", x.logs.String())
 	}
-	y.awaitState(t, receiveActive, 10*time.Second)
+	y.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 	old.Close()
+	y.awaitState(t, receiveActive, 10*time.Second)
 	thaw()
 	waitFor(t, "pod-x to step down to a standby", func() bool {
 		return !x.lease.Holding() && x.lease.Status().ActiveInstance == "pod-y"
@@ -493,8 +493,8 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	publishDurable(t, admin, "newer")
 
 	waitFor(t, "pod-x to take pod-y's expired lease", x.lease.Holding)
-	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle || status.Resumed {
-		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling, no resume of its own", status)
+	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
+		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling", status)
 	}
 	first := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-x's first message")
 	second := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-x's second message")
@@ -506,13 +506,13 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	}
 }
 
-// A term taken from a released record that carries unsettled, and that ends before it ever
-// subscribed - a holder stuck on its durable that gives the lease up, or a stop while it prepares -
-// releases the record still unsettled: its settle hold never ran, so it hands that hold on
-// (durableReceiver.abandon, lease.Release). A lost node's binding had the deliver subject to
+// A term taken from a released record that carries unsettled and stale_binding, and that ends before
+// it ever subscribed - a holder stuck on its durable that gives the lease up, or a stop while it
+// prepares - releases the record with both still set: its settle hold never ran, so it hands that
+// hold on (durableReceiver.abandon, lease.Release). A lost node's binding had the deliver subject to
 // itself meanwhile, so what the durable pushed it comes back only at its ack wait: the next holder
 // settles beside that binding, for the 7 s cap, and the message the lost binding was pushed
-// reaches its session before a newer one. A release that cleared unsettled would have the next
+// reaches its session before a newer one. A release that cleared stale_binding would have the next
 // holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
 func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 	// Not parallel. pod-a's and pod-b's leases read held clocks. On a loaded runner pod-a's 400 ms
@@ -535,7 +535,7 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			stuckLease.standbyPoll = 2 * time.Second
 			stuckHandle, stuckReceived := recordingHandler()
 			stuck := newReceiverRigVia(t, denied, granted, row.machineID, "pod-a", stuckHandle, timing, stuckLease)
-			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
+			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true,"unsettled":true}`)
 			stuck.lease.now = clocktest.New(time.Now()).Now
 			stuck.lease.Start(context.Background(), nil)
 			stuck.receiver.Start(nil)

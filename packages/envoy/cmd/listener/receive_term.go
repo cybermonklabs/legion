@@ -13,11 +13,12 @@ import (
 )
 
 type receiveTerm struct {
-	subject   string
-	sub       *nats.Subscription
-	conn      *nats.Conn
-	bindCtx   context.Context
-	rebinding *bindAcquisition
+	subject       string
+	sub           *nats.Subscription
+	conn          *nats.Conn
+	bindCtx       context.Context
+	rebinding     *bindAcquisition
+	stopObserving func()
 
 	queue       chan *nats.Msg
 	handling    context.Context
@@ -222,11 +223,19 @@ func (t *receiveTerm) handle(r *durableReceiver) {
 			case m = <-t.queue:
 			}
 		}
-		if r.holding() {
+		if r.holds(t.leaseTerm) {
 			r.handle(t.handling, m)
 		}
 		t.settled(m)
 	}
+}
+
+func (r *durableReceiver) holds(term uint64) bool {
+	if r.lease == nil {
+		return true
+	}
+	status := r.lease.Status()
+	return status.Holding && status.Term == term
 }
 
 func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {

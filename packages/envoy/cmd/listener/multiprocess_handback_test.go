@@ -76,15 +76,6 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 	mpWaitActive(t, other, time.Second)
 }
 
-// A lost node, then, while the pod that took its expired lease still holds what it received for
-// one ack wait, a graceful stop of that pod, with a second standby running. The lost pod is gone
-// for good by then (killed, its connection closed), so no push binding outlives it. The messages
-// the server pushed to the lost pod come back over one ack wait, after newer ones, some to the
-// stopping holder and the rest to the second standby, which takes the released lease: each
-// session must still take its messages in the order they were published, as after a hard
-// take-over alone. A stopping holder that NAKed what it holds in the order it received it, with
-// the second standby delivering at once and without the hold, would let messages published
-// before the take-over reach their session after newer ones.
 func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait and
 	uri := mpNATS(t)
@@ -138,14 +129,6 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	mpWaitActive(t, other, time.Second)
 }
 
-// A graceful stop of the active pod while messages are on the wire to it: its link delivers
-// 300 ms late, so when it unsubscribes the server has already pushed it the messages of the last
-// 300 ms. Per-session order must still hold across the hand-over (README "Take-over": the stopping
-// pod NAKs what it has not handled, and the durable redelivers those before newer messages). A
-// stopping pod that dropped what reaches it after its unsubscribe without a NAK would let the
-// standby deliver newer messages at once and the dropped ones come back one ack wait (6 s)
-// later, behind them. Without the delay the same happens under load: at a message every 2 ms one
-// message in about three stops arrived 6 s late and out of order.
 func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
 	uri := mpNATS(t)
@@ -369,13 +352,6 @@ func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 	return to
 }
 
-// SIGKILL of the active pod while messages a session refuses are
-// outstanding on the machine's durable (mpRetryOutstanding), with a message published every
-// 100 ms to two healthy sessions. The standby takes the expired lease and its settle hold never
-// finds every outstanding message in hand: it ends at what the killed pod can still have
-// outstanding, one 6 s ack wait and a second after the subscribe, and every message to a healthy
-// session published after the kill reaches it within 15 s, each session's in order. A hold that
-// ran to its 13 s cap instead would let those messages arrive about 19 s after the kill.
 func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing.T) {
 	// Not parallel: every healthy message published after the kill must reach its session within
 	uri := mpNATS(t)

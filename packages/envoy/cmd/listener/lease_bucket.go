@@ -8,12 +8,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/topology"
 )
 
-const (
-	listenerStateMaxAge      = 20 * time.Minute
-	listenerStateRequestWait = 2 * time.Second
-)
+const listenerStateRequestWait = 2 * time.Second
 
 const listenerStateOpenSends = 3
 
@@ -29,7 +27,7 @@ func openListenerState(ctx context.Context, conn *nats.Conn, replicas int, wait 
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.ListenerStateBucket, err)
 	}
-	kv, err := ensureAgedBucket(ctx, conn, js, bus.ListenerStateBucket, replicas, listenerStateMaxAge)
+	kv, err := ensureAgedBucket(ctx, conn, js, bus.ListenerStateBucket, replicas, topology.ListenerStateMaxAge)
 	if err == nil {
 		return kv, nil
 	}

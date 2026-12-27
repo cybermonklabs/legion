@@ -831,8 +831,8 @@ because the listener's copy of the sessions is not to be trusted arms the next t
 if the sweep had settled with no cause. A failed list, a read of the bucket's leader that did not
 answer, a record the bucket still holds or a delete the server refused keeps a cause for a later
 pass too. A grant refusal alone creates no new cause unless the pass drops a binding list it held.
-A failed delete is tried again by the consumer's name at the next interval, with no list, on every
-listener, the edge included.
+A failed delete is tried again by the consumer's name at the next holder-owned sweep interval, with no list.
+The shared listener installs its `OnDelete` and `OnLapse` observers for that receive term before relay ownership starts the consumer list, and removes them when the term ends.
 The cache reports a lapse when its deadline removes a record or when a completed read removes a
 row it found no evidence of, even if the disconnect and refill fell entirely between sweep
 intervals. Every such read removal reports a lapse regardless of its local deadline: server and
@@ -844,11 +844,10 @@ Its first pass after each gain of the machine's durable binding uses the session
 from that gain, so a start adds no second list and later trusted intervals with no cause list nothing.
 In the fresh mode every trusted pass lists, with a cause or none, since that list also ends the
 selection bucket's replay mode and deletes each session's retired consumer names.
-A listener that runs the sweep's passes and has held the session consumers' grant also tries, by
-name at the next interval and with no list, the consumer of each session whose record it saw
-another listener delete: that listener may have deleted no consumer, since one whose NATS user may
-not manage session consumers has its delete refused.
-An edge listener runs the retry by name but no sweep pass.
+During that receive term, a shared listener that has held the session consumers' grant also keeps the name of each session whose record it saw another listener delete, for a retry in the holder-owned sweep loop.
+The deleting listener may have deleted no consumer, since one whose NATS user may not manage session consumers has its delete refused.
+An edge listener runs the retry by name in its ordinary single-pod holder work, with no sweep pass or record-end observers.
+A no-lease listener runs its ordinary single-pod holder work too.
 A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
 records no resume point: only the listener's own delete records one.
 What outlives the consumer is the place in the stream the session had reached: before each delete
@@ -1236,7 +1235,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
-| `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the cache finds the record lapsed, by its deadline or absent from a completed read ([Messages a session missed](#messages-a-session-missed)). In the fixed naming mode a pass lists the stream's consumers only after such a lapse, or after a pass that could not finish; a pass over an untrusted copy arms the next trusted pass even if no cause stood. An unchanged refill arms nothing. In that mode the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live and whose copies stay trusted costs no list after it. In the fresh naming mode every trusted pass makes its own list, after the binding's list has arrived, to end replay mode and delete retired consumer names. A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on a shared listener's task that holds its machine's durable binding, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next interval, with no list, on every listener; an edge listener runs that retry and no pass. |
+| `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the cache finds the record lapsed, by its deadline or absent from a completed read ([Messages a session missed](#messages-a-session-missed)). In the fixed naming mode a pass lists the stream's consumers only after such a lapse, or after a pass that could not finish; a pass over an untrusted copy arms the next trusted pass even if no cause stood. An unchanged refill arms nothing. In that mode the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live and whose copies stay trusted costs no list after it. In the fresh naming mode every trusted pass makes its own list, after the binding's list has arrived, to end replay mode and delete retired consumer names. A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only in a shared listener's holder-owned sweep loop, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next holder-owned sweep interval, with no list; an edge listener runs that retry in its ordinary single-pod holder work and no pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
 | `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. No listener creates the bucket: `envoy-infra buckets create` makes it at `2h`, an hour past the default gone horizon ([Running Envoy on one machine](#running-envoy-on-one-machine)). Set, the listener applies this age to the bucket at its start and on every pass of its session reaper; unset, it leaves the bucket's age as it is. A bucket an older build created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. No session can have a message stored under that lane by a stream's subject transform either: neither a host user that it shares with the host's listener nor a session the auth service admits holds a stream's create or update. |
@@ -1561,7 +1560,7 @@ message twice.
 
 | Answer | Meaning |
 | --- | --- |
-| `503` `starting` | The listener cannot serve yet: it is connecting to NATS or loading its caches. It stays up and keeps trying, however long that takes. An identity token issuer it has not read yet does not keep it here: it becomes ready, answers that issuer's tokens `503` with `Retry-After` until it has read it, and every answer's `oidc` and `google` fields say which issuers it has read. |
+| `503` `starting` | The listener is connecting to NATS, opening its routes or proving the first-readiness facts below. It stays up and keeps trying, however long that takes. An identity token issuer it has not read yet does not keep it here: it becomes ready, answers that issuer's tokens `503` with `Retry-After` until it has read it, and every answer's `oidc` and `google` fields say which issuers it has read. |
 | `503` `not_ready` | With `ENVOY_CONSUMER_NAMES=fresh` only: the listener is starting, and the `envoy_session_consumers` bucket is missing, its sentinel `envoy.bucket` is absent, malformed or of another family, or the cutover is not done, so it would serve no registration. The body names `bucket` and `reason`, and `key` for each but the missing bucket (the listener's `startingSelectionHealth`). |
 | `200` `healthy`, `role` `active` | Everything answers, and this listener delivers. The body includes the consumer's lag; `session_max_age`, the `envoy_sessions` bucket's maximum age in use as a Go duration string such as `"2h0m0s"`; `session_gone_horizon`, the gone horizon the listener judges a session record by, in the same form; and `role_claim_repair`, how fresh the listener's copy of the role claims is (below). |
 | `200` `healthy`, `role` `standby` | Everything answers, and another listener of the machine delivers; `active_instance` names it. A standby is ready: send it traffic. Its body carries `role_claim_repair` too. |
@@ -1590,17 +1589,16 @@ the claimant's own session id is refused with a `409` naming that session rather
 watch the timestamp's age. No setting changes the minute or the 2-minute bound.
 
 The webhooks open once NATS is connected and every required copied key-value bucket exists.
-`/v1` opens once the session and subscription caches are loaded too and the role claim view has
-every claim its watcher holds.
-Until then each answers `503` `service starting`, and `/healthz` answers `503` `starting` until
-both are open, or `503` `waiting` in its place while the start waits for a missing required bucket.
-A cache warm-up
-that does not finish inside 30 seconds opens them anyway, and `/healthz` then answers `503`
-`starting` until the interest copy's first read completes, and afterwards reports whichever cache
-or view is behind. Only that first read gates: a later read of the copy leaves a ready listener
-ready, and `GET /v1/interests/` answers its own `503` `refilling` meanwhile. So a readiness check on `/healthz` sends a listener no traffic before it
-can serve, and sends traffic to the active listener and the standbys alike. A liveness check
-should restart only a listener that does not answer at all, not one that answers `503`.
+`/v1` opens after cache warm-up, even if a 30-second cache wait ends before its read completes.
+Until their gates open, these routes answer `503` `service starting`.
+`/healthz` answers `503` `starting` until the routes are open and each of the interest and session copies has completed one usable read, or `503` `waiting` while startup waits for a missing required bucket.
+Fresh naming also requires one admitted selection; fixed naming has no selection gate.
+With a delivery lease, the pod must have held it once or observed the revision of another holder's current unreleased record advance; no-lease and edge listeners have no lease-readiness condition.
+The durable need not be subscribed, so a holder waiting for an old subscription can become ready without a new startup wait.
+Once each fact has been proved, a later loss is reported as degraded rather than closing first readiness again.
+`GET /v1/sessions` and `GET /v1/interests/` answer their own `503 refilling` while a copy they need cannot be served.
+A readiness check on `/healthz` sends traffic to the active listener and the standbys alike once those first-readiness facts hold.
+A liveness check should restart only a listener that does not answer at all, not one that answers `503`.
 
 `GET /livez` needs no credential either. It answers `204` and reads nothing: no flush to NATS, no
 cache ping and no read of the durable consumer. A liveness or startup probe reads it, so a bus
@@ -1642,11 +1640,8 @@ It answers `503 {"status":"starting"}` until `/v1` opens.
 A listener with a GitHub webhook also answers `503` with `error: "ci cache refilling"` until it has a usable copy of the CI record bucket.
 Readiness then answers `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, and `200 {"status":"serving"}` otherwise.
 Use `/readyz` for a probe that decides whether to send traffic.
-Unlike readiness, `/healthz` can answer `200` `starting` from the listener's first answer
-while `/v1` still answers `503`: with `ENVOY_CONSUMER_NAMES` `fixed`, and with `fresh` once its
-bucket admits consumer calls; a start waiting for a required copied bucket answers `503` `waiting`
-naming it in `missing_buckets` instead, and a fresh start that the bucket refuses answers `503`
-`not_ready` (the listener's `healthzHandler`).
+Unlike `/readyz`, `/healthz` also requires the first-readiness facts above and can remain `503` `starting` after `/v1` opens.
+A startup waiting for a required copied bucket answers `503` `waiting`, naming it in `missing_buckets`, and an unadmitted fresh selection answers `503` `not_ready` (the listener's `healthzHandler`).
 For a load balancer that uses a GKE standalone network endpoint group, configure its health check to use `/readyz`: the group can keep an endpoint whose pod readiness probe fails.
 
 After a NATS reconnect the listener rebuilds the key-value watches its caches read through. A
