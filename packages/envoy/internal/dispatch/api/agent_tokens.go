@@ -645,15 +645,14 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if !token.Revoked && !token.Expired {
 		stands = left
 		if useDue && s.deps.IdentityCache.TakeTokenUse(hash) {
-			// Each statement names its table in its own text (agentTokenUse). The lookup gives
-			// its connection back first: a write that waits for one from the pool while this one
-			// is held could wait on a pool that such held connections fill.
+			// Each statement names its table in its own text (agentTokenUse). It runs on the
+			// lookup's own connection: one more taken from the pool while this one is held could
+			// wait on a pool that such held connections fill.
 			recordUse := `update agent_tokens ` + agentTokenUse
 			if token.ReadOnly {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
-			conn.Release()
-			if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

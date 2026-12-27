@@ -10,10 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const shortCardHoldRenewal = `update duty_holds set expires_at = now() + make_interval(`
 
 func TestShortCardHoldLossStopsTheModelAndLeavesTheNextHoldersRow(t *testing.T) {
 	t.Parallel()
@@ -25,7 +26,7 @@ func TestShortCardHoldLossStopsTheModelAndLeavesTheNextHoldersRow(t *testing.T) 
 	letRenew := sync.OnceFunc(func() { close(continueRenewal) })
 	defer letRenew()
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		if data.SQL != duty.HoldRenewSQL || len(data.Args) == 0 {
+		if !strings.HasPrefix(data.SQL, shortCardHoldRenewal) || len(data.Args) == 0 {
 			return false
 		}
 		name, named := data.Args[0].(string)
@@ -102,7 +103,7 @@ type shortCardHoldRenewalTrace struct {
 
 func (r *shortCardHoldRenewalTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = r.StatementGate.TraceQueryStart(ctx, conn, data)
-	if data.SQL == duty.HoldRenewSQL && len(data.Args) > 0 {
+	if strings.HasPrefix(data.SQL, shortCardHoldRenewal) && len(data.Args) > 0 {
 		if name, ok := data.Args[0].(string); ok && strings.HasPrefix(name, "short-card:") {
 			return context.WithValue(ctx, shortCardHoldRenewalKey{}, true)
 		}

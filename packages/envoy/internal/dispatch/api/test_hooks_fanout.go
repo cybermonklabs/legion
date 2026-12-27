@@ -114,7 +114,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	defer cancel()
 	key := int32(conn.PgConn().PID())
 	var held bool
-	if err = store.ListenChannels(ctx, conn, testHooksChannel, testHookAcksChannel); err == nil {
+	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
 		held, err = advisorystore.LockTestHook(conn).Try(ctx, conn)
 	}
 	if err == nil && !held {

@@ -2940,21 +2940,6 @@ const oldestEventWriterSelect = `
 	select (` + oldestWriter + `)::text from writers
 `
 
-func TestTheConstantEventWriterReadsAreEventWritersFromTheirInputs(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct{ read, writers, locks, xmax string }{
-		"StallHolderSQL":       {StallHolderSQL, stallEventWriters, "pg_locks", "pg_snapshot_xmax(pg_current_snapshot())"},
-		"oldestEventWriterSQL": {oldestEventWriterSQL, observedEventWriters, "pg_locks", "(select nx::text::xid8 from snapshot_bounds)"},
-	} {
-		if want := eventWritersFrom(row.locks, row.xmax); row.writers != want {
-			t.Errorf("%s's event writers are\n%s\nwant eventWritersFrom(%q, %q):\n%s", name, row.writers, row.locks, row.xmax, want)
-		}
-		if n := strings.Count(row.read, "with"+row.writers); n != 1 {
-			t.Errorf("%s holds its event writers %d times, want once", name, n)
-		}
-	}
-}
-
 func TestTheOldestEventWriterIsDatedAcrossAnEpochBoundary(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

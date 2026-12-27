@@ -544,7 +544,10 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
 	}
-	keys, err := b.server.planIssueKeys(ctx, b.q, ref)
+	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
+		ref = named.IssueKey
+	}
+	keys, err := issueRefKeysOn(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
@@ -571,13 +574,6 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
-}
-
-func (s *server) planIssueKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
-	if named, ok := text.ParseRef(ref, s.deps.Origins); ok && named.Kind == "issue" {
-		ref = named.IssueKey
-	}
-	return issueRefKeysOn(ctx, q, ref)
 }
 
 type goingPlanAsk struct {

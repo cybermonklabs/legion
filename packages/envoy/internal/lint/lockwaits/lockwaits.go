@@ -405,7 +405,7 @@ var Exemptions = map[string]map[string][]exemption{
 			{"select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsItsAnswer},
 			{"and next_attempt_at = $4 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/kept_counts_worker.go": {
-		"fillNext": {{"select a from ( select a from unnest($1::text[]) a where not exists ( select 1 from backlink_counts c", embeddedTryWaitsForNothing}},
+		"fillNext": {{"select a from unnest($1::text[]) a where not exists ( select 1 from backlink_counts c", embeddedTryWaitsForNothing}},
 		"recount":  {{"select m.target_id from ( select distinct target_id from backlink_marks", embeddedTryWaitsForNothing}}},
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},

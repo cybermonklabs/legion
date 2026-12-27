@@ -116,7 +116,7 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer, the writes through EXECUTE, EXPLAIN ANALYZE and a cursor's query, OPEN or bound, FOR or IS, and the trigger that only sets its own row)", got, want)
 	}
 	for _, sql := range []string{"select overloaded(1)", "select public.overloaded('one'::text)"} {
-		if class := sqlclass.Inspect(sql, func(name string) Class { return got[name] }, nil).Class; class != Write {
+		if class := sqlclass.Inspect(sql, func(name string) Class { return got[name] }).Class; class != Write {
 			t.Errorf("%q: got %v, want Write because another overload writes", sql, class)
 		}
 	}

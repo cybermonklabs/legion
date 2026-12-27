@@ -9,7 +9,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -166,7 +165,7 @@ func (kv KeyValue) Bucket() string {
 }
 
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
-	if err := kv.RefusesWatch(keys); err != nil {
+	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -179,11 +178,6 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 	for _, key := range keys {
 		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
 			return nil, err
-		}
-	}
-	for _, key := range keys {
-		if err := watchKeySyntax(key); err != nil {
-			return nil, kvAnswer(keys, err)
 		}
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -324,10 +318,10 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // subject), or a get by sequence, without
 // nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
 // every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
-// that read answers is a raw stream message rather than a KV entry. NewestFromLeader interprets
-// KV-Operation and the known MarkerReasonHeader values with the pinned watcher's precedence.
-// GetFromLeader answers a deletion, purge or expiry marker as nats.ErrKeyNotFound.
-// The two reads the repair of a session's consumer makes
+// that read answers is a raw stream message rather than a KV entry, so a read of a key's newest
+// message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader, kvOperation), and
+// GetFromLeader answers a key whose newest message is a delete or a purge marker as
+// nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
 // are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
 // direct get leaves is one write wide and is closed without a leader read: a delete and a
 // registration each repair the session's consumer from the bucket's newest record and row
@@ -774,27 +768,6 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 
 func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
 	return func() (T, error) { return watchedOn(context.Background(), kv.owner, kv.Conn(), call) }
-}
-
-// RefusesWatch answers the local size, subject and key-pattern refusal of WatchKeys.
-func (kv KeyValue) RefusesWatch(key string) error {
-	if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
-		return err
-	}
-	return kvAnswer(key, watchKeySyntax(key))
-}
-
-func watchKeySyntax(key string) error {
-	for rest := key; ; {
-		token, next, more := strings.Cut(rest, ".")
-		if token != "*" && !(token == ">" && !more) && !natsKeyValid(token) {
-			return fmt.Errorf("%w: key cannot be empty and must be a valid NATS subject", jetstream.ErrInvalidKey)
-		}
-		if !more {
-			return nil
-		}
-		rest = next
-	}
 }
 
 func (kv KeyValue) RefusesRead(key string) error {

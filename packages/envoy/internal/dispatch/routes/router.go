@@ -490,7 +490,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
 		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports), shares))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
-		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)), shares)))
+		background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM), shares)))
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
 		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)

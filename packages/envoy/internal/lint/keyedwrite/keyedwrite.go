@@ -243,7 +243,7 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
 var (
-	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
+	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = writingCallOf(WritingSQLFunctions)
 )
 
@@ -259,7 +259,7 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // write statement anywhere in it, or a call of a SQL function that writes one, which a select runs
 // as surely as an insert.
 func Writes(statement string) bool {
-	return writeStatement.MatchString(statement) || writingCall.MatchString(statement)
+	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
 }
 
 const apiPackage = routes.APIPackage

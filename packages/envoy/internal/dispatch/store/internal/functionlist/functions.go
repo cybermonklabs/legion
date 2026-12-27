@@ -423,7 +423,7 @@ func readBody(body, language string) (effects, error) {
 	}
 	switch language {
 	case "sql":
-		join(sqlclass.Inspect(body, call, nil).SentClass())
+		join(sqlclass.Inspect(body, call).SentClass())
 	case "plpgsql":
 		list, err := pgmigrate.MigrationTokens(body)
 		if err != nil {
@@ -440,7 +440,7 @@ func readBody(body, language string) (effects, error) {
 			}
 			if i > 0 && (t.word(i-1, "for") || t.word(i-1, "is")) {
 				if t.cursorFor(i - 1) {
-					join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call, nil).Class)
+					join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call).Class)
 				}
 				continue
 			}
@@ -451,10 +451,10 @@ func readBody(body, language string) (effects, error) {
 			}
 			switch name {
 			case "perform":
-				join(sqlclass.Inspect("select "+t.between(i+1, t.statementEnd(i)), call, nil).Class)
+				join(sqlclass.Inspect("select "+t.between(i+1, t.statementEnd(i)), call).Class)
 			case "select", "with", "insert", "update", "delete", "merge", "truncate", "copy", "lock",
 				"call", "do", "create", "alter", "drop", "execute", "explain", "reindex", "refresh", "grant", "revoke":
-				join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call, nil).Class)
+				join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call).Class)
 			}
 		}
 	default:

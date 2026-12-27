@@ -584,7 +584,7 @@ func madeForHoldRenewals() bool {
 		return false
 	}
 	loop, _ := frames.Next()
-	return strings.HasSuffix(loop.Function, "/duty.(*HoldLifecycle).NextRenewal")
+	return strings.HasSuffix(loop.Function, "/duty.(*Hold).renew")
 }
 
 func (c *renewalTicks) next(t *testing.T, what string) renewalTick {

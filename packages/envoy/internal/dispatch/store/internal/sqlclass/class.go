@@ -77,8 +77,8 @@ func (r Result) SentClass() Class {
 	return r.Class
 }
 
-func Inspect(sql string, function Function, target func(string)) Result {
-	r := reader{sql: sql, scan: asof.Tokens(sql), function: function, target: target}
+func Inspect(sql string, function Function) Result {
+	r := reader{sql: sql, scan: asof.Tokens(sql), function: function}
 	r.next = r.scan.Next()
 	r.advance()
 	for r.t.Kind != asof.End {
@@ -107,7 +107,6 @@ type reader struct {
 	scan                               asof.TokenIterator
 	t, next                            asof.Token
 	function                           Function
-	target                             func(string)
 	wrote, copied, locked, bookkeeping bool
 	result                             Result
 }
@@ -344,11 +343,7 @@ func (r *reader) writeTarget(hasTarget bool) {
 		r.advance()
 		r.advance()
 	}
-	name := r.name(last)
-	if r.target != nil {
-		r.target(name)
-	}
-	if IsBookkeepingTable(name) {
+	if IsBookkeepingTable(r.name(last)) {
 		r.bookkeeping = true
 	} else {
 		r.wrote = true

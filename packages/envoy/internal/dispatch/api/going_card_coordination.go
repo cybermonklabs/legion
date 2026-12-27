@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -44,7 +43,7 @@ func (s *server) shortCardStop(ctx context.Context, id string) (string, error) {
 	return reason, err
 }
 
-func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFunc, request goingRequest) *store.Hold {
+func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFunc, request goingRequest) *duty.Hold {
 	holder, err := uuid.Parse(request.ID)
 	if err != nil {
 		cancel(err)
@@ -59,7 +58,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			cancel(going.Stop{Code: reason})
 			return nil
 		case err == nil:
-			hold, err := s.deps.Store.Pool.TryHold(ctx, "short-card:"+shortCardPerson(request.Author), holder,
+			hold, err := duty.TryHold(ctx, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
 				cancel(err)
@@ -80,7 +79,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 	}
 }
 
-func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseFunc, hold *store.Hold, id string) func() {
+func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseFunc, hold *duty.Hold, id string) func() {
 	ctx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		cancel(err)
@@ -117,7 +116,7 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 	return func() { stop(); <-done }
 }
 
-func releaseShortCard(hold *store.Hold) {
+func releaseShortCard(hold *duty.Hold) {
 	ctx, stop := duty.LeaseCall()
 	defer stop()
 	if err := hold.Release(ctx); err != nil {

@@ -467,7 +467,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, state []byte) (persistence.Version, error) {
 	var version persistence.Version
 	err := p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin capture document snapshot: %w", err)
 		}
@@ -530,7 +530,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin checkpoint document prune: %w", err)
 		}
@@ -558,7 +558,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 			return fmt.Errorf("commit checkpoint document prune: %w", err)
 		}
 
-		tx, err = store.BeginOn(ctx, conn, pgx.TxOptions{})
+		tx, err = conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin finish document prune: %w", err)
 		}
@@ -652,7 +652,7 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin delete document: %w", err)
 		}

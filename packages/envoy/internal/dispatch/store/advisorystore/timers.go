@@ -82,12 +82,7 @@ func (a *attempt) context(ctx context.Context) context.Context {
 
 func (a *attempt) untraced(err error) {
 	if !a.traced && a.metrics != nil && (a.sent != nil || !a.started.IsZero()) {
-		window, ready := a.finishWindow(nil, time.Now(), err)
-		if ready {
-			for idx, id := range a.take.unheld(nil) {
-				window.observe(idx, id.row)
-			}
-		}
+		a.finish(context.Background(), nil, nil, time.Now(), err, false)
 	}
 }
 
@@ -160,12 +155,37 @@ func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
 }
 
 func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, err error, inBatch bool) {
-	window, ready := a.finishWindow(state, at, err)
-	if !ready {
+	if a.sent != nil && a.sent.ended(err) {
+		a.cancel(state)
 		return
 	}
+	if a.done {
+		return
+	}
+	a.done = true
 	ok := err == nil
 	t := &a.take
+	if !a.pollStarted.IsZero() && !a.granted {
+		return
+	}
+	waitStart, waitEnd, timers := a.started, at, a.metrics
+	if !a.pollStarted.IsZero() {
+		waitStart = a.pollStarted
+	}
+	if p := a.sent; p != nil {
+		if a.serverStart.IsZero() || p.t0.IsZero() || (ok && a.serverGrant.IsZero()) {
+			return
+		}
+		if p.at.IsZero() {
+			timers = nil
+		} else {
+			waitStart = p.client(a.serverStart)
+			if ok {
+				waitEnd = p.client(a.serverGrant)
+			}
+		}
+	}
+	var waits uint8
 	var holds [3]*hold
 	rec := state != nil && recording()
 	var held, takes []Taken
@@ -174,14 +194,17 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	}
 	for idx, id := range t.unheld(state) {
 		row, key := id.row, id.key
-		window.observe(idx, row)
+		if timers != nil && waits&(1<<idx) == 0 {
+			observe(timers.wait, row, waitEnd.Sub(waitStart))
+			waits |= 1 << idx
+		}
 		if state == nil || !ok || !a.hasGrant(key) {
 			continue
 		}
 		if holds[idx] == nil {
-			h := &hold{row: row, started: window.end}
-			if window.timers != nil {
-				h.metric = window.timers.hold
+			h := &hold{row: row, started: waitEnd}
+			if timers != nil {
+				h.metric = timers.hold
 			}
 			if rec {
 				h.class, h.site = row.Name, a.site
@@ -205,51 +228,6 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	if len(takes) != 0 {
 		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
 	}
-}
-
-type finishWindow struct {
-	start, end time.Time
-	timers     *lockMetrics
-	observed   uint8
-}
-
-func (w *finishWindow) observe(idx int, row *Row) {
-	if w.timers != nil && w.observed&(1<<idx) == 0 {
-		observe(w.timers.wait, row, w.end.Sub(w.start))
-		w.observed |= 1 << idx
-	}
-}
-
-func (a *attempt) finishWindow(state *connection, at time.Time, err error) (window finishWindow, ready bool) {
-	if a.sent != nil && a.sent.ended(err) {
-		a.cancel(state)
-		return window, false
-	}
-	if a.done {
-		return window, false
-	}
-	a.done = true
-	if !a.pollStarted.IsZero() && !a.granted {
-		return window, false
-	}
-	window = finishWindow{start: a.started, end: at, timers: a.metrics}
-	if !a.pollStarted.IsZero() {
-		window.start = a.pollStarted
-	}
-	if p := a.sent; p != nil {
-		if a.serverStart.IsZero() || p.t0.IsZero() || (err == nil && a.serverGrant.IsZero()) {
-			return window, false
-		}
-		if p.at.IsZero() {
-			window.timers = nil
-		} else {
-			window.start = p.client(a.serverStart)
-			if err == nil {
-				window.end = p.client(a.serverGrant)
-			}
-		}
-	}
-	return window, true
 }
 
 func (a *attempt) hasGrant(key string) bool {

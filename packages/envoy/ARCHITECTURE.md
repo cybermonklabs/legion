@@ -45,8 +45,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `store.Pool` gives its callers only the store's classed transaction type, the only entry point for a request's write transaction.
   Outside the store, only background work writes through a raw pgx pool or connection, and only on one kept for that work.
-  Short-card holds execute through the concrete store-owned hold driver; raw background holds retain their reserved lease pools.
-  The two drivers share immutable SQL and a storage-free timing, loss and stop/join lifecycle, never an executor or storage callback.
 
 - The classed transaction type records which statements wrote, using each statement's class.
   The keyed-write commit mark uses that record and commits in the transaction that wrote, without reading a lock table.

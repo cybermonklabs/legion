@@ -116,7 +116,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 		unobservedBatch(classCensus, batch, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, ownTx: true}
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
 const readRollbackTimeout = time.Second
@@ -162,7 +162,7 @@ type cutBatchResults struct {
 	ctx        context.Context
 	tx         pgx.Tx
 	statements []cutStatement
-	ownTx      bool
+	own        bool
 	next       int
 	rows       pgx.Rows
 	err        error
@@ -252,7 +252,7 @@ func (b *cutBatchResults) Close() error {
 		}
 	}
 	b.closed = true
-	if b.ownTx {
+	if b.own {
 		endRead(b.ctx, b.tx)
 	}
 	return b.err

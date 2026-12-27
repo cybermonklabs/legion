@@ -369,15 +369,6 @@ They must not detach a canonical effect or its landing.
 The independently permitted ancillary paths are membership confirmation before canonical dispatch, conditional-edit queue release after the edit or cancellation, post-commit storage of offered suggestions and the room-sync sender's separately budgeted notification connection.
 Only those ancillary operations clear the binding; the canonical document transaction, ledger, commit callbacks and Going outcome keep it.
 
-**Renewable holds.**
-
-`Pool.TryHold` takes and renews a row through the class-aware pool and returns a concrete `store.Hold`.
-Short-card work uses this driver so its take, renewal and release cannot acquire a raw background-pool origin.
-Background `duty.Hold` keeps its reserved lease pool and token/lapse protocol.
-Both drivers share immutable SQL and duty's storage-free lifecycle for send-time deadlines, renewal scheduling, loss and stop/join.
-Release joins renewal before its single statement deletes only the current holder's row and notifies standbys.
-The shared lifecycle receives no SQL executor or storage callback.
-
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

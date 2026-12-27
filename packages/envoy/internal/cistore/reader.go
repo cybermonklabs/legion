@@ -1,12 +1,10 @@
 package cistore
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,46 +144,27 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	pattern := "*.*.pr" + cievidence.Segment(number) + "." + cievidence.Segment(sha)
-	if err := r.bucket.RefusesWatch(pattern); err != nil {
+	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
+	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
 	}
-	scanning, cancel := clock.WithShownTimeout(r.clock, ctx, RecordWait)
-	countRead(ctx, 1, 0)
-	scanned, err := r.bucket.StoredKeys(scanning, pattern, 0)
-	cancel()
+	maxAge, err := r.bucketMaxAge(ctx)
 	if err != nil {
 		return State{}, false, err
 	}
-	key := Key(owner, repo, number, sha)
-	var entries []nats.KeyValueEntry
+	now := r.clock.Now()
+	var states []State
+	var earliest, latest time.Time
+	overflowed := false
 	for _, found := range scanned {
-		if !strings.EqualFold(key, found) {
-			continue
-		}
 		countRead(ctx, 0, 1)
-		entry, err := r.bucket.GetFromLeader(ctx, found)
+		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
 		if err != nil {
 			return State{}, false, err
 		}
-		entries = append(entries, entry)
-	}
-	if len(entries) == 0 {
-		return State{}, false, nil
-	}
-	slices.SortFunc(entries, func(a, b nats.KeyValueEntry) int { return cmp.Compare(a.Revision(), b.Revision()) })
-	maxAge, err := r.bucketMaxAge(ctx)
-	if err != nil {
-		return State{}, false, err
-	}
-	now := r.clock.Now()
-	states := make([]State, 0, len(entries))
-	var earliest, latest time.Time
-	overflowed := false
-	for _, entry := range entries {
 		if pastMaxAge(entry.Created(), maxAge, now) {
 			continue
 		}
@@ -225,14 +204,14 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 }
 
 // ReadCount counts the requests a Reader sends on the bucket under a context that carries it
-// (WithReadCount): one for each watch or listing of a head's keys and one for each
+// (WithReadCount): one for each WatchKeys of a head's keys (headKeys) and one for each
 // GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
 // head in a log line, so the line shows what one read of the record cost.
 type ReadCount struct {
 	watches, gets atomic.Int64
 }
 
-// Watches is the count of watches and listings of a head's keys.
+// Watches is the count of watches of a head's keys.
 func (c *ReadCount) Watches() int64 { return c.watches.Load() }
 
 // Gets is the count of gets of a key.

@@ -1148,7 +1148,6 @@ func (s *server) background() Background {
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
-		server:                    s,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
@@ -1227,7 +1226,6 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
-	server           *server
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

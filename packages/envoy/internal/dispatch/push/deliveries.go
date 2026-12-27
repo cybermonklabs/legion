@@ -13,16 +13,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {
 	var pairs []WaitingPair
-	err := s.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := pushstore.LockWaits(ctx, tx); err != nil {
 			return err
 		}
@@ -70,11 +68,7 @@ type delivery struct {
 
 func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, error) {
 	now := s.cfg.Clock.Now()
-	err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from push_deliveries where sent_at is null and found_at < $1`, now.Add(-deliveryAge))
-		return err
-	})
-	if err != nil {
+	if _, err := s.cfg.DB.Exec(ctx, `delete from push_deliveries where sent_at is null and found_at < $1`, now.Add(-deliveryAge)); err != nil {
 		return time.Time{}, fmt.Errorf("expire overdue push deliveries: %w", err)
 	}
 	rows, err := s.cfg.DB.Query(ctx, `
@@ -121,7 +115,7 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 				p.checked = true
 				p.membership = s.confirm(ctx, d.login)
 				if errors.Is(p.membership, ErrMembershipEnded) {
-					if err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error { return pushstore.DeleteForLogin(ctx, tx, d.login) }); err != nil {
+					if err := pushstore.DeleteForLogin(ctx, s.cfg.DB, d.login); err != nil {
 						return time.Time{}, err
 					}
 				}
@@ -190,7 +184,7 @@ type claimed struct {
 
 func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson) (*claimed, error) {
 	var c *claimed
-	err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var p256dh, auth, origin string
 		var generation, current int64
 		var lastRequest *time.Time
@@ -289,7 +283,7 @@ func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson,
 func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	return s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var generation int64
 		var p256dh, auth string
 		var attempts int
@@ -335,20 +329,6 @@ func (s *Sender) logDelivery(d delivery, status int) {
 	digest := sha256.Sum256([]byte(d.endpoint))
 	subscription := base64.RawURLEncoding.EncodeToString(digest[:])
 	s.cfg.Logger.Info("dispatch: push delivery", "subscription", subscription, "host", host, "status", status)
-}
-
-func (s *Sender) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
-	return s.cfg.DB.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-		tx, err := store.BeginOn(ctx, conn, options)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		if err := fn(tx); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	})
 }
 
 func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int, again bool) error {

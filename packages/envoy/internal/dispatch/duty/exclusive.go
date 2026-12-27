@@ -76,10 +76,6 @@ func LeaseCall() (context.Context, context.CancelFunc) {
 	return LeaseCallOn(clock.Real())
 }
 
-func LeaseCallFrom(ctx context.Context) (context.Context, context.CancelFunc) {
-	return clock.Real().WithTimeout(context.WithoutCancel(ctx), leaseCallTimeout)
-}
-
 func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 	return orReal(c).WithTimeout(context.Background(), leaseCallTimeout)
 }

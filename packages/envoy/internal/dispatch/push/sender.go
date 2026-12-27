@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
@@ -50,7 +51,8 @@ type WaitingPair struct {
 type Config struct {
 	DB interface {
 		store.Queryer
-		AcquireFunc(context.Context, func(*pgxpool.Conn) error) error
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
