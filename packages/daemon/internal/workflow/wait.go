@@ -182,9 +182,6 @@ type blockedWait struct {
 	run   record.Run
 }
 
-// The mirror rows and the rule are admission's for a started issue's links, so the wake agrees
-// with what admission says the issue waits on. A paused project keeps its waits: the first
-// settlement after the pause ends them.
 func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits []blockedWait) error {
 	if len(waits) == 0 {
 		return nil
@@ -196,6 +193,17 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 	rows, err := blockers.Load(ctx, tx, e.store, e.cfg.Project, keys)
 	if err != nil {
 		return err
+	}
+	if e.store.BlockerMergesEnabled() {
+		now := e.now()
+		for i, wait := range waits {
+			if i > 0 && waits[i-1].issue.Key == wait.issue.Key {
+				continue
+			}
+			if err := blockers.AcceptWaitMerges(ctx, tx, e.store, rows, *wait.issue, now); err != nil {
+				return err
+			}
+		}
 	}
 	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
 		return slices.ContainsFunc(blockers.Blocking(rows, *wait.issue), func(blocker string) bool {

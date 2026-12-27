@@ -3,6 +3,7 @@ package blockers
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,17 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	if readMerges {
+	declared := slices.Sorted(maps.Keys(facts.DeclaredWaits))
+	if rows, err = loadMissing(ctx, tx, store, project, declared, rows); err != nil {
+		return WaitReads{}, err
+	}
+	if !readMerges {
+		for _, key := range declared {
+			for _, blocker := range UnfinishedStarted(rows, key) {
+				add(blocker)
+			}
+		}
+	} else {
 		takeLinks := func(key string, ordinary bool) {
 			row := rows[key]
 			for _, link := range row.Blockers {
@@ -57,7 +68,12 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			}
 		}
 		for _, issue := range issues {
-			takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
+			if _, waits := facts.DeclaredWaits[issue.Key]; !waits {
+				takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
+			}
+		}
+		for _, key := range declared {
+			takeLinks(key, true)
 		}
 		for _, entry := range line {
 			if !Exempt(entry.Issue) {
