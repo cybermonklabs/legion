@@ -395,7 +395,7 @@ Candidate rows carry no `pool` and no grade.
 In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
 When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
 `score_set.py`'s runner replays `project`, `number_project`, `status`, `author`, `since`, `kinds` and `as_of` on `/api/v1/search/results`, `since` as `updated_since` and `kinds` as one `kind` parameter each (`REPLAYED_FILTERS` in `quality_run.py`).
-It refuses a query that carries `until` or several `projects`, which the route cannot express, and a value the route would refuse: a status outside the issue lifecycle, an author with white space or longer than 320 characters, or a time that is not RFC 3339.
+It refuses a query that carries `until` or several `projects`, which the route cannot express, and a value the route would refuse: a status outside the issue lifecycle, an author with white space inside it or longer than 320 UTF-16 units, or a time the route cannot parse as RFC 3339.
 The copy runner refuses such a query too, before it starts a Job.
 Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
 Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
