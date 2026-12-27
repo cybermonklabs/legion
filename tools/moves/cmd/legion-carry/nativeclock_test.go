@@ -797,11 +797,29 @@ def bun_test(
 		clockTest := func(message string) string {
 			return "package clock\n\nimport \"testing\"\n\nfunc TestHandsOn(t *testing.T) {\n\tt.Fatal(" + message + ")\n}\n"
 		}
-		platformDeps := func(branches, fallback string) string {
-			return "go_test(\n    name = \"cipher_test\",\n    deps = select({\n" + branches + "        \"//conditions:default\": " + fallback + ",\n    }),\n)\n"
+		selectDeps := func(entries string) string {
+			return "go_test(\n    name = \"cipher_test\",\n    deps = select({\n" + entries + "    }),\n)\n"
 		}
-		darwinUnix := "        \"@rules_go//go/platform:darwin_arm64\": [\n            \"@org_golang_x_sys//unix\",\n        ],\n"
-		linuxTestdb := "        \"@rules_go//go/platform:linux_amd64\": [\n            \"//packages/envoy/internal/testpg/testdb\",\n"
+		platformDeps := func(branches, fallback string) string {
+			return selectDeps(branches + "        \"//conditions:default\": " + fallback + ",\n")
+		}
+		platformEntry := func(key string, values ...string) string {
+			entry := "        \"@rules_go//go/platform:" + key + "\": [\n"
+			for _, value := range values {
+				entry += "            \"" + value + "\",\n"
+			}
+			return entry + "        ],\n"
+		}
+		darwinUnix := platformEntry("darwin_arm64", "@org_golang_x_sys//unix")
+		linuxTestdb := func(extra ...string) string {
+			return platformEntry("linux_amd64", append([]string{"//packages/envoy/internal/testpg/testdb"}, extra...)...)
+		}
+		rule := func(kind, attribute string) string {
+			return kind + "(\n    name = \"consumer\",\n    " + attribute + ",\n)\n"
+		}
+		macro := func(params, attribute string) string {
+			return "def f(name, " + params + "):\n    go_test(\n        name = name,\n        " + attribute + ",\n    )\n"
+		}
 		readerLib := func(deps, tail string) string {
 			return "go_library(\n    name = \"a\",\n    deps = " + deps + ",\n)" + tail + "\n"
 		}
@@ -915,18 +933,18 @@ go_deps.gazelle_override(
 			{"bare_gazelle_resolve_regexp", "BUILD.bazel", library(`"example.com/x"`), "# gazelle:resolve_regexp proto go example.com/.* clock\n" + library(`"example.com/x"`), refuseRest, 1},
 			{"bzl_top_level_gazelle_resolve", "packages/envoy/internal/clock/defs.bzl", "def clock_rule():\n    pass\n", "# gazelle:resolve go example.com/outside clock\n\ndef clock_rule():\n    pass\n", refuseRest, 1},
 			{"carried_label_in_build_comment", "BUILD.bazel", "# The `//tools/moves/internal/check` target checks the map.\n" + library(`"example.com/x"`), "# The `//tools/moves/internal/vcs` target checks the map.\n" + library(`"example.com/x"`), refuseCarried, 1},
-			{"absolute_carried_label", "consumer/BUILD.bazel", "go_test(name = \"consumer\", deps = [\"@example//:old\"])\n", "go_test(name = \"consumer\", deps = [\"//internal/clock\"])\n", refuseName, 1},
-			{"bare_carried_label", "packages/envoy/internal/clock/BUILD.bazel", "go_test(name = \"consumer\", deps = [])\n", "go_test(name = \"consumer\", deps = [\"clock\"])\n", refuseName, 1},
-			{"apparent_main_label", "BUILD.bazel", "go_test(name = \"consumer\", data = [\"@example//:old\"])\n", "go_test(name = \"consumer\", data = [\"@//internal/clock\"])\n", refuseName, 1},
-			{"canonical_main_label", "BUILD.bazel", "go_test(name = \"consumer\", data = [\"@example//:old\"])\n", "go_test(name = \"consumer\", data = [\"@@//internal/clock\"])\n", refuseName, 1},
-			{"named_self_label", "BUILD.bazel", "go_test(name = \"consumer\", deps = [])\n", "go_test(name = \"consumer\", deps = [\"@legion//internal/clock\"])\n", refuseName, 1},
-			{"canonical_self_label", "BUILD.bazel", "go_test(name = \"consumer\", deps = [])\n", "go_test(name = \"consumer\", deps = [\"@@legion+//internal/clock\"])\n", refuseName, 1},
-			{"relative_source_label", "BUILD.bazel", "go_test(name = \"consumer\", srcs = [\"old.go\"])\n", "go_test(name = \"consumer\", srcs = [\"new.go\"])\n", refuseName, 1},
-			{"bare_part_owner", "BUILD.bazel", "go_test_part(name = \"part\", of = \"old\")\n", "go_test_part(name = \"part\", of = \"new\")\n", refuseName, 1},
+			{"absolute_carried_label", "consumer/BUILD.bazel", rule("go_test", `deps = ["@example//:old"]`), rule("go_test", `deps = ["//internal/clock"]`), refuseCarried, 3},
+			{"bare_carried_label", "packages/envoy/internal/clock/BUILD.bazel", rule("go_test", `deps = []`), rule("go_test", `deps = ["clock"]`), refuseRest, 3},
+			{"apparent_main_label", "BUILD.bazel", rule("go_test", `data = ["@example//:old"]`), rule("go_test", `data = ["@//internal/clock"]`), refuseCarried, 3},
+			{"canonical_main_label", "BUILD.bazel", rule("go_test", `data = ["@example//:old"]`), rule("go_test", `data = ["@@//internal/clock"]`), refuseCarried, 3},
+			{"named_self_label", "BUILD.bazel", rule("go_test", `deps = []`), rule("go_test", `deps = ["@legion//internal/clock"]`), refuseCarried, 3},
+			{"canonical_self_label", "BUILD.bazel", rule("go_test", `deps = []`), rule("go_test", `deps = ["@@legion+//internal/clock"]`), refuseCarried, 3},
+			{"relative_source_label", "BUILD.bazel", rule("go_test", `srcs = ["old.go"]`), rule("go_test", `srcs = ["new.go"]`), refuseRest, 3},
+			{"bare_part_owner", "BUILD.bazel", rule("go_test_part", `of = "old"`), rule("go_test_part", `of = "new"`), refuseRest, 3},
 			{"local_load", "defs.bzl", "load(\":old.bzl\", \"run\")\n", "load(\":new.bzl\", \"run\")\n", refuseCarried, 1},
-			{"escaped_carried_label", "BUILD.bazel", "go_test(name = \"consumer\", deps = [])\n", "go_test(name = \"consumer\", deps = ['\\x2f\\057internal/clock'])\n", refuseName, 1},
-			{"macro_forwarded_label", "defs.bzl", "def f(name, deps):\n    go_test(name = name, deps = deps)\n", "def f(name, deps):\n    go_test(name = name, deps = deps + [\"clock\"])\n", refuseName, 2},
-			{"dictionary_macro_label", "defs.bzl", "def f(name, attrs):\n    go_test(name = name, **(attrs | {\"deps\": []}))\n", "def f(name, attrs):\n    go_test(name = name, **(attrs | {\"deps\": [\"clock\"]}))\n", refuseName, 2},
+			{"escaped_carried_label", "BUILD.bazel", rule("go_test", `deps = []`), rule("go_test", `deps = ['\x2f\057internal/clock']`), refuseRest, 3},
+			{"macro_forwarded_label", "defs.bzl", macro("deps", "deps = deps"), macro("deps", "deps = deps + [\"clock\"]"), refuseRest, 4},
+			{"dictionary_macro_label", "defs.bzl", macro("attrs", "**(attrs | {\"deps\": []})"), macro("attrs", "**(attrs | {\"deps\": [\"clock\"]})"), refuseRest, 4},
 			{"dictionary_macro_visibility", "defs.bzl", "def f(name, attrs):\n    go_test(name = name, **(attrs | {\"visibility\": []}))\n", "def f(name, attrs):\n    go_test(name = name, **(attrs | {\"visibility\": [\"@example//:visible\"]}))\n", refuseName, 2},
 			{"build_name", "BUILD.bazel", "go_test(name = \"old\")\n", "go_test(name = \"new\")\n", refuseName, 1},
 			{"dynamic_macro_name", "defs.bzl", "def f(name):\n    go_test(name = name)\n", "def f(name):\n    go_test(name = name + \"_inner\")\n", refuseName, 2},
@@ -967,22 +985,22 @@ go_deps.gazelle_override(
 			{"module_layout_only", "MODULE.bazel", module, "module(\n    name = 'legion',\n)\n\ngo_deps = use_extension(\n    '@gazelle//:extensions.bzl',\n    'go_deps',\n)\n", allow, 0},
 			{"module_directive_layout", "go.mod", "module example.com/m\n\nreplace example.com/a => example.com/a v1.0.0\n", "module \"example.com/m\"\n\nreplace (\n    example.com/a => example.com/a v1.0.0\n)\n", allow, 0},
 			{"go_import_layout", "helper.go", "package helper\n\nimport _ \"github.com/sjawhar/envoy/internal/clock\"\n", "package helper\n\nimport (\n    _ `github.com/sjawhar/envoy/internal/clock`\n)\n", refuseFolded, 3},
-			{"equivalent_self_label_spelling", "pkg/BUILD.bazel", "go_test(name = \"a\", deps = [\"clock\"])\n", "go_test(name = \"a\", deps = [\"@@legion+//pkg:clock\"])\n", refuseName, 1},
+			{"equivalent_self_label_spelling", "pkg/BUILD.bazel", rule("go_test", `deps = ["clock"]`), rule("go_test", `deps = ["@@legion+//pkg:clock"]`), refuseCarried, 3},
 			{"raw_escape_not_decoded_twice", "BUILD.bazel", library(`r"github.com/sjawhar/en\166oy/old"`), library(`r"github.com/sjawhar/en\166oy/new"`), refuseRest, 3},
 			{"folded_path_prefix_boundary", "BUILD.bazel", library(`"github.com/sjawhar/envoy-extra/old"`), library(`"github.com/sjawhar/envoy-extra/new"`), refuseRest, 3},
 			{"outside_gazelle_resolve", "BUILD.bazel", "# gazelle:resolve go example.com/a @example//:old\n" + library(`"example.com/x"`), "# gazelle:resolve go example.com/a @example//:new\n" + library(`"example.com/x"`), allow, 0},
 			{"no_final_newline", "helper.go", "package helper\nvar n = 1", "package helper\nvar n = 2", allow, 0},
 			{"adding_final_newline", "helper.go", "package helper", "package helper\n", allow, 0},
 			{"outside_call_insertion_preserves_owners", "MODULE.bazel", module + "go_deps.module(path = \"github.com/sjawhar/envoy\", version = \"v1.0.0\", sum = \"h1:old\")\n", module + "go_deps.module(path = \"example.com/outside\", version = \"v1.0.0\", sum = \"h1:new\")\ngo_deps.module(path = \"github.com/sjawhar/envoy\", version = \"v1.0.0\", sum = \"h1:old\")\n", allow, 0},
-			{"bare_opaque_macro_label", "BUILD.bazel", "opaque(name = \"consumer\", setting = \"@example//:old\")\n", "opaque(name = \"consumer\", setting = \"clock\")\n", refuseName, 1},
+			{"bare_opaque_macro_label", "BUILD.bazel", rule("opaque", `setting = "@example//:old"`), rule("opaque", `setting = "clock"`), refuseRest, 3},
 			{"positional_label_owner", "BUILD.bazel", "consume(Label(\":clock\"), None)\n", "consume(None, Label(\":clock\"))\n", refuseCarried, 1},
 			{"local_go_binding_owner", "helper.go", "package helper\n\nfunc f() { a := \"github.com/sjawhar/envoy/internal/clock\"; b := \"outside\"; _, _ = a, b }\n", "package helper\n\nfunc f() { a := \"outside\"; b := \"github.com/sjawhar/envoy/internal/clock\"; _, _ = a, b }\n", refuseFolded, 3},
 			{"folded_go_comment", "helper.go", "package helper\n\n// See github.com/sjawhar/legion/tools/moves.\n", "package helper\n\n// See the command.\n", refuseFolded, 3},
 			{"folded_build_comment", "BUILD.bazel", "# github.com/sjawhar/envoy/internal/clock\n" + library(`"example.com/x"`), "# example.com/clock\n" + library(`"example.com/x"`), refuseFolded, 1},
 			{"go_work_sum_outside", "go.work.sum", "example.com/a v1.0.0 h1:old\n", "example.com/a v1.1.0 h1:new\n", allow, 0},
 			{"go_mod_folded_prefix_boundary", "go.mod", "module example.com/m\n\nrequire github.com/sjawhar/envoy-extra v1.0.0\n", "module example.com/m\n\nrequire github.com/sjawhar/envoy-extra v1.1.0\n", allow, 0},
-			{"location_expansion_label", "BUILD.bazel", "go_test(name = \"a\", env = {\"TOOL\": \"$(rlocationpath @example//:old)\"})\n", "go_test(name = \"a\", env = {\"TOOL\": \"$(rlocationpath //tools:go)\"})\n", refuseName, 1},
-			{"outside_location_expansion", "BUILD.bazel", "go_test(name = \"a\", env = {\"TOOL\": \"$(rlocationpath @example//:old)\"})\n", "go_test(name = \"a\", env = {\"TOOL\": \"$(rlocationpath @example//:new)\"})\n", refuseName, 1},
+			{"location_expansion_label", "BUILD.bazel", rule("go_test", `env = {"TOOL": "$(rlocationpath @example//:old)"}`), rule("go_test", `env = {"TOOL": "$(rlocationpath //tools:go)"}`), refuseCarried, 3},
+			{"outside_location_expansion", "BUILD.bazel", rule("go_test", `env = {"TOOL": "$(rlocationpath @example//:old)"}`), rule("go_test", `env = {"TOOL": "$(rlocationpath @example//:new)"}`), refuseRest, 3},
 			{"root_module_exact_call", "MODULE.bazel", module + "other.module(name = \"outside_old\")\n", module + "other.module(name = \"outside_new\")\n", refuseRest, 5},
 			{"go_deps_exact_binding", "MODULE.bazel", module + "other_go_deps = use_extension(\"@example//:extensions.bzl\", \"old\")\n", module + "other_go_deps = use_extension(\"@example//:extensions.bzl\", \"new\")\n", refuseRest, 5},
 			{"whole_file_parse_failure", "BUILD.bazel", "go_library(\n    importpath = \"example.com/x\",\n)\n", "go_library(\n    importpath = \"example.com/x\",\n", refuseParse, 1},
@@ -1028,13 +1046,13 @@ go_deps.gazelle_override(
 			{"five_effects_select_local_condition", "BUILD.bazel", selection(`["@example//:base"]`), selection("select({\n        \":linux\": [\"@example//:linux\"],\n        \"//conditions:default\": [],\n    })"), refuseCarried, 4},
 			{"five_effects_select_default_local_value", "BUILD.bazel", selection("select({\n        \"//conditions:default\": [\"@example//:old\"],\n    })"), selection("select({\n        \"//conditions:default\": [\":clock\"],\n    })"), refuseCarried, 4},
 			{"five_effects_default_spelling_in_deps", "BUILD.bazel", selection(`["@example//:old"]`), selection(`["//conditions:default"]`), refuseRest, 3},
-			{"five_effects_default_spelling_unknown_macro", "BUILD.bazel", "opaque(name = \"clock\", setting = \"@example//:old\")\n", "opaque(name = \"clock\", setting = \"//conditions:default\")\n", refuseName, 1},
+			{"five_effects_default_spelling_unknown_macro", "BUILD.bazel", rule("opaque", `setting = "@example//:old"`), rule("opaque", `setting = "//conditions:default"`), refuseRest, 3},
 			{"five_effects_gc_goopts_addition", "BUILD.bazel", options(`["-l"]`), options("[\n        \"-l\",\n        \"-N\",\n    ]"), refuseRest, 7},
 			{"five_effects_gc_goopts_removal", "BUILD.bazel", options(`["-l", "-N"]`), options(`["-N"]`), refuseRest, 5},
 			{"five_effects_gc_goopts_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location //tools:go)"]`), refuseCarried, 5},
 			{"five_effects_gc_goopts_outside_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location @example//:new)"]`), refuseRest, 5},
 			{"five_effects_gc_goopts_folded_path", "BUILD.bazel", options(`["-trimpath=example.com/old"]`), options(`["-trimpath=github.com/sjawhar/envoy/internal/clock"]`), refuseFolded, 5},
-			{"five_effects_opaque_options_stay_labels", "BUILD.bazel", "opaque(name = \"clock\", setting = [\"-l\"])\n", "opaque(name = \"clock\", setting = [\"-N\"])\n", refuseName, 1},
+			{"five_effects_opaque_options_stay_labels", "BUILD.bazel", rule("opaque", `setting = ["-l"]`), rule("opaque", `setting = ["-N"]`), refuseRest, 3},
 			{"five_effects_followup_default_attributes_self", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock @example//:clock"`), defaults(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), refuseCarried, 7},
 			{"five_effects_followup_default_attributes_bare", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock clock"`), defaults(`"gazelle:resolve go example.com/clock new_clock"`), refuseRest, 7},
 			{"five_effects_followup_default_attributes_absolute", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock //clock:old"`), defaults(`"gazelle:resolve go example.com/clock //clock:new"`), refuseCarried, 7},
@@ -1045,7 +1063,7 @@ go_deps.gazelle_override(
 			{"five_effects_followup_multiline_directive_self", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), refuseCarried, 8},
 			{"five_effects_followup_multiline_directive_outside", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @example//:clock"`), allow, 0},
 			{"context_env_inherit_added", "packages/daemon/internal/launcher/BUILD.bazel", goTest("launcher_test", "    env_inherit = [\"HOME\"],  # keep\n"), goTest("launcher_test", "    env_inherit = [\n        \"HOME\",\n        \"TMPDIR\",\n    ],  # keep\n"), refuseRest, 8},
-			{"context_opaque_env_inherit", "BUILD.bazel", "opaque(name = \"clock\", env_inherit = [\"HOME\"])\n", "opaque(name = \"clock\", env_inherit = [\"HOME\", \"TMPDIR\"])\n", refuseName, 1},
+			{"context_opaque_env_inherit", "BUILD.bazel", rule("opaque", `env_inherit = ["HOME"]`), rule("opaque", `env_inherit = ["HOME", "TMPDIR"]`), refuseRest, 3},
 			{"context_x_defs_value", "packages/daemon/internal/api/BUILD.bazel", goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER_V2}\"},\n"), refuseFolded, 6},
 			{"context_x_defs_folded_key", "packages/daemon/internal/api/BUILD.bazel", goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractOrder\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), goTest("api_test", "    x_defs = {\"github.com/sjawhar/legion/daemon/internal/api.contractVersion\": \"{STABLE_DAEMON_CONTRACT_ORDER}\"},\n"), refuseFolded, 6},
 			{"context_env_value", "packages/envoy/internal/dispatch/api/BUILD.bazel", goTest("api_test", "    env = {\"DISPATCH_XID_REQUIRE_GAP_JUDGMENT\": \"1\"},\n"), goTest("api_test", "    env = {\"DISPATCH_XID_REQUIRE_GAP_JUDGMENT\": \"0\"},\n"), refuseRest, 6},
@@ -1221,11 +1239,21 @@ go_deps.gazelle_override(
 			{"go_string_url_allows", "a.go", "package a\n\nconst home = \"https://example.com/a\"\n", "package a\n\nconst home = \"https://example.com/b\"\n", allow, 0},
 			{"go_string_select_default_allows", "a.go", "package a\n\nvar keys = []string{\"a\"}\n", "package a\n\nvar keys = []string{\"//conditions:default\"}\n", allow, 0},
 			{"go_generate_directive_carried_label", "a.go", "//go:generate go run ./gen\n\npackage a\n", "//go:generate go run //tools/gen\n\npackage a\n", refuseCarried, 1},
-			{"select_branch_drop_outside_dep_forcemultiline", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(linuxTestdb+"            \"@org_golang_x_sys//unix\",\n        ],\n", "[]"), platformDeps(linuxTestdb+"        ],\n", "[]"), allow, 0},
+			{"select_branch_drop_outside_dep_forcemultiline", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(linuxTestdb("@org_golang_x_sys//unix"), "[]"), platformDeps(linuxTestdb(), "[]"), allow, 0},
 			{"select_branch_add_outside_dep_forcemultiline", "packages/daemon/internal/memoryguard/BUILD.bazel", platformDeps("        \"@rules_go//go/platform:linux\": [\n            \"//packages/daemon/internal/procfs\",\n        ],\n", "[]"), platformDeps("        \"@rules_go//go/platform:linux\": [\n            \"//packages/daemon/internal/procfs\",\n            \"@org_golang_x_sys//unix\",\n        ],\n", "[]"), allow, 0},
-			{"select_drop_outside_only_branch_alongside_carried", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(darwinUnix+linuxTestdb+"            \"@org_golang_x_sys//unix\",\n        ],\n", "[]"), platformDeps(linuxTestdb+"            \"@org_golang_x_sys//unix\",\n        ],\n", "[]"), allow, 0},
+			{"select_drop_outside_only_branch_alongside_carried", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(darwinUnix+linuxTestdb("@org_golang_x_sys//unix"), "[]"), platformDeps(linuxTestdb("@org_golang_x_sys//unix"), "[]"), allow, 0},
 			{"select_drop_outside_branch_exposes_carried_default", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(darwinUnix, "[\n            \"//packages/envoy/internal/testpg/testdb\",\n        ]"), platformDeps("", "[\n            \"//packages/envoy/internal/testpg/testdb\",\n        ]"), refuseRest, 4},
 			{"select_drop_kept_outside_branch", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(strings.Replace(darwinUnix, "unix\",", "unix\",  # keep", 1), "[]"), platformDeps("", "[]"), refuseRest, 4},
+			{"select_drop_default_entry_names_removed_line", "packages/envoy/cmd/cipher/BUILD.bazel", platformDeps(darwinUnix+linuxTestdb("@org_golang_x_sys//unix"), "[]"), selectDeps(darwinUnix + linuxTestdb("@org_golang_x_sys//unix")), refuseRest, 11},
+			{"select_no_default_drop_outside_entry", "packages/envoy/cmd/cipher/BUILD.bazel", selectDeps(darwinUnix + linuxTestdb()), selectDeps(linuxTestdb()), refuseRest, 4},
+			{"select_add_specific_key_beside_carried_os", "packages/daemon/internal/memoryguard/BUILD.bazel", platformDeps(platformEntry("linux", "//packages/daemon/internal/termsafe"), "[]"), platformDeps(platformEntry("linux", "//packages/daemon/internal/termsafe")+platformEntry("linux_amd64", "@org_golang_x_sys//unix"), "[]"), refuseRest, 7},
+			{"select_drop_specific_key_beside_carried_os", "packages/daemon/internal/memoryguard/BUILD.bazel", platformDeps(platformEntry("linux", "//packages/daemon/internal/termsafe")+platformEntry("linux_amd64", "@org_golang_x_sys//unix"), "[]"), platformDeps(platformEntry("linux", "//packages/daemon/internal/termsafe"), "[]"), refuseRest, 7},
+			{"select_add_specific_key_beside_carried_arch", "packages/daemon/internal/memoryguard/BUILD.bazel", platformDeps(platformEntry("amd64", "//packages/daemon/internal/termsafe"), "[]"), platformDeps(platformEntry("amd64", "//packages/daemon/internal/termsafe")+platformEntry("linux_amd64", "@org_golang_x_sys//unix"), "[]"), refuseRest, 7},
+			{"select_add_outside_key_of_other_os_allows", "packages/daemon/internal/memoryguard/BUILD.bazel", platformDeps(platformEntry("linux", "//packages/daemon/internal/termsafe"), "[]"), platformDeps(platformEntry("darwin", "@org_golang_x_sys//unix")+platformEntry("linux", "//packages/daemon/internal/termsafe"), "[]"), allow, 0},
+			{"go_comment_nospace_carried_label", "packages/envoy/internal/clock/clock_test.go", "package clock\n\nfunc f() {\n}\n", "package clock\n\nfunc f() {\n\t//packages/envoy/internal/clock:clock_test runs this case.\n}\n", refuseCarried, 4},
+			{"go_comment_nospace_marker_allows", "a.go", "package a\n\nfunc f() {\n}\n", "package a\n\nfunc f() {\n\t//ci:reads ../testdata\n\t//TODO: drop the fallback.\n}\n", allow, 0},
+			{"go_line_directive_keeps_raw_lines", "a.go", "package a\n\nvar s = \"a\"\n", "package a\n\n//line x.go:1\nvar s = \"run //tools/x\"\n", refuseCarried, 4},
+			{"go_nolint_marker_ends_at_slash", "a.go", "package a\n\nvar x = 1\n", "package a\n\nvar x = 1 //nolint//packages/envoy/x\n", refuseCarried, 3},
 			{"go_prefixed_bzl_name", "bazel/go.bzl", "def go_rules():\n    native.filegroup(\n        name = \"a\",\n    )\n", "def go_rules():\n    native.filegroup(\n        name = \"b\",\n    )\n", refuseName, 3},
 			{"go_prefixed_bzl_comment_carried_label", "bazel/go.bzl", "# Rules for packages.\ndef go_rules():\n    pass\n", "# Rules for //tools/moves.\ndef go_rules():\n    pass\n", refuseCarried, 1},
 		} {
@@ -1262,34 +1290,34 @@ go_deps.gazelle_override(
 			full := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--no-renames", "--unified=1000000") + "\n"
 			body := strings.SplitAfter(full, "\n")
 			for _, tc := range []struct{ name, diff, want string }{
-				{"mode", strings.Replace(full, "\nindex ", "\nold mode 100644\nnew mode 100755\nindex ", 1), file + ":1:"},
-				{"rename", strings.Replace(full, "\nindex ", "\nsimilarity index 90%\nrename from helper.go\nrename to moved.go\nindex ", 1), file + ":1:"},
-				{"copy", strings.Replace(full, "\nindex ", "\nsimilarity index 90%\ncopy from helper.go\ncopy to copied.go\nindex ", 1), file + ":1:"},
-				{"new_file", strings.Replace(full, "\nindex ", "\nnew file mode 100644\nindex ", 1), file + ":1:"},
-				{"deleted_file", strings.Replace(full, "\nindex ", "\ndeleted file mode 100644\nindex ", 1), file + ":1:"},
-				{"symlink", strings.Replace(full, " 100644\n", " 120000\n", 1), file + ":1:"},
-				{"unsupported_kind", strings.ReplaceAll(full, file, "notes.txt"), "notes.txt:1:"},
-				{"missing_index", body[0] + strings.Join(body[2:], ""), file + ":1:"},
-				{"abbreviated_index", strings.Replace(full, body[1], "index 1234567..89abcde 100644\n", 1), file + ":1:"},
-				{"duplicate_index", strings.Replace(full, body[1], body[1]+body[1], 1), file + ":1:"},
-				{"hash_mismatch", strings.Replace(full, "+var n = 2", "+var n = 3", 1), file + ":1:"},
-				{"context_tampered", strings.Replace(full, " package helper", " package other", 1), file + ":1:"},
-				{"missing_final_patch_newline", strings.TrimSuffix(full, "\n"), "patch:1:"},
-				{"truncated_hunk", full[:strings.LastIndex(strings.TrimSuffix(full, "\n"), "\n")+1], file + ":1:"},
-				{"missing_context", strings.Replace(full, " package helper\n", "", 1), file + ":1:"},
-				{"partial_hunk", testrepo.Git(t, dir, "diff", "--full-index", "--unified=0") + "\n", file + ":1:"},
-				{"malformed_count", strings.Replace(full, "@@ -1,3 +1,3 @@", "@@ -1,4 +1,3 @@", 1), file + ":1:"},
-				{"malformed_header", strings.Replace(full, "--- a/helper.go", "--- a/other.go", 1), file + ":1:"},
-				{"extra_header", strings.Replace(full, "+++ b/helper.go\n", "+++ b/helper.go\nunsupported header\n", 1), file + ":1:"},
-				{"misplaced_newline_marker", strings.Replace(full, "@@ -1,3 +1,3 @@\n", "@@ -1,3 +1,3 @@\n\\ No newline at end of file\n", 1), file + ":1:"},
-				{"repeated_path", full + full, file + ":1:"},
+				{"mode", strings.Replace(full, "\nindex ", "\nold mode 100644\nnew mode 100755\nindex ", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"rename", strings.Replace(full, "\nindex ", "\nsimilarity index 90%\nrename from helper.go\nrename to moved.go\nindex ", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"copy", strings.Replace(full, "\nindex ", "\nsimilarity index 90%\ncopy from helper.go\ncopy to copied.go\nindex ", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"new_file", strings.Replace(full, "\nindex ", "\nnew file mode 100644\nindex ", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"deleted_file", strings.Replace(full, "\nindex ", "\ndeleted file mode 100644\nindex ", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"symlink", strings.Replace(full, " 100644\n", " 120000\n", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"unsupported_kind", strings.ReplaceAll(full, file, "notes.txt"), "notes.txt:1: not a BUILD, module, .bzl or Go file"},
+				{"missing_index", body[0] + strings.Join(body[2:], ""), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"abbreviated_index", strings.Replace(full, body[1], "index 1234567..89abcde 100644\n", 1), file + ":1: expected full nonzero blob ids and an unchanged regular-file mode"},
+				{"duplicate_index", strings.Replace(full, body[1], body[1]+body[1], 1), file + ":1: missing or malformed file header"},
+				{"hash_mismatch", strings.Replace(full, "+var n = 2", "+var n = 3", 1), file + ":1: file version 2 does not match its complete Git blob id"},
+				{"context_tampered", strings.Replace(full, " package helper", " package other", 1), file + ":1: file version 1 does not match its complete Git blob id"},
+				{"missing_final_patch_newline", strings.TrimSuffix(full, "\n"), "patch:1: truncated git diff"},
+				{"truncated_hunk", full[:strings.LastIndex(strings.TrimSuffix(full, "\n"), "\n")+1], file + ":1: missing change or incomplete git diff hunk"},
+				{"missing_context", strings.Replace(full, " package helper\n", "", 1), file + ":1: missing change or incomplete git diff hunk"},
+				{"partial_hunk", testrepo.Git(t, dir, "diff", "--full-index", "--unified=0") + "\n", file + ":1: hunk omits or overlaps file content"},
+				{"malformed_count", strings.Replace(full, "@@ -1,3 +1,3 @@", "@@ -1,4 +1,3 @@", 1), file + ":1: missing change or incomplete git diff hunk"},
+				{"malformed_header", strings.Replace(full, "--- a/helper.go", "--- a/other.go", 1), file + ":1: inconsistent git diff paths"},
+				{"extra_header", strings.Replace(full, "+++ b/helper.go\n", "+++ b/helper.go\nunsupported header\n", 1), file + ":1: unsupported git diff content or metadata"},
+				{"misplaced_newline_marker", strings.Replace(full, "@@ -1,3 +1,3 @@\n", "@@ -1,3 +1,3 @@\n\\ No newline at end of file\n", 1), file + ":1: misplaced newline marker"},
+				{"repeated_path", full + full, file + ":1: repeated git diff path"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					problems := nativeClockPatchProblems(tc.diff)
 					if len(problems) == 0 {
 						t.Fatalf("malformed patch accepted:\n%s", tc.diff)
 					}
-					if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, tc.want) }) {
+					if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, tc.want) }) {
 						t.Errorf("refusal must identify %s; problems: %v", tc.want, problems)
 					}
 				})

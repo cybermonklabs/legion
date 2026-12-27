@@ -702,15 +702,19 @@ It applies two checks and refuses the first failure with its file and changed li
 - The first check reads each added or removed line.
   It refuses a folded module's path in any file.
   It refuses a carried label (`//x`, `//:x`, `:x`, or their `@`, `@@` and `@legion` forms, but not `"//conditions:default"`) in a BUILD, `.bzl` or `MODULE.bazel` file.
-  In Go source it reads each line of a decoded string literal and each comment body, skipping only a `//go:`, `//nolint` or `//lint:` marker, and a bare `:x` there is no label.
-  It refuses `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file, whatever the file's name.
+  In Go source it reads each line of a decoded string literal, ignoring `//conditions:default` there, and each comment body, where a bare `:x` is no label.
+  A comment marker followed directly by a label path (`//pkg/x` or `//:x`) counts as the label's own `//`; only a `//go:`, `//nolint`, `//lint:` or `//line` marker word is skipped.
+  It refuses `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file.
 
-- The second check parses both sides, takes out only the permitted dependency-edit forms, formats the rest without the line-break choices the parser records for lists, dictionaries, calls and tuples, and refuses the first difference.
+- The second check parses both sides, takes out only the permitted dependency-edit forms, formats the rest, and refuses the first difference.
+  The formatting drops the line-break choices the parser records for lists, dictionaries, calls and tuples; inside `def`, `if` and `for` bodies it still follows the source layout, so a reflow there is a difference.
   The permitted forms are strings in a literal `tags` list; outside-repository labels in literal `deps`, `data`, `srcs` and `embedsrcs` lists, also through `+` and `select`; and outside `load` paths, but not the symbols a load binds.
-  Each of those attributes, `+` operands and `select` calls that this leaves empty goes too, and so does an outside-keyed `select` entry left empty where the `select`'s default is empty.
+  Each of those attributes, `+` operands and `select` calls that this leaves empty goes too.
+  So does an outside-keyed `select` entry left empty where the `select`'s default is empty, unless a non-empty entry's key in the same package names the first or last `_`-separated part of its name, as `linux` or `amd64` does for `linux_amd64`.
   In `MODULE.bazel` it takes out `bazel_dep`, `use_repo` and `go_deps.*` calls whose `patches` and Gazelle `resolve` directives name only outside labels.
   In `go.mod` and `go.work` it takes out `require`, `exclude`, `retract`, `go` and `toolchain` lines that name no folded module.
-  It takes out sums files and Go source whole, since the first check covers them, and every comment except `# keep` and a Gazelle directive other than a `resolve` to an outside label.
+  It takes out sums files and Go source whole, since the first check covers them.
+  In BUILD, `.bzl` and `MODULE.bazel` files it takes out every comment except `# keep` and a Gazelle directive other than a `resolve` to an outside label.
 
 An outside label, call, `select` entry or emptied attribute with `# keep` stays in; only `tags` removes its `# keep`.
 The guard evaluates no Starlark: bindings, aliases, mutations, defaults and moved entries remain differences and are refused.
