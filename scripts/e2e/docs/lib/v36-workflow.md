@@ -14,11 +14,11 @@ Each token is generated for the run, kept in a mode-0600 file, and reaches a ser
 
 Dispatch migrates its database at its first start; a loaded pod has taken from seconds to about eleven minutes for that, so the start waits up to 30 minutes for `/api/v1`.
 
-`workflow_daemon_yaml PORT DIR` prints the keys a workflow daemon adds to its `legion.yaml`: `daemon_url`, `dispatch_url` with `dispatch_token_broker: true` (the predecessor refuses a workflow on the shared bearer), the Envoy and NATS addresses, `admission_cap: 2`, `projects: {PROOF: {}}`, and two GitHub Apps whose token commands print a fixture release.
+`workflow_daemon_yaml PORT DIR` prints the keys a workflow daemon adds to its `legion.yaml`: `daemon_url`, `dispatch_url` with `dispatch_token_broker: true` (the predecessor refuses a workflow on the shared bearer), the Envoy and NATS addresses, `admission_cap: 4` (one slot for each issue of the `workflow` producer), `projects: {PROOF: {}}`, and two GitHub Apps whose token commands print a fixture release.
 `workflow_daemon_env` prints the daemon's added environment: `LEGION_GH_PATH` (the predecessor refuses a `gh` that is a script), the fixture's proxy and CA, and the fake broker as its secrets broker.
 
-`workflow_open_step ISSUE DAEMON` makes `ISSUE` the owner of an open step through the predecessor's own routes and Dispatch:
-the person creates the issue with a spec and moves it to `todo` with the label `legion`, the daemon admits it and launches its architect, the person uploads `plan.md` (one task `a`, steps `implementer tester`), the architect's grant registers it (`POST /legion/v1/plans/register`), the person approves the spec, the architect's grant opens the gate (`POST /legion/v1/gates/register`), and the issue moves to `implementing` with its implementer running and working step 1 of task `a`.
+`workflow_plan ISSUE DAEMON` and `workflow_gate ISSUE DAEMON` are the two halves of `workflow_open_step ISSUE DAEMON`, which makes `ISSUE` the owner of an open step through the predecessor's own routes and Dispatch:
+the person creates the issue with a spec and moves it to `todo` with the label `legion`, the daemon admits it and launches its architect, the person uploads `plan.md` (one task `a`, steps `implementer tester`), the architect's grant registers it (`POST /legion/v1/plans/register`), the person approves the spec, the architect's grant opens the gate (`POST /legion/v1/gates/register`), and the issue moves to `implementing` with its implementer running, working step 1 of task `a` and having taken its phase task (`pending_task_deliveries.confirmed_at` set).
 `workflow_grant` mints the architect's grant from the `sessionId` and `secret` its stand-in wrote in `standin-<pid>.json`, with `tree` and `issue` named: without them the predecessor reads the body as a controller session's and answers `403 INVALID_SESSION_SECRET`.
 A grant lives about a minute, so each route gets a fresh one.
 
