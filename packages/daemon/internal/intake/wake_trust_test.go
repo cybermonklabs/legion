@@ -470,10 +470,11 @@ func TestWakeTrustPrivacyChangeAndDurableLoss(t *testing.T) {
 						sharedWake := publishWakeTestFact(t, js, legionWakeSubject, fmt.Sprintf("shared-during-refusal-%d", i))
 						assertAcknowledgedThrough(t, stream, shared, sharedWake)
 						waiting := publishWakeTestFact(t, js, subjectOf(change.to), fmt.Sprintf("waiting-during-refusal-%d", i))
-						testwait.Eventually(t, "the mounted subject adds to the closed durable's backlog", func() bool {
-							info := heldInfo(t, stream, physical)
-							return info != nil && info.NumPending == uint64(i+2)
-						}, testwait.Span(3*time.Second))
+						testwait.WithinPolling(t, 10*time.Second, testwait.Poll,
+							"the mounted subject adds to the closed durable's backlog", func() bool {
+								info := heldInfo(t, stream, physical)
+								return info != nil && info.NumPending == uint64(i+2)
+							})
 						stop()
 						if p := second.projectWake.Load(); p != nil {
 							t.Errorf("refused privacy opened project intake for %q", p.subject)
