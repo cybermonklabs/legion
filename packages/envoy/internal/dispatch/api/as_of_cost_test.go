@@ -75,7 +75,6 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 		tables []string
 		run    func(context.Context) (int64, error)
 	}{
-		{[]string{"issue_sessions"}, database.FillIssueSessions},
 		{[]string{"agent_activity"}, database.FillAgentProjection},
 		{[]string{"user_agent_unread"}, database.FillUserAgentUnread},
 		{[]string{"comment_anchor_artifacts"}, database.FillCommentAnchorArtifacts},

@@ -58,7 +58,6 @@ Each test takes its binary from `cmdtest`'s memo, waits there for a build still 
 
 `TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
 Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
-`storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
 the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
