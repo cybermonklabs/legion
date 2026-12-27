@@ -224,6 +224,7 @@ type callHeaders struct {
 	key         string
 	ifNoneMatch string
 	userAgent   string
+	trees       bool
 	form        *routeForm
 }
 
@@ -274,6 +275,9 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 	}
 	if headers.key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
+	}
+	if headers.trees {
+		req.Header.Set(dispatchTreesHeader, "1")
 	}
 	client := a.client
 	if headers.form != nil {

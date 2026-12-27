@@ -20,11 +20,11 @@ import (
 )
 
 func TestConditionalRouteSendsItsLastETag(t *testing.T) {
-	type sent struct{ uri, person, ifNoneMatch, agent string }
+	type sent struct{ uri, person, ifNoneMatch, agent, trees string }
 	var mu sync.Mutex
 	var got []sent
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s := sent{r.URL.RequestURI(), r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent()}
+		s := sent{r.URL.RequestURI(), r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent(), r.Header.Get("Dispatch-Trees")}
 		mu.Lock()
 		got = append(got, s)
 		mu.Unlock()
@@ -98,6 +98,27 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 		}
 	})
 
+	t.Run("a line that ends in trees asks for display trees with either method", func(t *testing.T) {
+		mix, err := parseRouteMix("test", "1 cli agent GET /api/v1/issues/{key}/comments\n"+
+			"1 cli-trees agent GET /api/v1/issues/{key}/comments trees\n"+
+			"1 cli-trees agent GET-IF /api/v1/issues/{key}/comments trees\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const path = "/api/v1/issues/LGA-1/comments"
+		for i, want := range []sent{
+			{uri: path, agent: "Go-http-client/1.1"},
+			{uri: path, agent: "dispatch-loadgen-trees", trees: "1"},
+			{uri: path, agent: "dispatch-loadgen-conditional-unvalidated", trees: "1"},
+			{uri: path, agent: "dispatch-loadgen-conditional", trees: "1", ifNoneMatch: `" ` + path + `"`},
+		} {
+			rt := &mix.Routes[min(i, len(mix.Routes)-1)]
+			if a.sendRoute(ctx, rt, path, who{}); last(t) != want {
+				t.Errorf("%s sent %+v, want %+v", rt.Name, last(t), want)
+			}
+		}
+	})
+
 	t.Run("parse", func(t *testing.T) {
 		if _, err := parseRouteMix("test", "1 cli agent GET-IF /api/v1/projects\n1 cli agent GET-IF /api/v1/projects\n"); err == nil {
 			t.Error("a repeated GET-IF route is accepted")
@@ -146,7 +167,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 		var mu sync.Mutex
 		reads := map[string][]sent{}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			s := sent{r.URL.RequestURI(), r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent()}
+			s := sent{r.URL.RequestURI(), r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent(), r.Header.Get("Dispatch-Trees")}
 			mu.Lock()
 			reads[s.person+" "+s.uri] = append(reads[s.person+" "+s.uri], s)
 			mu.Unlock()

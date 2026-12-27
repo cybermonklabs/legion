@@ -29,6 +29,7 @@ type route struct {
 	Caller      string
 	Identity    identity
 	Conditional bool
+	Trees       bool
 	Group       int
 	person      string
 	Template    string
@@ -181,7 +182,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			group, f = g, f[:last]
 		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
 		}
 		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
 			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
@@ -213,13 +214,18 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		form, err := parseRouteForm(f[1], f[5:])
+		options := f[5:]
+		trees := len(options) == 1 && options[0] == treesWord
+		if trees {
+			options = nil
+		}
+		form, err := parseRouteForm(f[1], options)
 		if err != nil {
 			return fail("%v", err)
 		}
 		conditional := f[3] == conditionalMethod
 		if conditional && form != nil {
-			return fail("%s cannot use an issue-list form. Use GET for explicit encoding, trees and value cycles.", conditionalMethod)
+			return fail("%s cannot use an issue-list form. Use GET for explicit encoding and value cycles.", conditionalMethod)
 		}
 		if conditional {
 			if at := slices.IndexFunc(holes, isPagingHole); at >= 0 {
@@ -227,7 +233,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			}
 		}
 		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
-			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
+			Conditional: conditional, Trees: trees, Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
 		}

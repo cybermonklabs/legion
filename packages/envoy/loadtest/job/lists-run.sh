@@ -236,7 +236,7 @@ wal_sampler=$!
 background_pids+=("$notify_sampler" "$wal_sampler")
 
 mix=$lt/routes-INFRA-7293.txt
-requests=$(awk '$1 !~ /^#/ && NF == 5 { s += $1 } END { printf "%.1f", s }' "$mix")
+requests=$(awk '$1 !~ /^#/ && (NF == 5 || (NF == 6 && $6 == "trees")) { s += $1 } END { printf "%.1f", s }' "$mix")
 step=$LOADTEST_ROOT/runs/lists
 logged step "$lt/run-step.sh" lists --events "$events" --sessions "$sessions" --requests "$requests" \
   --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||

@@ -1667,7 +1667,7 @@ A GET-IF route's 304 is an answer, not a failure: `summary.json` counts it under
 A plain `GET` route never sends `If-None-Match`.
 `GET-IF` refuses explicit issue-list forms and dynamic paging placeholders (`{il_changed_after}`, `{il_page_offset}`, `{il_page_cursor}`).
 A 304 has no page body to advance those cursors.
-Use separate ordinary `GET` rows for forms, encoding, trees, cycles and dynamic paging.
+Use separate ordinary `GET` rows for forms, encoding, cycles and dynamic paging.
 
 `routes-conditional.txt` is the default mix plus two lines, `2 browser person GET-IF /api/v1/issues/{key}/events?after=0&limit=200` and `3 pod agent GET-IF /api/v1/issues/{key}/comments`.
 Pass it with `--route-mix` to every step of both sides of a comparison.
@@ -1926,8 +1926,8 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
-<weight> <caller> <identity: person|person:<login>|agent|token> GET-IF <path template without dynamic paging placeholders> [group=<n>]
+<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
+<weight> <caller> <identity: person|person:<login>|agent|token> GET-IF <path template without dynamic paging placeholders> [trees] [group=<n>]
 22 browser person GET /api/v1/issues/{key}
 0.5 v1-advances person GET /api/v1/issues?advances={il_largest_priority} gzip trees
 ```
@@ -1971,6 +1971,9 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   with a sign or a leading zero, or anywhere but the line's last word is refused by its line.
 - `GET-IF` sends its reader's retained ETag as `If-None-Match` (Conditional reads, above).
 - A route's name in `summary.json` and `TABLES.md` is `<caller> <method> <path template>`.
+- A line whose one word after the template is `trees` sends `Dispatch-Trees: 1`, with either method.
+  The option does not change the route's name, so different headers on the same template need different caller labels.
+  A `GET` line with it carries the User-Agent `dispatch-loadgen-trees`, which tells its requests apart in Dispatch's access log.
 - Placeholders:
   - `{key}`: the key of a random issue among the issues in use.
   - `{project}`: a random seeded project key.
@@ -2054,8 +2057,8 @@ One route per line. Blank lines and lines that start with `#` are skipped.
 - `GET-IF` with an explicit issue-list form or a dynamic paging placeholder,
 - a path template that does not start with `/`, or has a `{` or `}` without its pair,
 - an unknown placeholder,
-- an encoding other than `identity` or `gzip`, `trees` with no encoding before it, or a word after
-  the encoding other than `trees`,
+- a first word after the template other than `trees`, `identity` or `gzip`, any word after a leading
+  `trees`, or a word after the encoding other than `trees` or a value cycle,
 - the same route as an earlier line.
 
 It also refuses a file with no routes.
@@ -2142,6 +2145,11 @@ holds the file to the plan's table, the identities it names and the list seed's 
 | `GET /api/v2/issues/{key}/comments` | 1.0 | `LS-1` at `offset=0` and `offset=9950` |
 | `GET /api/v2/artifacts/{id}/comments`, `GET /api/v2/issues/{key}/events`, `GET /api/v2/events` | 1.0 each | the big document; `LS-1`; `limit=200` |
 | `GET /api/v2/me` | 1.0 | a person, the shared token and a personal token, a third each |
+
+Eight of the routes build display trees when a request asks for them, as the web app does: the four
+comment lists, the two issue event lists, `GET /api/v1/events/log` and `GET /api/v2/events`.
+Half of each of their lines asks, under the caller `pod-trees` or `cli-trees`, and half does not,
+since Dispatch keeps the two answers of a list apart.
 
 The table of the plan names each route's shapes and not their shares, so the split is this
 file's: even over the shapes of `{key}`, and the big issue and the big document at 1 a second of

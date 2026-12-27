@@ -1310,14 +1310,14 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 
 // TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or
 // gzip and then trees alone, and a fixed person's identity a login as the stack's people are
-// named; any other word, trees with no encoding, a word past trees, person: with no login or a
+// named; any other word, trees before an encoding, a word past trees, person: with no login or a
 // malformed one and a placeholder the issue list does not fill are refused by their line. A corpus
 // that holds no value of a placeholder a line uses is refused naming it, and so is a pinned=true
 // line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
 func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
-		"trees with no encoding":   "1 v1-x token GET /api/v1/issues trees",
+		"trees before an encoding": "1 v1-x token GET /api/v1/issues trees identity",
 		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
 		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
 		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
