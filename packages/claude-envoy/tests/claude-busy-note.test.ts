@@ -136,7 +136,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const writer = createMessageWriter({
     engine: () => engine,
     send: () => undefined,
-    sleep: (ms) => Bun.sleep(ms),
+    sleep: () => Promise.withResolvers<void>().promise,
     sessionId: () => sessionId,
     attribute: (row) => {
       asked.push(row)

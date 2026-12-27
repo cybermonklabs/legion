@@ -137,8 +137,7 @@ export async function takeOverClaudeRecords(options: {
       turnsSource === undefined
         ? { handled: [], commands: [], rows: [] }
         : await readUserTurnState(turnsPath)
-    if (replaySource !== undefined)
-      sources.push(replaySource)
+    if (replaySource !== undefined) sources.push(replaySource)
     if (turnsSource !== undefined) sources.push(turnsSource)
     const names = await readdir(takesPath).catch((error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return []

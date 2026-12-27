@@ -453,10 +453,13 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
       answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
-      timer: setTimeout(() => {
-        held.delete(poll)
-        answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
-      }, afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs),
+      timer: setTimeout(
+        () => {
+          held.delete(poll)
+          answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
+        },
+        afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
+      ),
     }
     poll.timer.unref()
     held.add(poll)
