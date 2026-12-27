@@ -550,6 +550,105 @@ func TestASuccessfulPromptWaitsForTheUpdatesBeforeIt(t *testing.T) {
 	}
 }
 
+// A ctx that ends while the handler is still being given the turn's updates gives the caller the
+// agent's own answer beside the error, so a caller tells it from a turn that never ended by the
+// stop reason.
+func TestPromptAnswersTheTurnBesideAWaitThatEnded(t *testing.T) {
+	t.Parallel()
+	h := newRecorder()
+	h.holdAt(1)
+	c, a := connect(t, resumeAndLoad, nil, h)
+	s := newSession(t, c, a, "ses-1", "")
+
+	// The wait ends 2s after the handler is held, by which time the answer, written after the
+	// update the handler holds, has long since arrived.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	type answer struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		resp, err := s.Prompt(ctx, acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		done <- answer{resp: resp, err: err}
+	}()
+	m := a.next(acp.AgentMethodSessionPrompt)
+	a.update(fmt.Sprintf(chunk, "one"))
+	a.reply(m.ID, acp.PromptResponse{StopReason: acp.StopReasonEndTurn})
+	select {
+	case <-h.entered:
+	case <-time.After(wait):
+		t.Fatalf("the handler did not get the update within %s", wait)
+	}
+
+	got := <-done
+	h.release()
+	if !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("Prompt = %v, want the wait's own error", got.err)
+	}
+	if got.resp.StopReason != acp.StopReasonEndTurn {
+		t.Errorf("Prompt answered stop reason %q beside that error, want the agent's own, because the turn did end",
+			got.resp.StopReason)
+	}
+}
+
+// Where the agent opened the session and only the wait for its updates ended, Resume and Load give
+// the caller that session beside the error: the agent holds it open either way.
+func TestReopenKeepsTheSessionWhenTheWaitEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, method string
+		call         func(context.Context, *Conn) (*Session, error)
+	}{
+		{"Resume", acp.AgentMethodSessionResume, func(ctx context.Context, c *Conn) (*Session, error) {
+			return c.Resume(ctx, "ses-9", ReopenRequest{Cwd: "/w"})
+		}},
+		{"Load", acp.AgentMethodSessionLoad, func(ctx context.Context, c *Conn) (*Session, error) {
+			return c.Load(ctx, "ses-9", ReopenRequest{Cwd: "/w"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRecorder()
+			h.holdAt(1)
+			c, a := connect(t, resumeAndLoad, nil, h)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			type opened struct {
+				session *Session
+				err     error
+			}
+			done := make(chan opened, 1)
+			go func() {
+				s, err := tc.call(ctx, c)
+				done <- opened{session: s, err: err}
+			}()
+			m := a.next(tc.method)
+			a.update(fmt.Sprintf(chunk, "one"))
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
+			select {
+			case <-h.entered:
+			case <-time.After(wait):
+				t.Fatalf("the handler did not get the update within %s", wait)
+			}
+
+			got := <-done
+			h.release()
+			if !errors.Is(got.err, context.DeadlineExceeded) {
+				t.Fatalf("%s = %v, want the wait's own error", tc.name, got.err)
+			}
+			if got.session == nil {
+				t.Fatalf("%s gave no session beside that error, and the agent holds it open", tc.name)
+			}
+			if got.session.ID() != "ses-9" {
+				t.Errorf("%s gave the session %q", tc.name, got.session.ID())
+			}
+		})
+	}
+}
+
 // A named error that an agent's answer caused keeps that answer, so a caller's profile reads the
 // agent's own code and Data through it.
 func TestNamedErrorsKeepTheAgentsAnswer(t *testing.T) {

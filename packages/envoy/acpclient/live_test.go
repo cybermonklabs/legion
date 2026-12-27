@@ -2,8 +2,10 @@ package acpclient
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -24,9 +26,12 @@ import (
 //
 // The run of 2026-12-27 used claude-agent-acp 0.120.1 with Claude Code 2.1.355 and
 // anthropic/claude-haiku-5-5 through the pod's model gateway; its output is in the pull request.
+//
+//	ACPCLIENT_LIVE_CLI    the agent program itself, for the one test that seeds a session
 const (
 	liveAgentEnv = "ACPCLIENT_LIVE_AGENT"
 	liveCwdEnv   = "ACPCLIENT_LIVE_CWD"
+	liveCLIEnv   = "ACPCLIENT_LIVE_CLI"
 )
 
 // liveHandler keeps what the agent sent, and answers every permission.
@@ -319,4 +324,63 @@ func TestLiveResume(t *testing.T) {
 		t.Fatalf("the resumed session answered %q; it lost the conversation", got)
 	}
 	t.Logf("the resumed session answered %q", second.text())
+}
+
+// The daemon needs the session to carry an ID it chose, because it registers the pod's session
+// with the broker under that ID before the agent has claimed its role. claude-agent-acp takes no
+// ID over ACP: it answers -32002 for _meta.claudeCode.options.resume of an ID no transcript
+// holds, and ignores both options.sessionId and options.reuseSessionId, which are its own
+// internal names (/work/infra-8609/leadb-sessionid.mjs, run 2026-12-27).
+//
+// The route that works is to make the transcript first with the program itself, under our ID, and
+// then Resume it. This test is that route, end to end through this package.
+func TestLiveSeededSessionID(t *testing.T) {
+	cli := os.Getenv(liveCLIEnv)
+	if cli == "" {
+		t.Skipf("no agent program: set %s to the program that makes a session under an ID we choose", liveCLIEnv)
+	}
+	chosen := newUUID(t)
+
+	seed := exec.Command("/bin/sh", "-c", cli+" -p --session-id "+chosen+" 'Remember this word: NARWHAL8. Reply with exactly one word: OK'")
+	seed.Dir = os.Getenv(liveCwdEnv)
+	seed.Stderr = os.Stderr
+	out, err := seed.Output()
+	if err != nil {
+		t.Fatalf("seeding a session under %s = %v", chosen, err)
+	}
+	t.Logf("the program seeded %s and answered %q", chosen, strings.TrimSpace(string(out)))
+
+	h := &liveHandler{came: make(chan struct{}, 1024)}
+	c := connectLive(t, h)
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
+	defer cancel()
+
+	s, err := c.Resume(ctx, acp.SessionId(chosen), ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
+	if err != nil {
+		t.Fatalf("Resume of the ID we chose = %v", err)
+	}
+	if s.ID() != acp.SessionId(chosen) {
+		t.Fatalf("the session came back as %q, want the ID we chose, %q", s.ID(), chosen)
+	}
+	if _, err := s.Prompt(ctx, acp.PromptRequest{
+		Prompt: []acp.ContentBlock{acp.TextBlock("What word did I ask you to remember? Reply with that word only.")},
+	}); err != nil {
+		t.Fatalf("the prompt after the resume = %v", err)
+	}
+	if got := h.text(); !strings.Contains(strings.ToUpper(got), "NARWHAL8") {
+		t.Fatalf("the session under our own ID answered %q; it is not the one the program seeded", got)
+	}
+	t.Logf("the session under our own ID %s answered %q", chosen, h.text())
+}
+
+// newUUID is a version 4 UUID, which is what the agent programs take as a session ID.
+func newUUID(t *testing.T) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
