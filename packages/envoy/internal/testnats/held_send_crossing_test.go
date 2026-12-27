@@ -264,7 +264,7 @@ func TestAPublishThatCrossesARestoreOfTheDatabase(t *testing.T) {
 // copy. The item's row is whole and says that it was tried within a day, so the item is sealed.
 func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 	const rounds = 6
-	for _, first := range []string{"seal", "publish"} {
+	for _, first := range []string{"seal", "publish", "every server stopped"} {
 		t.Run(first+" first", func(t *testing.T) {
 			r := startHeldRig(t, time.Hour)
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -287,6 +287,21 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 				}
 				if ack, err := next.untilAnswered(ctx, sealed(key, 2)); err != nil || ack.Duplicate {
 					t.Fatalf("the second try was answered %+v, %v; want it stored", ack, err)
+				}
+				if first == "every server stopped" {
+					next.conn.Close()
+					for _, server := range r.cluster.Servers {
+						server.Stop(t)
+					}
+					// The bytes that the route held have no server to go to.
+					release()
+					for _, server := range r.cluster.Servers {
+						server.Start(t)
+					}
+					r.cluster.AwaitReady(t)
+					leader = r.cluster.MetaLeader()
+					from, other = (leader+1)%3, (leader+2)%3
+					next = r.through(t, other)
 				}
 				next.loseAndRestore(t, ctx, snap)
 				next = r.through(t, other)
@@ -311,6 +326,9 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 				r = heldRig{cluster: r.cluster, conn: r.conn, js: r.js, stream: next.stream}
 			}
 			t.Logf("%d of %d late first tries were stored in the restored stream, beside the second try that the agent had", landed, rounds)
+			if first == "every server stopped" && landed != 0 {
+				t.Fatalf("%d publishes outlived the stop of every server", landed)
+			}
 			if first == "seal" && landed != 0 {
 				t.Fatalf("%d publishes landed after their item was sealed", landed)
 			}
