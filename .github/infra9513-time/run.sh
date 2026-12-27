@@ -8,7 +8,7 @@ mkdir -p "$out" "$work"
 (cd "$packet" && sha256sum --check SHA256SUMS)
 lscpu > "$out/lscpu.txt"
 export GOTOOLCHAIN=auto GOWORK=off TESTCONTAINERS_RYUK_DISABLED=true
-for arm in before candidate; do
+for arm in candidate repaired; do
   commit=$(cat "$packet/$arm.commit")
   git init --quiet "$work/$arm"
   git -C "$work/$arm" fetch --quiet --depth=1 https://github.com/cybermonklabs/legion "$commit"
@@ -21,21 +21,20 @@ worker() {
   local name=$1 cases=$2 id=$3 n=0 arm code log=$work/$1-$3.log
   while (( SECONDS < end )); do
     n=$((n + 1))
-    for arm in before candidate; do
+    for arm in candidate repaired; do
       code=0
       (cd "$work/$arm/packages/envoy/internal/catchup" && "$work/$arm.test" -test.run "$cases" -test.v -test.count=1 -test.timeout=54s) > "$log" 2>&1 || code=$?
       printf '%s %s %s\n' "$name" "$arm" "$code" >> "$out/$name-$id.results"
-      if (( code != 0 || n <= 3 )); then cp "$log" "$out/$name-$arm-$id-$n-exit$code.log"; fi
+      if (( code != 0 || n <= 2 )); then cp "$log" "$out/$name-$arm-$id-$n-exit$code.log"; fi
     done
   done
 }
-for id in 1 2; do worker tworeplicas '^TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour$' "$id" & done
 for id in 1 2; do worker fifthstep '^TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept$' "$id" & done
-worker lostack '^TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack$' 1 &
-worker decision '^TestTheRetirementDecisionDatesARetiredHead43j$' 1 &
-worker misses '^TestA(FalseAbsenceOfAListedPositionKeyIsReadAgain|ListedKeyThatMissesTwiceAnswersUnavailable)$' 1 &
-worker applied '^TestAWitnessOfAReplicaThatAppliedACopyStopsBeforeTheGuard$' 1 &
-worker bound '^TestAReadThatReachesItsBoundEndsAndSaysSo$' 1 &
-worker replay '^TestAReplayReportsNoExpiredPredecessorsGap$' 1 &
+for id in 1 2; do worker tworeplicas '^TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour$' "$id" & done
+for id in 1 2; do worker young '^TestAKeyStoredYoungAtAReusedRevision(AfterARestore|UnderTheSameIdentity)IsNotDeleted$' "$id" & done
+worker between '^TestACollectionStepAcrossAWriterHoldBetweenTheProofAndTheFourthStepLeavesTheContext$' 1 &
+worker afterfifth '^TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFifthStepsWait$' 1 &
+worker interleaved '^TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses$' 1 &
+worker hourly '^(TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave|TestAContextWrittenEveryFewMinutesStillLosesItsDueText)$' 1 &
 wait
 cat "$out"/*.results | awk '{k=$1 " " $2; runs[k]++; if ($3 != 0) failed[k]++} END {for (k in runs) print "PAIR " k " runs=" runs[k] " failed=" failed[k]+0}' | sort | tee "$out/summary.txt"
