@@ -20,7 +20,6 @@ const (
 var dispatchReaderNeverRead = []string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
-	"event_message_ids.message_id_value",
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
@@ -178,11 +177,8 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
-	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanion[0].version))
-	historical := migrationSubset(t, migrationFiles, func(version int) bool {
-		return version <= readerGrantVersion && !inMessageIDReaderCompanion(version)
-	})
-	if err := st.migrate(t.Context(), historical); err != nil {
+	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+	if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
@@ -193,57 +189,11 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
 	}
-	companionColumns := []string{
-		"event_message_ids.event_id",
-		"event_message_ids.message_id_form",
-		"event_message_ids.message_id_value",
+	for _, name := range dispatchReaderNeverRead {
+		if _, exists := columns[name]; !exists && !slices.Contains(withheldAfterTheCutover, name) {
+			t.Errorf("the census at the cutover did not find the withheld column %s", name)
+		}
 	}
-	t.Run("historical fixture without the companion", func(t *testing.T) {
-		for _, name := range companionColumns {
-			if _, exists := columns[name]; exists {
-				t.Errorf("companion-absent historical fixture contains %s", name)
-			}
-		}
-		for _, name := range dispatchReaderNeverRead {
-			if slices.Contains(withheldAfterTheCutover, name) || name == "event_message_ids.message_id_value" {
-				continue
-			}
-			if _, exists := columns[name]; !exists {
-				t.Errorf("historical census did not find withheld column %s", name)
-			}
-		}
-	})
-	t.Run("companion present", func(t *testing.T) {
-		child, err := tx.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
-		readerSQL(t, child, messageIDReaderCompanionSQL(t))
-		present := readColumnCensus(t, child)
-		for _, name := range companionColumns {
-			if _, exists := present[name]; !exists {
-				t.Errorf("companion-present fixture omits %s", name)
-			}
-		}
-		for _, name := range dispatchReaderNeverRead {
-			if _, exists := present[name]; !exists && !slices.Contains(withheldAfterTheCutover, name) {
-				t.Errorf("companion-present census did not find withheld column %s", name)
-			}
-		}
-		if unread := unreadColumns(present); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-			t.Errorf("reader cannot read %v with the companion; name non-secret columns in their migration", unread)
-		}
-		if !present["event_message_ids.event_id"] || !present["event_message_ids.message_id_form"] {
-			t.Error("companion-present fixture does not grant both safe columns")
-		}
-		if present["event_message_ids.message_id_value"] {
-			t.Error("companion-present fixture grants the private value")
-		}
-		if got := readableCredentials(present); len(got) > 0 {
-			t.Errorf("reader can read credentials %v with the companion", got)
-		}
-	})
 	if got := readableCredentials(columns); len(got) > 0 {
 		t.Errorf("reader can read credentials %v", got)
 	}
@@ -311,7 +261,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-			migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				switch version {
 				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224210442,
 					20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946:
@@ -319,7 +269,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				default:
 					return false
 				}
-			})
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
 				t.Fatal(err)
 			}
