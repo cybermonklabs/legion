@@ -1,23 +1,20 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { logFields } from "../../scripts/dispatch-log-line";
-
 export interface ServerLine {
   readonly line: string;
   readonly msg: string;
   readonly fields: Readonly<Record<string, string>>;
-  readonly exactTime: boolean;
 }
 
 export function parseServerLine(line: string): ServerLine | undefined {
-  const parsed = logFields(line);
-  if (typeof parsed?.time !== "string" || typeof parsed.message !== "string") return undefined;
   const fields: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    fields[key] = typeof value === "string" ? value : JSON.stringify(value);
+  const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
+  for (const [, key, raw] of line.matchAll(field)) {
+    fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
   }
-  return { exactTime: line.startsWith("{"), fields, line, msg: parsed.message };
+  if (fields.time === undefined || fields.msg === undefined) return undefined;
+  return { fields, line, msg: fields.msg };
 }
 
 interface OwedEvent {
@@ -164,14 +161,14 @@ function serverLines(log: string): (ServerLine & { lineNumber: number })[] {
   });
 }
 
-function timestampInterval(time: string, exact: boolean): Interval | undefined {
+function timestampInterval(time: string): Interval | undefined {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(time);
   if (match === null) return undefined;
   const [, seconds, fraction = "", zone] = match;
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
-  return { end: start + (exact ? 1n : 10n ** BigInt(9 - fraction.length)), start };
+  return { end: start + 10n ** BigInt(9 - fraction.length), start };
 }
 
 function requestInterval(read: OwedRead): Interval | undefined {
@@ -287,7 +284,7 @@ export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
   }
   const obligations = [...pending.values()];
   for (const line of serverLines(log)) {
-    const time = timestampInterval(line.fields.time, line.exactTime);
+    const time = timestampInterval(line.fields.time);
     const record: MatchedRecord = {
       line: line.line,
       lineNumber: line.lineNumber,
@@ -393,10 +390,10 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
           const interval = read === undefined ? undefined : requestInterval(read);
           const node = read?.node;
           const owedSomewhere = owing.has(`${message}\n${node}`);
-          const logged = lines.filter(({ exactTime, fields, msg }) => {
+          const logged = lines.filter(({ fields, msg }) => {
             if (msg !== message || fields.node !== node) return false;
             if (!owedSomewhere) return true;
-            const time = timestampInterval(fields.time, exactTime);
+            const time = timestampInterval(fields.time);
             return interval === undefined || time === undefined || overlaps(time, interval);
           });
           absent.push({

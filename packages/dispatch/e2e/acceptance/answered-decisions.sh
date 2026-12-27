@@ -1081,10 +1081,9 @@ baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
 readonly step_log="$baseline_log"
-readonly counted_message="dispatch: decisions step counted what it owes"
 waited=0
 while true; do
-  first_tick="$(jq -Rcn --arg m "$counted_message" "$entry_fields"'first(inputs | json_line_fields | select(.message == $m))' "$step_log")"
+  first_tick="$(grep -m 1 -F 'msg="dispatch: decisions step counted what it owes"' "$step_log" || true)"
   [[ -z "$first_tick" ]] || break
   [[ "$waited" -lt 1200 ]] || fail step "the step's first tick reports what it owes" "no such line 120 s after this head listened"
   sleep 0.1
@@ -1093,8 +1092,7 @@ done
 printf "the step's first tick: %s\n" "$first_tick"
 printf 'waiting three tick intervals of %s s after it, and 10 s more for the third tick to end\n' "$tick_seconds"
 sleep $((3 * tick_seconds + 10))
-jq -Rc "$entry_fields"'json_line_fields | select(.message | strings | startswith("dispatch: decisions step "))' \
-  "$step_log" >"$work/report"
+grep -F 'msg="dispatch: decisions step ' "$step_log" >"$work/report" || true
 printf 'the report lines of every tick:\n'
 sed 's/^/  /' "$work/report"
 
@@ -1115,16 +1113,14 @@ latest_markdown step "$spec_p"
     "it is $version, written by $answer; of $person_ask: $restorer"
 }
 pass step "after three ticks $spec_p holds no block of $person_ask, and its newest version is $person_version, the person's"
-readonly restored_message="dispatch: decisions step restored an answered ask"
-restores="$(jq -c --arg m "$restored_message" --arg ask "$person_ask" 'select(.message == $m and .ask == $ask)' "$work/report")"
+restores="$(grep -F 'msg="dispatch: decisions step restored an answered ask"' "$work/report" | grep -F " ask=$person_ask " || true)"
 [[ -z "$restores" ]] || {
   restorer_of step "$spec_p" "$person_version" "$person_block" q-person
   fail step "no tick reports a restore of $person_ask" "$restores; $restorer"
 }
-issue_lines="$(jq -c --arg m "dispatch: decisions step restored and converted an issue" --arg issue "$issue_p" \
-  'select(.message == $m and .issue == $issue)' "$work/report")"
+issue_lines="$(grep -F 'msg="dispatch: decisions step restored and converted an issue"' "$work/report" | grep -F " issue=$issue_p " || true)"
 [[ -n "$issue_lines" ]] || fail step "a tick reports what it did of $issue_p" "no report line names $issue_p"
-jq -es 'all(.[]; [.restored, .declined] | map(tonumber? // null) == [0, 0])' <<<"$issue_lines" >/dev/null || {
+! grep -Eq ' (restored|declined)=[1-9]' <<<"$issue_lines" || {
   restorer_of step "$spec_p" "$person_version" "$person_block" q-person
   fail step "no tick restores or declines an ask of $issue_p" "$issue_lines; of $person_ask: $restorer"
 }
@@ -1133,8 +1129,7 @@ removals_of "$person_ask"
   fail step "the ticks append no removed_by to $person_ask" "it holds $answer, was $person_removals"
 pass step "no tick's report restores $person_ask, and its node holds the one removed_by the person's write left: $person_removals"
 
-jq -es 'any(.[]; ([.restored, .declined, .decisions, .readings, .dropped, .removed, .left]
-  | map(tonumber? // null)) == [0, 0, 0, 0, 0, 1, 0] and (.retired | tostring) == "true")' <<<"$issue_lines" >/dev/null ||
+grep -Fq ' restored=0 declined=0 decisions=0 readings=0 dropped=0 removed=1 left=0 retired=true ' <<<"$issue_lines" ||
   fail section "a tick deletes the one section of $issue_p by the rule for an ask a person removed, and retires its decisions.md" "$issue_lines"
 pass section "a tick reports the one section of $issue_p deleted by the rule for an ask a person removed (removed=1), and its decisions.md retired"
 query section "read the moved_to tuples of $issue_p/decisions-md#$heading_id" \
@@ -1166,13 +1161,13 @@ want_status 200 owed "read /healthz of this head"
 step_owed="$(jq -r '.decisions_step_owed // "absent"' "$work/body")"
 [[ "$step_owed" == 0 ]] ||
   fail owed "/healthz answers decisions_step_owed zero after the ticks" \
-    "it answers $step_owed; the step's last count: $(jq -Rcn --arg m "$counted_message" "$entry_fields"'last(inputs | json_line_fields | select(.message == $m))' "$step_log")"
+    "it answers $step_owed; the step's last count: $(grep -F 'msg="dispatch: decisions step counted what it owes"' "$step_log" | tail -n 1)"
 pass owed "/healthz answers decisions_step_owed 0 after the ticks, and decisions_documents() lists nothing of $issue_p"
 
-agent_restores="$(jq -c --arg m "$restored_message" --arg ask "$dropped_ask" 'select(.message == $m and .ask == $ask)' "$work/report")"
+agent_restores="$(grep -F 'msg="dispatch: decisions step restored an answered ask"' "$work/report" | grep -F " ask=$dropped_ask " || true)"
 [[ -n "$agent_restores" && "$(wc -l <<<"$agent_restores")" == 1 ]] ||
   fail agent "one tick reports the restore of $dropped_ask" "${agent_restores:-no report line names it}"
-jq -e --arg issue "$issue_e" '.issue == $issue and .read == "no_person"' <<<"$agent_restores" >/dev/null ||
+[[ "$agent_restores" == *" issue=$issue_e "* && "$agent_restores" == *" read=no_person "* ]] ||
   fail agent "the restore of $dropped_ask reads the version that dropped it as no person's" "$agent_restores"
 send agent GET "/api/v1/asks/$dropped_ask"
 want_status 200 agent "read $dropped_ask after the ticks"

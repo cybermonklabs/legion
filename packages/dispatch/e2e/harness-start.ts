@@ -106,7 +106,8 @@ function watch(
     running,
     log,
     (line) => {
-      port ??= listener.report(line);
+      const match = port === undefined ? listener.report.exec(line) : null;
+      if (match !== null) port = Number(match[1]);
     },
     copy
   );
