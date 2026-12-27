@@ -122,6 +122,23 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if _, _, err := coveredBy(source, in.cut, in.version); err != nil {
 		return "", err
 	}
+	releaseFiles, err := archivedSet(ctx, in.repo, release, filepath.Join(scratch, "release"))
+	if err != nil {
+		return "", err
+	}
+	releaseSet, err := pgmigrate.Load(releaseFiles, "migrations")
+	if err != nil {
+		return "", fmt.Errorf("the set of --release %s: %w", release, err)
+	}
+	released := make(map[int]bool, len(releaseSet))
+	for _, migration := range releaseSet {
+		released[migration.Version] = true
+	}
+	for _, old := range source {
+		if migration, ok := pgmigrate.SupersededBy(source, old); ok && released[old.Version] && !released[migration.Version] {
+			return "", fmt.Errorf("--release %s holds %s but not %s, which supersedes it; choose a release that holds %s or neither file", release, old.Name, migration.Name, migration.Name)
+		}
+	}
 	began := time.Now()
 	driver, err := buildSourceDriver(ctx, in.repo, from, filepath.Join(scratch, "driver"))
 	if err != nil {

@@ -1,12 +1,14 @@
 package store
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"maps"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +26,7 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 			t.Parallel()
 		}
 		close(embeddedAdmitted)
-		if err := compareSupersededDatabases(t, t.Context(), migrationFiles, supersedecases.Entries, copies); err != nil {
+		if err := compareSupersededDatabases(t, t.Context(), migrationFiles, supersedecases.Entries, supersedeTests, copies); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -36,7 +38,7 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 		for _, tc := range supersedeCraftedCases() {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				got := compareSupersededDatabases(t, t.Context(), craftedSet(tc.files), tc.entries, copies)
+				got := compareSupersededDatabases(t, t.Context(), craftedSet(tc.files), tc.entries, tc.tests, copies)
 				if tc.want == nil {
 					if got != nil {
 						t.Fatal(got)
@@ -60,6 +62,7 @@ type supersedeCraftedCase struct {
 	name    string
 	files   map[string]string
 	entries map[string]supersedecases.Entry
+	tests   map[string]supersedeTest
 	want    []string
 }
 
@@ -113,11 +116,23 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 		if change != nil {
 			change(files, entries)
 		}
-		cases = append(cases, supersedeCraftedCase{name, files, entries, want})
+		cases = append(cases, supersedeCraftedCase{name: name, files: files, entries: entries, tests: map[string]supersedeTest{"0003_new.up.sql": supersedePairProof()}, want: want})
 	}
 	add("a pair with a disposable rollback", func(f map[string]string, _ map[string]supersedecases.Entry) {
 		f["0003_new.down.sql"] = "drop table notes; delete from schema_migrations where version = 3;"
 	})
+	for _, control := range []struct{ name, sql, object string }{
+		{"a rollback leaves a different schema", "alter table t add column rollback_wrong text;", "rollback_wrong"},
+		{"a rollback deletes L's version row", "delete from schema_migrations where version = 2;", "0002_old.up.sql"},
+		{"a rollback alters L's version row", "update schema_migrations set applied_checksum = repeat('0', 64) where version = 2;", "0002_old.up.sql"},
+		{"a rollback changes L's application time", "update schema_migrations set applied_at = applied_at + interval '1 second' where version = 2;", "0002_old.up.sql"},
+		{"a rollback deletes an earlier unrelated version row", "delete from schema_migrations where version = 1;", "0001_rows.up.sql"},
+		{"a rollback alters an earlier unrelated version row", "update schema_migrations set checksum = repeat('0', 64) where version = 1;", "0001_rows.up.sql"},
+	} {
+		add(control.name, func(f map[string]string, _ map[string]supersedecases.Entry) {
+			f["0003_new.down.sql"] = "drop table notes; delete from schema_migrations where version = 3; " + control.sql
+		}, "rollback", "0003_new.down.sql", control.object)
+	}
 	add("intervening migration index between L and N is not attributed to N", func(f map[string]string, e map[string]supersedecases.Entry) {
 		f["0003_between.up.sql"] = "create index t_body_between on t(body);"
 		f["0004_new.up.sql"] = f["0003_new.up.sql"]
@@ -125,6 +140,7 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 		e["0004_new.up.sql"] = e["0003_new.up.sql"]
 		delete(e, "0003_new.up.sql")
 	})
+	cases[len(cases)-1].tests = map[string]supersedeTest{"0004_new.up.sql": supersedePairProof()}
 	add("an entry is required", func(_ map[string]string, e map[string]supersedecases.Entry) { delete(e, "0003_new.up.sql") }, "0003_new.up.sql", "entry")
 	add("unlisted leftover column fails comparison", func(_ map[string]string, e map[string]supersedecases.Entry) {
 		x := e["0003_new.up.sql"]
@@ -145,6 +161,7 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 			"create or replace function existing_reader() returns trigger language plpgsql as $$begin return new; end$$;"
 		e["0003_new.up.sql"] = supersedecases.Entry{}
 	}, "retention", "0002_old.up.sql", "0003_new.up.sql", "function public.existing_reader()")
+	cases[len(cases)-1].tests = map[string]supersedeTest{"0003_new.up.sql": supersedeSharedTableProof()}
 	for _, added := range []struct{ name, sql, object string }{
 		{"check", "alter table t add constraint old_check check (id <> '') not valid", "constraint public.t.old_check"},
 		{"index", "create index old_index on t(id)", "index public.old_index"},
@@ -160,20 +177,25 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 	}, "rollback", "0003_new.down.sql", "old")
 	for _, n := range []int{2, 4} {
 		f, e := supersedeIndependentPairs(n)
-		cases = append(cases, supersedeCraftedCase{fmt.Sprintf("%d independent pairs", n), f, e, nil})
+		cases = append(cases, supersedeCraftedCase{name: fmt.Sprintf("%d independent pairs", n), files: f, entries: e, tests: supersedeIndependentProofs(n)})
 	}
 	f, e := supersedeIndependentPairs(4)
 	f["0013_new_4.up.sql"] += `do $$begin if not exists (select from information_schema.columns where table_name='t' and column_name in ('old_1','old_2','old_3'))
 		and exists (select from information_schema.columns where table_name='t' and column_name='old_4') then alter table t add column four_pair_only text; end if; end$$;`
-	cases = append(cases, supersedeCraftedCase{"only L1 L2 L3 skipped is broken", f, e, []string{"skipped=[0002_old_1.up.sql 0003_old_2.up.sql 0004_old_3.up.sql]", "four_pair_only"}})
+	cases = append(cases, supersedeCraftedCase{name: "only L1 L2 L3 skipped is broken", files: f, entries: e, tests: supersedeIndependentProofs(4), want: []string{"skipped=[0002_old_1.up.sql 0003_old_2.up.sql 0004_old_3.up.sql]", "four_pair_only"}})
 	f, e = supersedeIndependentPairs(2)
 	f["0011_new_2.up.sql"] += `do $$begin if not exists (select from information_schema.columns where table_name='t' and column_name='old_2')
 		and exists (select from information_schema.columns where table_name='t' and column_name='old_1') then alter table t add column independent_only text; end if; end$$;`
-	cases = append(cases, supersedeCraftedCase{"independent replacement needs its skipped old migration", f, e, []string{"independent_only"}})
+	cases = append(cases, supersedeCraftedCase{name: "independent replacement needs its skipped old migration", files: f, entries: e, tests: supersedeIndependentProofs(2), want: []string{"independent_only"}})
+	f, e = supersedeIndependentPairs(2)
+	f["0012_later.up.sql"] = `do $$begin if not exists(select from information_schema.columns where table_name='t' and column_name='old_2')
+		and exists(select from information_schema.columns where table_name='t' and column_name='old_1') then
+		update notes_1 set body = 'one-mix-corruption' where id = 'old-row-1'; end if; end$$;`
+	cases = append(cases, supersedeCraftedCase{name: "two pairs have wrong rows only in the applied skipped mix", files: f, entries: e, tests: supersedeIndependentProofs(2), want: []string{"0010_new_1.up.sql", "old-note-1", "skipped=[0003_old_2.up.sql]"}})
 	linkedFiles := map[string]string{
 		"0001_rows.up.sql":  "create table t (id integer);",
 		"0002_old_a.up.sql": "create table a (id integer);",
-		"0003_old_b.up.sql": "create table b as select * from a;",
+		"0003_old_b.up.sql": "create table b as select id + 1 as id from a;",
 	}
 	linkedEntries := map[string]supersedecases.Entry{}
 	for i, pair := range [][2]string{{"a", "0002_old_a.up.sql"}, {"b", "0003_old_b.up.sql"}} {
@@ -188,19 +210,23 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 		}
 	}
 	x := linkedEntries["0005_new_b.up.sql"]
-	x.Requires = []string{"0002_old_a.up.sql"}
+	x.Needs = []supersedecases.Need{{Landed: "0003_old_b.up.sql", Requires: "0002_old_a.up.sql"}}
 	linkedEntries["0005_new_b.up.sql"] = x
-	cases = append(cases, supersedeCraftedCase{"linked pairs exclude only impossible histories", maps.Clone(linkedFiles), maps.Clone(linkedEntries), nil})
+	cases = append(cases, supersedeCraftedCase{name: "linked pairs exclude only impossible histories", files: maps.Clone(linkedFiles), entries: maps.Clone(linkedEntries), tests: supersedeLinkedProofs()})
+	falseFiles := maps.Clone(linkedFiles)
+	falseFiles["0003_old_b.up.sql"] = "create table b(id integer);"
+	falseFiles["0005_new_b.up.sql"] = supersedeDirective("0003_old_b.up.sql", falseFiles["0003_old_b.up.sql"]) + "create table b_new(id integer);"
+	cases = append(cases, supersedeCraftedCase{name: "a claimed impossible mix must fail in L2", files: falseFiles, entries: maps.Clone(linkedEntries), tests: supersedeFalseLinkedProofs(), want: []string{"impossible", "0003_old_b.up.sql", "0002_old_a.up.sql"}})
 	linkedFiles["0005_new_b.up.sql"] += " do $$begin if to_regclass('a') is not null and to_regclass('b') is not null then raise exception 'linked replacement cannot use applied a'; end if; end$$;"
-	cases = append(cases, supersedeCraftedCase{"linked replacement works only without L", linkedFiles, linkedEntries, []string{"0005_new_b.up.sql", "linked replacement"}})
+	cases = append(cases, supersedeCraftedCase{name: "linked replacement works only without L", files: linkedFiles, entries: linkedEntries, tests: supersedeLinkedProofs(), want: []string{"0005_new_b.up.sql", "linked replacement"}})
 	for _, reason := range []string{"ACCESS EXCLUSIVE on the serving table violates the lock rule.", ""} {
-		files := map[string]string{"0001_rows.up.sql": "create table t (id text primary key, obsolete text);", "0002_drop.up.sql": "alter table t drop column obsolete;"}
+		files := map[string]string{"0001_rows.up.sql": "create table t (id text primary key, body text, obsolete text);", "0002_drop.up.sql": "alter table t drop column obsolete;"}
 		files["0003_leave.up.sql"] = supersedeDirective("0002_drop.up.sql", files["0002_drop.up.sql"]) + "select 1;"
 		var want []string
 		if reason == "" {
 			want = []string{"lock reason", "column public.t.obsolete"}
 		}
-		cases = append(cases, supersedeCraftedCase{"deliberate drop lock reason " + reason, files, map[string]supersedecases.Entry{"0003_leave.up.sql": {
+		cases = append(cases, supersedeCraftedCase{name: "deliberate drop lock reason " + reason, files: files, entries: map[string]supersedecases.Entry{"0003_leave.up.sql": {
 			Objects: []supersedecases.Object{{
 				Name:           "column public.t.obsolete",
 				RemoveSQL:      "alter table t drop column if exists obsolete",
@@ -208,7 +234,7 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 				PurposefulDrop: true,
 				LockReason:     reason,
 			}},
-		}}, want})
+		}}, tests: map[string]supersedeTest{"0003_leave.up.sql": supersedeSharedTableProof()}, want: want})
 	}
 	add("a listed leftover cannot hide a neutralized old reader trigger", func(f map[string]string, e map[string]supersedecases.Entry) {
 		f["0002_old.up.sql"] = `create function old_trigger() returns trigger language plpgsql as $$begin new.body = coalesce(new.body, 'neutral'); return new; end$$;
@@ -220,6 +246,7 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 			{Name: "function public.old_trigger()", RemoveSQL: "drop function if exists old_trigger()", Reason: "Only the removed trigger references this function."},
 		}}
 	}, "retention", "trigger public.t.old_trigger")
+	cases[len(cases)-1].tests = map[string]supersedeTest{"0003_new.up.sql": supersedeSharedTableProof()}
 	colOrderFiles := map[string]string{
 		"0001_rows.up.sql":   "create table t (id text primary key, body text);",
 		"0002_old.up.sql":    "alter table t add column old text;",
@@ -227,6 +254,15 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 	}
 	colOrderFiles["0004_new.up.sql"] = supersedeDirective("0002_old.up.sql", colOrderFiles["0002_old.up.sql"]) + "alter table t add column if not exists old text;"
 	colOrderEntries := map[string]supersedecases.Entry{"0004_new.up.sql": {}}
-	cases = append(cases, supersedeCraftedCase{"column order is part of the schema", colOrderFiles, colOrderEntries, []string{"schema", "old", "middle"}})
-	return cases
+	proof := supersedePairProof()
+	proof.rows = func(ctx context.Context, db *pgxpool.Pool, ran func(string) bool) error {
+		if err := supersedePairTableRows(ctx, db, ran("0002_old.up.sql")); err != nil {
+			return err
+		}
+		return supersedeTextWrites(ctx, db, "t")
+	}
+	cases = append(cases, supersedeCraftedCase{name: "column order is part of the schema", files: colOrderFiles, entries: colOrderEntries, tests: map[string]supersedeTest{"0004_new.up.sql": proof}, want: []string{"schema", "old", "middle"}})
+	cases = append(cases, supersedeAssertionCases()...)
+	cases = append(cases, supersedeNeedCases()...)
+	return append(cases, supersedeSchemaCases()...)
 }

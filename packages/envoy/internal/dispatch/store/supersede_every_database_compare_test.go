@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,17 +25,20 @@ import (
 type supersedePairCase struct {
 	old, next pgmigrate.Migration
 	entry     supersedecases.Entry
+	proof     supersedeTest
 }
-
 type supersedeDatabase struct {
 	store   *Store
 	history string
+	ran     map[string]bool
 }
 
 type supersedeHistoryResult struct {
-	history  string
-	complete bool
-	err      error
+	history         string
+	complete        bool
+	impossible      bool
+	beforeL, afterL map[int]supersedeCatalog
+	err             error
 }
 
 func (r *supersedeHistoryResult) fail(err error) {
@@ -70,7 +74,7 @@ func newSupersedeCopies(t *testing.T) *supersedeCopies {
 	return copies
 }
 
-func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) error {
+func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, proofs map[string]supersedeTest, copies *supersedeCopies) error {
 	t.Helper()
 	t.Cleanup(func() { copies.drop(t, t) })
 	set, err := pgmigrate.LoadBuilt(files, "migrations")
@@ -116,7 +120,20 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		if err := validateSupersedeEntry(n.Name, entry); err != nil {
 			return err
 		}
-		pairs = append(pairs, supersedePairCase{set[at], n, entry})
+		proof, ok := proofs[n.Name]
+		if !ok {
+			return fmt.Errorf("L %s N %s: missing N's own test", set[at].Name, n.Name)
+		}
+		if proof.rows == nil {
+			return fmt.Errorf("L %s N %s: test needs final rows and write assertions", set[at].Name, n.Name)
+		}
+		if proof.oldRows == nil && strings.TrimSpace(proof.noOldRows) == "" {
+			return fmt.Errorf("L %s N %s: test needs oldRows (old-form rows) or a reason why there are none", set[at].Name, n.Name)
+		}
+		if proof.oldReader == nil && strings.TrimSpace(proof.noOldReader) == "" {
+			return fmt.Errorf("L %s N %s: test needs the older release's statements or a reason why it uses nothing L made or changed", set[at].Name, n.Name)
+		}
+		pairs = append(pairs, supersedePairCase{set[at], n, entry, proof})
 	}
 	if len(pairs) == 0 {
 		t.Log("supersede: newest baseline covers every superseding migration; no uncovered pair")
@@ -129,9 +146,27 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		prefixVersions[m.Version] = m.Version < lowest || covered[m.Version] || m.Baseline != nil
 	}
 	prefix := migrationSubset(t, files, func(v int) bool { return prefixVersions[v] })
+	seedStarted := time.Now()
 	seeded := supersedeSeededDatabase(t, ctx, prefix)
+	t.Logf("supersede: seeded start in %s", time.Since(seedStarted))
 	mixes := supersedeMixes(pairs)
 
+	for _, pair := range pairs {
+		for _, need := range pair.entry.Needs {
+			landed := slices.IndexFunc(pairs, func(p supersedePairCase) bool { return p.old.Name == need.Landed })
+			required := slices.IndexFunc(pairs, func(p supersedePairCase) bool { return p.old.Name == need.Requires })
+			if landed < 0 || required < 0 || pairs[required].old.Version >= pairs[landed].old.Version {
+				return fmt.Errorf("impossible mix declaration in N %s: L %s must require a lower superseded L %s", pair.next.Name, need.Landed, need.Requires)
+			}
+			later := pairs[landed].next.Version
+			if pairs[required].next.Version > later {
+				later = pairs[required].next.Version
+			}
+			if pair.next.Version != later {
+				return fmt.Errorf("impossible mix declaration for L %s without L %s belongs to their later N", need.Landed, need.Requires)
+			}
+		}
+	}
 	databases := make([]supersedeDatabase, len(mixes))
 	runResults := make([]supersedeHistoryResult, len(mixes))
 	sem := make(chan struct{}, 4)
@@ -142,6 +177,10 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			started := time.Now()
+			defer func() {
+				t.Logf("supersede: mix %s finished in %s (impossible=%t error=%v)", result.history, time.Since(started), result.impossible, result.err)
+			}()
 			store, err := openSupersedeStore(t, ctx, copies, seeded)
 			if err != nil {
 				result.fail(err)
@@ -156,6 +195,10 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 				return
 			}
 			databases[i].history = history
+			databases[i].ran = map[string]bool{}
+			for j, pair := range pairs {
+				databases[i].ran[pair.old.Name] = !skipped[j]
+			}
 			result.history = history
 		})
 	}
@@ -175,40 +218,33 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	if t.Failed() {
 		return fmt.Errorf("a supersede history failed before publishing its comparison database")
 	}
-
-	allowed := make([]supersedecases.Entry, len(pairs))
-	for i, pair := range pairs {
-		allowed[i] = pair.entry
+	reachable := databases[:0]
+	var beforeL, afterL map[int]supersedeCatalog
+	for i, result := range runResults {
+		if result.impossible {
+			continue
+		}
+		reachable = append(reachable, databases[i])
+		if len(result.afterL) == len(pairs) {
+			beforeL, afterL = result.beforeL, result.afterL
+		}
 	}
+	databases = reachable
 	for _, database := range databases {
-		pooled, err := database.store.Pool.Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		err = dbcompare.NormalizeSuperseded(ctx, pooled.Conn(), allowed)
-		pooled.Release()
-		if err != nil {
-			return fmt.Errorf("%s normalization: %w", database.history, err)
-		}
-	}
-	schemas := make([]string, len(databases))
-	schemaErrors := make([]error, len(databases))
-	var reading sync.WaitGroup
-	for i, database := range databases {
-		reading.Go(func() {
-			schemas[i], schemaErrors[i] = dbcompare.SchemaDump(ctx, database.store.Pool.Config().ConnString())
-		})
-	}
-	reading.Wait()
-	if err := errors.Join(schemaErrors...); err != nil {
-		return err
-	}
-	for i, database := range databases[1:] {
-		if diff := dbcompare.SchemaDiff(schemas[0], schemas[i+1]); diff != "" {
-			return fmt.Errorf("schema differs for %s against %s: %s", databases[0].history, database.history, diff)
+		ran := func(name string) bool { return database.ran[name] }
+		for _, pair := range pairs {
+			probe, err := supersedeCopy(t, ctx, copies, database.store, &supersedeHistoryResult{})
+			if err != nil {
+				return err
+			}
+			err = pair.proof.rows(ctx, probe.Pool.pool, ran)
+			supersedeDiscard(t, probe)
+			if err != nil {
+				return fmt.Errorf("rows and writes after whole set for L %s N %s %s: %w", pair.old.Name, pair.next.Name, database.history, err)
+			}
 		}
 	}
-	return nil
+	return compareSupersedeSchemas(t, ctx, copies, databases, pairs, beforeL, afterL)
 }
 
 type supersedeSeedTemplate struct {
@@ -363,21 +399,8 @@ func supersedeMixes(pairs []supersedePairCase) [][]bool {
 	seen := map[string]bool{}
 	var mixes [][]bool
 	for _, skipped := range candidates {
-		possible := true
-		for i, pair := range pairs {
-			if skipped[i] {
-				continue
-			}
-			for _, required := range pair.entry.Requires {
-				for j, other := range pairs {
-					if other.old.Name == required && skipped[j] {
-						possible = false
-					}
-				}
-			}
-		}
 		key := fmt.Sprint(skipped)
-		if possible && !seen[key] {
+		if !seen[key] {
 			seen[key] = true
 			mixes = append(mixes, skipped)
 		}
@@ -420,6 +443,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 	}
 	slices.SortFunc(steps, func(a, b pgmigrate.Migration) int { return a.Version - b.Version })
 	beforeL, afterL := map[int]supersedeCatalog{}, map[int]supersedeCatalog{}
+	result.beforeL, result.afterL = beforeL, afterL
 	for _, m := range steps {
 		li := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.old.Version == m.Version })
 		ni := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.next.Version == m.Version })
@@ -431,15 +455,32 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 		var preN *Store
 		var preCatalog supersedeCatalog
 		if ni >= 0 {
+			if !skipped[ni] && pairs[ni].proof.oldRows != nil {
+				if err := pairs[ni].proof.oldRows(ctx, store.Pool.pool); err != nil {
+					return history, fmt.Errorf("old-form rows right before N %s for L %s: %w", m.Name, pairs[ni].old.Name, err)
+				}
+			}
 			if !skipped[ni] {
 				if preCatalog, err = readSupersedeCatalog(ctx, store.Pool); err != nil {
 					return history, err
 				}
 			}
-			if m.DownName != "" {
+			if m.DownName != "" || !skipped[ni] && (pairs[ni].proof.oldReader != nil || len(pairs[ni].entry.Changes) > 0) {
 				preN, err = supersedeCopy(t, ctx, copies, store, result)
 				if err != nil {
 					return history, err
+				}
+			}
+		}
+		var requiredSkipped string
+		if li >= 0 {
+			for _, declaring := range pairs {
+				for _, need := range declaring.entry.Needs {
+					j := slices.IndexFunc(pairs, func(p supersedePairCase) bool { return p.old.Name == need.Requires })
+					if need.Landed == m.Name && skipped[j] {
+						requiredSkipped = need.Requires
+						break
+					}
 				}
 			}
 		}
@@ -448,6 +489,12 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 			apply = applyForTemplate
 		}
 		if err := apply(store, ctx, set, m); err != nil {
+			var execution executeError
+			if requiredSkipped != "" && errors.As(err, &execution) {
+				result.impossible = true
+				t.Logf("supersede: impossible mix %s: L %s itself fails without L %s: %v", history, m.Name, requiredSkipped, err)
+				return history, nil
+			}
 			err = fmt.Errorf("apply %s: %w", m.Name, err)
 			result.fail(err)
 			if preN != nil {
@@ -455,9 +502,17 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 			}
 			return history, err
 		}
+		if requiredSkipped != "" {
+			return history, fmt.Errorf("impossible mix declaration is false: L %s ran with L %s skipped; N %s must support that history", m.Name, requiredSkipped, pairs[li].next.Name)
+		}
 		if li >= 0 {
 			if afterL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
 				return history, err
+			}
+			if proof := pairs[li].proof; proof.oldRows != nil {
+				if err := proof.oldRows(ctx, store.Pool.pool); err != nil {
+					return history, fmt.Errorf("old-form rows immediately after L %s for N %s: %w", m.Name, pairs[li].next.Name, err)
+				}
 			}
 		}
 		if ni < 0 {
@@ -480,6 +535,16 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 					supersedeDiscard(t, preN)
 				}
 				return history, err
+			}
+			if pair.proof.oldReader != nil || len(pair.entry.Changes) > 0 {
+				if err := runSupersedeOldReaders(t, ctx, copies, preN, pair, "pre-N", result); err != nil {
+					supersedeDiscard(t, preN)
+					return history, err
+				}
+				if err := runSupersedeOldReaders(t, ctx, copies, store, pair, "post-N", result); err != nil {
+					supersedeDiscard(t, preN)
+					return history, err
+				}
 			}
 		}
 		if m.DownName != "" {
@@ -623,6 +688,40 @@ func supersedeDiscard(t *testing.T, store *Store) {
 	testwait.Returns(t, "every connection of the disposable supersede database "+name+" to come back, so the pool closes", store.Pool.Close)
 	store.Pool = nil
 }
+func runSupersedeOldReaders(t *testing.T, ctx context.Context, copies *supersedeCopies, original *Store, pair supersedePairCase, phase string, result *supersedeHistoryResult) error {
+	t.Helper()
+	if pair.proof.oldReader != nil {
+		probe, err := supersedeCopy(t, ctx, copies, original, result)
+		if err != nil {
+			return err
+		}
+		err = pair.proof.oldReader(ctx, probe.Pool.pool)
+		supersedeDiscard(t, probe)
+		if err != nil {
+			when := "before N"
+			if phase == "post-N" {
+				when = "after N"
+			}
+			return fmt.Errorf("%s (%s) older-release statements for L %s N %s: %w", phase, when, pair.old.Name, pair.next.Name, err)
+		}
+	}
+	for _, change := range pair.entry.Changes {
+		probe, err := supersedeCopy(t, ctx, copies, original, result)
+		if err != nil {
+			return err
+		}
+		err = pair.proof.changes[change.Name](ctx, probe.Pool.pool)
+		supersedeDiscard(t, probe)
+		if err != nil {
+			when := "before N"
+			if phase == "post-N" {
+				when = "after N"
+			}
+			return fmt.Errorf("%s (%s) older-release statement for L %s N %s object %s: %w", phase, when, pair.old.Name, pair.next.Name, change.Name, err)
+		}
+	}
+	return nil
+}
 
 func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgmigrate.Migration, pair supersedePairCase) error {
 	t.Helper()
@@ -633,6 +732,10 @@ func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgm
 	if err := copy.applyMigration(ctx, set, pair.next); err != nil {
 		return fmt.Errorf("rollback trial apply %s: %w", pair.next.Name, err)
 	}
+	beforeRows, err := supersedeVersionRows(ctx, copy, pair.next.Version)
+	if err != nil {
+		return err
+	}
 	pooled, err := copy.Pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -641,6 +744,21 @@ func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgm
 	pooled.Release()
 	if err != nil {
 		return fmt.Errorf("rollback %s of %s after %s: %w", pair.next.DownName, pair.next.Name, pair.old.Name, err)
+	}
+	afterRows, err := supersedeVersionRows(ctx, copy, pair.next.Version)
+	if err != nil {
+		return err
+	}
+	for _, migration := range set {
+		if migration.Version == pair.next.Version {
+			continue
+		}
+		if beforeRows[migration.Version] != afterRows[migration.Version] {
+			return fmt.Errorf("rollback %s of N %s changed version row of %s (L %s): before %s after %s", pair.next.DownName, pair.next.Name, migration.Name, pair.old.Name, beforeRows[migration.Version], afterRows[migration.Version])
+		}
+	}
+	if len(beforeRows) != len(afterRows) {
+		return fmt.Errorf("rollback %s of N %s changed the version rows besides N (L %s)", pair.next.DownName, pair.next.Name, pair.old.Name)
 	}
 	after, err := dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
 	if err != nil {
@@ -656,4 +774,19 @@ func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgm
 		return fmt.Errorf("rollback reapply %s: %w", pair.next.Name, err)
 	}
 	return nil
+}
+
+func supersedeVersionRows(ctx context.Context, store *Store, except int) (map[int]string, error) {
+	rows, err := store.Pool.Query(ctx, "select version, to_jsonb(m)::text from schema_migrations m where version <> $1", except)
+	if err != nil {
+		return nil, err
+	}
+	versions := map[int]string{}
+	var version int
+	var row string
+	_, err = pgx.ForEachRow(rows, []any{&version, &row}, func() error {
+		versions[version] = row
+		return nil
+	})
+	return versions, err
 }

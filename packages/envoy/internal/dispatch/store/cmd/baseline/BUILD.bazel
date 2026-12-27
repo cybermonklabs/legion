@@ -10,6 +10,7 @@ go_library(
         "inventory.go",
         "main.go",
         "prove.go",
+        "supersede.go",
         "varying.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",

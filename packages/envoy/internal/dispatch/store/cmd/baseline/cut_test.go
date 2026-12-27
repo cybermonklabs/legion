@@ -268,6 +268,59 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	}
 }
 
+func TestTheCutRefusesAReleaseThatHoldsOnlyTheSupersededFile(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	const oldName, newName = "0002_old.up.sql", "0003_new.up.sql"
+	const oldSQL = "alter table cut_pair add column legacy text;\n"
+	set := crafted{
+		"0001_setup.up.sql": "create table cut_pair(id integer primary key);\n",
+		oldName:             oldSQL,
+		newName:             "-- pgmigrate:supersedes " + oldName + " sha256:" + pgmigrate.Checksum([]byte(oldSQL)) + "\ncreate table cut_new(id integer primary key);\n",
+	}
+	repo := newScratchRepo(t)
+	neither := repo.commit(set.without(oldName, newName))
+	onlyL := repo.commit(set.without(newName))
+	both := repo.commit(set)
+	repo.setMain(both)
+	for _, tc := range []struct {
+		name, release string
+		refused       bool
+	}{
+		{"L without N", onlyL, true},
+		{"N present", both, false},
+		{"neither file", neither, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "baseline.sql")
+			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, both, tc.release, 3, cutVersion, out)...)
+			if tc.refused {
+				if code != exitNoAnswer || !strings.Contains(stderr, oldName) || !strings.Contains(stderr, newName) ||
+					!strings.Contains(stderr, "--release") {
+					t.Fatalf("cut accepted L-only proof release: exit=%d stderr=%s", code, stderr)
+				}
+				if _, err := os.Stat(out); !os.IsNotExist(err) {
+					t.Fatalf("refused cut wrote output: %v", err)
+				}
+			} else if code != exitDone {
+				t.Fatalf("cut refused compatible proof release: exit=%d stderr=%s", code, stderr)
+			}
+		})
+		if tc.refused {
+			t.Run(tc.name+" with N above the cut", func(t *testing.T) {
+				out := filepath.Join(t.TempDir(), "baseline.sql")
+				code, _, stderr := runCommand(t, cutArgs(server, repo.dir, both, tc.release, 1, cutVersion, out)...)
+				if code != exitNoAnswer || !strings.Contains(stderr, oldName) || !strings.Contains(stderr, newName) || !strings.Contains(stderr, "--release") {
+					t.Fatalf("cut below N accepted L-only proof release: exit=%d stderr=%s", code, stderr)
+				}
+				if _, err := os.Stat(out); !os.IsNotExist(err) {
+					t.Fatalf("refused cut wrote output: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func refusalSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text);\n" +

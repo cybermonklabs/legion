@@ -16,7 +16,6 @@ type supersedeCatalogFact struct {
 	definition string
 	kind       string
 	tables     []string
-	references []string
 }
 
 type supersedeCatalog map[string]supersedeCatalogFact
@@ -32,21 +31,18 @@ func readSupersedeCatalog(ctx context.Context, q pgmigrate.Querier) (supersedeCa
 		from pg_attribute a join rel r on r.oid = a.attrelid
 		where a.attnum > 0 and not a.attisdropped
 	), function_tables as (
-		select t.tgfoid as fn, r.qualified,
-			'trigger ' || r.qualified || '.' || quote_ident(t.tgname) as reference
+		select t.tgfoid as fn, r.qualified
 		from pg_trigger t join rel r on r.oid = t.tgrelid
 		union
-		select d.refobjid, r.qualified, 'view ' || r.qualified
+		select d.refobjid, r.qualified
 		from pg_depend d join pg_rewrite w on w.oid = d.objid join rel r on r.oid = w.ev_class
-			where d.classid = 'pg_rewrite'::regclass and d.refclassid = 'pg_proc'::regclass
+		where d.classid = 'pg_rewrite'::regclass and d.refclassid = 'pg_proc'::regclass
 		union
-		select d.refobjid, r.qualified, 'default ' || r.qualified || '.' || quote_ident(column_name.attname)
+		select d.refobjid, r.qualified
 		from pg_depend d join pg_attrdef a on a.oid = d.objid join rel r on r.oid = a.adrelid
-		join pg_attribute column_name on column_name.attrelid = a.adrelid and column_name.attnum = a.adnum
-			where d.classid = 'pg_attrdef'::regclass and d.refclassid = 'pg_proc'::regclass
+		where d.classid = 'pg_attrdef'::regclass and d.refclassid = 'pg_proc'::regclass
 	), referenced_functions as (
-		select fn, array_agg(distinct qualified order by qualified) as tables,
-			array_agg(distinct reference order by reference) as reference_edges
+		select fn, array_agg(distinct qualified order by qualified) as tables
 		from function_tables group by fn
 	), facts as (
 		select 'relation ' || r.qualified as object, 'relation'::text as kind,
@@ -97,21 +93,14 @@ func readSupersedeCatalog(ctx context.Context, q pgmigrate.Querier) (supersedeCa
 				where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
 			)
 	)
-	select facts.object, facts.kind, facts.definition, facts.tables, coalesce(function_refs.reference_edges, '{}'::text[])
-	from facts left join (
-		select 'function ' || format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) as object,
-			f.reference_edges
-		from referenced_functions f join pg_proc p on p.oid = f.fn
-		join pg_namespace n on n.oid = p.pronamespace
-	) function_refs on function_refs.object = facts.object
-	order by facts.object`)
+	select object, kind, definition, tables from facts order by object`)
 	if err != nil {
 		return nil, fmt.Errorf("read stable reader-facing catalog: %w", err)
 	}
 	catalog := supersedeCatalog{}
 	var name string
 	var fact supersedeCatalogFact
-	_, err = pgx.ForEachRow(rows, []any{&name, &fact.kind, &fact.definition, &fact.tables, &fact.references}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&name, &fact.kind, &fact.definition, &fact.tables}, func() error {
 		catalog[name] = fact
 		return nil
 	})
@@ -122,15 +111,10 @@ func readSupersedeCatalog(ctx context.Context, q pgmigrate.Querier) (supersedeCa
 }
 
 func supersedeRetentionChanges(beforeL, afterL, preN, postN supersedeCatalog) []string {
-	protected := map[string]bool{}
 	touched := map[string]bool{}
 	for name, fact := range afterL {
 		before, present := beforeL[name]
-		newReference := fact.kind == "function" && slices.ContainsFunc(fact.references, func(reference string) bool {
-			return !slices.Contains(before.references, reference)
-		})
-		if !present || before.definition != fact.definition || newReference {
-			protected[name] = true
+		if !present || before.definition != fact.definition {
 			for _, table := range fact.tables {
 				touched[table] = true
 			}
@@ -144,10 +128,9 @@ func supersedeRetentionChanges(beforeL, afterL, preN, postN supersedeCatalog) []
 		}
 	}
 	changed := map[string]bool{}
-	for name := range protected {
-		previous, existed := preN[name]
+	for name, previous := range preN {
 		fact, present := postN[name]
-		if existed && (!present || fact.definition != previous.definition) {
+		if !present || fact.definition != previous.definition {
 			changed[name] = true
 		}
 	}
@@ -166,8 +149,27 @@ func supersedeRetentionChanges(beforeL, afterL, preN, postN supersedeCatalog) []
 }
 
 func checkSupersedeRetention(pair supersedePairCase, changes []string) error {
-	if len(changes) == 0 {
-		return nil
+	listed := map[string]bool{}
+	for _, change := range pair.entry.Changes {
+		if change.Name == "" || strings.TrimSpace(change.Reason) == "" {
+			return fmt.Errorf("retention for L %s N %s: each changed object needs a name and reason", pair.old.Name, pair.next.Name)
+		}
+		if listed[change.Name] {
+			return fmt.Errorf("retention for L %s N %s: duplicate change %s", pair.old.Name, pair.next.Name, change.Name)
+		}
+		listed[change.Name] = true
+		if pair.proof.changes[change.Name] == nil {
+			return fmt.Errorf("retention for L %s N %s: changed object %s has no older-release statement assertion", pair.old.Name, pair.next.Name, change.Name)
+		}
 	}
-	return fmt.Errorf("retention for L %s N %s: N removed, changed or added what a release holding L relies on: %s", pair.old.Name, pair.next.Name, strings.Join(changes, ", "))
+	var unlisted []string
+	for _, name := range changes {
+		if !listed[name] {
+			unlisted = append(unlisted, name)
+		}
+	}
+	if len(unlisted) > 0 {
+		return fmt.Errorf("retention for L %s N %s: objects removed, changed or added without listing the change: %s", pair.old.Name, pair.next.Name, strings.Join(unlisted, ", "))
+	}
+	return nil
 }
