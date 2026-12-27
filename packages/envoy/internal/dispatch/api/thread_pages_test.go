@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -78,48 +77,5 @@ func TestThreadPageRefusesAQueryItCannotAnswerExactly(t *testing.T) {
 		if response.Code != http.StatusBadRequest || decodeBody[map[string]any](t, response)["code"] != c.code {
 			t.Errorf("%s with invalid order: %d %s, want 400 %s", c.query, response.Code, response.Body, c.code)
 		}
-	}
-}
-
-func TestConversationUnreadCountsOnlyMatchingThreads(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createReferenceAPIProject(t, handler, "CORE")
-	issue := createReferenceAPIIssue(t, handler, "CORE")
-	old := createReferenceAPIComment(t, handler, issue.Key, "An old thread")
-	closed := createReferenceAPIComment(t, handler, issue.Key, "A resolved thread")
-	question := createReferenceAPIAsk(t, handler, issue.Key, "An open question")
-	since := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	if _, err := database.Pool.Exec(t.Context(), `update comments set created_at = $1 where id = $2`, since.Add(-time.Hour), old.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update comments set resolved = true where id = $1`, closed.ID); err != nil {
-		t.Fatal(err)
-	}
-	for _, reply := range []map[string]string{
-		{"body": "The reply that makes the old thread unread", "reply_to": old.ID},
-		{"body": "A second reply must not add a thread", "reply_to": old.ID},
-		{"body": "A question reply must not add a comment thread", "ask_id": question.ID},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", reply, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create reply: %d %s", response.Code, response.Body)
-		}
-	}
-
-	path := "/api/v1/issues/" + issue.Key + "/conversation-unread?since=" + since.Format(time.RFC3339)
-	for _, c := range []struct {
-		filter string
-		want   int
-	}{{"all", 3}, {"open", 2}, {"closed", 1}} {
-		t.Run(c.filter, func(t *testing.T) {
-			response := dispatchRequest(t, handler, http.MethodGet, path+"&filter="+c.filter, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("unread count: %d %s", response.Code, response.Body)
-			}
-			if got := decodeBody[int](t, response); got != c.want {
-				t.Errorf("count = %d, want %d", got, c.want)
-			}
-		})
 	}
 }

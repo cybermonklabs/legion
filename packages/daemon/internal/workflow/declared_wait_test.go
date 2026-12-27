@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -255,50 +254,76 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			token := wakeToken(t, claim.RoleImplementer)
+			changed, err := rig.pool.Exec(t.Context(), `update claims set state = 'working' where token = $1`, string(token))
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", changed.RowsAffected(), err)
+			}
 			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
 			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
 			var fact intake.Fact
-			var kind, named string
 			switch name {
 			case "CI settlement":
-				fact, kind, named = settlement("head1", "build"), pods.WakeChecks, "head1"
+				fact = settlement("head1", "build")
 			case "role message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
-				kind, named = pods.WakeRoleMessage, "role topic"
 			case "session message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
-				kind, named = pods.WakeAgentMessage, "sent to your session"
 			}
 			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, kind, named)
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("%s queued worker starts: %+v", name, starts)
+			}
+			if name == "CI settlement" {
+				told := false
+				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+					if message.Role == string(token) && strings.Contains(message.Body, "head1") && strings.Contains(message.Body, "build") {
+						told = true
+					}
+				}
+				if !told {
+					t.Fatal("the settlement queued no implementer notice naming its head and check")
+				}
+			} else if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
+				t.Fatalf("%s did not mark the implementer's message: %v", name, marked)
+			}
 			kept := runWaitOf(t, rig.pool, run.Ref)
-			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "wake: "+kind {
-				t.Fatalf("%s queued its task but left the wait standing: %+v", name, kept.Wait)
+			if kept.Wait == nil || kept.Wait.EndedAt != nil {
+				t.Fatalf("%s ended the wait before session receipt: %+v", name, kept.Wait)
+			}
+			for _, unmatched := range []intake.WaitNews{
+				{Issue: "LEGION-208", Claim: token, Session: "old-session", ID: run.Wait.ID},
+				{Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: "old-wait"},
+			} {
+				result := applyWaitFacts(t, rig.pool, rig.engine, unmatched.Session+":"+unmatched.ID, unmatched)
+				kept = runWaitOf(t, rig.pool, run.Ref)
+				if result.WaitEnded || kept.Wait == nil || kept.Wait.EndedAt != nil {
+					t.Fatalf("unmatched receipt %+v ended the wait: result %+v, wait %+v", unmatched, result, kept.Wait)
+				}
+			}
+			news := applyWaitFacts(t, rig.pool, rig.engine, "wait-news", intake.WaitNews{
+				Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
+			})
+			kept = runWaitOf(t, rig.pool, run.Ref)
+			if !news.WaitEnded || kept.Wait == nil || kept.Wait.EndedAt == nil ||
+				kept.Wait.EndCause != "news reached the session" || kept.Wait.EndedBy != "news:"+run.Wait.ID {
+				t.Fatalf("the session's receipt did not end its wait: result %+v, wait %+v", news, kept.Wait)
+			}
+			current := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			if current.Ref != run.Ref || current.Entry.Entry != run.Entry.Entry || current.Mark != record.RunOpen ||
+				current.Wait == nil || current.Wait.ID != run.Wait.ID {
+				t.Fatalf("session receipt changed the worker's run: before %+v, after %+v", run, current)
+			}
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("session receipt queued worker starts: %+v", starts)
+			}
+			if issue := issueRecord(t, rig.pool, "LEGION-208"); issue == nil || issue.Phase != phase.Implementing {
+				t.Fatalf("news changed the issue's phase: %+v", issue)
 			}
 		})
 	}
 }
 
-func TestADeclaredWaitHoldsAnAlreadyArmedBackstopUntilTheWaitEnds(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleImplementer)
-	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
-	run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "backstop-wait", wakeAt)
-	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: token, Role: claim.RoleImplementer}
-	result := applyWaitFacts(t, rig.pool, rig.engine, "backstop-due", fact)
-	if !result.Unspent || backstopFired(t, rig.pool, id) || len(wakeStarts(t, rig.pool)) != 0 {
-		t.Fatal("an already armed backstop fired or woke the declared-wait worker")
-	}
-	applyWaitFacts(t, rig.pool, rig.engine, "backstop-news", intake.WaitNews{
-		Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
-	})
-	applyWaitFacts(t, rig.pool, rig.engine, "backstop-due", fact)
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
-}
-
-func TestDeclaredWaitTimeWakesTheReleasedClaimButAReplacedTimeSendsNothing(t *testing.T) {
+func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	token := wakeToken(t, claim.RoleImplementer)
@@ -311,13 +336,43 @@ func TestDeclaredWaitTimeWakesTheReleasedClaimButAReplacedTimeSendsNothing(t *te
 		t.Fatalf("a replaced wait sent a time task: %+v", starts)
 	}
 	applyWaitFacts(t, rig.pool, rig.engine, "second-time-due", intake.WaitDue{Issue: "LEGION-208", ID: second.Wait.ID})
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime, second.Wait.ID, second.Wait.WaitingOn)
-	if start.WaitID != second.Wait.ID {
-		t.Fatalf("the released claim's time task lost its declaration fence: %+v", start)
+	starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].WaitID != second.Wait.ID ||
+		!strings.Contains(starts[0].Task, second.Wait.ID) || !strings.Contains(starts[0].Task, second.Wait.WaitingOn) {
+		t.Fatalf("start rows = %+v, want the implementer's one time task, fenced on and naming wait %s", starts, second.Wait.ID)
 	}
 	kept := runWaitOf(t, rig.pool, run.Ref)
 	if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "its time came" {
-		t.Fatalf("the time wake left its wait standing: %+v", kept.Wait)
+		t.Fatalf("the time task left its wait standing: %+v", kept.Wait)
+	}
+}
+
+func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			token := wakeToken(t, claim.RoleImplementer)
+			made, err := rig.pool.Exec(t.Context(), `update claims set state = $2 where token = $1`,
+				string(token), string(state))
+			if err != nil || made.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", made.RowsAffected(), err)
+			}
+			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "live-time", wakeAt)
+			rig.clock.now = wait.Wait.WakeAt
+			applyWaitFacts(t, rig.pool, rig.engine, "live-time-due", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
+			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
+			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].WaitID != wait.Wait.ID ||
+				!strings.Contains(starts[0].Task, wait.Wait.ID) || !strings.Contains(starts[0].Task, wait.Wait.WaitingOn) {
+				t.Fatalf("start rows = %+v, want the %s implementer's one time task, fenced on and naming wait %s", starts, state, wait.Wait.ID)
+			}
+			kept := runWaitOf(t, rig.pool, run.Ref)
+			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "its time came" {
+				t.Fatalf("the %s claim's time task left its wait standing: %+v", state, kept.Wait)
+			}
+		})
 	}
 }
 

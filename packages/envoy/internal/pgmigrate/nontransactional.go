@@ -37,11 +37,11 @@ const (
 const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 
 func concurrentIndex(sql string) (concurrentStatement, error) {
-	tree, err := ParseTree(sql)
+	tree, err := parseTree(sql)
 	if err != nil {
 		return concurrentStatement{}, concurrentIndexParseError(err)
 	}
-	statements, _ := StatementsOf(sql, tree)
+	statements, _ := statementsOf(sql, tree)
 	var admitted concurrentStatement
 	if len(statements) != 1 {
 		return admitted, errors.New(oneStatementRefusal)

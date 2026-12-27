@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -108,7 +108,7 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
-	body = lineending.ToLF(body)
+	body = pmdoc.LineFeeds(body)
 	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
@@ -204,7 +204,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		return
 	}
 	ctx := r.Context()
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -472,7 +472,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -484,7 +484,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool) (broadcastRead, error) {
+func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -497,7 +497,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
-	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
 	if err != nil {
 		return broadcastRead{}, err
 	}
@@ -506,7 +506,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+messageColumns+`
 		from messages
@@ -537,12 +537,15 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, scopes, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
+	}
+	if scopeFor != nil {
+		nameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {

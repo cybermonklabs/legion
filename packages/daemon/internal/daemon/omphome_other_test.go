@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func runOwnedOmpProof(t *testing.T, _ func(*testing.T) []string, proof func(string)) {
+func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	t.Helper()
 	proof("")
 }

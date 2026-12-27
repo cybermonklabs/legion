@@ -43,7 +43,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less validForSkew and the not-held deadline from
+// answer within MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
@@ -53,13 +53,11 @@ func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Intro
 	return answer
 }
 
-const validForSkew = time.Second
-
 func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
 		return 0
 	}
-	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-validForSkew).Sub(now))
+	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
 	if answer.NotHeldUntil != 0 {
 		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
 	}
@@ -83,7 +81,7 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	if kind != oauth2.AccessToken {
 		return oauthwire.Introspection{}, nil
 	}
-	answer, person, elsewhere, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
+	answer, person, elsewhere, err := introspectionAnswer(request, reader)
 	if elsewhere != nil {
 		elsewhere.log(1)
 	}
@@ -136,9 +134,8 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // the NATS auth service's reader, a token whose entry is bound to other readers
 // (oauthwire.Claims.Introspectors), or whose binding claim does not read as one, is answered not
 // live before any of that, and the refusal is answered beside it for the caller to log
-// (boundElsewhere). A prior registration is answered only on an attested pod's person token,
-// and only while it still names legacyAccount, BROKER_SESSION_MOVE_LEGACY_ACCOUNT.
-func introspectionAnswer(request oauth2.Requester, reader identity.Account, legacyAccount string) (oauthwire.Introspection, string, *boundElsewhere, error) {
+// (boundElsewhere).
+func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
@@ -172,17 +169,12 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 		answer.Act = claims.Act
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
+	answer.ActorUID, answer.Owner, answer.BindingGeneration = claims.ActorUID, claims.Owner, claims.BindingGeneration
 	answer.PersonPod = claims.PersonPod
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
 	}
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
-	if prior := claims.PriorRegistration; prior != nil && legacyAccount != "" &&
-		answer.ClientID == oauthwire.ExchangeClientID && answer.ProjectScope == oauthwire.ProjectScopePerson &&
-		answer.PersonPod && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" && answer.Session != "" &&
-		prior.Principal == "service:"+legacyAccount && prior.KeyThumbprint != "" {
-		answer.PriorRegistration = &oauthwire.PriorRegistration{Principal: prior.Principal, KeyThumbprint: prior.KeyThumbprint}
-	}
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		answer.SignIn = claims.CredentialID
 	}

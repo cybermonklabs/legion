@@ -60,7 +60,7 @@ type Engine interface {
 	FactOpen(ctx context.Context) bool
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason, cause string) error
-	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart) error
+	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart, joinWaited bool) error
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64, fresh bool) error
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
@@ -104,7 +104,7 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: composed.StepWorkflow})
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
 }
 
 func DeliveredKey(id core.EffectID) string { return "delivered:" + strconv.FormatInt(int64(id), 10) }

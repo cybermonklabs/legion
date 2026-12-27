@@ -7,7 +7,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { documentRouteOf, routeProjectOf } from "../refs/page-routes";
+import { useIssuePageChoice } from "../issue-page/choice";
+import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   type BarScopeLevel,
@@ -24,24 +25,46 @@ export interface BarScope {
   readonly handleKey: (event: KeyboardEvent<HTMLInputElement>) => boolean;
   readonly header: ReactNode;
   readonly targets: BarTargets;
+  readonly context: { path: string; project: string; issue: string; block: string };
 }
 
 export function useBarScope(query: string): BarScope {
   const address = usePageAddress();
-  const [pageProject] = useState(() => routeProjectOf(address.pathname));
-  const [blockScope] = useState(scopeAtCursor);
-  const [projectScope] = useState(() => scopeOfProject(address.pathname));
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const [pageProject] = useState(() =>
+    unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
+  );
+  const [cursor] = useState(scopeAtCursor);
+  const blockScope = cursor?.label;
+  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
-  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search));
+  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(address.pathname, address.search, documentName, selectedIssues);
+  const pageScope = scopeOfPage(
+    address.pathname,
+    address.search,
+    documentName,
+    selectedIssues,
+    newPage
+  );
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
   const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
+  const targets = barTargets(scopeLevel, {
+    block: blockScope,
+    issue: pageIssue,
+    project: pageProject,
+  });
   return {
+    context: {
+      block: targets.block === undefined ? "" : (cursor?.id ?? ""),
+      issue: targets.issue ?? "",
+      path: address.pathname,
+      project: targets.project ?? "",
+    },
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && canNarrow) {
         setScopeLevel("block");
@@ -77,10 +100,6 @@ export function useBarScope(query: string): BarScope {
           ) : null}
         </div>
       ),
-    targets: barTargets(scopeLevel, {
-      block: blockScope,
-      issue: pageIssue,
-      project: pageProject,
-    }),
+    targets,
   };
 }

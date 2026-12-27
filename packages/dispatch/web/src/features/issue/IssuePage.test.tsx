@@ -35,15 +35,12 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, issueResultsQuery } from "../../api/queries";
-import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
+import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ApprovalGateLine,
   Ask,
   IssueAskRow,
-  IssueCheckResults,
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
@@ -53,16 +50,8 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
-import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
-import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
-import {
-  check,
-  COMMIT,
-  result,
-  VERIFICATION_SLUG,
-} from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -228,7 +217,6 @@ function stubIssuePage(
   const originalGetIssueEvents = api.getIssueEvents;
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
-  const originalListAskThreads = api.listAskThreads;
   const originalListComments = api.listComments;
   const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
@@ -244,7 +232,6 @@ function stubIssuePage(
   api.getIssueEvents = async () => [];
   api.listIssueAsks = async () => asks;
   api.listIssueAskThreads = async () => [];
-  api.listAskThreads = async () => ({ before: null, remaining: 0, threads: [] });
   api.listComments = async () => [];
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
@@ -259,7 +246,6 @@ function stubIssuePage(
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
-    api.listAskThreads = originalListAskThreads;
     api.listComments = originalListComments;
     api.listCommentThreads = originalListCommentThreads;
     api.listIssueMessages = originalListIssueMessages;
@@ -1686,134 +1672,6 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
   }
 });
 
-test.each([
-  { tab: "Dashboard", pass: "1/1", unread: "0/1" },
-  { tab: "Verification", pass: "yes", unread: "unknown" },
-] as const)("legacy $tab rereads issue results when reopened without a check event", async ({
-  tab,
-  pass,
-  unread,
-}) => {
-  const verification = {
-    ...artifact("artifact-verification", VERIFICATION_SLUG),
-    role: "verification",
-  } as const;
-  const restore = stubIssuePage({
-    ...issue,
-    artifacts: [...issue.artifacts, verification],
-    verification_artifact_id: verification.id,
-  });
-  const run = "browser-tests";
-  const block = check({ block_id: "c-ci", ci_check: run, run: "" });
-  const recorded = result({
-    actor: { kind: "github_app", id: "github-actions" },
-    check_block_id: block.block_id,
-    id: "ci-run:9001",
-    role: "ci",
-    run,
-    session: "",
-  });
-  const ci = { commit: COMMIT, repo: "acme/widgets", run };
-  let available = true;
-  let requests = 0;
-  answerRequests(
-    http.get(`/api/v1/issues/${issue.key}/results`, () => {
-      requests++;
-      return Response.json({
-        checks: [
-          available
-            ? {
-                ...block,
-                ci: {
-                  ...ci,
-                  case: "success",
-                  detail: `CI run ${run} passed.`,
-                  line: `- Check ${block.block_id} passed`,
-                  result: recorded.id,
-                  state: "pass",
-                },
-                pass_stands: { answer: "yes", roles: ["ci"] },
-                results: [recorded],
-              }
-            : {
-                ...block,
-                ci: {
-                  ...ci,
-                  case: "read_failed",
-                  detail: `Dispatch could not read CI run ${run}.`,
-                  line: `- Check ${block.block_id} has no result (read_failed)`,
-                  state: "unread",
-                },
-                pass_stands: { answer: "unknown", reason: "read_failed" },
-              },
-        ],
-        issue: issue.key,
-        verification_artifact_id: verification.id,
-      } satisfies IssueCheckResults);
-    }),
-    http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
-  );
-  const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
-  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
-    ...configuredFalse,
-    issue: issue.key,
-    project: issue.project,
-  });
-  const key = issueResultsQuery(issue.key).queryKey;
-  const user = userEvent.setup();
-  const view = renderIssuePage(`/issues/${issue.key}/spec`, undefined, undefined, client);
-
-  function statusElement(panel: HTMLElement): HTMLElement {
-    const contents = within(panel);
-    return tab === "Dashboard"
-      ? contents.getByRole("meter", { name: "Checks passed" })
-      : contents.getByTestId("verification-check");
-  }
-
-  function statusOf(panel: HTMLElement) {
-    const status = statusElement(panel);
-    return tab === "Dashboard"
-      ? `${status.getAttribute("aria-valuenow")}/${status.getAttribute("aria-valuemax")}`
-      : status.getAttribute("data-pass-stands");
-  }
-
-  async function reopen(panel: HTMLElement, canRead: boolean) {
-    const before = requests;
-    const drawn = statusElement(panel);
-    await user.click(screen.getByRole("tab", { name: "Spec" }));
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    expect(panel).not.toBeVisible();
-    expect(drawn).toBeInTheDocument();
-    available = canRead;
-    await user.click(screen.getByRole("tab", { name: tab }));
-    await screen.findByRole("tab", { name: tab, selected: true });
-    await act(async () => {
-      await readOut(client, key);
-    });
-    return { requests: requests - before, status: statusOf(panel) };
-  }
-
-  try {
-    await user.click(await screen.findByRole("tab", { name: tab }));
-    const panel = await screen.findByRole("tabpanel", { name: tab });
-    await waitFor(() => {
-      expect(statusOf(panel)).toBe(pass);
-      expect(requests).toBe(1);
-    });
-
-    const duringOutage = await reopen(panel, false);
-    const afterRecovery = await reopen(panel, true);
-    expect({ duringOutage, afterRecovery }).toEqual({
-      duringOutage: { requests: 1, status: unread },
-      afterRecovery: { requests: 1, status: pass },
-    });
-  } finally {
-    view.unmount();
-    client.clear();
-    restore();
-  }
-});
-
 test("IssuePage opens the Activity tab with the t v chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
@@ -1858,20 +1716,15 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
   }
 });
 
-test("IssuePage opens the Steps tab with the t e chord", async () => {
-  const user = userEvent.setup();
+test("IssuePage opens legacy Steps links in Plan and reads the runs", async () => {
   const restore = stubIssuePage(issue);
   const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
-  const view = renderIssuePage("/issues/CORE-1/spec");
+  const view = renderIssuePage("/issues/CORE-1/steps");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    await user.keyboard("t");
-    await user.keyboard("e");
-
-    await screen.findByRole("tab", { name: "Steps", selected: true });
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/steps");
-    await screen.findByText("No step of this issue has run in Legion.");
+    await screen.findByRole("tab", { name: "Plan", selected: true });
+    expect(screen.queryByRole("tab", { name: "Steps" })).toBeNull();
+    await screen.findByRole("region", { name: "Other task runs empty state" });
     expect(steps).toHaveBeenCalledWith("CORE-1");
   } finally {
     view.unmount();
@@ -1880,7 +1733,7 @@ test("IssuePage opens the Steps tab with the t e chord", async () => {
   }
 });
 
-test("IssuePage stops the Steps tab's reads while another tab is shown, and restarts them when Steps is", async () => {
+test("IssuePage stops reading runs while Plan is hidden and catches up when it opens again", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const restore = stubIssuePage(issue);
@@ -1888,7 +1741,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
     const view = renderIssuePage("/issues/CORE-1/steps");
     try {
       await tick(0);
-      expect(screen.getByRole("tab", { name: "Steps", selected: true })).toBeDefined();
+      expect(screen.getByRole("tab", { name: "Plan", selected: true })).toBeDefined();
       expect(steps).toHaveBeenCalledTimes(1);
 
       await user.click(screen.getByRole("tab", { name: "Activity" }));
@@ -1898,7 +1751,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
       await tick(600_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left);
 
-      await user.click(screen.getByRole("tab", { name: "Steps" }));
+      await user.click(screen.getByRole("tab", { name: "Plan" }));
       await tick(300_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left + 7);
     } finally {
@@ -1951,6 +1804,35 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
     expect(getMyStateSpy).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getIssueSpy.mockRestore();
+    getMyStateSpy.mockRestore();
+  }
+});
+
+test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
+  const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
+    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+  });
+  try {
+    for (const path of [
+      "/issues/CORE-1/threads",
+      "/issues/CORE-1/threads/0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30",
+    ]) {
+      const view = renderIssuePage(path);
+      try {
+        await screen.findByRole("heading", { name: "Page not found" });
+        expect(
+          screen.queryByRole("tablist", { name: "Issue detail" }),
+          `today's page draws its tabs at ${path}`
+        ).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+    expect(getIssueSpy, "today's page read the issue at a Threads address").not.toHaveBeenCalled();
+    expect(getMyStateSpy).not.toHaveBeenCalled();
+  } finally {
     getIssueSpy.mockRestore();
     getMyStateSpy.mockRestore();
   }
@@ -2018,7 +1900,7 @@ const ANSWERED = coverageAnswer([
   coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
 ]);
 
-const COVERAGE_KEY = issueCoverageQuery("CORE-1").queryKey;
+const COVERAGE_KEY = issueCoverageQuery("CORE-1", false).queryKey;
 
 type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
 

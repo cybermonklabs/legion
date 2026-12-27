@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The daemon records whose review a review-App review is, and decides from that record, not from a review footer.
+  The daemon records whose review a review-App review is, so no review footer says it.
   `POST /legion/v1/reviews/submit` (`grantId`, `event` of `approve`, `request_changes` or
   `comment`, `body`, optional reviewed `head`, inline `comments` and `pullRequest`) posts the review
   as the review App on the pull request of the grant's task, a link the task works, or the side

@@ -461,20 +461,16 @@ func settled(cluster *natsgo.ClusterInfo, n int) bool {
 
 func AwaitSettledStream(t testing.TB, js natsgo.JetStreamContext, stream string) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfoWithin(t, fmt.Sprintf("stream %s to settle", stream),
-		func(ctx context.Context) (*natsgo.StreamInfo, error) {
-			return js.StreamInfo(stream, natsgo.Context(ctx))
-		},
+	return awaitInfo(t, fmt.Sprintf("stream %s to settle", stream),
+		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
 		func(info *natsgo.StreamInfo) bool { return settled(info.Cluster, info.Config.Replicas) },
 		describeStream)
 }
 
 func AwaitStreamCopies(t testing.TB, js natsgo.JetStreamContext, stream string, n int) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfoWithin(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
-		func(ctx context.Context) (*natsgo.StreamInfo, error) {
-			return js.StreamInfo(stream, natsgo.Context(ctx))
-		},
+	return awaitInfo(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
+		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
 		func(info *natsgo.StreamInfo) bool { return info.Config.Replicas == n && settled(info.Cluster, n) },
 		describeStream)
 }
@@ -486,9 +482,9 @@ func AwaitStreamCopiesWithin(t testing.TB, js natsgo.JetStreamContext, stream st
 
 func AwaitConsumerCopies(t testing.TB, js natsgo.JetStreamContext, stream, consumer string, n int) *natsgo.ConsumerInfo {
 	t.Helper()
-	return awaitInfoWithin(t, fmt.Sprintf("consumer %s of %s to hold %d settled copies", consumer, stream, n),
-		func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(stream, consumer, natsgo.Context(ctx))
+	return awaitInfo(t, fmt.Sprintf("consumer %s of %s to hold %d settled copies", consumer, stream, n),
+		func() (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, consumer, natsgo.MaxWait(readWait))
 		},
 		func(info *natsgo.ConsumerInfo) bool { return settled(info.Cluster, n) },
 		describeConsumer)
@@ -496,10 +492,8 @@ func AwaitConsumerCopies(t testing.TB, js natsgo.JetStreamContext, stream, consu
 
 func AwaitStreamLeader(t testing.TB, js natsgo.JetStreamContext, stream, not string) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfoWithin(t, fmt.Sprintf("stream %s to have a leader other than %q that takes writes", stream, not),
-		func(ctx context.Context) (*natsgo.StreamInfo, error) {
-			return js.StreamInfo(stream, natsgo.Context(ctx))
-		},
+	return awaitInfo(t, fmt.Sprintf("stream %s to have a leader other than %q that takes writes", stream, not),
+		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
 		func(info *natsgo.StreamInfo) bool {
 			return leaderServes(info.Cluster, info.Config.Replicas) && info.Cluster.Leader != not
 		},
@@ -565,15 +559,6 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 	t.Helper()
 	return until(t, boundOf(t), what, func() (infoRead[T], bool) {
 		info, err := read()
-		return infoRead[T]{info: info, err: err, describe: describe}, err == nil && done(info)
-	}).info
-}
-
-func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context) (*T, error), done func(*T) bool, describe func(*T) string) *T {
-	t.Helper()
-	ctx, limit := Context(t), NewReadLimit()
-	return until(t, boundOf(t), what, func() (infoRead[T], bool) {
-		info, err := ReadWithin(ctx, limit, read)
 		return infoRead[T]{info: info, err: err, describe: describe}, err == nil && done(info)
 	}).info
 }

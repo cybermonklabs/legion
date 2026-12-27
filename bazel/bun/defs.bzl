@@ -40,7 +40,7 @@ service_test (or a timed_service_test around `<name>_service`, with a deadline) 
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
 runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 (//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres, postgres_pg_stat and postgres_commit_ts services, at one iteration,
+client requires; the postgres, postgres17, postgres_pg_stat and postgres_commit_ts services, at one iteration,
 are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
@@ -275,7 +275,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
-    for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
+    for service in ["postgres", "postgres17", "postgres_pg_stat", "postgres_commit_ts"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
@@ -459,9 +459,9 @@ def bun_script_test(
       data: every file the step reads.
       script: the package.json script; the target's name when None.
       bun_args: arguments after the script's name.
-      command: the step's own command, in place of `bun run <script>`: `bun x --no-install tsgo ...`
-        for a step that is no script of a manifest, `bash <script>` for one of several commands. A
-        first word `bun` runs the pinned Bun.
+      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
+        that is no script of a manifest, `bash <script>` for one of several commands. A first
+        word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
@@ -486,11 +486,15 @@ def bun_script_test(
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
+def _bun_build_memory_2700(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2700}
+
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
+    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 

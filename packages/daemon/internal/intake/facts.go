@@ -553,6 +553,7 @@ type DispatchCheckState struct {
 	Roles           []string
 	Results         []string
 	CICase          string
+	FailedCIRunIDs  []int64
 	Serial          int64
 }
 
@@ -629,7 +630,9 @@ type OwedPass struct {
 
 func (OwedPass) namedIssue() (string, bool) { return "", false }
 
-type ProjectResumed struct{}
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
@@ -1511,10 +1514,6 @@ type IssueLinks struct {
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
-type CutoverMergerRepair struct{}
-
-func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
-
 type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
@@ -1599,17 +1598,7 @@ const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
 )
-
-type PodBackstopDue struct {
-	ID    int64
-	Issue string
-	Claim claim.Token
-	Role  claim.Role
-}
-
-func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
 type OlderPluginTask struct {
 	Issue string
@@ -1875,7 +1864,6 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
-	var reread []record.LaunchKey
 	for attempt := 1; ; {
 		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
 		var refused *pullRequestKeyNotHeld
@@ -1884,15 +1872,6 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			slog.Warn("intake: a fact recorded a pull request it did not name; its attempt was refused with nothing written, and it runs again with that pull request's key taken before its handlers",
 				"source", source, "event_id", eventID, "repo", refused.repo(), "number", refused.number)
 			unnamed = append(unnamed, PullRequestLink{Repo: refused.repo(), Number: refused.number})
-			continue
-		}
-		var needed *ReadsNeeded
-		if errors.As(err, &needed) && !joins &&
-			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
-			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
-				"source", source, "event_id", eventID, "launches", needed.Keys)
-			ctx = needed.read(ctx, needed.Keys)
-			reread = append(reread, needed.Keys...)
 			continue
 		}
 		var held *KeptReviewHold

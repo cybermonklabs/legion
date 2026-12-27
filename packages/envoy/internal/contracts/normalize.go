@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -1337,7 +1338,12 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
 		}
-		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
+		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
+		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
+			if repository, present := head["repo"]; present && repository == nil {
+				data["head_repo_deleted"] = "true"
+			}
+		}
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
 			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
 			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
@@ -1473,6 +1479,16 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+func addPullRequestBody(data map[string]string, repo, body string) {
+	addCappedBody(data, body, maxEnvelopeTextRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if inputs := prtext.ReadBody(repo, body).Encode(); utf8.RuneCountInString(inputs) <= maxEnvelopeInputsRunes {
+		data["body_inputs"] = inputs
 	}
 }
 
@@ -1621,42 +1637,23 @@ func slackPayload(body map[string]any, text string) string {
 	files := slackEventSlice(event, message, "files")
 	if len(files) > 0 {
 		data["file_count"] = strconv.Itoa(len(files))
+		var filePairs []string
+		for _, file := range files {
+			if len(filePairs) == 10 {
+				break
+			}
+			fileData := mapValue(file)
+			if fileData == nil {
+				continue
+			}
+			filePairs = append(filePairs, stringValue(fileData["name"])+"|"+stringValue(fileData["filetype"]))
+		}
+		data["files"] = strings.Join(filePairs, ",")
 	}
 	if attachments := slackEventSlice(event, message, "attachments"); len(attachments) > 0 {
 		data["attachment_count"] = strconv.Itoa(len(attachments))
 	}
-	payload := make(map[string]any, len(data)+1)
-	for key, value := range payloadStrings(data) {
-		payload[key] = value
-	}
-	if listed := slackFiles(files); len(listed) > 0 {
-		payload["files"] = listed
-	}
-	out, _ := json.Marshal(payload)
-	return string(out)
-}
-
-func slackFiles(files []any) []map[string]string {
-	var listed []map[string]string
-	for _, file := range files {
-		if len(listed) == 10 {
-			break
-		}
-		fileData := mapValue(file)
-		if fileData == nil {
-			continue
-		}
-		entry := payloadStrings(map[string]string{
-			"id":          stringValue(fileData["id"]),
-			"name":        stringValue(fileData["name"]),
-			"mimetype":    stringValue(fileData["mimetype"]),
-			"url_private": stringValue(fileData["url_private"]),
-		})
-		if len(entry) > 0 {
-			listed = append(listed, entry)
-		}
-	}
-	return listed
+	return payloadJSON(data)
 }
 
 func slackMessage(event map[string]any) map[string]any {
@@ -1868,23 +1865,22 @@ func slackFilesSuffix(files []any) string {
 }
 
 func payloadJSON(data map[string]string) string {
-	out, _ := json.Marshal(payloadStrings(data))
-	return string(out)
-}
-
-func payloadStrings(data map[string]string) map[string]string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
 			continue
 		}
 		limit := maxEnvelopeTextRunes
-		if key == "body" {
+		switch key {
+		case "body":
 			limit = maxEnvelopeBodyRunes
+		case "body_inputs":
+			limit = maxEnvelopeInputsRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
-	return data
+	out, _ := json.Marshal(data)
+	return string(out)
 }
 
 func nested(body map[string]any, keys ...string) any {
@@ -1974,6 +1970,8 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 const maxEnvelopeTextRunes = 2048
 
 const maxEnvelopeBodyRunes = 48 << 10
+
+const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

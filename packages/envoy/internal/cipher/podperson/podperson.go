@@ -33,7 +33,6 @@ const SandboxKind = "Sandbox"
 // move is a different annotation, which the broker never reads.
 const RecordedSessionAnnotation = "agent-session/recorded-omp-session"
 
-const movePriorRegistrationAnnotation = "agent-session/move-prior-registration"
 const RosterSetting = "BROKER_PERSON_ROSTER_GROUPS"
 
 const TrialNamespace = "trial"
@@ -60,11 +59,10 @@ type Pod struct {
 	UID               string
 	Labels            map[string]string
 	CreationTimestamp string
-	OwnerReferences   []OwnerReference
+	OwnerReferences   []podOwner
 }
 
-// OwnerReference is one owner reference of a pod's metadata, as the API server answers it.
-type OwnerReference struct {
+type podOwner struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
@@ -187,7 +185,7 @@ func SessionName(podUID string) string {
 }
 
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil, nil, false)
+	return p.personOfPod(ctx, token, pod, nil, nil)
 }
 
 // PersonOfPodForExchange returns the same person decision, with the pod's Sandbox and the session
@@ -195,21 +193,15 @@ func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.Po
 // controller reference authoritative and the cluster proves both.
 func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
 	var sandbox identity.SandboxAssignment
-	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox, false)
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox)
 	return person, sandbox, err
 }
 
-// PersonOfPodWithSnapshot is PersonOfPodForExchange held to snapshot, the roster reading the
-// pod's login took. A person's pod's enrollment asks it. Where the cluster gives no answer for the
-// pod's Sandbox, it is ErrClusterUnavailable rather than no proof, since the enrollment keeps the
-// name it is given.
-func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, identity.SandboxAssignment, error) {
-	var sandbox identity.SandboxAssignment
-	person, err := p.personOfPod(ctx, token, pod, &snapshot, &sandbox, true)
-	return person, sandbox, err
+func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
+	return p.personOfPod(ctx, token, pod, &snapshot, nil)
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment, sandboxAnswered bool) (string, error) {
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -256,40 +248,28 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
 	if sandbox != nil {
-		assigned, err := p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
-		if err != nil && sandboxAnswered {
-			return "", err
-		}
-		*sandbox = assigned
+		*sandbox = p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
 	}
 	return person, nil
 }
 
 // Admission protects controller references after the configured cutoff and permits only the
 // session watch to write the recorded-session annotation.
-func (p *Persons) assignment(ctx context.Context, held Pod, namespace string, cutoff time.Time) (identity.SandboxAssignment, error) {
+func (p *Persons) assignment(ctx context.Context, held Pod, namespace string, cutoff time.Time) identity.SandboxAssignment {
 	owner := held.controllerSandboxAfter(cutoff)
 	if owner == nil {
-		return identity.SandboxAssignment{}, nil
+		return identity.SandboxAssignment{}
 	}
 	box, err := p.Cluster.Sandbox(ctx, namespace, owner.Name)
-	switch {
-	case errors.Is(err, ErrPodNotFound):
-		return identity.SandboxAssignment{}, nil
-	case err != nil:
-		return identity.SandboxAssignment{}, fmt.Errorf("%w (the Sandbox %s/%s of the pod)", unavailable(err), namespace, owner.Name)
-	}
-	if box.APIVersion != SandboxAPIVersion || box.Kind != SandboxKind ||
+	if err != nil || box.APIVersion != SandboxAPIVersion || box.Kind != SandboxKind ||
 		box.Name != owner.Name || box.Namespace != namespace || box.UID != owner.UID || box.Deleting {
-		return identity.SandboxAssignment{}, nil
+		return identity.SandboxAssignment{}
 	}
 	session := box.Annotations[RecordedSessionAnnotation]
 	if !sessionID(session) {
-		return identity.SandboxAssignment{}, nil
+		return identity.SandboxAssignment{}
 	}
-	return identity.SandboxAssignment{
-		UID: owner.UID, Session: session, PriorRegistrationAnnotation: box.Annotations[movePriorRegistrationAnnotation],
-	}, nil
+	return identity.SandboxAssignment{UID: owner.UID, Session: session}
 }
 
 func sessionID(value string) bool {
@@ -297,7 +277,7 @@ func sessionID(value string) bool {
 	return err == nil && parsed != uuid.Nil && parsed.String() == value
 }
 
-func (p Pod) controllerSandboxAfter(cutoff time.Time) *OwnerReference {
+func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
 	if cutoff.IsZero() {
 		return nil
 	}
@@ -305,7 +285,7 @@ func (p Pod) controllerSandboxAfter(cutoff time.Time) *OwnerReference {
 	if err != nil || !created.After(cutoff) {
 		return nil
 	}
-	var owner *OwnerReference
+	var owner *podOwner
 	for i := range p.OwnerReferences {
 		ref := &p.OwnerReferences[i]
 		if !ref.Controller {

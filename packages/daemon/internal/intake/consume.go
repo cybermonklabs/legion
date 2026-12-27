@@ -24,9 +24,8 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
+
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -57,21 +56,14 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 }
 
 type ConsumerSpec struct {
-	Project       string
-	Repositories  []ghrepo.Repository
-	WakeTrustFile string
+	Project      string
+	Repositories []ghrepo.Repository
 
 	RankWatch func(key string, blockers []string) bool
 
 	Renames ghrepo.Renames
 
-	WatchedWorkflows []config.WatchedWorkflow
-	watched          watchedRuns
-
-	Alerts *alertline.Route
-
-	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
-	AckWait            time.Duration
+	AckWait time.Duration
 
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
@@ -129,10 +121,7 @@ type Consumers struct {
 
 	wake jetstream.Consumer
 
-	names       consumerNaming
-	projectWake atomic.Pointer[projectWake]
-	// Boot and the project wake loop set this only after finding no committed record.
-	waitingForWakeTrustMount bool
+	names consumerNaming
 
 	progress struct{ dispatch, github, wake *consumerProgress }
 
@@ -209,9 +198,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
-	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo()); err != nil {
-		spec.Logger.Error("intake: project wake intake refused", "error", err)
-	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
 	return consumers, nil
@@ -324,14 +310,9 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
-	watched := spec.watched.filters(repositories)
-	filters := watched
-	if len(repositories) > 0 || len(watched) == 0 {
-		filters = append(githubFilters(repositories), watched...)
-	}
 	return jetstream.ConsumerConfig{
 		Durable:        githubConsumerName(spec.Project),
-		FilterSubjects: filters,
+		FilterSubjects: githubFilters(repositories),
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
@@ -358,8 +339,7 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 }
 
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created,
-		projectWake: c.projectWake.Load, js: c.js}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
 }
 
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
@@ -407,26 +387,6 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
-	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
-		current, err := js.Stream(ctx, notificationStream)
-		if err != nil {
-			return nil, err
-		}
-		floor, err := wakeFloor(ctx, pool, current.CachedInfo(), config.Durable)
-		if err != nil {
-			return nil, err
-		}
-		if floor > 0 {
-			config.OptStartSeq = max(floor+1, config.OptStartSeq)
-			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
-		}
-	}
-	if config.OptStartSeq > 0 {
-		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
-			return nil, err
-		}
-		return stream.CreateConsumer(ctx, config)
-	}
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
 		return nil, err
@@ -613,9 +573,6 @@ func (p *consumerProgress) lastHandled() time.Time {
 
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake}
-	if p := c.projectWake.Load(); p != nil {
-		progress = append(progress, p.progress)
-	}
 	lags := make([]ConsumerLag, len(progress))
 	var reads sync.WaitGroup
 	for i, consumer := range progress {
@@ -727,9 +684,6 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group.Go(func() error {
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
-	if c.spec.WakeTrustFile != "" {
-		group.Go(func() error { return c.runProjectWake(consumeContext, handlers) })
-	}
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
 	})
@@ -753,20 +707,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
-		if p := c.projectWake.Load(); p != nil && progress == p.progress {
-			run.projectWake = p
-			id, err := c.projectWakeEvidence(ctx, p, metadata)
-			if err != nil {
-				spec := c.spec
-				logProjectWake(ctx, spec.Logger, slog.LevelError, "intake: project wake stream could not be verified",
-					progress.name, p.subject, metadata, err)
-				if err := message.NakWithDelay(spec.NakDelay); err != nil {
-					spec.Logger.Warn("intake: give back the unverifiable project wake", "consumer", progress.name, "error", err)
-				}
-				return
-			}
-			run.wakeStreamID = id
-		}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
 		}
@@ -888,34 +828,9 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	if ownProjectWake(message.Subject(), spec.Project) &&
-		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
-		logProjectWake(ctx, spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
-			projectWakeConsumerName(spec.Project), message.Subject(), metadata, nil)
-		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
-	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
-	}
-
-	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
-	if watched && completed.Conclusion == "success" {
-		spec.watched.folds.end(completed, spec.Clock.Now)
-	}
-	if watched && completed.failed() {
-		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
-		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		var err error
-		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
-			err = spec.Alerts.Deliver(work, alert)
-		}
-		stop()
-		cancel()
-		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
-				"nak the failed watched run whose alert was not delivered", err))
-		}
 	}
 
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
@@ -1351,10 +1266,6 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	}
 	if spec.Clock == nil {
 		spec.Clock = clock.Real()
-	}
-	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
-	if spec.Alerts == nil {
-		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
 	}
 	switch spec.Names {
 	case "":

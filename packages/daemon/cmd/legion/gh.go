@@ -176,7 +176,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:                args,
-			FileArguments:       target.FileArguments,
 			Stdin:               os.Stdin,
 			Repo:                call.repository,
 			Sent:                target.Sent,
@@ -186,7 +185,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			QueryPrivateNodes:   privateNodes,
 			ProvenCheck:         ghProvenCheckSHA256,
 		})
-		defer answer.Close()
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)
 		if status, ok := signalled(beforeGh); ok {
@@ -197,10 +195,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		buffered, read = answer.Stdin, answer.Read
-		if answer.Args != nil {
-			args = answer.Args
+		if len(target.FileArguments) != 0 {
+			args, checkedFiles, err = keepGhFiles(args, target.FileArguments, answer.Files)
+			if err != nil {
+				ghroute.PrintRefusal(stderr, &leakguard.SetupFailure{What: leakguard.WhatGhCall, Why: "could not keep the checked file for gh", Err: err})
+				return 2
+			}
+			defer closeGhFiles(checkedFiles)
 		}
-		checkedFiles = answer.Files
 	}
 	var childEnv []string
 	if mode == ghVisibilityCall {

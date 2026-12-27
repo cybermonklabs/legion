@@ -82,7 +82,7 @@ function renderSpec(fake: FakeDocumentRuntime, first: Drawn) {
               owner={{ key: "CORE-1", kind: "issue" }}
               requirementCoverage={{ requirements }}
               showDiff={false}
-              user={{ kind: "user", login: "alice" }}
+              user={{ event_head: "0", kind: "user", login: "alice" }}
             />
           </MarginProvider>
         </DocumentRuntime.Provider>

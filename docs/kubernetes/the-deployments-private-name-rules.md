@@ -221,7 +221,7 @@ A gh call has these records:
   A `gh api` call's query is read so whatever spelling of GitHub's GraphQL endpoint the call names (`graphql`, `/graphql`, the API's full URL), and wherever the query comes from: a field, a file, a JSON body's `query`, or standard input named by `-F query=@-`.
   A query that does not lex is read as written.
 
-Each text that a write to a public repository sends and GitHub stores and shows is read as GitHub stores it, but a release asset's file, which is read as its bytes, and a label gh takes from the name of a file a glob pattern matched, which goes unread (the last row).
+Each text that a write to a public repository sends and GitHub stores and shows is read as GitHub stores it, but a release asset's file and a label gh takes from the name of a file a glob pattern matched, which are handled as on `main` (the last row).
 The table lists each of them, what GitHub does to it before it stores it, and the records the guard reads of it; `TestEveryTextGitHubStoresIsReadAsItIsStored` (`packages/daemon/internal/leakguard/gh_fields_test.go`) holds a row for each record the table names:
 
 | What the call sends | What GitHub stores | What the guard reads |
@@ -231,13 +231,12 @@ The table lists each of them, what GitHub does to it before it stores it, and th
 | A JSON request body sent to GitHub's REST API (`gh api --input <file>` or `--input -`) | each JSON string, its escapes decoded | `<record>, JSON <path>` and `<record>, JSON <path> (name)`, decoded |
 | A body sent to a whole URL on another host than `api.github.com`, such as a release asset uploaded to `uploads.github.com` | the bytes as sent | `<record>`, as sent, and where the body is exactly one JSON document `<record>, JSON <path>` too, decoded |
 | The file of a file option (`--body-file`, `--notes-file`, `--from-file`, and the `-F` that is one of them), and the file of a field's `@<path>` (`-F <name>=@<path>`, `--field <name>=@<path>`) but a GraphQL query's, which its own row covers | the text as written | the file's path, labelling its text as written |
-| The dotenv file of `--env-file` (`-f`), the JSON file of `--recover`, and the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add` | the values, the title and body, or the key | the file's path, labelling its text as written, and for a `--recover` file each JSON string too, decoded (`<path>, JSON <path>`); like any file, one over 1 MiB is refused |
 | A `gh api` endpoint's path | the path, its percent-escapes decoded | `the gh call's argument <i>, path`, decoded, beside the argument as written |
 | Each pair of a `gh api` endpoint's query | the value, its percent-escapes decoded and a `;` in it kept | `the gh call's argument <i>, query <key>`, decoded with its `;`; a pair whose key or value does not decode is read only as written, in the argument |
 | Each key of a `gh api` endpoint's query | the key, its percent-escapes decoded, where GitHub merges the query into the request's parameters (not measured) | `the gh call's argument <i>, query <key> (name)`, decoded; a pair whose key or value does not decode is read only as written, in the argument |
 | A GraphQL query (a `query` field, a file, a JSON body's `query`, or `-F query=@-`) | each string literal, its escapes decoded | `<record>, GraphQL string <k>`, decoded |
 | The inputs of `gh workflow run --json`, on standard input | each input's JSON string, its escapes decoded | `the gh call's standard input, JSON <path>`, decoded |
-| A release asset of `gh release upload` or `gh release create` | the file's bytes, its name and its label | each argument as written, so an asset's path or `#label` written in an argument is read and refused as any argument is; and the kept copy of the asset's file, whole, its bytes as they are, labelled by the asset's path; an asset of more than 1,048,576 line feeds is refused before the scan, whatever the rules, because gitleaks indexes each line feed of a scan in which a rule matches, about 40 bytes each; the scan of one asset stops after 2 minutes, and the call is then refused; a label gh takes from the name of a file a glob pattern matched is in no argument and goes unread; the shared check reads the call's arguments too |
+| A release asset of `gh release upload` or `gh release create` | the file's bytes, its name and its label | as on `main`: each argument as written, so an asset's path or `#label` written in an argument is read and refused as any argument is; the rule pass opens no asset's file, and a label gh takes from the name of a file a glob pattern matched is in no argument and goes unread; the shared check reads the call's arguments too |
 
 A text that `legion leak-check text` checks has two records, `the title` (its first line) and `the body` (the rest).
 A path rule reads only a record's path, and only a pushed file's records carry one: its added or renamed path and each of its added lines.
@@ -262,10 +261,9 @@ The match is cut at 200 bytes.
 The line is a window of at most 120 bytes on each side of the match shown.
 `…` marks each cut.
 A path rule's finding stands on no line, and reads `<record>: <description>: matched the path`.
-A refusal of a `gh secret` call prints no matched byte: each of its lines reads `<record>: <description>: matched [redacted] on line <n>`, as the shared check masks a credential.
 A report shows at most 40 lines, and then `… and <k> more matches not shown`.
-Any other report masks nothing it shows.
-It shows the text because the agent that would make the write wrote it, so nothing in it is hidden from that agent; a secret's value is masked all the same, because a refusal's text can reach a log or a transcript the secret must not.
+The report masks nothing it shows.
+It shows the text because the agent that would make the write wrote it, so nothing in it is hidden from that agent.
 This repository's public CI never prints the guard's report.
 
 **What the boot and a role say.**

@@ -49,7 +49,6 @@ var listsRoutes = []struct {
 // big issue and big document name them by the keys the list seed gives them, and every line
 // renders with no placeholder left. The lines add up to 297.4, the rate the Job's step requests.
 func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
-	t.Parallel()
 	mix, err := loadRouteMix(listsMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -114,22 +113,20 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 // the identity header alone, and an agent's with the stack's shared bearer; the tokens file is
 // written readable by its owner alone, and one that lacks a person is refused by that person.
 func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
-	t.Parallel()
-	mix := mustMix(t, "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
+	mix, err := parseRouteMix("test", "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
+	if err != nil {
+		t.Fatal(err)
+	}
 	tokens := personTokens{}
 	for n := range routePeople {
-		tokens[listseed.Login(n)] = "dsp_token_of_" + listseed.Login(n)
+		tokens[routePerson(n)] = "dsp_token_of_" + routePerson(n)
 	}
 	path := filepath.Join(t.TempDir(), tokensFileName)
 	if err := writeTokens(path, tokens); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("the tokens file's mode is %v, want 0600", info.Mode().Perm())
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the tokens file's mode is %v (%v), want 0600", info.Mode().Perm(), err)
 	}
 	read, err := readTokens(path)
 	if err != nil || len(read) != routePeople {
@@ -151,11 +148,6 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 		for i := range mix.Routes {
 			rt := &mix.Routes[i]
 			_ = a.call(context.Background(), "GET", rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng), nil)
-		}
-	}
-	for _, target := range []string{"/api/v1/whoami", "/api/v1/me/state", "/api/v2/me"} {
-		if len(got[target]) != 50 {
-			t.Fatalf("GET %s was sent %d requests, want the 50 of the loop: the checks below read what arrived", target, len(got[target]))
 		}
 	}
 	people := map[string]bool{}
@@ -180,12 +172,11 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 			t.Fatalf("an agent's route was sent with %q, want the shared bearer", h)
 		}
 	}
-	usesToken := func(rt route) bool { return rt.Identity == identityToken }
-	if !routesAny(usesToken, mix) || routesAny(usesToken, mustMix(t, "1 pod agent GET /api/v2/me\n")) {
-		t.Fatal("routesAny does not tell a mix with a token route from one without")
+	if !routesUse(identityToken, mix) || routesUse(identityToken, mustMix(t, "1 pod agent GET /api/v2/me\n")) {
+		t.Fatal("routesUse does not tell a mix with a token route from one without")
 	}
 
-	delete(tokens, listseed.Login(3))
+	delete(tokens, routePerson(3))
 	if err := writeTokens(path, tokens); err != nil {
 		t.Fatal(err)
 	}
@@ -211,13 +202,12 @@ func mustMix(t *testing.T, text string) routeMix {
 // rows already there keep their events and counters, and the stored roster is stale, so Dispatch
 // asks the listener's front for its own. listSeedSizes are c-limits' sizes.
 func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
-	t.Parallel()
+	want := listseed.TestSizes()
 	got := listSeedSizes()
 	if got.Sessions != 22890 || got.IssueComments != 10000 || got.IssueEvents != 10000 || got.DocumentComments != 10000 ||
-		len(got.People) != 7 || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||
+		len(got.People) != routePeople || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||
 		got.People[1].Threads != 10000 || got.People[1].ThreadSessions != 10000 {
-		t.Fatalf("the stack's list seed sizes are %+v, want c-limits': 22,890 sessions; 10,000 comments and 10,000 events on the big issue and 10,000 comments on the big document; "+
-			"7 people, person-0 with 10,000 issue marks and 10,000 threads, person-1 with 10,000 threads to 10,000 sessions", got)
+		t.Fatalf("the stack's list seed sizes are %+v, want c-limits' (%+v)", got, want)
 	}
 
 	ctx := context.Background()

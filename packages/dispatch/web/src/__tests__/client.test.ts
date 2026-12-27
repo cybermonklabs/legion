@@ -12,7 +12,6 @@ import {
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
-  isDeliveryNotConfigured,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
@@ -1316,7 +1315,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
-    ["Dispatch-Web-Capabilities", "document-delete"],
+    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1334,7 +1333,10 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
-  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
+  const capabilities: [string, string] = [
+    "Dispatch-Web-Capabilities",
+    "document-delete,send-at-commit",
+  ];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
@@ -1564,14 +1566,6 @@ test(
       ).fetch
     );
     const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);
-    const deliveryUnset = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          { error: "delivery is not configured", code: "DELIVERY_NOT_CONFIGURED" },
-          { status: 404 }
-        )
-      ).fetch
-    );
     const referencesTimeout = createApiClient(
       stubFetch(() =>
         Response.json(
@@ -1601,7 +1595,6 @@ test(
       featureOffError,
       documentSchemaError,
       serverErrorResult,
-      deliveryUnsetError,
       referencesTimeoutError,
       searchTimeoutError,
     ] = await Promise.all([
@@ -1609,7 +1602,6 @@ test(
       featureOff.getCredentialGrants().catch((error: unknown) => error),
       documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
       serverError.whoAmI().catch((error: unknown) => error),
-      deliveryUnset.getDeliveryRun(7).catch((error: unknown) => error),
       referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
       searchTimeout.search("astrolabe").catch((error: unknown) => error),
     ]);
@@ -1619,8 +1611,6 @@ test(
     expect(isRetryableQueryError(featureOffError)).toBe(false);
     expect(isRetryableQueryError(documentSchemaError)).toBe(false);
     expect(isRetryableQueryError(serverErrorResult)).toBe(true);
-    expect(isDeliveryNotConfigured(deliveryUnsetError)).toBe(true);
-    expect(isRetryableQueryError(deliveryUnsetError)).toBe(false);
     expect(isReferencesTimeout(referencesTimeoutError)).toBe(true);
     expect(isRetryableQueryError(referencesTimeoutError)).toBe(false);
     expect(isSearchTimeout(searchTimeoutError)).toBe(true);

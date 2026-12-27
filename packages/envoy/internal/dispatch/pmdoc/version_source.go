@@ -7,8 +7,8 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type SourceBlock struct {
@@ -24,7 +24,7 @@ type TypedSource struct {
 }
 
 func VersionSource(markdown string) ([]SourceBlock, error) {
-	normalized := lineending.ToLF(markdown)
+	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
 	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
@@ -33,6 +33,27 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 		return nil, err
 	}
 	return blocks, nil
+}
+
+func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err error) {
+	defer recoverPanic(&found, &err, "finding typed blocks in stored markdown")
+	unmarked, _ := text.WithoutLeadingMark(LineFeeds(markdown))
+	source := []byte(nulAsReplacement(unmarked))
+	_, rest, unclosed := parseFrontmatterBlock(source)
+	root, _, _, err := storedVersionReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	if err != nil {
+		return false, err
+	}
+	err = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			if directive, ok := node.(*typedDirective); ok && directive.Name == blockType {
+				found = true
+				return ast.WalkStop, nil
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return found, err
 }
 
 var storedVersionReader = markdownReader{md: blockReader.md, stored: true}

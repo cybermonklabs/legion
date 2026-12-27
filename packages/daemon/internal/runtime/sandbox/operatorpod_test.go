@@ -71,29 +71,28 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		return "provider_keys names " + name + ", a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key"
 	}
 	const (
-		byRuntime    = "Legion's runtime sets in every pod"
-		byImage      = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
-		byIdentity   = "every launch sets (the git identity the role's GitHub App commits as)"
-		byRoles      = "every launch sets (the identities of the issue's roles, which the push step reads)"
-		byEnvoy      = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
-		bySessions   = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
-		byStore      = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
-		byOverlays   = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
-		byOperator   = "runtime.kubernetes.pod.env sets"
-		byController = "Legion's runtime sets for the controller it launches, from the project's slack_channels alone"
-		byClaude     = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
-		byBroker     = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byProbe      = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
-		byLauncher   = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
+		byRuntime  = "Legion's runtime sets in every pod"
+		byImage    = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
+		byIdentity = "every launch sets (the git identity the role's GitHub App commits as)"
+		byRoles    = "every launch sets (the identities of the issue's roles, which the push step reads)"
+		byEnvoy    = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
+		bySessions = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
+		byStore    = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
+		byOverlays = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
+		byOperator = "runtime.kubernetes.pod.env sets"
+		byClaude   = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
+		byBroker   = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
+		byResume   = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
+		byProbe    = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
+		byLauncher = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
-		name        string
-		pod         Pod
-		keys        map[string]string
-		exchange    PodExchange
-		want        string
-		wantDetails []string
+		name     string
+		pod      Pod
+		keys     map[string]string
+		exchange PodExchange
+		want     string
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the pod's PATH", pod: env("PATH", "/usr/bin"), want: envSets("PATH", byRuntime)},
@@ -103,10 +102,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("CLAUDE_CODE_DISABLE_CRON", byClaude)},
 		{name: "Claude Code's background tasks", pod: env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")},
 		{name: "an operator's Claude Code setting", pod: env("CLAUDE_CODE_USE_FOUNDRY", "1")},
-		{name: "the Oh My Pi exclusive session setting", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
-			want: envSets("OMP_SESSION_EXCLUSIVE", ""), wantDetails: []string{"ID", "fresh", "resum"}},
-		{name: "a provider key for the Oh My Pi exclusive session setting", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
-			want: "provider_keys names OMP_SESSION_EXCLUSIVE, which ", wantDetails: []string{"ID", "fresh", "resum"}},
+		{name: "what holds a resumed Oh My Pi to its session", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
+			want: envSets("OMP_SESSION_EXCLUSIVE", byResume)},
+		{name: "a provider key for what holds a resumed Oh My Pi to its session", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
+			want: keyNames("OMP_SESSION_EXCLUSIVE", byResume)},
 		{name: "the image's HOME", pod: env("HOME", "/tmp/elsewhere"), want: envSets("HOME", byImage)},
 		{name: "the AWS CLI CA bundle", pod: env("AWS_CA_BUNDLE", "/tmp/roots.pem"), want: envSets("AWS_CA_BUNDLE", byImage)},
 		{name: "the image's profile", pod: env("OMP_PROFILE", "other"), want: envSets("OMP_PROFILE", byImage)},
@@ -127,10 +126,11 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
+		{name: "the type of a role's step", pod: env(runtime.RoleTypeVariable, "testing"),
+			want: envSets(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
+			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
-		{name: "the controller's Slack channels", pod: env("LEGION_SLACK_CHANNELS", "C00000001"), want: envSets("LEGION_SLACK_CHANNELS", byController)},
-		{name: "a provider key for the controller's Slack channels", keys: map[string]string{"LEGION_SLACK_CHANNELS": "channels"},
-			want: keyNames("LEGION_SLACK_CHANNELS", byController)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
 			want: keyNames("LEGION_IMAGE_PROBE_RUN", byProbe)},
@@ -246,16 +246,6 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
 			switch {
-			case len(tc.wantDetails) != 0:
-				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
-					t.Fatalf("CheckPod = %v, want refusal starting with %q", err, tc.want)
-				}
-				reason := strings.TrimPrefix(err.Error(), tc.want)
-				for _, detail := range tc.wantDetails {
-					if !strings.Contains(reason, detail) {
-						t.Errorf("CheckPod refusal reason %q does not explain %q", reason, detail)
-					}
-				}
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
 			case tc.want != "" && (err == nil || err.Error() != tc.want):

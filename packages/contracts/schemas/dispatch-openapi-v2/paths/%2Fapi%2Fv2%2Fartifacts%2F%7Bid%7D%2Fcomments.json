@@ -42,15 +42,6 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -61,15 +52,6 @@
       },
       "200": {
         "description": "OK",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -79,34 +61,33 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
       },
       "400": {
         "description": "Bad Request",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
@@ -190,15 +171,6 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -209,15 +181,6 @@
       },
       "201": {
         "description": "Created",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -228,15 +191,6 @@
       },
       "400": {
         "description": "Bad Request",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -254,15 +208,6 @@
       },
       "409": {
         "description": "Conflict",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -272,6 +217,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 }
               ]
             }

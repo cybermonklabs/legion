@@ -1,14 +1,13 @@
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
-import {
-  type AgentInterruptNoAnswerCause,
-  AgentInterruptNoAnswerResponseSchema,
-  type AskThreadPage,
-  type AskThreadRow,
-  type CommentThreadPage,
-  type GitHubSnippetRead,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
+import type {
+  AgentInterruptNoAnswerCause,
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  GitHubSnippetRead,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -25,6 +24,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
+  readAgentInterruptNoAnswerCause,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -42,6 +42,7 @@ import {
   DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -191,8 +192,7 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
-    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
-    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
+    this.stopNoAnswerCause = readAgentInterruptNoAnswerCause(payload);
   }
 }
 
@@ -375,12 +375,6 @@ export function isCredentialFeatureOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FEATURE_OFF";
 }
 
-export function isDeliveryNotConfigured(error: unknown): boolean {
-  return (
-    error instanceof ApiError && error.status === 404 && error.code === "DELIVERY_NOT_CONFIGURED"
-  );
-}
-
 export function isDocumentSchemaError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_SCHEMA";
 }
@@ -455,7 +449,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
+type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -478,7 +472,6 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
-    !isDeliveryNotConfigured(error) &&
     !isArtifactDeleted(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
@@ -1118,7 +1111,10 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITY_DOCUMENT_DELETE],
+        [
+          DISPATCH_WEB_CAPABILITIES_HEADER,
+          `${WEB_CAPABILITY_DOCUMENT_DELETE},${WEB_CAPABILITY_SEND_AT_COMMIT}`,
+        ],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
@@ -1503,6 +1499,18 @@ export class DispatchApiClient {
     return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
+  getGoingCapability() {
+    return this.read("/api/v1/going/capability", {});
+  }
+
+  createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/going-requests", {}, input, bounds);
+  }
+
+  cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
+    return this.put("/api/v2/going-requests/{id}/cancellation", { id }, { reason }, bounds);
+  }
+
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
     return this.read(
       "/api/v1/projects/{key}/related",
@@ -1543,12 +1551,12 @@ export class DispatchApiClient {
     return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
   }
 
-  getIssueResults(key: string) {
-    return this.read("/api/v1/issues/{key}/results", { key });
+  getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
+    return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
   }
 
-  getIssueCoverage(key: string) {
-    return this.read("/api/v1/issues/{key}/coverage", { key });
+  getIssueCoverage(key: string, trees = true) {
+    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v1/priorities", "get"> = {}) {
@@ -1577,18 +1585,6 @@ export class DispatchApiClient {
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
-  }
-
-  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
-    return this.read(
-      "/api/v2/projects/{key}/delivery",
-      { key },
-      window === undefined ? {} : { from: window.from, to: window.to }
-    );
-  }
-
-  getProjectPipeline(key: string, at?: string) {
-    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
   }
 
   getSessionAskCounts() {
@@ -1694,7 +1690,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { order: "activity", ...query }
+      { ...query, order: "activity" }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -1790,7 +1786,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { order: "activity", ...query },
+      { ...query, order: "activity" },
       { signal }
     );
     if (!Array.isArray(answer)) return answer;
@@ -1925,14 +1921,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessage,
-      { id, key },
-      undefined,
-      press,
-      signal
-    );
+  getMessage(key: string, id: string) {
+    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
   }
 
   getMessageThread(id: string) {
@@ -2291,10 +2281,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliveryRun(id: number) {
-    return this.read("/api/v1/delivery/runs/{id}", { id: String(id) });
-  }
-
   getDeliverySettings() {
     return this.read("/api/v1/settings/delivery", {});
   }
@@ -2318,25 +2304,6 @@ export class DispatchApiClient {
 
   async deleteLegionDaemon(project: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/projects/{key}/legion/daemon", { key: project }, bounds);
-  }
-
-  createDeliverySessionGroup(
-    input: Body<"/api/v1/delivery/session-groups", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/delivery/session-groups", {}, input, bounds);
-  }
-
-  updateDeliverySessionGroup(
-    id: string,
-    input: Body<"/api/v1/delivery/session-groups/{id}", "patch">,
-    bounds: WriteBounds
-  ) {
-    return this.patch("/api/v1/delivery/session-groups/{id}", { id }, input, bounds);
-  }
-
-  async deleteDeliverySessionGroup(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/delivery/session-groups/{id}", { id }, bounds);
   }
 
   getIssueSubscribers(key: string) {

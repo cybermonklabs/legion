@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -57,7 +57,8 @@ type stepRecordInput struct {
 
 type stepWriteInput struct {
 	stepRecordInput
-	EndCommit *string `json:"end_commit"`
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
 }
 
 type stepAnswerInput struct {
@@ -121,6 +122,7 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := input.write()
+	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
@@ -149,7 +151,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
+		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }

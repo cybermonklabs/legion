@@ -344,7 +344,6 @@ func TestV2LogPositions(t *testing.T) {
 			"GET /api/v2/me/threads":                {Field: "dismissed_at,thread_id", Type: "time,id"},
 			"GET /api/v2/comments/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
 			"GET /api/v2/messages/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
-			"GET /api/v2/agents":                    {Field: "last_seen,session_id", Type: "time,id"},
 		} {
 			entry, listed := entries[route]
 			switch {

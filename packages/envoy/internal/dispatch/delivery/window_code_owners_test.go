@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -543,8 +544,17 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 		t.Fatalf("the pass with every list refused failed: %v", err)
 	}
 	requireSlowFilesRead(t, r, "the pass with every list refused", "acme/widgets", nil, []int{7, 8})
+	fake := r.clock.(*clocktest.Fake)
+	end := fake.Now().Add(25 * time.Second)
 	g.mu.Lock()
 	g.filesRefused = nil
+	g.slowFiles = func(number int) {
+		if number == 8 {
+			if left := end.Sub(fake.Now()); left > 0 {
+				fake.Advance(min(10*time.Second, left))
+			}
+		}
+	}
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 25*time.Second)
@@ -552,6 +562,9 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	var cost windowPassCost
 	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
 		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
+	}
+	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read context ended with %v, want its deadline", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)
 	requireSlowFilesRead(t, r, "the file reads cut at #8", "acme/widgets", []int{7}, []int{8})

@@ -86,7 +86,7 @@ func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
 	bound := errors.New("the pass is at its bound")
 	pages := 0
 	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap, githubapp.WorkflowRunsPageSize,
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap,
 		func() error {
 			pages++
 			if pages > 1 {
@@ -777,12 +777,13 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
-	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7}
+	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
+		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC)}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}
 	last := artifacts[artifactsPageSize]
-	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
+	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 || last.HeadSHA != "" {
 		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
 	}
 }
@@ -1160,7 +1161,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
-	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, nil, func(_ time.Time, window []FetchedRun) error {
+	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, nil, func(_ time.Time, window []FetchedRun) error {
 		runs = append(runs, window...)
 		return nil
 	})

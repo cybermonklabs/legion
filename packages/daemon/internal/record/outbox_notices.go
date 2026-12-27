@@ -14,58 +14,67 @@ import (
 )
 
 type Notice struct {
-	Kind             NoticeKind      `json:"kind"`
-	Role             claim.Role      `json:"role,omitempty"`
-	TreeGeneration   uint64          `json:"treeGeneration,omitempty"`
-	Claim            claim.Token     `json:"claim,omitempty"`
-	Phase            phase.Phase     `json:"phase,omitempty"`
-	Summary          string          `json:"summary,omitempty"`
-	Verdict          string          `json:"verdict,omitempty"`
-	Version          int             `json:"version,omitempty"`
-	Reason           string          `json:"reason,omitempty"`
-	Topic            string          `json:"topic,omitempty"`
-	Obligation       *ObligationRef  `json:"obligation,omitempty"`
-	Failure          *NoticeFailure  `json:"failure,omitempty"`
-	Escalation       string          `json:"escalation,omitempty"`
-	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
-	Resends          int             `json:"resends,omitempty"`
-	PacedAt          time.Time       `json:"paced_at,omitzero"`
-	PacedFrom        time.Time       `json:"paced_from,omitzero"`
-	PacedTurns       int             `json:"paced_turns,omitempty"`
-	PacedDue         time.Time       `json:"paced_due,omitzero"`
-	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
-	PacedLate        time.Duration   `json:"paced_late,omitempty"`
-	ResendOf         int64           `json:"resend_of,omitempty"`
-	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
-	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
-	Question         *AgentQuestion  `json:"question,omitempty"`
-	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
-	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
-	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
-	Slots            *SlotsReading   `json:"slots,omitempty"`
-	Actor            string          `json:"actor,omitempty"`
-	Ref              string          `json:"ref,omitempty"`
-	Review           EventMark       `json:"review,omitzero"`
-	Artifact         string          `json:"artifact,omitempty"`
-	Decision         DecisionKind    `json:"decision,omitempty"`
-	Root             string          `json:"root,omitempty"`
-	Update           *UpdateStalled  `json:"update,omitempty"`
-	Pause            *ProjectPause   `json:"pause,omitempty"`
-	Volume           *VolumeNearFull `json:"volume,omitempty"`
-	Count            int             `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
-	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	Kind             NoticeKind       `json:"kind"`
+	Role             claim.Role       `json:"role,omitempty"`
+	TreeGeneration   uint64           `json:"treeGeneration,omitempty"`
+	Claim            claim.Token      `json:"claim,omitempty"`
+	Phase            phase.Phase      `json:"phase,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	Verdict          string           `json:"verdict,omitempty"`
+	Version          int              `json:"version,omitempty"`
+	Reason           string           `json:"reason,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	Obligation       *ObligationRef   `json:"obligation,omitempty"`
+	GoalCheck        *NoticeGoalCheck `json:"goalCheck,omitempty"`
+	Failure          *NoticeFailure   `json:"failure,omitempty"`
+	Escalation       string           `json:"escalation,omitempty"`
+	StoppedBy        claim.Token      `json:"stoppedBy,omitempty"`
+	Resends          int              `json:"resends,omitempty"`
+	PacedAt          time.Time        `json:"paced_at,omitzero"`
+	PacedFrom        time.Time        `json:"paced_from,omitzero"`
+	PacedTurns       int              `json:"paced_turns,omitempty"`
+	PacedDue         time.Time        `json:"paced_due,omitzero"`
+	PacedPassedBy    int              `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead   int              `json:"paced_left_ahead,omitempty"`
+	PacedLate        time.Duration    `json:"paced_late,omitempty"`
+	ResendOf         int64            `json:"resend_of,omitempty"`
+	CatchUp          *CatchUp         `json:"catch_up,omitempty"`
+	OpenCapabilities []string         `json:"openCapabilities,omitempty"`
+	Question         *AgentQuestion   `json:"question,omitempty"`
+	AgentDecision    *AgentDecision   `json:"agent_decision,omitempty"`
+	Blocked          []BlockedIssue   `json:"blocked,omitempty"`
+	Held             []HeldIssue      `json:"held,omitempty"`
+	Silent           []SilentIssue    `json:"silent,omitempty"`
+	StalledMerges    []StalledMerge   `json:"stalledMerges,omitempty"`
+	Slots            *SlotsReading    `json:"slots,omitempty"`
+	Actor            string           `json:"actor,omitempty"`
+	Ref              string           `json:"ref,omitempty"`
+	Review           EventMark        `json:"review,omitzero"`
+	Artifact         string           `json:"artifact,omitempty"`
+	Decision         DecisionKind     `json:"decision,omitempty"`
+	Root             string           `json:"root,omitempty"`
+	Update           *UpdateStalled   `json:"update,omitempty"`
+	Pause            *ProjectPause    `json:"pause,omitempty"`
+	Volume           *VolumeNearFull  `json:"volume,omitempty"`
+	Count            int              `json:"count,omitempty"`
+	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
+	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 }
 
-func (n Notice) validateObligation() error {
+func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Claim != "" {
-		return fmt.Errorf("a %s notice names a claim; a notice names none", n.Kind)
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
 	}
 	return nil
 }

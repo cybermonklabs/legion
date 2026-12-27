@@ -347,9 +347,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
 		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert messages"},
 	} {
-		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (listseed)",
-			reason: "the lists' corpus fixture inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
+		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (storetest)",
+			reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
 	}
+	rows = append(rows, ownDismissRow{name: "issue list seed's board asks", site: "store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+		route:  "no HTTP route (storetest)",
+		reason: "the issue list seed inserts generated open asks into an issue-list test's or the load stack's database before the reads they measure, not a person's own write"})
 	return rows
 }
 
@@ -500,6 +503,7 @@ func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T)
 		root := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issue, map[string]any{
 			"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 		}))
+		settledCommentDeliveries(t, f.database, root.ID)
 		path := "/api/v1/comments/" + root.ID + "/reply"
 		if version == "v2" {
 			path = "/api/v2/comments/" + root.ID + "/replies"

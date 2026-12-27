@@ -135,7 +135,6 @@ export function installResizeObserver(): ResizeControl {
 
     observe(target: Element): void {
       this.targets.push(target);
-      live.add(this);
     }
 
     unobserve(): void {}

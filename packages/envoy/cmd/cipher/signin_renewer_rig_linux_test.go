@@ -438,7 +438,7 @@ func (r *renewalRig) holdLeasesLive() {
 	}
 }
 
-func (r *renewalRig) requireRenewalEnds(want string) time.Time {
+func (r *renewalRig) requireRenewalEnds(want string) {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
 	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
@@ -462,5 +462,4 @@ func (r *renewalRig) requireRenewalEnds(want string) time.Time {
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}
-	return ends
 }

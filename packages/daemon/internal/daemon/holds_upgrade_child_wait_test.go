@@ -194,18 +194,19 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s: %v", subject, err)
 	}
-	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 0 ||
+	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 3 ||
 		!strings.HasPrefix(subject, key+"/"+task+"/") || !strings.HasSuffix(subject, "/"+string(role)+"/agent-wait") {
-		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with no point",
+		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with its three points",
 			task, wait, since, effect, key, obligations, subject, episode, points, role, kind, holdAt)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
-		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before its agent is handed on", key, len(starts), starts[0].request)
+		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before the start's work point", key, len(starts), starts[0].request)
 	}
-	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
+	later := time.Now().Add(20 * time.Minute).UTC()
+	due := bootAndDeliverPointsDueBy(t, pool, key, later)
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of its %s", key, len(starts), kind)
+		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of its %s", due, later, key, len(starts), kind)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at {
 		t.Fatalf("the queued start is %+v; want the %s's start of task %s's %s", start, role, task, kind)
@@ -257,7 +258,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Review a and b.",
 				Needs: []string{"a", "b"}, State: record.TaskWaiting})
 		steps = append(steps, step("b", 1, "implementer", "implementation"), step("b", 2, "tester", "testing"),
-			step("z", 1, "reviewer", "review"))
+			step("z", 1, "implementer", "implementation"), step("z", 2, "reviewer", "review"))
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -297,13 +298,8 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		t.Fatalf("load the predecessor's wait on the children beside a held task: %v", err)
 	}
 	if beside {
-		failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-			State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-		if err := st.PutClaim(ctx, failed); err != nil {
-			t.Fatalf("record the failed testing claim: %v", err)
-		}
+		putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: claim.RoleTester, generation: int64(generation),
+			given: int64(entry)}, now)
 	}
 	read := func() (issuePhase, state, waitStart, waitOwner string) {
 		t.Helper()

@@ -10,6 +10,7 @@ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
+load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
 
 _LANE_LABELS = [
@@ -23,7 +24,7 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
-_LANE_DATA = glob(
+_LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
         "**/*.test.ts",
@@ -35,7 +36,9 @@ _LANE_DATA = glob(
         "legacy-web-dist.tgz",
         "web/dist/**",
     ],
-) + _LANE_LABELS
+)
+
+_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
 
 _WEB_TEST_PATTERNS = [
     "web/**/*.test.ts",
@@ -112,7 +115,10 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    small = ["web/src/features/push"],
+    small = [
+        "web/src/components/list",
+        "web/src/features/push",
+    ],
 )
 
 test_suite(
@@ -133,6 +139,22 @@ web_test_shard(
         "60000",
     ],
     files = [_SIGN_OUT_TEST],
+)
+
+tool_harness_test(
+    name = "preview_wrapper_test",
+    size = "small",
+    src = "e2e/preview/preview_wrapper_test.py",
+    data = [
+        "e2e/preview/build-job.yaml",
+        "e2e/preview/serve.sh",
+        "e2e/preview/serve-job.yaml",
+        "e2e/preview/tailnet-join.sh",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 bun_test(
@@ -184,6 +206,21 @@ bun_test(
 )
 
 bun_test(
+    name = "cross_build_driver_test",
+    size = "small",
+    srcs = [
+        "e2e/cross-build-channel.ts",
+        "e2e/cross-build-driver.test.ts",
+        "e2e/cross-build-driver.ts",
+        "e2e/harness-reaper.ts",
+        "e2e/reaper.ts",
+    ],
+    bun_args = ["e2e/cross-build-driver.test.ts"],
+    script = "test:harness",
+    tools = ["node"],
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -213,7 +250,8 @@ bun_build(
     srcs = _TYPECHECK_WEB_DATA,
     memory = 2300,
     out_dir = ".tsbuild",
-    script = "typecheck:declarations",
+    overlay = API_GENERATED,
+    script = "typecheck:declarations:emit",
 )
 
 _WITH_DECLARATIONS = """
@@ -222,22 +260,47 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-bun_script_test(
-    name = "typecheck_app",
-    size = "small",
+bun_build(
+    name = "typecheck_app_checkpoint",
+    srcs = _TYPECHECK_WEB_DATA,
     command = [
         "bun",
         "x",
-        "--no-install",
-        "tsgo",
+        "--bun",
+        "tsc",
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
+        "--tsBuildInfoFile",
+        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA,
+    memory = 2700,
+    out_dir = "typecheck_app_checkpoint",
+    overlay = API_GENERATED,
+)
+
+bun_script_test(
+    name = "typecheck_app",
+    size = "small",
+    before = """
+cd packages/dispatch
+chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
+bun scripts/rebase-app-checkpoint.mjs
+""",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+        "--tsBuildInfoFile",
+        "typecheck_app_checkpoint/app.tsbuildinfo",
+    ],
+    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
-    tools = ["node"],
 )
 
 bun_script_test(
@@ -264,8 +327,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--no-install",
-        "tsgo",
+        "--bun",
+        "tsc",
         "-p",
         "web/tsconfig.test.json",
         "--noEmit",
@@ -273,7 +336,6 @@ bun_script_test(
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
-    tools = ["node"],
 )
 
 bun_script_test(
@@ -282,8 +344,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--no-install",
-        "tsgo",
+        "--bun",
+        "tsc",
         "-p",
         "e2e/tsconfig.json",
         "--noEmit",
@@ -291,7 +353,6 @@ bun_script_test(
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
-    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
@@ -301,11 +362,14 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
     "e2e/tsconfig.json",
+]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
     "//packages/proof-editor:LICENSE",
 ]
 
@@ -317,11 +381,24 @@ bun_script_test(
     tools = ["node"],
 )
 
-_PRODUCTION_BUILD_ENV = {"DISPATCH_BUILD": "bazel"}
+# Tailwind also scans the web sources that no JavaScript import reaches.
+_PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith("web/")] + [
+    "bunfig.toml",
+    "e2e/tsconfig.json",
+    "package.json",
+    "tsconfig.base.json",
+    "tsconfig.json",
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
+]
 
 bun_build(
     name = "route_budget_web_dist",
-    srcs = _BUILD_DATA,
+    srcs = _PRODUCTION_BUILD_DATA,
     command = [
         "bun",
         "--bun",
@@ -330,7 +407,7 @@ bun_build(
         "--",
         "--manifest",
     ],
-    env = _PRODUCTION_BUILD_ENV,
+    env = {"DISPATCH_BUILD": "bazel"},
     memory = 5600,
     out_dir = "web/dist",
 )
@@ -367,14 +444,9 @@ bun_build(
     ],
 )
 
-# keep
-bun_build(
+image_web_dist(
     name = "envoy_image_web_dist",
-    srcs = _BUILD_DATA,
-    env = _PRODUCTION_BUILD_ENV,
-    memory = 5600,
-    out_dir = "web/dist",
-    script = "build:web",
+    dist = ":route_budget_web_dist",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
@@ -437,7 +509,6 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
-        "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -452,12 +523,32 @@ _E2E_UNREAD = [
     "e2e/multiprocess-shard-weights.json",
     "e2e/playwright.merge.config.cjs",
     "e2e/planted-faults/**",
+    "e2e/preview/**",
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-shard-weights.json",
     "legacy-web-dist.tgz",
 ]
+
+tool_harness_test(
+    name = "browser_cover_operator_test",
+    size = "small",
+    src = "e2e/tools/browser-cover/run.test.sh",
+    data = [
+        "e2e/tools/browser-cover/all.sh",
+        "e2e/tools/browser-cover/job.template.yaml",
+        "e2e/tools/browser-cover/plant/assemble.py",
+        "e2e/tools/browser-cover/pod.sh",
+        "e2e/tools/browser-cover/render.sh",
+        "e2e/tools/browser-cover/run.sh",
+    ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
+    tools = [
+        "jq",
+        "tar",
+        "yq",
+    ],
+)
 
 filegroup(
     name = "e2e_shared_inputs",
@@ -501,6 +592,7 @@ filegroup(
             "e2e/**/*.spec.ts",
             "e2e/playwright.merge.config.cjs",
             "e2e/playwright-report/**",
+            "e2e/preview/**",
             "e2e/shard-weights.json",
             "e2e/verified-github-shard-weights.json",
             "e2e/test-results/**",
@@ -544,6 +636,17 @@ filegroup(
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "e2e/harness-processes.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds-pair.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 filegroup(
@@ -699,11 +802,7 @@ _E2E_READERS = {
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {
-            path: modules
-            for path, modules in _E2E_READERS.items()
-            if group["split"] or path != "e2e/shard-weights.json"
-        },
+        reads = _E2E_READERS,
         specs = group["specs"],
         stack = group["mode"],
     )
@@ -796,6 +895,8 @@ _FULL_SHARD_WORKERS = 4
         ) + (
             (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ) + (
+            ["e2e/shard-weights.json"] if group["split"] else []
+        ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
         env = {
@@ -868,7 +969,7 @@ _STUB_ENGINE_CPUS = {
         name = project.replace("-", "_") + "_closure",
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        reads = _E2E_READERS,
         specs = specs,
         stack = "stub",
     )
@@ -1128,7 +1229,7 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 12
+_MULTIPROCESS_DASHBOARD_SHARDS = 21
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1138,10 +1239,39 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
         "e2e/verification-ci.multiprocess.e2e.ts",
     ],
+)
+
+bun_script_test(
+    name = "e2e_going_agent",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-card-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        "e2e/going-card-ci.sh",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 _MULTIPROCESS_PHASES = [
@@ -1152,6 +1282,7 @@ _MULTIPROCESS_PHASES = [
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
         _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
     )
     for shard in range(
         1,
@@ -1162,30 +1293,40 @@ _MULTIPROCESS_PHASES = [
         "define_recovery",
         ["define-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
     ),
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
+    ),
+    (
+        "disk_stall",
+        ["disk-stall"],
+        ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
+        ["cc"],
     ),
     (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
+        [],
     ),
 ] + [
     (
         "two_builds_%d" % shard,
         [
             "two-builds",
-            "--shard=%d/3" % shard,
+            "--shard=%d/4" % shard,
         ],
         [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
+        [],
     )
-    for shard in range(1, 4)
+    for shard in range(1, 5)
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1194,9 +1335,14 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        data = _MULTIPROCESS_DATA + [
+            "e2e/multiprocess-run.sh",
+            ":cross-build-chromium-netlink.so",
+        ] + inputs,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | ({
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        } | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         } if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
@@ -1205,14 +1351,14 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + tools,
     )
-    for phase, args, inputs in _MULTIPROCESS_PHASES
+    for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
 )
 
 bun_script_test(
@@ -1248,6 +1394,62 @@ bun_script_test(
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
+)
+
+genrule(
+    name = "cross_build_previous_pg_key",
+    testonly = True,
+    outs = ["cross-build-previous-pg.key"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "key",
+        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '> "$@"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+genrule(
+    name = "cross_build_previous_pg_template",
+    testonly = True,
+    srcs = [
+        ":cross_build_previous_pg_key",
+        _MULTIPROCESS_RELEASE,
+    ],
+    outs = [
+        "cross-build-previous-pg.sha256",
+        "cross-build-previous-pg.tar.gz",
+    ],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "build",
+        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
+        '"$(location :cross_build_previous_pg_key)"',
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '"$(location :cross-build-previous-pg.tar.gz)"',
+        '"$(location :cross-build-previous-pg.sha256)"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+cc_binary(
+    name = "cross-build-chromium-netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
 )
 
 e2e_import_closure(
@@ -1317,13 +1519,22 @@ _CROSS_BUILD_PHASES = [
             shell.quote(pattern),
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+            "e2e/cross-build-driver.ts",
             "e2e/cross-build-run.sh",
+            ":cross-build-chromium-netlink.so",
+            ":cross-build-previous-pg.sha256",
+            ":cross-build-previous-pg.tar.gz",
+            ":cross_build_previous_pg_key",
             ":e2e_group_inputs",
             _MULTIPROCESS_RELEASE,
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
@@ -1334,7 +1545,7 @@ _CROSS_BUILD_PHASES = [
             "release-comparison",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
@@ -1509,8 +1720,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -1578,7 +1789,7 @@ filegroup(
             "**/*.test.ts",
             "**/*.test.tsx",
         ],
-    ),
+    ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 

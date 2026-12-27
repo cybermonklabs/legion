@@ -1,5 +1,5 @@
-// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293):
-// a roster of sessions with their events and asks, people with marks of every kind
+// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293,
+// plan task 1): a roster of sessions with their events and asks, people with marks of every kind
 // and direct threads to sessions, an issue with many comments and events, and a document with many
 // comments. The api package's page tests (list_pages_test.go) seed one template with TestSizes and
 // clone it for each test, and the load test's seed of the stack (`loadgen seed-lists`) calls the
@@ -7,10 +7,11 @@
 //
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The roster row is written with the very statement the server stores a
-// listener answer with (storeRouteRosterQuery). It imports nothing of the server but the session
-// type that row holds, so a copy of it builds in a tree older than the kept values, such as the
-// base a negative control runs on.
+// kept, as on a deployment. The one exception is a document's version: the module reads and writes
+// a version's text only through internal/dispatch/versions, so the seed writes each version, with
+// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
+// version form's migrations. The roster row is written with the very statement the server stores
+// a listener answer with (storeRouteRosterQuery).
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
@@ -21,25 +22,26 @@ package listseed
 import (
 	"context"
 	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DB is what Seed writes through: a store's pool (store.Pool), a plain pgx pool and a connection are
-// each one.
+// DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
 type DB interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
-	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 const (
@@ -90,7 +92,7 @@ type Sizes struct {
 	People           []Person
 }
 
-// TestSizes are the sizes the api package's page tests seed: 22,890 sessions;
+// TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
 // sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
 // 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
@@ -157,7 +159,9 @@ const idPrefix = "listseed/"
 // ID is the id the seed gives row n of kind: md5("listseed/<kind>/<n>") read as a uuid, which is
 // what the statements below write as md5('listseed/' || kind || '/' || n)::uuid.
 func ID(kind string, n int) string {
-	return uuid.UUID(md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))).String()
+	sum := md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))
+	h := hex.EncodeToString(sum[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 func rootComment(n int) bool { return n%10 != 5 && n%25 != 0 }
@@ -187,18 +191,12 @@ func (s Sizes) check() error {
 	return nil
 }
 
-// Seed writes the corpus sizes describes on a migrated Dispatch database that holds no row of the
-// projects LS and LT (ListsProject and SecondProject), whatever else it holds, and answers what
-// it wrote. It writes each part in a statement of its own, so a failure names the part, and each
-// in a transaction of its own whose statement_timeout is off, transaction-local, as
-// storetest.WithoutStatementTimeout sets it: a part is a write of a size no production write is,
-// which the role's default statement_timeout (store.RoleStatementTimeout) would cut on a busy
-// machine.
+// Seed writes the corpus sizes describes on a migrated, empty Dispatch database and answers what
+// it wrote. It writes each part in a statement of its own, so a failure names the part.
 func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	if err := sizes.check(); err != nil {
 		return Corpus{}, err
 	}
-	db = unboundedWrites{db}
 	var now time.Time
 	if err := db.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: read the database's clock: %w", err)
@@ -242,15 +240,17 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 
 	threadAsker := sessionIDs[1%len(sessionIDs)]
 	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
-	steps := []struct {
-		what      string
-		statement string
-		arguments []any
-	}{
+	versionSteps, err := documentVersionSteps([]documentName{
+		{corpus.AnchorDocument, anchorsDocument}, {corpus.BigDocument, bigDocument}, {ID("document", 2), asksDocument},
+	})
+	if err != nil {
+		return Corpus{}, err
+	}
+	steps := slices.Concat([]seedStep{
 		{"the projects", projectsStatement, []any{markIssues}},
 		{"the issues", issuesStatement, []any{Epoch, markIssues}},
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
-		{"the documents' versions", documentVersionsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch}},
+	}, versionSteps, []seedStep{
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
 		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
@@ -260,7 +260,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
-	}
+	})
 	for _, step := range steps {
 		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
 			return Corpus{}, fmt.Errorf("listseed: write %s: %w", step.what, err)
@@ -278,34 +278,11 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		return Corpus{}, fmt.Errorf("listseed: encode the roster: %w", err)
 	}
 	var stored bool
-	if err := unbounded(ctx, db, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, StoreRosterStatement,
-			true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored)
-	}); err != nil {
+	if err := db.QueryRow(ctx, storeRosterStatement,
+		true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: store the roster: %w", err)
 	}
 	return corpus, nil
-}
-
-type unboundedWrites struct{ DB }
-
-func (w unboundedWrites) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	var tag pgconn.CommandTag
-	err := unbounded(ctx, w.DB, func(tx pgx.Tx) error {
-		var err error
-		tag, err = tx.Exec(ctx, sql, arguments...)
-		return err
-	})
-	return tag, err
-}
-
-func unbounded(ctx context.Context, db DB, write func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-			return fmt.Errorf("turn the statement_timeout off: %w", err)
-		}
-		return write(tx)
-	})
 }
 
 func rosterSession(i, n int, newest int64) envoy.Session {
@@ -425,20 +402,52 @@ const issuesStatement = `
 	       null, 'r' || lpad((n + 2)::text, 6, '0')
 	from generate_series(1, $2::int) n`
 
+const (
+	anchorsDocument = "anchors.md"
+	bigDocument     = "big-document.md"
+	asksDocument    = "asks.md"
+)
+
 const documentsStatement = `
 	insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
-	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', 'anchors.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($2::uuid, null, '` + ListsProject + `', 'big-document', 'big-document.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($3::uuid, null, '` + SecondProject + `', 'asks', 'asks.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
+	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', '` + anchorsDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($2::uuid, null, '` + ListsProject + `', 'big-document', '` + bigDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($3::uuid, null, '` + SecondProject + `', 'asks', '` + asksDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
 	union all
 	select md5('` + idPrefix + `mark-document/' || n)::uuid, null, '` + SecondProject + `', 'mark-' || n, 'mark-' || n || '.md', 'doc',
 	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz + n * interval '1 second'
 	from generate_series(1, $5::int) n`
 
-const documentVersionsStatement = `
-	insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
-	select id, 1, '# ' || name, '[{"kind":"user","id":"` + Author + `"}]', $4::timestamptz
-	from artifacts where id in ($1::uuid, $2::uuid, $3::uuid)`
+type documentName struct{ id, name string }
+
+type seedStep struct {
+	what      string
+	statement string
+	arguments []any
+}
+
+func documentVersionSteps(documents []documentName) ([]seedStep, error) {
+	steps := make([]seedStep, 0, len(documents))
+	for _, document := range documents {
+		markdown := "# " + document.name
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return nil, fmt.Errorf("listseed: parse the text of %s's version: %w", document.name, err)
+		}
+		statement, arguments, err := versions.Insert(versions.InsertParams{
+			Columns:       "artifact_id, number, authors, created_at",
+			Values:        `$1::uuid, 1, '[{"kind":"user","id":"` + Author + `"}]'::jsonb, $2::timestamptz`,
+			Args:          []any{document.id, Epoch},
+			Markdown:      markdown,
+			SchemaVersion: pmdoc.DocumentSince(tree),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listseed: the insert of %s's version: %w", document.name, err)
+		}
+		steps = append(steps, seedStep{"the version of " + document.name, statement, arguments})
+	}
+	return steps, nil
+}
 
 const asksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
@@ -628,13 +637,7 @@ const (
 	from generate_series(0, $2::int - 1) k`
 )
 
-// StoreRosterStatement is the statement the server stores a listener answer with
-// (storeRouteRosterQuery, internal/dispatch/api/issue_route_status.go), word for word, so the
-// roster row is written as every build writes it and a trigger on it fires as it fires there. It
-// is a copy, not an import of the server, so this package builds in a tree older than the kept
-// values; internal/dispatch/api's TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes
-// holds the two equal.
-const StoreRosterStatement = `
+const storeRosterStatement = `
 	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
 	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)
@@ -646,5 +649,4 @@ const StoreRosterStatement = `
 	    reason = excluded.reason, retry_after = excluded.retry_after,
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
-	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`

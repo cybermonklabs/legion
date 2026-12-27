@@ -64,10 +64,6 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
-  "agent_activity",
-  "agent_roster",
-  "agent_roster_state",
-  "user_agent_unread",
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",
@@ -89,6 +85,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -113,6 +111,7 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -183,6 +182,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -196,16 +197,6 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
-  "graph_transactions",
-  "graph_commit_positions",
-  "graph_tuple_transactions",
-  "graph_transaction_events",
-  "graph_document_gates",
-  "graph_node_heads",
-  "graph_relation_heads",
-  "graph_value_heads",
-  "graph_read_epochs",
-  "graph_horizon",
 ];
 
 const tablesIfPresent = [
@@ -220,6 +211,8 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
+  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -282,10 +275,6 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
-  {
-    table: "graph_head_state",
-    set: "phase = DEFAULT, legacy_through = DEFAULT, boundary = DEFAULT, legacy_at_boundary = DEFAULT, arrivals_at_publish = DEFAULT, coverage_kind = DEFAULT, coverage_id = DEFAULT, coverage_complete = DEFAULT",
-  },
 ];
 
 function scopedTables(): string {
@@ -326,8 +315,6 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
-  graph_legacy_arrivals:
-    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261224201635_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
@@ -344,6 +331,8 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -354,9 +343,6 @@ const kept: Readonly<Record<string, string>> = {
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
-  agent_activity_fill: keptFillOwed,
-  user_agent_unread_fill: keptFillOwed,
-  comment_anchor_artifacts_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",

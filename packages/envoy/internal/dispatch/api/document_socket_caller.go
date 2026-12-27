@@ -3,13 +3,11 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -42,8 +40,9 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-// refuses on a read of the present (refuseLimitedToken): an approve-only token 403
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
+	r = s.resolvePersonalToken(r)
+	w = nameTokenExpiry(w, r)
 	page, err := s.pageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
@@ -51,10 +50,6 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
 		identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": formerHostOrigins})
 	case err != nil:
-		closed := accesslog.ClosedByClient(w, err)
-		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
-			slog.Warn("dispatch: resolve the request's person failed", "error", err)
-		}
 		identity.WriteError(w, err)
 	case page.caller.Credential.ApproveOnly:
 		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
@@ -69,19 +64,12 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	var held *admittedCredential
-	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
-		select {
-		case <-record.recorded:
-			held = &record.admitted
-		default:
-		}
-	}
+	reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 	if _, presented := ciphertoken.Presented(r); presented {
 		if err := s.brokerTokenCheck(r); err != nil {
 			return err
 		}
-		if held == nil {
+		if !decided {
 			return errSocketNotAdmitted
 		}
 		return nil
@@ -94,10 +82,10 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if held == nil {
+		if !decided {
 			return errSocketNotAdmitted
 		}
-		if admissionOf(resolved) != *held {
+		if admissionOf(resolved) != reader.admitted {
 			return errSocketCredentialChanged
 		}
 	}
@@ -106,7 +94,7 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
-var errSocketNotAdmitted = errors.New("the document socket has no recorded admission")
+var errSocketNotAdmitted = errors.New("the document socket's upgrade decided no caller")
 
 type admittedCredential struct {
 	scopes   string
@@ -117,27 +105,6 @@ func admissionOf(page pageCaller) admittedCredential {
 	scopes := slices.Clone(page.caller.Credential.Scopes)
 	slices.Sort(scopes)
 	return admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}
-}
-
-type socketAdmissionKey struct{}
-
-type socketAdmissionRecord struct {
-	admitted admittedCredential
-	recorded chan struct{}
-}
-
-func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		record := &socketAdmissionRecord{recorded: make(chan struct{})}
-		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, record)))
-	}
-}
-
-func socketAdmissionRecorded(r *http.Request) <-chan struct{} {
-	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
-		return record.recorded
-	}
-	return nil
 }
 
 func presentsAuthorization(r *http.Request) bool {

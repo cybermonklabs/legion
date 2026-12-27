@@ -33,7 +33,8 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { useIssuePageChoice } from "../issue-page/choice";
+import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
@@ -54,7 +55,10 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
 
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  const issueRoute = parseIssuePath(pathname, search);
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const issueRoute = unknownToShell(pathname, newPage)
+    ? undefined
+    : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const document = projectRoute?.kind === "document" ? projectRoute : undefined;
   const artifact = useProjectArtifact(document);
@@ -113,6 +117,7 @@ export interface PinnedConversationCard {
   readonly kind: ConversationPinKind;
   readonly recordId: string;
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
 }
 
 const NO_PINS: string[] = [];
@@ -475,6 +480,7 @@ export function useMarginItems(
           kind,
           recordId: id,
           issue: row.issue_key,
+          questionDocument: row.question_document,
         },
       ];
     });

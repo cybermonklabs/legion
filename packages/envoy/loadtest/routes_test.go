@@ -32,7 +32,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		path := route.render(issue, "LGB", "")
 		expected, found := want[route.Name]
 		if !found || path != expected.path || (route.Identity == identityPerson) != expected.person {
-			t.Errorf("%s: observed request %q with identity=%s, want %+v", route.Name, path, route.Identity, expected)
+			t.Errorf("%s: observed request %q with person=%t, want %+v", route.Name, path, route.Identity == identityPerson, expected)
 		}
 		delete(want, route.Name)
 	}
@@ -104,7 +104,7 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 	counts := make(map[string]int, len(want))
 	for i := range draws {
 		route := mix.pick((float64(i) + 0.5) / draws)
-		if route.Caller != "loop" || route.Identity == identityPerson {
+		if route.Caller != "loop" || route.Identity != identityAgent {
 			t.Fatalf("route %s did not select the loop driver's agent identity", route.Name)
 		}
 		counts["GET "+route.Template]++
@@ -309,7 +309,7 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 			route := mix.pick(0.5)
 			got := route.renderPolls(seedIssue{}, "LGA", seed, rand.New(rand.NewPCG(1, 2)), "")
 			if got != tc.want || (route.Identity == identityPerson) != tc.person || !mix.usesPolls() {
-				t.Errorf("request path=%q, identity=%s, needs poll seed=%t; want %q, person=%t, true", got, route.Identity, mix.usesPolls(), tc.want, tc.person)
+				t.Errorf("request path=%q, person=%t, needs poll seed=%t; want %q, %t, true", got, route.Identity == identityPerson, mix.usesPolls(), tc.want, tc.person)
 			}
 		})
 	}

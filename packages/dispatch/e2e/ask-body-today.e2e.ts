@@ -1192,8 +1192,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
+      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
       if (where === "spec") {
-        const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
         const cold = new Set(getPaths(traffic));
         const before = traffic.requests.length;
         await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
@@ -1209,6 +1209,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
+      const beforeChange = traffic.requests.length;
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
@@ -1216,11 +1217,23 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
       expect(getPaths(traffic)).toEqual(reads);
+      expect(
+        traffic.requests
+          .slice(beforeChange)
+          .filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: editing Change sends no all-asks GETs`
+      ).toHaveLength(0);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
-      await sent;
-      expect(getPaths(traffic)).toContain(text);
+      await expectNothingLater(page, traffic, async () => {
+        await sent;
+        expect(getPaths(traffic)).toContain(text);
+      });
+      expect(
+        traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: sending Change sends no all-asks GETs`
+      ).toHaveLength(0);
     } finally {
       await page.close();
     }
@@ -1315,11 +1328,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
-  const threadReads = new Set([
-    commentThreadRead,
-    `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
-  ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1358,7 +1366,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       if (surface === "Inbox drawer") {
         if (path === `${api}/me/asks/by-session`) return true;
-        if (threadReads.has(path)) return true;
+        if (path === commentThreadRead) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
@@ -1393,15 +1401,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?order=conversation&limit=25&state=all&thread=1` ||
-        path === `${issue}/comments?order=conversation&limit=25` ||
+      (path === `${issue}/asks?state=all&thread=1` ||
+        path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
   expect(
     paths.filter((path) => !allowed(path)),
-    `${surface} sent reads outside its allowed request set`
+    `${surface} sent reads absent on main`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
     const threadReads = traffic.requests.flatMap(({ method, path }) => {

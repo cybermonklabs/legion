@@ -114,6 +114,7 @@ go_test(
         "start_at_branch_lifecycle_test.go",
         "start_at_branch_test.go",
         "steps_test.go",
+        "stopafterexit_linux_test.go",
         "stopsignal_test.go",
         "storelock_test.go",
         "stream_test.go",

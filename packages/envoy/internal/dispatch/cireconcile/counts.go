@@ -3,23 +3,34 @@ package cireconcile
 import "time"
 
 type counts struct {
-	paced        bool
-	marks        bool
-	marksRead    bool
-	unread       int
-	recorded     int
-	heads        int
-	restRequests int
-	queries      int
-	records      int
-	failed       int
-	gaveUp       int
-	waiting      int
-	answered     int
-	held         int
-	deadline     bool
-	firstHead    headName
-	lastHead     headName
+	paced         bool
+	marks         bool
+	marksRead     bool
+	unread        int
+	recorded      int
+	heads         int
+	restRequests  int
+	queries       int
+	records       int
+	failed        int
+	gaveUp        int
+	waiting       int
+	answered      int
+	held          int
+	deadline      bool
+	runCalls      int
+	runPages      int
+	runsListed    int
+	runsRead      int
+	runsRecorded  int
+	runsRefused   int
+	runsPending   int
+	runsFailed    int
+	runsCapped    int
+	runsAbandoned int
+	runsNotFound  int
+	firstHead     headName
+	lastHead      headName
 }
 
 type headName struct {
@@ -67,6 +78,16 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"last_head", c.lastHead.String(),
 		"deadline_reached", c.deadline,
 		"duration", took.String(),
+		"ci_results_run_pages", c.runPages,
+		"ci_results_runs_listed", c.runsListed,
+		"ci_results_runs_read", c.runsRead,
+		"ci_results_runs_recorded", c.runsRecorded,
+		"ci_results_runs_refused", c.runsRefused,
+		"ci_results_runs_pending", c.runsPending,
+		"ci_results_runs_failed", c.runsFailed,
+		"ci_results_runs_capped", c.runsCapped,
+		"ci_results_runs_abandoned", c.runsAbandoned,
+		"ci_results_runs_not_found", c.runsNotFound,
 		"read_requests_read", r.readRequestsRead.Swap(0),
 		"read_request_requests", r.readRequestCalls.Swap(0))
 	r.Logger.Info("ci reconcile pass", attrs...)

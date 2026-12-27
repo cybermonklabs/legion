@@ -883,7 +883,7 @@ marked with tags or annotations:
   can already read every value there; which secrets belong to a project is its owner's call. Set
   it with `agent-secrets secret create|retag --project PRIV`, and remove it with `--project none`.
 - **`project-channels`** is optional, and its one value is `slack`. It marks a Slack bot token,
-  such as `LEGION_SLACK_BOT_TOKEN`, whose use a private project's owner limits to the channels
+  such as the one a deployment names for its posts, whose use a private project's owner limits to the channels
   they name: a credential that names a private project spends such a secret only behind the
   airlock, on a post to one of those channels
   ([A private project's secrets](#a-private-projects-secrets)), and every other credential is
@@ -1449,18 +1449,8 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. The exception is a pod whose cluster proves the session it
-runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
-cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
-session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
-follow its person, as the person's own session's grants do. So a session the person moved from a
-dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
-holds, with no second approval. The pod states no session itself. The broker reads the record when
-the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
-and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
-its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
-takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
-bound to no pod, is no person's.
+person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
+person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -1736,7 +1726,9 @@ The broker evaluates every name
   airlock, echoing `github_app`; a read-only body gets each of that broker's read set — `actions`,
   `checks`, `contents`, `metadata`, `pull_requests` and `statuses` — at read where the profile
   holds it, and none it does not. `BROKER_GITHUB_APP_FIELD_SECRETS` names the stored secrets this
-  may hand over at all, and a body for any other is refused.
+  may hand over at all, and a body for any other is refused; a secret tagged
+  `proxy-narrowed=true` is refused even where the list names it, at the request and at each
+  release of a grant made from the field.
   Such a grant releases only through that field, with the same `read_only`, and no `--target`
   grant is released through it. With `BROKER_GITHUB_APP_FIELD=off`, for a requester the list does
   not name, and for a body it cannot serve, the field is refused `400 GITHUB_APP_FIELD_REMOVED` on
@@ -1984,8 +1976,8 @@ The broker evaluates every name
   approvers) ends nothing, and a request signed for another broker address that no such ask
   reaches waits for its expiry.
   The broker's answer names the approver the record names and the request's page on the broker
-  (`approve_url`), and `agent-secrets` prints both, so the agent can tell that person where to
-  approve it; while the [model judge](#the-model-judge) decides a request, its answer carries
+  (`approve_url`), and `agent-secrets` prints both, so the agent knows who decides it and where;
+  while the [model judge](#the-model-judge) decides a request, its answer carries
   `judge_deciding: true` in place of a page. The record
   fixes its approver when the request is made, and the request stays in that
   person's Inbox after the secret's tags change, though they may then be unable to approve it
@@ -2027,8 +2019,7 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
-or its person alone where its cluster proves the session it runs
+token login that enrolled it proved
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2037,10 +2028,8 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person. A person's pod named for its UID never meets
-that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
-cluster proves the session it runs holds that session's name under its person, the principal its
-own trades claim the name under.
+account; a person's pod's claims it under its person, and the two never meet, because its
+enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -2059,11 +2048,17 @@ one it came from.
 
 Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
-paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
-session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
+paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling person
+(`consented:<login>:<credential>`, which the person's own principal takes), or a
+`BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
+refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+`broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
-is a person's sign-in admitted under its machine account's name (below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, the
+trading person's own principal takes it from their own Dispatch sign-in, or it is a person's
+sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
@@ -2141,13 +2136,15 @@ enrollment, or `broker: the token exchange took a session name from the account 
 own`, naming the session, `from` and `to`.
 
 `BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
-exact holder to a pod account's principal, through one registrar
+exact holder to a pod account's principal, through one registrar, or to a person, through none
 ([Operate](/legion/broker/operate/#what-to-run)).
-The exchange first proves the pod's existing registration and key, then matches the destination,
-registrar and exact holder read under the name's row lock.
+For a pod account, the exchange first proves the pod's existing registration and key, then matches
+the destination, registrar and exact holder read under the name's row lock. For a person, any claim
+by exactly that person, an enrollment or a token trade, matches the exact holder the same way.
 It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
 or withheld names.
-The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+The declaration gives an enrollment consent only when it names the enrolling person, and does not
+widen the grant adoption rules above.
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
@@ -2778,21 +2775,26 @@ order, that binds the host and whose placeholder the request carries. A placehol
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder per installation account granted. On GitHub
 hosts, a request carrying one of those placeholders can use another installation of **the same
-bound App**, never a different App or a stored token. The proxy reads the account from the
-repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
-and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
-resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
-granted installation tokens. A successful ID lookup is cached for the token that read it, for
-up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
-request IDs do not contain one.
+bound App**, never a different App or a stored token. The proxy binds a REST call to an
+account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
+its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
+body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
+its repository header and by its document and the variables that document uses. It reads a
+`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
+GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
+is cached for the token that read it, for up to one hour. A legacy repository node ID can name
+its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
 App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
-the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
-repository is unknown. Repository and permission limits still come from the authorized
-installation token and the profile's `allow` rows. The GitHub App operations API has its own
-caller bindings and repository restrictions; Airlock does not use it for repository requests.
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). Before it reads the account or looks up any ID, it
+refuses a request that its kind's or its profile's `allow` refuses (`403 REQUEST_NOT_ALLOWED`), so
+GitHub sees nothing of such a request, and it gets none of the codes above. A failed upstream
+lookup is not proof that a repository is unknown. Repository and permission limits still come
+from the authorized installation token and the profile's `allow` rows. The GitHub App operations
+API has its own caller bindings and repository restrictions; Airlock does not use it for
+repository requests.
 
 An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
 request in `resource_url`, even when the request also supplies a repository hint.
@@ -2952,10 +2954,14 @@ swap, the escaped path and the raw query. So a grant's first `GET` of a URL send
 an answer to another grant stored, and a `304` replays a stored body only to the grant and the
 token that stored it. No GraphQL answer is stored
 ([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
-the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+the calls it sends to the GitHub API host in `broker_airlock_github_calls_total`: each call it
+forwards, and each owner lookup it sends to forward one, which counts under the profile of that
+call. A lookup the owner cache answers sends nothing and counts nothing. The series counts by the
 installation whose token the call carried, as the value generation the proxy selected names it,
 by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
-answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour. A
+lookup for a `GITHUB_READ` call is such a `GET`, so it can be a repeat, and a later `GET` of its
+URL by the grant is a repeat after it
 ([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
 credential, placeholder, grant id or URL.
 

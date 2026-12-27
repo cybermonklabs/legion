@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
+import { Timestamp } from "../../../components/list/age";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -8,7 +8,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -28,7 +27,7 @@ function FirstLine({
   const { line, reads } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey),
+      source: textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document),
       text: ask?.question ?? post?.body ?? "",
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
@@ -69,12 +68,7 @@ export function ThreadRow({
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
-            <span
-              className={`font-medium ${pageMutedText}`}
-              data-thread-kind=""
-              {...{ elementtiming: "issue-panel-content" }}
-              {...pageChrome}
-            >
+            <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
               <KindWords text={text} />
             </span>
             {}

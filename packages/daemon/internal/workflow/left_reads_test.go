@@ -113,7 +113,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
-	record.OutboxKindIssueRelease:          keptByLeave,
 	record.OutboxKindLingerClose:           keptByLeave,
 	record.OutboxKindWorkspaceRemove:       keptByLeave,
 	record.OutboxKindGateSeed:              keptByLeave,
@@ -124,6 +123,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindCheckBound:            keptByLeave,
 	record.OutboxKindRetroBound:            keptByLeave,
 	record.OutboxKindWaitDue:               keptByLeave,
+	record.OutboxKindGoalCheckDue:          keptByLeave,
 	record.OutboxKindDispatchMessage:       keptByLeave,
 	record.OutboxKindNotice:                keptByLeave,
 	record.OutboxKindControllerNotice:      keptByLeave,
@@ -197,10 +197,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	}
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
-		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
+		record.SuperviseRequest{Op: "end_session", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},
-		record.IssueRelease{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.LingerClose{Generation: waitGeneration},
 		record.WorkspaceRemove{Linger: waitGeneration, Tree: waitRoot},
 		record.GateSeed{ArtifactID: "spec-208", Step: record.DesignStepSpec, Version: 1, Generation: waitGeneration},
@@ -214,6 +213,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.CheckBound{OpenedAt: now},
 		record.RetroBound{Generation: waitGeneration},
 		record.WaitDue{ID: "wait-208"},
+		record.GoalCheckDue{Opening: "LEGION-208:3:100", DueAt: now.Truncate(time.Microsecond)},
 		record.OrdinaryStatusWrite("testing", "retro", ""),
 		record.MessagePost{Body: "A message on the issue."},
 		record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Summary: "The merge is done."},
@@ -248,7 +248,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 1,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
 		record.CorePoint{Core: "workflow", Project: "LEGION", ID: 1, Due: now.UnixMilli(),
-			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, Point: "until"},
+			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, Point: "work"},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {

@@ -251,18 +251,18 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	for name, value := range attrs {
 		switch value := value.(type) {
 		case string:
-			out[name] = lineending.ToLF(value)
+			out[name] = LineFeeds(value)
 		case []string:
 			items := make([]string, len(value))
 			for index, item := range value {
-				items[index] = lineending.ToLF(item)
+				items[index] = LineFeeds(item)
 			}
 			out[name] = items
 		case []any:
 			items := make([]any, len(value))
 			for index, item := range value {
 				if text, ok := item.(string); ok {
-					item = lineending.ToLF(text)
+					item = LineFeeds(text)
 				}
 				items[index] = item
 			}

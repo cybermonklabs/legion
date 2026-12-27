@@ -166,8 +166,6 @@ function refreshAfter(
       keys.push(comments);
       if (inInbox && request.replyTo?.parentKind === "comment") {
         keys.push(["comment", request.replyTo.id]);
-      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
-        keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
       }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
@@ -185,10 +183,14 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  if (inInbox) {
-    const read = readInboxAfterSend(client, owner.kind !== "session");
-    return holdReadThrough(client, mutationKey, read, focus ?? null);
-  }
+  return inInbox
+    ? holdReadThrough(
+        client,
+        mutationKey,
+        readInboxAfterSend(client, owner.kind !== "session"),
+        focus ?? null
+      )
+    : undefined;
 }
 
 export const keptAsk = shape.record({
@@ -295,6 +297,7 @@ export const keptReplyTo = shape.record({
     shape.array(shape.record({ target: shape.string, title: shape.string }))
   ),
   parentKind: shape.oneOf("ask", "comment", "message"),
+  questionDocument: shape.optional(shape.nullable(shape.string)),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
 });

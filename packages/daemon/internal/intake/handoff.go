@@ -172,7 +172,7 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group, running := errgroup.WithContext(ctx)
 	group.Go(func() error { return h.consume(running, handle) })
 	group.Go(func() error {
-		return runFailureSweep(running, failureSweepEvery, h.failureSweep().pass)
+		return h.failureSweep().run(running, failureSweepEvery)
 	})
 	group.Go(func() error { return h.names.watch(running) })
 	return group.Wait()

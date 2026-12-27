@@ -34,14 +34,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			switch field.Type() {
-			case reflect.TypeFor[*KnownScope]():
-				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
-			case reflect.TypeFor[*pendingRegistrationMove]():
-				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
-			default:
-				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
-			}
+			field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
 		}
@@ -122,7 +115,8 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client := setupNATS(t)
-			r := openBindingRegistry(t, client)
+			now := clocktest.New(time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC))
+			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			ctx := testwait.Context(t)
 			const sessionID = "ses_claim_credential"
 			if _, _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
@@ -136,6 +130,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 				}
 				return stored
 			}
+			now.Advance(time.Second)
 			_, own, registration, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 			if err != nil || !own {
 				t.Fatalf("refresh %s for its claim: own %t, %v", sessionID, own, err)
@@ -146,6 +141,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 					refreshed.Projects, refreshed.BrokerToken, refreshed.CredentialRecorded(), row.wantAfterRefresh, row.brokerAfterRefresh)
 			}
 			if row.landed {
+				now.Advance(time.Second)
 				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}
@@ -217,7 +213,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				}
 				switch {
 				case row.racing:
-					useKV(t, r, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
+					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
@@ -330,7 +326,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 					t.Fatalf("read %s: found %t, %v", sessionID, found, err)
 				}
 				if row.between != nil {
-					useKV(t, r, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
+					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				}
 				wrote, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, row.token)
 				if err != nil {

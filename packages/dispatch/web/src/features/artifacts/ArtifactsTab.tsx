@@ -20,8 +20,9 @@ import type {
 } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -39,7 +40,12 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -49,7 +55,6 @@ import {
   parseNodeReference,
   referenceHref,
 } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
@@ -173,7 +178,7 @@ function ReferencesDisclosure({
 
 function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
-    ? textSourceOf(node.kind, node.id, node.issue_key)
+    ? textSourceOf(node.kind, node.id, node.issue_key, node.question_document)
     : undefined;
 }
 
@@ -536,7 +541,7 @@ const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const { pathname } = usePageAddress();
-  const route = parseIssuePath(pathname);
+  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
   const issueKey = route?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();

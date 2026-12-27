@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -60,7 +62,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
@@ -68,14 +70,14 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
 		{name: "a failed claim that keeps the task of an earlier entry", because: "the claim is retried with the task it kept, not given this one",
 			claim: func(t *testing.T, rig oneStartRig) {
 				machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
@@ -124,6 +126,79 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 				t.Fatalf("the core was told the delivery of effect %d: %v, want %v: %s", owed, told, tc.told, tc.because)
 			}
 		})
+	}
+}
+
+func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newOneStartRig(t)
+	start := theOneStartRow(t, rig.pool, rig.issue.Key)
+	decoded, err := record.DecodeOutboxPayload(start.row)
+	a, ok := decoded.(record.SuperviseRequest)
+	if err != nil || !ok || a.OwedEffect == 0 || a.Entry == 0 || a.PlanTask == "" ||
+		a.Role != claim.RoleImplementer || a.Phase != phase.Implementing || a.Claim != "" && a.Claim != rig.token {
+		t.Fatalf("the start produced by the core is %+v (%v), want a named, owed implementer start on %s", decoded, err, rig.token)
+	}
+	owed := core.EffectID(a.OwedEffect)
+	stillOwed := func() bool {
+		t.Helper()
+		var found bool
+		if err := rig.pool.QueryRow(ctx, `select exists (
+			select 1 from core_effects where core = $1 and subject = $2 and id = $3)`,
+			workflowcore.Name, rig.issue.Key, int64(owed)).Scan(&found); err != nil {
+			t.Fatalf("read whether effect %d is still owed: %v", owed, err)
+		}
+		return found
+	}
+	if !stillOwed() || coreKeySpent(t, rig.pool, rig.issue.Key, workflowcore.DeliveredKey(owed)) {
+		t.Fatalf("before cancellation the core does not owe effect %d without a delivery receipt", owed)
+	}
+
+	issue := rig.issue
+	issue.Phase = phase.Implementing
+	const bText = "The replacement task B."
+	b := supervise.Delivery{ID: "outbox:82", PlanTask: "b", Entry: a.Entry + 1, Task: bText,
+		Phase: a.Phase, Generation: a.Generation, QueuedAt: time.Now().UTC()}
+	seedSharedClaimRuns(t, rig.pool, issue, rig.token, a.PlanTask,
+		record.RunEntry{Entry: a.Entry, Task: a.Task}, record.RunEntry{Entry: b.Entry, Task: b.Task}, a.Task, b.Task)
+	cancelSharedClaimTask(t, rig.pool, issue, rig.token, a.PlanTask, a.Entry, b.Entry)
+	if !stillOwed() {
+		t.Fatalf("test setup removed effect %d before the outbox could settle it", owed)
+	}
+	w := coreRuntime(t, rig.pool, rig.engine)
+	rig.sup.deps.StepStands = w.stepStands
+	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: a.Role, State: supervise.StateReady, Generation: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+		GivenEntry: b.Entry, Pending: &b})
+	if err != nil {
+		t.Fatalf("create the shared implementer with B's delivery: %v", err)
+	}
+	conn := fake.NewConn()
+	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
+	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+
+	if err := out.execute(ctx, start.row); err != nil {
+		t.Fatalf("finish the cancelled task's owed start: %v", err)
+	}
+	machine.Wait()
+	if !coreKeySpent(t, rig.pool, issue.Key, workflowcore.DeliveredKey(owed)) || stillOwed() {
+		t.Errorf("finishing the cancelled task's row did not settle its exact owed effect %d", owed)
+	}
+	got := machine.Claim()
+	if got.Pending == nil || got.Pending.ID != b.ID || got.Pending.PlanTask != b.PlanTask ||
+		got.Pending.Task != b.Task || got.Pending.Entry != b.Entry {
+		t.Fatalf("after the obsolete row, the shared claim holds %+v, want B's original delivery %+v", got.Pending, b)
+	}
+	if len(conn.Prompts()) != 0 {
+		t.Fatalf("the cancelled start sent %+v, want no prompt", conn.Prompts())
+	}
+	if err := machine.Handle(ctx, supervise.StreamHello{Claim: rig.token, Generation: got.Generation}); err != nil {
+		t.Fatalf("connect the shared claim to send B's delivery: %v", err)
+	}
+	machine.Wait()
+	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != b.ID || !strings.Contains(prompts[0].Message, bText) {
+		t.Fatalf("the shared claim received %+v, want only B's delivery %s", prompts, b.ID)
 	}
 }
 
@@ -211,5 +286,62 @@ func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 			t.Errorf("after the boot the workflow core state of %s stands at runner time %d with minted id %d; want %d and %d as before the boot",
 				k.issue.Key, now, minted, k.now, k.minted)
 		}
+	}
+}
+
+func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newOneStartRig(t)
+	const other = "OTHER-7"
+	putOutboxIssue(t, rig.pool, record.NewStore(), record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Project: "OTHER", Tree: other, Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'OTHER', '{}')`, workflowcore.Name); err != nil {
+		t.Fatalf("keep the obligation table of project OTHER: %v", err)
+	}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, other, record.CorePoint{Core: workflowcore.Name, Project: "OTHER", ID: 1, Due: 1,
+		Obligation: record.ObligationRef{Kind: "step", Subject: other + "/default/1/implementer/1", Episode: 1}, Point: "work"}, time.UnixMilli(1)))
+	ownerNotices := func() int {
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+			rig.issue.Key, string(record.OutboxKindNotice), string(record.CoreObligationOwnerNotice)).Scan(&n); err != nil {
+			t.Fatalf("count the owner notices of %s: %v", rig.issue.Key, err)
+		}
+		return n
+	}
+	if n := ownerNotices(); n != 0 {
+		t.Fatalf("owner notices of %s before the boot = %d, want none: the case's own premise", rig.issue.Key, n)
+	}
+	w := coreRuntime(t, rig.pool, rig.engine)
+	clock := clocktest.New(time.Now().Add(3 * time.Minute))
+	w.now = clock.Now
+	w.runner.WithClock(clock)
+	if err := w.booted(ctx, 42); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+	out.hold = func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindCorePoint }
+	running, stop := context.WithCancel(ctx)
+	ran := make(chan struct{})
+	started := time.Now()
+	go func() { out.Run(running); close(ran) }()
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the outbox's run to return", ran) })
+
+	told := testwait.Until(t, "the outbox's first sweep to run the work point", func() (time.Time, bool) { return time.Now(), ownerNotices() > 0 })
+	if after := told.Sub(started); after > 10*time.Second {
+		t.Fatalf("the outbox told the owner of %s %s after it started; want within the runner's allowance of 10s", rig.issue.Key, after)
+	}
+	stop()
+	testwait.Receive(t, "the outbox's run to return after its stop", ran)
+	if n := ownerNotices(); n != 1 {
+		t.Fatalf("owner notices of %s after the outbox's first sweep = %d, want the one its work point owes", rig.issue.Key, n)
+	}
+	var left int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'core_point' and issue = $1`, other).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 1 || coreKeySpent(t, rig.pool, other, "point:OTHER:1") {
+		t.Fatalf("the outbox left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
+			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
 	}
 }
