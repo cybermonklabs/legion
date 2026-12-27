@@ -11,7 +11,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Withdrawal};
-use incremental::world::World;
+use incremental::world::{Moment, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -149,7 +149,7 @@ fn sees<'a>(all: &'a Cell<&'a str>, view: &'a Cell<&'a str>, says: bool) -> Clos
         Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
     };
     let answer = move |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
+        (Question::Own(kind, _), _) if kind == "view" => steady(view.get()),
         (Question::Own(..), None) => made(all.get(), true),
         (Question::Own(..), Some(_)) => made(view.get(), false),
         _ => yes(question),
@@ -889,7 +889,7 @@ fn the_answers_for_all_are_asked_once_for_many_records() {
     let scratch = Scratch::new();
     let question = own("who gives", "C");
     let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
         (Question::Own(..), _) => {
             let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
             Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
@@ -921,7 +921,7 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
         _ => Answer::Found("same".to_owned()),
     };
     let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
+        (Question::Own(kind, _), _) if kind == "view" => steady(view.get()),
         (Question::Own(..), None) => by_asker(),
         (Question::Own(_, place), Some(asker)) => Given::Answer(sees(asker, place.parse().unwrap())),
         _ => yes(question),
@@ -947,7 +947,7 @@ fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
     let scratch = Scratch::new();
     let all = Cell::new("x y");
     let answer = |asker: Option<&str>, question: &Question| match question {
-        Question::Own(kind, _) if kind == "view" => found("the same"),
+        Question::Own(kind, _) if kind == "view" => steady("the same"),
         Question::Own(_, of) => {
             let text = if of == "moves" && asker.is_none() { all.get() } else { "x" };
             let (answer, rests_on) = (Some(Answer::Found(text.to_owned())), vec![Question::Made(())]);
@@ -999,7 +999,7 @@ fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_c
         Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
     };
     let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
         (Question::Own(..), None) => made(all.get(), true, true),
         (Question::Own(..), Some(_)) => made("x", false, says.get()),
         _ => yes(question),
@@ -1087,4 +1087,220 @@ fn a_check_asks_for_the_units_before_anything_else() {
     runs_then_keeps(&scratch, &mut plugin);
     listed.set(false);
     assert_eq!(scratch.engine(&mut plugin).check().unwrap(), (1, Vec::new()));
+}
+
+#[test]
+fn two_units_that_never_settle_end_the_run() {
+    let scratch = Scratch::new();
+    let count = |name: &str| fs::read_to_string(scratch.path(name)).map_or(0, |text| text.parse::<u32>().unwrap());
+    let runs = Cell::new(0);
+    let run = |name: &str| {
+        runs.set(runs.get() + 1);
+        assert!(runs.get() < 20, "they run for ever");
+        let other = if name == "a" { "b" } else { "a" };
+        scratch.write(name, &(count(other) + 1).to_string());
+        with_path(done(name, vec![Asked::Alone(file(other))]), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    for _ in 0..3 {
+        runs.set(0);
+        let ends = scratch.drive(&mut plugin);
+        assert!(runs.get() <= 4 && ends.values().all(End::is_good), "each at most twice: {} {ends:?}", runs.get());
+    }
+}
+
+/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began.
+#[test]
+fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
+    let scratch = Scratch::new();
+    scratch.write("d/first", "");
+    scratch.write("list", "reads");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!(scratch.read("list").split(' ').map(unit).collect::<Vec<_>>())),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "reads" {
+            scratch.write("seen", &names(&scratch.path("d")).join(" "));
+            return with_path(done(name, vec![Asked::Alone(Question::Dir("d".to_owned()))]), "text", "seen");
+        }
+        if name == "early" {
+            scratch.write("list", "reads early late");
+        }
+        scratch.write(&format!("d/{name}"), "");
+        with_path(done(name, Vec::new()), "text", &format!("d/{name}"))
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("list", "reads early");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+}
+
+/// Units that another one makes: `maker` makes one for each word in `list`.
+fn made_units(scratch: &Scratch) -> Closures<'_> {
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(_)) => value(json!(scratch.read("made").split(' ').map(unit).collect::<Vec<_>>())),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name != "maker" {
+            return done(name, Vec::new());
+        }
+        scratch.write("made", &scratch.read("list"));
+        with_path(done(name, Vec::new()), "text", "made")
+    };
+    Closures::new(vec![Unit { makes: true, ..unit("maker") }, unit("other")], answer, run)
+}
+
+#[test]
+fn a_unit_that_another_one_makes_can_be_asked_for_and_checked() {
+    let scratch = Scratch::new();
+    scratch.write("list", "one two");
+    let mut plugin = made_units(&scratch);
+    let ends = drive(&mut scratch.engine(&mut plugin), &["two".to_owned()], 1).unwrap();
+    assert_eq!(ends.keys().map(String::as_str).collect::<Vec<_>>(), ["maker", "one", "two"]);
+    let error = drive(&mut scratch.engine(&mut plugin), &["three".to_owned()], 1).unwrap_err();
+    assert_eq!(error.to_string(), "there is no unit three");
+    scratch.drive(&mut plugin);
+    assert_eq!(rerun(&mut scratch.engine(&mut plugin), &[], 10, 1).unwrap(), (4, Vec::new()));
+    // The maker did not say that it reads the list, so it is kept, and then makes others.
+    scratch.write("list", "one");
+    let (count, differ) = rerun(&mut scratch.engine(&mut plugin), &[], 10, 1).unwrap();
+    assert_eq!((count, differ.len(), differ[0].unit.as_str()), (3, 1, "maker"), "`two` is gone");
+}
+
+#[test]
+fn a_check_compares_no_answer_that_it_did_not_ask_for() {
+    let scratch = Scratch::new();
+    for name in ["d/a", "d/b"] {
+        scratch.write(name, "1");
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let is_layered = Cell::new(false);
+    let words = |name: &str| own("words", name);
+    // One answer over those for each file of a directory, which have a layer only later.
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, of) if kind == "words" => {
+            let text = fs::read_to_string(scratch.path(of)).unwrap_or_default();
+            if is_layered.get() { layer(&text, &[file(of)]) } else { found(&text) }
+        }
+        Question::Own(..) => {
+            let files = names(&scratch.path("d")).into_iter().map(|name| words(&format!("d/{name}")));
+            let rests_on: Vec<Question> = std::iter::once(Question::Dir("d".to_owned())).chain(files).collect();
+            layer(&rests_on.len().to_string(), &rests_on)
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![got(own("all", "d"), &names(&scratch.path("d")).len().to_string())]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    is_layered.set(true);
+    fs::remove_file(scratch.path("d/b")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    let (_, differences) = scratch.engine(&mut plugin).check().unwrap();
+    assert_eq!(differences, [], "each answer is the same");
+}
+
+/// The host runs `makes` while it asks about `sees`. The plug-in answers for all, then that unit ends, and then it answers
+/// what that rests on.
+#[test]
+fn a_layer_over_what_units_make_while_a_host_runs_one() {
+    for others_run in [false, true] {
+        let scratch = Scratch::new();
+        let now = Cell::new("1");
+        let (all, graph) = (own("all", "C"), own("graph", ""));
+        let answer = |_: Option<&str>, asked: &Question| {
+            if *asked == all {
+                let answer = layer(now.get(), std::slice::from_ref(&graph));
+                now.set("2");
+                answer
+            } else if *asked == graph {
+                layer(now.get(), &[Question::Made(())])
+            } else {
+                yes(asked)
+            }
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
+        let mut engine = scratch.engine(&mut plugin);
+        engine.others_run(others_run);
+        let sees = Unit { standpoint: Some(all.clone()), ..asker("sees", "A") };
+        engine.hold(&[sees]).unwrap();
+        let (_, wrong) = engine.check().unwrap();
+        assert_eq!(wrong.len(), usize::from(!others_run), "the old answer is not kept over the new graph: {wrong:?}");
+    }
+}
+
+#[test]
+fn an_answer_that_says_wrongly_that_only_units_change_it() {
+    for (says, end) in [(true, "kept"), (false, "ran")] {
+        let scratch = Scratch::new();
+        let (all, view) = (Cell::new("1"), Cell::new("1"));
+        let made = |text: &str, by_asker| {
+            let full = Full { answer: Some(Answer::Found(text.to_owned())), by_asker, ..full() };
+            let rests_on = vec![Question::Made(())];
+            Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
+        };
+        let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+            (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
+            (Question::Own(..), None) => made(all.get(), true),
+            (Question::Own(..), Some(_)) => made(view.get(), false),
+            _ => yes(question),
+        };
+        let run = |name: &str| {
+            let saw = view.get();
+            // A person edits a file that both answers are read from, while the record waits to be written.
+            all.set("2");
+            view.set("2");
+            done(name, vec![got(own("who gives", "C"), saw)])
+        };
+        let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+        let mut plugin = Closures::new(units, answer, run);
+        scratch.drive(&mut plugin);
+        let ended = &scratch.drive(&mut plugin)["u"];
+        assert_eq!(if *ended == KEPT { "kept" } else { "ran" }, end, "left out it only costs a question: {ended:?}");
+    }
+}
+
+#[test]
+fn an_answer_is_asked_anew_and_compared_where_it_says_that_nothing_changed() {
+    let rests: [(&str, Option<Vec<Question>>, bool); 5] = [
+        ("only units change it", Some(vec![Question::Made(())]), true),
+        ("another file", Some(vec![file("other")]), true),
+        ("nothing at all", Some(Vec::new()), true),
+        ("the file that it reads", Some(vec![file("read")]), false),
+        ("it does not say", None, false),
+    ];
+    for (says, rests_on, is_found) in rests {
+        let scratch = Scratch::new();
+        for name in ["read", "other"] {
+            scratch.write(name, "1");
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        let question = own("text", "read");
+        let answer = |asker: Option<&str>, asked: &Question| match (asked, &rests_on) {
+            (asked, _) if *asked != question => yes(asked),
+            _ if asker.is_none() => by_asker(),
+            (_, None) => found(&scratch.read("read")),
+            (_, Some(rests_on)) => layer(&scratch.read("read"), rests_on),
+        };
+        let run = |name: &str| done(name, vec![got(question.clone(), &scratch.read("read"))]);
+        let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
+        scratch.drive(&mut plugin);
+        let mut engine = scratch.engine(&mut plugin);
+        status(&mut engine, &[]).unwrap();
+        let asked = engine.asked();
+        assert_eq!(asked.iter().collect::<Vec<_>>(), [&(Some("A".to_owned()), question.clone())]);
+        let before = engine.anew(&asked).unwrap();
+        let moment = Moment::now(engine.store().tick().unwrap());
+        engine.anew(&asked).unwrap();
+        assert_eq!(engine.unsaid(&before, moment), [], "{says}: nothing changed yet");
+        scratch.write("read", "2");
+        engine.anew(&asked).unwrap();
+        let found = engine.unsaid(&before, moment);
+        let texts = |one: &incremental::today::Difference| (one.kept.clone(), one.now.clone());
+        let (one, two) = (Answer::Found("1".to_owned()), Answer::Found("2".to_owned()));
+        let expected = if is_found { vec![(one, two)] } else { Vec::new() };
+        assert_eq!(found.iter().map(texts).collect::<Vec<_>>(), expected, "{says}");
+    }
 }

@@ -57,10 +57,13 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program`, `host` and `output`.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `others_in`, `tree`, `variable`, `variables`, `arguments`, `program`, `host` and `output`.
 Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
 It says nothing of the other rights, the owner or the times of the file.
 If a unit depends on one of those, ask a question of your own.
+`dir_without` and `others_in` both give the names in a directory without some that you name.
+They differ where the directory is not there: `dir_without` says so, and `others_in` says that there are no other names.
+So ask `others_in` where the unit makes the directory itself.
 
 You can say more than the answer:
 
@@ -91,6 +94,8 @@ While the standpoint and the answer for all are the same, the engine asks nothin
 Say for both answers what they rest on, or the engine has to ask the asker each time.
 If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
 Such an answer is asked for again after each unit that ends.
+If it is also read from something that another one than a unit can change, such as a source file, name that too, or an old answer is used after an edit.
+If you leave `made` out, the engine asks more often, and nothing is kept wrongly.
 If most of these units change nothing, let the answers for all rest on one more question of your own, which covers all that they are read from, and let only that one rest on `made`.
 A unit has ended when you have written its `ran` line, so let your answers change only after that.
 An asker is asked in the order of the record, and no further than an answer that differs, so put first in `asked` what changes most often.
@@ -113,15 +118,16 @@ Your program lives until the engine ends, so it can keep workers warm between re
   A unit that skipped itself is `done`, and not complete.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
-  Give the answer that the run got wherever you can.
+  Give the answer that the run got wherever you can, also for a known question.
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
   If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
   This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
-  If the unit makes and removes files in a directory that it lists, ask `dir_without` with their names, or it runs each time.
+  If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
-- What comes and goes again while the unit runs is not always seen, if you leave the answer to the engine.
+- Something can come and go again while the unit runs, and the engine then finds the same as before.
+  Where it cannot rule that out, only an answer that the run gives makes a record that is used.
   So give `false` for a file that the run looked for and did not find, and say what each of your own questions rests on.
 
 - For an output of another unit, name that unit in `needs`.
@@ -199,15 +205,22 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   A run asks more than you know, such as the libraries of the programs that it starts, and its record would not be used.
 
 - Your program gets `PATH` and the variables that `--give` names, and no other.
-  Nobody sees which unit reads a variable, so each counts for every unit.
+  Nobody sees which unit reads a variable, so each counts for every unit, and so do the arguments of your program.
+  With another list of `--give`, each unit runs once, except if a variable that is not set is the only difference.
+  `--give` works without `--watch` too: your program then also gets only those.
 
 - If your program reads much to find out which units there are, or hands the work to other processes, use `--accept plug-in`.
   Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
   What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
+  The arguments of your program do not count then either.
   `incremental-engine check --beside 20 --watch --accept plug-in …` finds where you did not.
-  It changes 20 files that only your program itself read, one at a time, and runs each unit again that was kept.
+  It changes 20 files that only your program itself read, one at a time.
+  With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
+  Then it runs each unit again that was kept, and prints each that gives something else.
+  Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
+  If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
-  If it is killed, the next command with that store puts the file back that it had changed.
+  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
 
@@ -236,14 +249,14 @@ It works on Linux with an x86-64 processor.
   With `--rerun 20` it also runs 20 units again that hold.
   It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
 
-- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
+- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
 
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
 It asks which units hold, runs the others, and says what they did in the same `ran` lines.
 A plug-in can answer the questions, or the host gives the answers itself with `found`.
-Without a plug-in, the host has to see to it that its own known questions have the same answers after a run as before it.
+Without a plug-in, the host has to see to it that its own known questions have the same answers after a run as before it, and in between.
 
 ## What is in the store
 

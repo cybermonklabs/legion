@@ -5,7 +5,9 @@
 mod common;
 
 use common::Scratch;
-use serde_json::Value;
+use incremental::message::{Answer, Question};
+use incremental::world::World;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -101,8 +103,8 @@ fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     assert_eq!(project.ran(), ["file"]);
     project.options = vec!["--watch"];
     assert_eq!(project.ran(), ["file"], "nobody saw the runs before");
-    // What was seen once is used in a run that is not watched.
-    project.options = vec![];
+    // What was seen once is used in a run that is not watched, if the plug-in has the same variables.
+    project.options = vec!["--give", "PATH"];
     assert_eq!(project.ran(), NONE);
     project.scratch.write("a.txt", "two");
     assert_eq!(project.ran(), ["file"]);
@@ -111,11 +113,85 @@ fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
 }
 
 #[test]
-fn a_variable_that_nobody_gives_does_not_reach_the_plug_in() {
+fn a_variable_that_nobody_gave_when_the_record_was_made() {
     let mut project = Project::new(&["level=variable:DEMO_LEVEL"], &["--watch"]);
+    let found = |project: &Project| {
+        project.run();
+        project.records("level")[0]["outputs"]["found"]["text"].as_str().unwrap().to_owned()
+    };
     project.level = Some("1");
+    assert_eq!(found(&project), "not set", "it does not reach the plug-in");
+    assert_eq!(project.ran(), NONE);
+    let watched = std::mem::take(&mut project.options);
+    let with_all = project.run();
+    assert!(with_all["level"].contains(r#"ran: {"variables":null} was ["PATH"], and is ["#), "{with_all:?}");
+    project.options = watched;
+    project.options = vec!["--watch", "--give", "DEMO_LEVEL"];
+    assert_eq!(found(&project), "1", "a run today has it");
+    assert_eq!(project.ran(), NONE);
+    // Given and not set is the same to the work as not given.
+    project.level = None;
+    assert_eq!(found(&project), "1", "the newest record is the other one, and");
+    assert_eq!(project.ran(), NONE, "the older one holds");
+    // Without the recorder the same names are given, and no other.
+    project.options = vec!["--give", "DEMO_LEVEL"];
+    project.level = Some("1");
+    assert_eq!(project.ran(), NONE);
+    project.level = Some("2");
+    assert_eq!(project.ran(), ["level"]);
+}
+
+#[test]
+fn a_variable_is_answered_as_the_plug_in_has_it() {
+    let world = |given: Option<&[&str]>| {
+        let given = given.map(|given| given.iter().map(|name| (*name).to_owned()).collect());
+        World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()])
+    };
+    let ask = |given: Option<&[&str]>, question: Question| world(given).answer(&question).unwrap();
+    let variable = |name: &str| Question::Variable(name.to_owned());
+    // Cargo sets this for each test.
+    let (name, value) = ("CARGO_MANIFEST_DIR", Answer::Found(env!("CARGO_MANIFEST_DIR").to_owned()));
+    assert_eq!(ask(None, variable(name)), value);
+    assert_eq!(ask(Some(&[name]), variable(name)), value);
+    assert_eq!(ask(Some(&[]), variable(name)), Answer::Absent);
+    assert_ne!(ask(Some(&[]), variable("PATH")), Answer::Absent);
+    let list = |names: &str| Answer::Found(names.to_owned());
+    assert_eq!(
+        ask(Some(&[name, "NOT_SET_ANYWHERE"]), Question::Variables(())),
+        list(r#"["CARGO_MANIFEST_DIR", "PATH"]"#)
+    );
+    assert_eq!(ask(Some(&[]), Question::Variables(())), list(r#"["PATH"]"#));
+    assert_eq!(ask(None, Question::Arguments(())), list(r#"["an argument"]"#));
+}
+
+#[test]
+fn the_arguments_of_the_plug_in_count_unless_the_client_takes_its_word() {
+    let mut project = Project::new(&["one=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "a");
+    project.scratch.write("b.txt", "b");
     project.run();
-    assert_eq!(project.records("level")[0]["outputs"]["found"]["text"], "not set");
+    assert_eq!(project.ran(), NONE);
+    project.units = vec!["one=read:b.txt"];
+    assert_eq!(project.ran(), ["one"], "it reads another file, and only an argument says so");
+    assert_eq!(project.records("one")[0]["outputs"]["found"]["text"], "b");
+    project.options = vec!["--watch", "--accept", "plug-in"];
+    project.scratch.write("b.txt", "c");
+    project.run();
+    let record = project.records("one")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"plug-in: its arguments"}"#), "{record}");
+    assert!(!record.contains(r#"{"arguments":null}"#), "{record}");
+}
+
+#[test]
+fn each_record_says_what_is_never_compared() {
+    let project = Project::new(&["one=read:a.txt", "runs_nothing=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "a");
+    project.run();
+    for unit in ["one", "runs_nothing"] {
+        let never = project.records(unit)[0]["never_compared"].to_string();
+        assert!(never.contains("permission bits other than execute"), "{unit}: {never}");
+        assert_eq!(never.contains("random numbers"), unit == "one", "only the recorder speaks of those: {never}");
+    }
 }
 
 /// The recorder and the engine answer each question in the same words, or none of these would be kept.
@@ -282,6 +358,13 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     project.run();
     let again = project.run();
     assert!(again["one"].contains("it answers for all below memory"), "{again:?}");
+    // One that is gone when the unit has ended is named all the same.
+    let forgets = "forgets=shell:mkdir gone && cp a.txt gone/x && cat gone/x && rm -r gone";
+    project.units = vec![forgets];
+    project.run();
+    let record = project.records("forgets")[0].to_string();
+    assert!(!project.scratch.path("gone").exists());
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
 /// Checks what only the plug-in read. Gives whether all was well, and the lines that it printed.
@@ -321,6 +404,38 @@ fn the_kit_finds_a_value_that_the_plug_in_read_and_handed_over_without_a_questio
     let (is_good, missed, said) = check_beside(&project);
     assert!(is_good && missed.is_empty(), "{missed:?} {said}");
     assert!(said.contains("1 files were changed, 3 kept units ran again, and 0 gave something else"), "{said}");
+    let originals = project.scratch.store_dir().join("originals");
+    assert_eq!(fs::read_dir(originals).unwrap().count(), 0, "nothing is left that a later command would put back");
+}
+
+#[test]
+fn the_kit_finds_an_answer_that_names_made_and_reads_a_file() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["asks=asks:"], &options);
+    project.hands_out = true;
+    project.scratch.write("plan.txt", "level 1");
+    // It is asked anew in each run, so an edit between two runs is seen, and no unit is kept wrongly.
+    project.run();
+    project.scratch.write("plan.txt", "level 2");
+    assert_eq!(project.ran(), ["asks"]);
+    let (is_good, found, said) = check_beside(&project);
+    assert!(!is_good && said.contains("changed without saying that they rest on that file"), "{said}");
+    assert!(found.iter().all(|one| one["unit"].is_null()), "{found:?}");
+    let one = found.iter().find(|one| one["now"] == "level 3").unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!((&one["file"], &one["question"]), (&json!("plan.txt"), &json!({"own": ["line", "plan.txt"]})));
+    assert_eq!((&one["kept"], &one["rests_on"][0][0]), (&json!("level 2"), &json!({"made": null})));
+}
+
+#[test]
+fn a_file_with_which_the_plug_in_always_stops_is_not_called_checked() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["one=read:a.txt", "stops"], &options);
+    project.hands_out = true;
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("plan.txt", "it compiles");
+    let (is_good, found, said) = check_beside(&project);
+    assert!(!is_good && found.is_empty(), "{found:?}");
+    assert!(said.contains("1 files were not checked") && said.contains("plan.txt"), "{said}");
 }
 
 #[test]
@@ -384,4 +499,35 @@ fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
     project.scratch.write("plan.txt", "level 2");
     project.run();
     assert_eq!(project.scratch.read("plan.txt"), "level 2", "it is put back once");
+}
+
+#[test]
+fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
+    let scratch = Scratch::new();
+    let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
+    for (left, is_ours) in [
+        ("level 2", true),
+        ("lev", true),
+        ("", true),
+        ("level 1\nmore", true),
+        ("level 1\nmo", true),
+        ("level 2, by hand", false),
+        ("mine", false),
+    ] {
+        let store = scratch.store();
+        store.keep_original(&path, b"level 1\nmore", b"level 2").unwrap();
+        fs::write(&path, left).unwrap();
+        let edited = store.put_back(&root).unwrap();
+        assert_eq!(scratch.read("plan.txt"), if is_ours { "level 1\nmore" } else { left });
+        assert_eq!(edited.is_empty(), is_ours, "{left:?}");
+        for (edited, was) in edited {
+            assert_eq!((edited, fs::read(was).unwrap()), (path.clone(), b"level 1\nmore".to_vec()));
+        }
+        // A second time nothing is left to do, or the same is said again.
+        assert_eq!(store.put_back(&root).unwrap().is_empty(), is_ours);
+    }
+    fs::remove_file(&path).unwrap();
+    assert_eq!(scratch.store().put_back(&root).unwrap().len(), 1, "a person removed it");
+    assert!(!path.exists());
+    assert!(scratch.store().put_back("/elsewhere".as_ref()).unwrap().is_empty());
 }

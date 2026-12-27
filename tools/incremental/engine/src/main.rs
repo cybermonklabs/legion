@@ -3,9 +3,9 @@
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::kit::change_what_the_plug_in_read;
-use incremental::message::{Answer, Observer, Why};
+use incremental::message::{Answer, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
-use incremental::start::{PLUG_IN, Plain, Start, Watch, recorder};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host};
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
-       incremental-engine status --store <dir> [--root <dir>] [--accept <what>]... [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
@@ -30,20 +30,22 @@ run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
           then runs so many units again that hold, and prints each that gives something else.
-          With --beside it changes so many files that only the plug-in itself read, one at a time, and prints each unit
-          that is kept then and gives something else. Use a copy of the project, and a store of its own
+          With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
+          that changed and does not say that it rests on that file, and each unit that is kept then and gives something else.
+          Use a copy of the project, and a store of its own
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, and outputs that no record names
 
-<watch> is --watch [--give <variable>]... [--accept <what>]...
+<watch> is [--watch] [--give <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
---give    a variable that the plug-in gets, beside PATH. When watched it gets no other, and each counts for each unit
+--give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
+          named so. Each counts for each unit of a watched run
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
-2: the engine could not do its work.";
+2: the engine could not do its work, or not all of it, which it says.";
 
 #[derive(Default)]
 struct Options {
@@ -122,15 +124,31 @@ fn open(options: &Options) -> Result<(World, Store)> {
     }
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    Ok((World::new(root).accepting(options.watch.accepted.clone()), store))
+    let world = World::new(root).accepting(options.watch.accepted.clone());
+    Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let (world, store) = open(options)?;
     let lock = world.lock()?;
-    store.put_back(world.root())?;
+    for (path, was) in store.put_back(world.root())? {
+        let (path, was) = (path.display(), was.display());
+        eprintln!(
+            "{path}: a check that was killed had changed this file, and somebody edited it since. It is left as it is."
+        );
+        eprintln!(
+            "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
+        );
+    }
     Ok((world, store, lock))
+}
+
+impl Options {
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    fn given(&self) -> Option<Vec<String>> {
+        (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
+    }
 }
 
 /// Starts the plug-in, under the recorder if this run is watched.
@@ -138,7 +156,7 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
     let starter: Box<dyn Start> = if options.is_watched {
         recorder(Watch { stamps: store.stamps()?, ..options.watch.clone() })?
     } else {
-        Box::new(Plain)
+        Box::new(Plain { given: options.given() })
     };
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
@@ -178,6 +196,14 @@ fn check_beside(options: &Options) -> Result<bool> {
     let (_, _, _lock) = enter(options)?;
     let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
+    for one in &report.unsaid {
+        let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
+        let one = json!({
+            "file": file, "changed": changed, "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now,
+            "rests_on": one.rests_on,
+        });
+        println!("{one}");
+    }
     for one in &report.missed {
         let one = json!({
             "file": one.file, "changed": one.change.text(), "unit": one.unit.unit, "kept": one.unit.kept, "now": one.unit.now,
@@ -193,7 +219,15 @@ fn check_beside(options: &Options) -> Result<bool> {
     }
     let (files, units, missed) = (report.files.len(), report.units, report.missed.len());
     eprintln!("{files} files were changed, {units} kept units ran again, and {missed} gave something else");
-    Ok(report.missed.is_empty())
+    let (answers, unsaid) = (report.answers, report.unsaid.len());
+    eprintln!("{answers} answers were compared, and {unsaid} changed without saying that they rest on that file");
+    let is_good = report.missed.is_empty() && report.unsaid.is_empty();
+    let open: Vec<&str> = report.files.difference(&report.judged).map(String::as_str).collect();
+    if is_good && !open.is_empty() {
+        let what = "with each change of them the plug-in stopped, so nobody knows what would be kept";
+        return Err(Error::new(format!("{} files were not checked: {what}: {}", open.len(), open.join(", "))));
+    }
+    Ok(is_good)
 }
 
 fn check(options: &Options) -> Result<bool> {
@@ -236,6 +270,7 @@ fn show(options: &Options) -> Result<()> {
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
             "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
+            "never_compared": never_compared(record.observed_by),
             "outputs": record.outputs,
             "asked": notes.collect::<Vec<_>>(),
         });
@@ -265,9 +300,12 @@ fn seen(by: Observer) -> &'static str {
 }
 
 fn because(why: &Why) -> String {
-    let short = |answer: &Answer, text: &Option<String>| match (text, answer) {
+    let is_whole = |question: &Question| matches!(question, Question::Variables(()) | Question::Arguments(()));
+    let short = |question: &Question, answer: &Answer, text: &Option<String>| match (text, answer) {
         (Some(text), _) => text.clone(),
-        (_, Answer::Found(text)) if text.chars().count() > 20 => text.chars().take(12).chain("…".chars()).collect(),
+        (_, Answer::Found(text)) if text.chars().count() > 20 && !is_whole(question) => {
+            text.chars().take(12).chain("…".chars()).collect()
+        }
         (_, Answer::Found(text)) => text.clone(),
         (_, Answer::Absent) => "nothing".to_owned(),
         (_, Answer::Unknown) => "not known".to_owned(),
@@ -276,8 +314,8 @@ fn because(why: &Why) -> String {
         Why::NoRecord => "it has no record".to_owned(),
         Why::Excluded(why) => format!("its record is not used: {why}"),
         Why::Changed { question, then, now, then_text, now_text } => {
-            let question = serde_json::to_string(question).unwrap_or_default();
-            format!("{question} was {}, and is {}", short(then, then_text), short(now, now_text))
+            let (then, now) = (short(question, then, then_text), short(question, now, now_text));
+            format!("{} was {then}, and is {now}", serde_json::to_string(question).unwrap_or_default())
         }
         Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
     }

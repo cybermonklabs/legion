@@ -4,16 +4,17 @@
 //! record says so. The recorder still has the list. Each file of it is changed in turn; what the engine keeps then has to be
 //! what a new run gives.
 
-use crate::drive::{Rerun, drive, rerun};
+use crate::drive::{Rerun, drive, rerun, status};
 use crate::engine::Engine;
 use crate::message::{Answer, Question};
 use crate::plugin::Program;
-use crate::store::{Maker, Store};
-use crate::world::World;
+use crate::store::{Maker, Store, remove};
+use crate::today::{Answers, Difference};
+use crate::world::{Moment, World};
 use crate::{On, Result};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A way to change a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,36 +65,70 @@ pub struct Missed {
     pub unit: Rerun,
 }
 
+/// An answer of the plug-in that a file changed, although it says that it rests on other things and that these are all.
+#[derive(Debug)]
+pub struct Unsaid {
+    /// The file, which only the plug-in's own processes read.
+    pub file: String,
+    /// How it was changed.
+    pub change: Change,
+    /// The answer before and after.
+    pub answer: Difference,
+}
+
 /// What the kit did.
 #[derive(Debug, Default)]
 pub struct Report {
     /// The files that it changed.
     pub files: BTreeSet<String>,
+    /// Those of them with which the plug-in went on to its end, at least with one change.
+    pub judged: BTreeSet<String>,
     /// How many units it ran again that the engine had kept.
     pub units: usize,
+    /// How many answers of the plug-in it compared, each once for each change.
+    pub answers: usize,
     /// Each unit that was kept wrongly.
     pub missed: Vec<Missed>,
-    /// The changes with which the plug-in did not run to its end, each with why. It saw them, so none is a wrong keep.
+    /// Each answer that rests on more than it says.
+    pub unsaid: Vec<Unsaid>,
+    /// The changes with which the plug-in did not run to its end, each with why. Nobody knows what would be kept with these.
     pub stopped: Vec<(String, Change, String)>,
 }
 
 /// Puts a file back when it goes away. The last is where the store has the file, for an engine that is killed before that.
-struct Put<'a>(&'a Path, Vec<u8>, fs::Metadata, PathBuf);
+struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf);
 
-impl Drop for Put<'_> {
+impl Drop for Put {
     fn drop(&mut self) {
         // The same bytes under the old time: nothing of the project is another one afterwards.
-        if fs::write(self.0, &self.1).is_ok() {
-            let _ = fs::remove_file(&self.3);
+        if fs::write(&self.0, &self.1).is_ok() {
+            let _ = remove(&self.3);
         }
-        if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(self.0)) {
+        if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(&self.0)) {
             let _ = file.set_modified(time);
         }
     }
 }
 
-/// Changes up to `count` files that only the plug-in's own processes used, one at a time, and looks if each unit that the
-/// engine keeps then is what a new run gives. `open` gives the store and the world anew, and `start` a watched plug-in.
+/// Gives a file of the project another content until what this gives goes away. `None` where the change changes nothing.
+fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Option<Put>> {
+    let at = world.place(file);
+    let Ok(there) = fs::metadata(&at) else { return Ok(None) };
+    if !there.is_file() {
+        return Ok(None);
+    }
+    let content = fs::read(&at).on(at.display())?;
+    let Some(changed) = change.of(&content) else { return Ok(None) };
+    let original = store.keep_original(&at, &content, &changed)?;
+    let put = Put(at, content, there, original);
+    fs::write(&put.0, changed).on(put.0.display())?;
+    Ok(Some(put))
+}
+
+/// Changes up to `count` files that only the plug-in's own processes used, one at a time. With each it first asks the plug-in
+/// again all that the records rest on: an answer that is another one now, though by its own word nothing below it changed,
+/// rests on more than it says. Then it looks if each unit that the engine keeps is what a new run gives. `open` gives the
+/// store and the world anew, and `start` a watched plug-in.
 ///
 /// It writes to the files of the project and puts them back, and it withdraws the records that it finds wrong. Give it a
 /// copy of the project and a store of its own. Where it is killed, [`Store::put_back`] puts the file back.
@@ -105,54 +140,75 @@ pub fn change_what_the_plug_in_read(
     jobs: usize,
 ) -> Result<Report> {
     let mut report = Report::default();
-    let used = {
-        let (world, mut store) = open()?;
+    // The plug-in starts anew each time, since it can have read a file only once.
+    let mut with = |world: World, mut store: Store, work: &mut dyn FnMut(&mut Engine) -> Result<()>| {
         let mut plugin = start(&world, &mut store)?;
         let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
-        drive(&mut engine, &[], jobs)?;
+        work(&mut engine)?;
         drop(engine);
         let used = plugin.beside();
-        plugin.end()?;
-        used
+        plugin.end().map(|()| used)
     };
+    let mut made = Vec::new();
+    let (world, store) = open()?;
+    let used = with(world, store, &mut |engine| {
+        drive(engine, &[], jobs)?;
+        made = engine.made().cloned().collect();
+        Ok(())
+    })?;
+    let (mut asked, mut before) = (BTreeSet::new(), Answers::new());
+    let (world, store) = open()?;
+    let root = world.root().to_owned();
+    with(world, store, &mut |engine| {
+        status(engine, &[])?;
+        asked = engine.asked();
+        before = engine.anew(&asked)?;
+        Ok(())
+    })?;
     let files = used.into_iter().filter_map(|(question, answer)| match (question, answer) {
-        // A path that is not below the root is no file of the project.
+        // A path that is not below the root is no file of the project, and only its unit changes an output.
         (Question::File(path), Answer::Found(_)) if !path.starts_with('/') => Some(path),
         _ => None,
     });
+    let files = files.filter(|path| !made.iter().any(|made| root.join(path).starts_with(made)));
     let files: BTreeSet<String> = files.collect();
-    for file in files.into_iter().take(count) {
-        for change in Change::ALL {
-            let (world, mut store) = open()?;
-            let at: PathBuf = world.place(&file);
-            let Ok(there) = fs::metadata(&at) else { continue };
-            if !there.is_file() {
-                continue;
-            }
-            let content = fs::read(&at).on(at.display())?;
-            let Some(changed) = change.of(&content) else { continue };
-            let original = store.keep_original(&at, &content)?;
-            let _put = Put(&at, content, there, original);
-            fs::write(&at, changed).on(at.display())?;
-            report.files.insert(file.clone());
-            // The plug-in starts anew each time, since it can have read the file only once.
-            let done = start(&world, &mut store).and_then(|mut plugin| {
-                let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
-                drive(&mut engine, &[], jobs)?;
-                let done = rerun(&mut engine, &[], usize::MAX, jobs)?;
-                drop(engine);
-                plugin.end()?;
-                Ok(done)
-            });
-            match done {
-                Ok((units, differ)) => {
-                    report.units += units;
-                    let missed = differ.into_iter().map(|unit| Missed { file: file.clone(), change, unit });
-                    report.missed.extend(missed);
-                }
-                Err(error) => report.stopped.push((file.clone(), change, error.to_string())),
-            }
+    let changes: Vec<(&String, Change)> =
+        files.iter().take(count).flat_map(|file| Change::ALL.map(|change| (file, change))).collect();
+    // First with each change what the plug-in says, before any unit runs with one and makes other outputs.
+    for (file, change) in &changes {
+        let (world, store) = open()?;
+        let moment = Moment::now(store.tick()?);
+        let Some(_put) = put(&world, &store, file, *change)? else { continue };
+        report.files.insert((*file).clone());
+        let mut unsaid = Vec::new();
+        let done = with(world, store, &mut |engine| {
+            engine.anew(&asked)?;
+            unsaid = engine.unsaid(&before, moment);
+            Ok(())
+        });
+        match done {
+            Ok(_) => report.answers += before.len(),
+            Err(error) => report.stopped.push(((*file).clone(), *change, error.to_string())),
         }
+        let unsaid = unsaid.into_iter().map(|answer| Unsaid { file: (*file).clone(), change: *change, answer });
+        report.unsaid.extend(unsaid);
+    }
+    for (file, change) in &changes {
+        let (world, store) = open()?;
+        let Some(_put) = put(&world, &store, file, *change)? else { continue };
+        let mut done = (0, Vec::new());
+        let ended = with(world, store, &mut |engine| {
+            drive(engine, &[], jobs)?;
+            done = rerun(engine, &[], usize::MAX, jobs)?;
+            Ok(())
+        });
+        if let Err(error) = ended {
+            report.stopped.push(((*file).clone(), *change, error.to_string()));
+            continue;
+        }
+        report.judged.insert((*file).clone());
+        report.units += done.0;
+        report.missed.extend(done.1.into_iter().map(|unit| Missed { file: (*file).clone(), change: *change, unit }));
     }
     Ok(report)
 }
