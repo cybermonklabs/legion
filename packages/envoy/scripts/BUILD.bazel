@@ -228,18 +228,31 @@ _FORCED_ORDER_INTAKE_SOURCES = [
 _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
-    "./cmd/listener",
-    "./cmd/dispatch",
-    "./internal/dispatch/legion",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
-    "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+# The packages whose tests link Dispatch's server, apart from those that do not, so that an edit to
+# Dispatch neither builds nor runs the tests of internal/bus and consumernames.
+_FORCED_ORDER_DISPATCH = {
+    "dispatch": [
+        "./cmd/dispatch",
+        "./internal/dispatch/legion",
+    ],
+    "listener": ["./cmd/listener"],
+}
+
+_FORCED_ORDER_DISPATCH_SOURCES = [
+    ":forced_order_dispatch_go_srcs",
+    "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/dispatch/legion:all_files",
     "//packages/envoy/internal/testnats:all_files",
 ]
@@ -304,6 +317,16 @@ forced_order_binaries(
 
 # keep
 forced_order_binaries(
+    name = "forced_order_dispatch_binaries",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_DISPATCH_SOURCES,
+    module = "packages/envoy",
+    packages = [package for packages in _FORCED_ORDER_DISPATCH.values() for package in packages],
+    seed = ":forced_order_seed",
+)
+
+# keep
+forced_order_binaries(
     name = "forced_order_v2_10_29_binaries",
     testonly = True,
     srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
@@ -361,12 +384,8 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "GO_TEST_TIMEOUT": "10m",
-    },
-    services = ["postgres"],
-    shard_count = 8,
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    shard_count = 6,
     tags = [
         "cpu:2",
         "resources:memory:3300",
@@ -374,6 +393,37 @@ with_tools_test(
     test = ":forced-order-run.sh",
     tools = ["jq"],
 )
+
+# keep
+[
+    with_tools_test(
+        name = "forced_order_%s_test" % name,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_dispatch_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "-",
+        ] + packages,
+        data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            ":forced_order_dispatch_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "GO_TEST_TIMEOUT": "10m",
+        },
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name, packages in _FORCED_ORDER_DISPATCH.items()
+]
 
 # keep
 with_tools_test(
@@ -409,10 +459,18 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_dispatch_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
+        "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -525,6 +583,7 @@ with_tools_test(
     name = "hooked_copy_path_test",
     size = "small",
     args = [
+        "$(rootpath :forced_order_dispatch_binaries)",
         "$(rootpath :forced_order_intake_binaries)",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath :forced_order_v2_10_29_binaries)",
@@ -532,6 +591,7 @@ with_tools_test(
         "$(rootpath :lastseqfault_listener_binaries)",
     ],
     data = [
+        ":forced_order_dispatch_binaries",
         ":forced_order_intake_binaries",
         ":forced_order_linked_binaries",
         ":forced_order_v2_10_29_binaries",
