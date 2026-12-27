@@ -1,7 +1,6 @@
 package pgmigrate
 
 import (
-	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,11 +89,15 @@ func (s *stmt) create() error {
 		s.admitName(n.from, n.to)
 		s.sequenceOptions(n.to, len(s.toks))
 		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", n.name, temporary)}, s.all())
-	case s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
+	case s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.userMapping(i+1):
 		if s.r.template {
 			role := s.name(i + 1)
 			if !role.ok {
 				s.unclassified()
+				return nil
+			}
+			if s.is(i, "user") && s.r.placeholderAt(s.toks, role.from) != "" && (s.is(role.to, "for") || s.is(role.to, "if")) {
+				s.unexpected(role.from)
 				return nil
 			}
 			s.admitName(role.from, role.to)
@@ -120,6 +123,10 @@ func (s *stmt) create() error {
 		s.unclassified()
 	}
 	return nil
+}
+
+func (s *stmt) userMapping(i int) bool {
+	return s.is(i, "mapping") && (s.is(i+1, "for") || s.is(i+1, "if"))
 }
 
 func (s *stmt) typeDefinition(i int) {
@@ -186,26 +193,26 @@ func (s *stmt) onTable(kind TableKind, i int) {
 		}
 	}
 	table := s.object(on + 1)
+	j := i
+	if kind == TableCreateTrigger && s.is(j-1, "constraint") && s.is(j, "trigger") {
+		j++
+	}
+	if s.is(j, "if", "exists") {
+		j += 2
+	}
 	if s.r.template {
-		j := i
-		if kind == TableCreateTrigger && s.is(j-1, "constraint") && s.is(j, "trigger") {
-			j++
-		}
-		if s.is(j, "if", "exists") {
-			j += 2
-		}
 		if n := s.name(j); n.ok && (n.to == on || kind == TableCreateTrigger && (s.is(n.to, "before") || s.is(n.to, "after") || s.is(n.to, "instead", "of"))) {
 			s.admitName(n.from, n.to)
 		}
 		if k := s.find(on, "rename"); k >= 0 && s.is(k+1, "to") {
 			s.admitName(k+2, k+3)
 		}
-		switch kind {
-		case TablePolicy:
-			s.policyClauses(table.to)
-		case TableCreateTrigger:
-			s.triggerClauses(j, on, table.to)
-		}
+	}
+	switch kind {
+	case TablePolicy:
+		s.policyClauses(table.to)
+	case TableCreateTrigger:
+		s.triggerClauses(j, on, table.to)
 	}
 	s.emit(TableStatement{Kind: kind, Table: table.name}, s.all())
 }
@@ -384,10 +391,8 @@ func (s *stmt) createTable(i int, temporary bool) {
 			s.unclassified()
 			return
 		}
-		if s.r.template {
-			for _, item := range s.items(columns+1, s.closing(columns)) {
-				s.admitDefinitionValues(item.from, item.to)
-			}
+		for _, item := range s.items(columns+1, s.closing(columns)) {
+			s.admitDefinitionValues(item.from, item.to)
 		}
 		st.References = refs
 	}
@@ -535,9 +540,7 @@ func (s *stmt) createIndex(i int) {
 	}
 	if s.punct(i, "(") {
 		end := s.closing(i)
-		if s.r.template {
-			s.indexElements(i+1, end)
-		}
+		s.indexElements(i+1, end)
 		i = end + 1
 	} else {
 		st.partial = "an index build whose columns the reader does not read"
@@ -589,277 +592,6 @@ func (s *stmt) indexElements(from, to int) {
 	}
 }
 
-func (s *stmt) languageAt(i int) string {
-	if i >= len(s.toks) {
-		return ""
-	}
-	switch s.toks[i].kind {
-	case sqlWord, sqlQuotedIdentifier:
-		return strings.ToLower(s.single(i))
-	}
-	value, _ := literalValue(s.sql, s.toks[i])
-	return strings.ToLower(value)
-}
-
-type routineHeader struct {
-	name                 nameRef
-	closeArgs, body, end int
-	bodyEnd              int
-	language             string
-	unreadLanguage       bool
-	trigger              bool
-	refusal              anySize
-	parsedBody, returned bool
-}
-
-func (s *stmt) functionHeader(i int) (routineHeader, bool) {
-	h := routineHeader{body: -1, end: len(s.toks)}
-	for j := i; j < len(s.toks); j++ {
-		if s.punct(j, ";") {
-			h.end = j
-			break
-		}
-	}
-	header := s.bounded(h.end)
-	h.name = header.name(i)
-	if !h.name.ok || !header.punct(h.name.to, "(") {
-		return h, false
-	}
-	end, _, complete := header.expressionScope(h.name.to, h.end)
-	if !complete {
-		return h, false
-	}
-	h.closeArgs = end - 1
-	for j := end; j < h.end; {
-		next := j
-		switch {
-		case header.is(j, "returns", "table") && header.punct(j+2, "("):
-			next, _, complete = header.expressionScope(j+2, h.end)
-			if !complete {
-				return h, false
-			}
-		case header.is(j, "returns") && !header.is(j+1, "null"):
-			next = j + 1
-			if header.is(next, "setof") {
-				next++
-			}
-			var result pgType
-			if result, next, complete = header.typeAt(next); !complete {
-				return h, false
-			}
-			h.trigger = !header.is(j+1, "setof") && len(result.parts) > 0 && len(result.parts) <= 2 &&
-				result.name() == "trigger" && (result.schema() == "" || result.schema() == "pg_catalog") &&
-				!result.pct && result.dimensions == 0 && len(result.mods) == 0
-		case header.is(j, "language"):
-			if j+1 >= h.end {
-				return h, false
-			}
-			next = j + 2
-			if isStringLiteral(header.toks[j+1].kind) {
-				if next, complete = header.stringLiteralEnd(j + 1); !complete {
-					return h, false
-				}
-				value, decoded := literalValue(header.sql, header.toks[j+1])
-				h.language = strings.ToLower(value)
-				h.unreadLanguage = !decoded
-			} else {
-				h.language = header.languageAt(j + 1)
-			}
-		case header.is(j, "as") && h.body < 0:
-			h.body = j + 1
-			if next, complete = header.stringLiteralEnd(h.body); !complete {
-				return h, false
-			}
-			if header.punct(next, ",") {
-				if next, complete = header.stringLiteralEnd(next + 1); !complete {
-					return h, false
-				}
-			}
-		case header.is(j, "begin", "atomic") && h.body < 0:
-			end, complete = s.boundedScope(j+2, len(s.toks), "end", true)
-			if !complete || end < len(s.toks) && !s.punct(end, ";") {
-				return h, false
-			}
-			h.body, h.bodyEnd, h.end, h.parsedBody = j+2, end-1, end, true
-			return h, true
-		case header.is(j, "return") && h.body < 0:
-			if j+1 >= h.end {
-				return h, false
-			}
-			h.body, h.bodyEnd, h.parsedBody, h.returned = j+1, h.end, true, true
-			return h, true
-		case header.is(j, "set"), header.is(j, "reset"):
-			var setting string
-			next, setting, complete = header.routineSetting(j)
-			if !complete {
-				return h, false
-			}
-			h.refusal = cmp.Or(h.refusal, functionSettingRefusal(setting))
-		case header.is(j, "transform"):
-			next = j + 1
-			for {
-				if !header.is(next, "for", "type") {
-					return h, false
-				}
-				if _, next, complete = header.typeAt(next + 2); !complete {
-					return h, false
-				}
-				if !header.punct(next, ",") {
-					break
-				}
-				next++
-			}
-		case header.is(j, "support"):
-			name := header.name(j + 1)
-			if !name.ok {
-				return h, false
-			}
-			next = name.to
-		case header.is(j, "external"), header.is(j, "security"):
-			next = j + 1
-			if header.is(j, "external") {
-				if !header.is(next, "security") {
-					return h, false
-				}
-				next++
-			}
-			if !header.is(next, "definer") && !header.is(next, "invoker") {
-				return h, false
-			}
-			next++
-		case header.is(j, "parallel"):
-			if !header.is(j+1, "safe") && !header.is(j+1, "unsafe") && !header.is(j+1, "restricted") {
-				return h, false
-			}
-			next = j + 2
-		case header.is(j, "cost"), header.is(j, "rows"):
-			next = j + 1
-			if header.punct(next, "+") || header.punct(next, "-") {
-				next++
-			}
-			if next >= h.end || header.toks[next].kind != sqlNumber {
-				return h, false
-			}
-			next++
-		case header.is(j, "called", "on", "null", "input"), header.is(j, "returns", "null", "on", "null", "input"):
-			next = j + 4
-			if header.is(j, "returns") {
-				next++
-			}
-		case header.is(j, "not", "leakproof"):
-			next = j + 2
-		case header.is(j, "immutable"), header.is(j, "stable"), header.is(j, "volatile"), header.is(j, "strict"),
-			header.is(j, "leakproof"), header.is(j, "window"):
-			next = j + 1
-		case header.is(j, "with") && header.punct(j+1, "("):
-			next, _, complete = header.expressionScope(j+1, h.end)
-			if !complete {
-				return h, false
-			}
-		default:
-			return h, false
-		}
-		if next <= j || next > h.end {
-			return h, false
-		}
-		j = next
-	}
-	return h, h.body >= 0 || h.language != ""
-}
-
-func (s *stmt) routineSetting(i int) (int, string, bool) {
-	reset := s.is(i, "reset")
-	i++
-	setting, value := "", i
-	switch {
-	case s.is(i, "time", "zone"):
-		setting, value = "timezone", i+2
-	case s.is(i, "session", "authorization"):
-		setting, value = "session_authorization", i+2
-	case s.is(i, "transaction", "isolation", "level") && reset:
-		return i + 3, "transaction_isolation", true
-	case s.is(i, "transaction", "snapshot") && !reset:
-		setting, value = "transaction_snapshot", i+2
-	case s.is(i, "xml", "option") && !reset:
-		setting, value = "xmloption", i+2
-	case !reset && (s.is(i, "schema") || s.is(i, "role") || s.is(i, "names")) && !s.is(i+1, "to") && !s.punct(i+1, "=") && !s.is(i+1, "from"):
-		setting, value = s.word(i), i+1
-		if setting == "schema" {
-			setting = "search_path"
-		} else if setting == "names" {
-			setting = "client_encoding"
-			if value == len(s.toks) || !isStringLiteral(s.toks[value].kind) && !s.is(value, "default") {
-				return value, setting, true
-			}
-		}
-	default:
-		n := s.name(i)
-		if !n.ok {
-			return i, "", false
-		}
-		setting = s.settingAt(i)
-		if reset {
-			return n.to, setting, true
-		}
-		i = n.to
-		if s.is(i, "from", "current") {
-			return i + 2, setting, true
-		}
-		if !s.is(i, "to") && !s.punct(i, "=") {
-			return i, "", false
-		}
-		value = i + 1
-	}
-	if reset {
-		return value, setting, true
-	}
-	for i = value; ; i++ {
-		if setting == "timezone" && s.is(i, "interval") {
-			i++
-			if s.punct(i, "(") {
-				end, _, complete := s.expressionScope(i, len(s.toks))
-				if !complete {
-					return end, "", false
-				}
-				i = end
-			}
-			end, complete := s.stringLiteralEnd(i)
-			if !complete {
-				return end, "", false
-			}
-			i = end
-			if s.is(i, "hour") || s.is(i, "minute") {
-				i++
-				if s.is(i, "to", "minute") {
-					i += 2
-				}
-			}
-		} else {
-			if s.punct(i, "+") || s.punct(i, "-") {
-				i++
-			}
-			if i >= len(s.toks) {
-				return i, "", false
-			}
-			switch s.toks[i].kind {
-			case sqlWord, sqlQuotedIdentifier, sqlNumber:
-				i++
-			case sqlString, sqlDollarString, sqlUnicodeEscape:
-				end, complete := s.stringLiteralEnd(i)
-				if !complete {
-					return end, "", false
-				}
-				i = end
-			default:
-				return i, "", false
-			}
-		}
-		if !s.punct(i, ",") {
-			return i, setting, true
-		}
-	}
-}
-
 func (s *stmt) createFunction(i int) error {
 	header, complete := s.functionHeader(i)
 	if !complete || header.end != len(s.toks) {
@@ -896,24 +628,15 @@ func (s *stmt) createFunction(i int) error {
 			return nil
 		}
 	}
-	var parameters strings.Builder
-	var metadata *strings.Builder
-	if f.Language == "plpgsql" {
-		metadata = &parameters
-	}
-	var completeArgs bool
-	f.Args, f.copiesType, f.underscoreArg, completeArgs = s.functionArgs(header.name.to+1, header.closeArgs, false, metadata)
-	if !completeArgs {
+	parameters, complete := s.routineParameters(header)
+	if !complete {
 		s.unclassified()
 		return nil
 	}
-	if metadata != nil && s.is(header.closeArgs+1, "returns", "table") && s.punct(header.closeArgs+3, "(") {
-		if _, _, _, ok := s.functionArgs(header.closeArgs+4, s.closing(header.closeArgs+3), true, metadata); !ok {
-			s.unclassified()
-			return nil
-		}
+	f.Args, f.copiesType, f.underscoreArg = argumentIdentity(parameters)
+	if f.Language == "plpgsql" {
+		f.parameters = routineBindings(parameters)
 	}
-	f.parameters = parameters.String()
 	s.emit(f, s.all())
 	defer s.r.declaration(s.toks)()
 	if parsedBody {
@@ -923,114 +646,6 @@ func (s *stmt) createFunction(i int) error {
 		return nil
 	}
 	return s.r.body(true, -1, func() error { return s.r.routineBody(f) })
-}
-
-type routineParameter struct {
-	mode    byte
-	name    string
-	typ     pgType
-	integer bool
-}
-
-func (s *stmt) parameterMode(i, end int) (byte, int) {
-	if s.is(i, "in", "out") && i+2 < end {
-		return 'b', i + 2
-	}
-	mode := byte(0)
-	switch s.word(i) {
-	case "in":
-		mode = 'i'
-	case "out":
-		mode = 'o'
-	case "inout":
-		mode = 'b'
-	case "variadic":
-		mode = 'v'
-	}
-	if mode != 0 && i+1 < end {
-		return mode, i + 1
-	}
-	return 0, i
-}
-
-func (s *stmt) routineParameter(from, to int, output bool) (routineParameter, bool) {
-	p := routineParameter{mode: 'i'}
-	end := to
-	for i := from; i < to; i++ {
-		if s.punct(i, "(") || s.punct(i, "[") {
-			i = s.closing(i)
-			continue
-		}
-		if s.is(i, "default") || s.punct(i, "=") {
-			if i+1 == to || output {
-				return p, false
-			}
-			end = i
-			break
-		}
-	}
-	i := from
-	if output {
-		p.mode = 't'
-	} else if mode, next := s.parameterMode(i, end); mode != 0 {
-		p.mode, i = mode, next
-	}
-	if s.is(i, "setof") {
-		return p, false
-	}
-	bounded := s.bounded(end)
-	typ, next, ok := bounded.typeAt(i)
-	if output || !ok || next != end {
-		if i >= end || !isNamePart(s.toks[i].kind) || reservedName(s.sql, s.toks, i) {
-			return p, false
-		}
-		p.name = s.single(i)
-		i++
-		if s.is(i, "setof") {
-			return p, false
-		}
-		if !output {
-			if mode, next := s.parameterMode(i, end); mode != 0 {
-				if p.mode != 'i' {
-					return p, false
-				}
-				p.mode, i = mode, next
-			}
-		}
-		typ, next, ok = bounded.typeAt(i)
-	}
-	if !ok || next != end || i >= end {
-		return p, false
-	}
-	p.typ = typ
-	p.integer = integerKeyword(s.sql, s.toks[i:end])
-	return p, true
-}
-
-func (s *stmt) functionArgs(from, to int, output bool, metadata *strings.Builder) (args string, copiesType, underscoreArg, complete bool) {
-	if from == to {
-		return "", false, false, true
-	}
-	if s.punct(to-1, ",") {
-		return "", false, false, false
-	}
-	var types []string
-	for _, item := range s.items(from, to) {
-		p, ok := s.routineParameter(item.from, item.to, output)
-		if !ok {
-			return "", false, false, false
-		}
-		if metadata != nil {
-			appendBinding(metadata, p.name, plDatum{kind: plTypeKind(p.typ), integer: p.integer})
-		}
-		if p.mode == 'o' || p.mode == 't' {
-			continue
-		}
-		types = append(types, p.typ.identity())
-		copiesType = copiesType || p.typ.pct
-		underscoreArg = underscoreArg || len(p.typ.parts) > 0 && strings.HasPrefix(p.typ.name(), "_")
-	}
-	return strings.Join(types, ", "), copiesType, underscoreArg, true
 }
 
 func (f CreateFunction) argTypes() []string {
@@ -1136,12 +751,14 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 	case "float":
 		system("float8", i+1)
 		if s.punct(i, "(") {
-			if i+1 < len(s.toks) {
-				if precision, err := strconv.Atoi(s.sql[s.toks[i+1].start:s.toks[i+1].end]); err == nil && precision <= 24 {
-					t.parts = []string{"pg_catalog", "float4"}
-				}
+			precision, ok := s.integerLiteral(i + 1)
+			if !ok || !s.punct(i+2, ")") || precision < 1 || precision > 53 {
+				return t, i, false
 			}
-			i = s.closing(i) + 1
+			if precision <= 24 {
+				t.parts = []string{"pg_catalog", "float4"}
+			}
+			i += 3
 		}
 	case "decimal", "dec", "numeric":
 		system("numeric", i+1)
@@ -1201,12 +818,11 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 			return t, i, false
 		}
 		t.parts, i = n.parts, n.to
-		if len(t.parts) > 2 {
-			t.parts = t.parts[len(t.parts)-2:]
-		}
 		if s.punct(i, "%") && s.is(i+1, "type") {
 			t.pct = true
 			i += 2
+		} else if len(t.parts) > 2 {
+			t.parts = t.parts[len(t.parts)-2:]
 		}
 		modifiers()
 	}
@@ -1227,4 +843,29 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		break
 	}
 	return t, i, true
+}
+
+func (s *stmt) integerLiteral(i int) (int64, bool) {
+	if i >= len(s.toks) || s.toks[i].kind != sqlNumber {
+		return 0, false
+	}
+	text, base := s.sql[s.toks[i].start:s.toks[i].end], 10
+	if len(text) > 2 && text[0] == '0' {
+		switch text[1] {
+		case 'x', 'X':
+			base = 16
+		case 'o', 'O':
+			base = 8
+		case 'b', 'B':
+			base = 2
+		}
+		if base != 10 {
+			text = strings.TrimPrefix(text[2:], "_")
+		}
+	}
+	if text == "" || text[0] == '_' || text[len(text)-1] == '_' || strings.Contains(text, "__") {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(strings.ReplaceAll(text, "_", ""), base, 32)
+	return value, err == nil
 }

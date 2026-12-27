@@ -34,11 +34,8 @@ func reservedName(sql string, tokens []sqlToken, i int) bool {
 func (s *stmt) object(i int) nameRef {
 	n := s.name(i)
 	s.admitName(n.from, n.to)
-	if n.ok && s.r.template && n.name.Placeholder != "" {
-		if s.r.objects == nil {
-			s.r.objects = make(map[uint64]bool)
-		}
-		s.r.objects[s.toks[i].id] = true
+	if n.ok {
+		markToken(&s.r.objects, s.toks[i].id)
 	}
 	return n
 }
@@ -268,8 +265,14 @@ func (s *stmt) admitNames(from, to int) {
 }
 
 func (s *stmt) admitExpression(from, to int) {
-	if s.r.template {
-		s.expression(&queryRead{}, from, to)
+	s.expression(&queryRead{}, from, to)
+}
+
+func (s *stmt) admitWholeExpression(from, to int) {
+	mark := len(s.r.claims)
+	s.expression(&queryRead{}, from, to)
+	if end, ok := s.bounded(to).outputExpression(from, to, 1); s.r.template && (!ok || end != to) {
+		s.unclaim(mark)
 	}
 }
 
@@ -313,11 +316,10 @@ func (s *stmt) headerSkips(skip map[uint64]bool) {
 			}
 			for j < len(s.toks) && isNamePart(s.toks[j].kind) {
 				n := s.name(j)
-				if !s.punct(n.to, "(") {
-					break
-				}
 				skip[s.toks[j].id] = true
-				j = s.closing(n.to) + 1
+				if j = n.to; s.punct(j, "(") {
+					j = s.closing(j) + 1
+				}
 				if !s.punct(j, ",") {
 					break
 				}

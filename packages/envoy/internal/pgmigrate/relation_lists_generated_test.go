@@ -944,6 +944,11 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 		relationSyntaxName{"residual_view_owner", "alter view public.ib_view owner to %I"},
 		relationSyntaxName{"residual_sequence_owner", "alter sequence public.ib_sequence owner to %I"},
 		relationSyntaxName{"residual_syntax_separator_controls", "select position(%L in %L), substring(%L similar %L escape %L), json_array(%L absent on null), json_array(%L format json null on null), pg_catalog.similar_to_escape(%L)"},
+		relationSyntaxName{"preserve_join_using_identifier", "select %L from public.ib_left a join public.ib_right b using (%I)"},
+		relationSyntaxName{"preserve_for_read_only", "select %L for read only"},
+		relationSyntaxName{"preserve_tablesample_integer", "select %L from public.ib_source tablesample system (%s) repeatable (%s)"},
+		relationSyntaxName{"preserve_overriding_value", "insert into public.ib_sink overriding system value values (%L)"},
+		relationSyntaxName{"preserve_create_user_identifier", "create user %I nologin"},
 	)
 	for _, predicate := range []relationSyntaxName{
 		{"is_null", "%L is null"},
@@ -980,9 +985,9 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 							profiles, bodyDDL = []string{"positive_integer"}, true
 						case "preserve_extract_arguments":
 							profiles = []string{"timestamp_literal"}
-						case "preserve_substring_arguments", "preserve_window_frame":
+						case "preserve_substring_arguments", "preserve_window_frame", "preserve_tablesample_integer":
 							profiles = []string{"positive_integer"}
-						case "preserve_grant_column_identifier", "preserve_grant_schema_identifier", "preserve_trigger_name", "preserve_extension_identifier", "preserve_composite_attribute", "preserve_cycle_identifier", "preserve_parenthesized_order":
+						case "preserve_grant_column_identifier", "preserve_grant_schema_identifier", "preserve_trigger_name", "preserve_extension_identifier", "preserve_composite_attribute", "preserve_cycle_identifier", "preserve_parenthesized_order", "preserve_join_using_identifier", "preserve_create_user_identifier":
 							profiles = []string{"plain", "quoted", "database_keyword"}
 						case "preserve_policy_value", "preserve_trigger_value", "preserve_comment_arguments":
 							profiles, bodyDDL = []string{"plain", "quoted"}, true

@@ -53,10 +53,11 @@ The three share one module, which pins their dependency versions, and one image;
   Routine headers establish the SQL body's boundary before delimiter matching; argument names, option values and query output labels cannot open a body or expression.
   SELECT and RETURNING output lists prove each continuation's grammatical role before consuming it, so a legal keyword-shaped label cannot hide a write or creation target.
   PL/pgSQL lookup and INTO ownership use raw lexical categories before Unicode decoding; classification, calls and settings then share the surviving SQL.
-  A template origin proves no mandatory fact until its identifier or value production accounts for every permitted rendering, including empty integers and keyword-shaped identifiers.
-  A partial or failed production withdraws its claims; integer data outside a judged statement's object-name and bound slots needs a complete value production.
+  A template's clause production establishes mandatory query facts and placeholder permissions together, including nullable integer gaps and keyword-shaped identifiers.
+  A partial or failed production withdraws both; integer data outside a judged statement's object-name and bound slots needs a complete value production.
   A routine literal's complete syntax does not establish decoded meaning; undecoded languages and bodies refuse before entering definition caches.
-  A cached body reading belongs to complete parameter and lexical scope, including handler text bindings, cursor records, trigger records and the routine qualifier; overload identity alone does not establish that scope.
+  A cached body reading is keyed by language, body, parameter binding facts, trigger context and routine qualifier; lexical scopes, cursor aliases and handler bindings are derived from that body.
+  Static SQL field projections contribute possible unqualified calls, while proven PL datum fields and column-only positions do not.
   Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
   Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
   They judge entry-reachable conflict targets before the piece can rebind them and refuse an unresolved intermediate target.

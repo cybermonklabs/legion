@@ -225,12 +225,16 @@ type UnclassifiedAlter struct {
 	Inherits RelationName
 }
 
-// RenameFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … RENAME TO or SET SCHEMA: a call by the
-// new name would run a body no check reads.
+// RenameFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … RENAME TO, or SET SCHEMA followed by
+// anything but a string constant (a schema's name, quoted or not, a missing name among them): a
+// call by the new name would run a body no check reads.
 type RenameFunction struct{ Function, To RelationName }
 
-// AlterFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … other than RENAME TO or SET SCHEMA (a
-// volatility change among them): a later default calling it is judged as if volatile.
+// AlterFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … other than RENAME TO or SET SCHEMA name
+// (a volatility change among them): a later default calling it is judged as if volatile. SET
+// SCHEMA with a string constant is the routine's own search_path option, which the guard admits as
+// it admits CREATE FUNCTION's; a value the reader does not decode (U&'…' or an E'…' with a
+// backslash among them), and any option it cannot read whole, is refused as naming any setting.
 type AlterFunction struct {
 	Function RelationName
 	refusal  anySize
@@ -590,14 +594,28 @@ func ReadStatements(sql string) ([]Statement, error) {
 // function|procedure|routine names, and of an alter extension … add|drop function, outside a
 // string or a comment, and leaving out a VALUES query head and each unquoted word PostgreSQL
 // reserves that does not follow "." (pg_get_keywords() catcode R on 18.7: `when (`, `or (`,
-// `and (`, `in (`, `any (`, which a stored body's deparse writes and its source may not).
-// They may name more than PostgreSQL calls (a column list's table, a type's modifier, a default
-// a signature declares), never fewer; the guard and the store's tests follow only the names an
-// earlier migration defines with CREATE FUNCTION or CREATE PROCEDURE. The SQL of an EXECUTE that
-// the reader reads (a string literal, or format's literal template) is read for its calls too.
-// A placeholder followed by "(" is no call
-// only where statement classification proved its object-name slot. FROM and JOIN function calls
-// and calls in a JOIN's ON expression remain calls, even when a placeholder names them.
+// `and (`, `in (`, `any (`, which a stored body's deparse writes and its source may not). They
+// also hold, unqualified, the last name of each dotted column reference, and each field selected
+// from a value, that the reader reads as part of an expression: a query's output list,
+// conditions, sort and group keys, assignments and RETURNING; a function's arguments; a DDL
+// statement's default, check, generated and index expressions; and a PL/pgSQL body's
+// declaration values, assignments, conditions, RETURN values and PERFORM queries. PostgreSQL calls
+// a function of that name on the row where no column bears it, so its qualifier names a row, not
+// the function's schema. A relation's, a type's or another object's name, a PL/pgSQL declaration's
+// type, a PL/pgSQL datum's field or INTO target, a whole row (.*) and a placeholder's last name are
+// no such call. Where that grammar cannot read a query's clauses or a PL/pgSQL statement, each
+// dotted name of the unread text, and each field it selects from a parenthesized or subscripted
+// value or a $n parameter, is such a call, whatever the name is.
+// They may name more than PostgreSQL calls (a type's modifier, a default a signature declares, a
+// column a function's name also names, a relation named in unread text, a table before its column
+// list where statement classification did not prove the table's name), never fewer; the guard and
+// the store's tests follow only the names an earlier migration defines with CREATE FUNCTION or
+// CREATE PROCEDURE. The SQL of an EXECUTE that the reader reads (a string literal, or format's
+// literal template) is read for its calls too.
+// A name followed by "(" is no call where statement classification proved it an object's name (a
+// relation, index target, view, type, domain or CTE before its column or definition list), and a
+// call everywhere else, a placeholder included. FROM and JOIN function calls and calls in a JOIN's
+// ON expression remain calls, even when a placeholder names them.
 func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
 	var r statementReader
 	if err := r.readSQL(sql); err != nil {

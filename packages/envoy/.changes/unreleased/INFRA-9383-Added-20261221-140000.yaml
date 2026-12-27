@@ -120,6 +120,19 @@ body: |-
   INSERT sources preserve nested joins and typed table functions before their conflict tails.
   Cursor loops retain record-field targets. Body readings distinguish parameter, handler and
   trigger scope without changing overload replacement.
+  Cursor aliases carry scoped record-target behavior, while local copied types keep target kind
+  without integer-template permission. Bare SQL value-function keywords do not resolve to
+  same-named integer variables. A template's clause production commits its writes, creation and
+  conflict facts with its placeholder permissions, or withdraws both on a failed reading.
+  FOR READ ONLY preserves INSERT conflict tails. Role, user and database SET SCHEMA aliases are
+  refused as search_path changes. A routine's string-valued SET SCHEMA follows its admitted
+  search_path option policy; an identifier-valued schema move remains refused, as do unreadable
+  values and runtime templates. FLOAT precision follows PostgreSQL's integer literal syntax and
+  valid range, so malformed modifiers cannot replace another overload; copied column types
+  retain their schema. Static SQL field projections contribute possible unqualified calls
+  without treating proven PL fields, object names or column-only positions as calls.
+  The tiny guard fixture keeps fresh WAL_LOG database copies; its self-check observes checkpoint
+  behavior alongside the unchanged direct and pooled FILE_COPY defaults.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

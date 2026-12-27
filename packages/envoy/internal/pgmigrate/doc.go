@@ -274,6 +274,12 @@
 // setting arguments then consume the same surviving SQL. Original token identities keep
 // declaration and object marks valid across preparation; duplicate or malformed targets are
 // Unclassified. Calls exclude placeholders only in proved object-name slots.
+// Cursor aliases share the scoped cursor capability; a local %TYPE copy keeps target kind but
+// grants no declared-integer template permission. Bare SQL value-function keywords are SQL
+// expressions rather than references to same-named variables. Static SQL field projections add
+// possible unqualified unary calls; proven PL datum fields and column-only positions do not.
+// A cached body reading is keyed by language, body, parameter facts, trigger context and routine
+// qualifier; the body's lexical bindings are derived when it is read.
 // Referenced tables remain structured targets of CREATE TABLE and ALTER TABLE column or
 // constraint additions.
 // Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
@@ -285,10 +291,15 @@
 // keyword-shaped label stays a label, a started mandatory production must complete, and completed
 // forms share bounded postfix syntax, preserving conflict and creation targets. An INSERT's source
 // ends before its separate conflict tail; joins and qualified names keep their roles there.
-// A template origin proves no mandatory fact until its identifier or value production accounts
-// for every permitted rendering, including nullable integer gaps and keyword-shaped identifiers.
-// A partial or failed production withdraws its template claims. Judged statements admit integer
+// A template query's clause production establishes mandatory facts and placeholder permissions
+// together for every permitted rendering, including nullable integer gaps and keyword-shaped
+// identifiers. A partial or failed production withdraws both. Judged statements admit integer
 // data outside their object-name and bound slots only through a complete value production.
+// FLOAT precision uses PostgreSQL's integer-literal syntax and the range 1..53; an incomplete or
+// invalid precision supplies no overload identity and cannot replace a definition.
+// The setting reader canonicalizes string-valued SET SCHEMA to search_path for settings, role,
+// user and database changes, and routine options. A routine's option follows its search_path
+// policy; identifier-valued SET SCHEMA moves the routine. Unreadable values and templates refuse.
 // Expression and SQL BEGIN ATOMIC scopes share one bounded reader: a complete scope ends after
 // its matching closer within the caller's interval; an unfinished scope never becomes a successful overrun.
 // Partial expression classification preserves mandatory relation, schema and partition facts;

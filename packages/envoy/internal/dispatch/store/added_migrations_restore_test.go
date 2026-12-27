@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -352,7 +353,7 @@ type templateServer struct {
 	err    error
 }
 
-func startTemplateServer(t *testing.T) *templateServer {
+func startTemplateServer(t *testing.T, options ...string) *templateServer {
 	t.Helper()
 	inputs := make([]string, 3)
 	for i, variable := range []string{"DISPATCH_TEMPLATE_PG_START", "DISPATCH_TEMPLATE_POSTGRES", "DISPATCH_TEMPLATE_LOCALE_CTYPE"} {
@@ -395,8 +396,9 @@ locales=${3%/*}
 locales=${locales%/*}
 pg_pin_locales_and_timezone isolated-template "$bin" "$locales" "$4/locale-bin"
 pg_initdb "$bin" "$4/data"
-pg_exec_server "$bin" "$4/data" "" "$5" -c max_connections=64 -c shared_buffers=16MB -c unix_socket_permissions=0700`
-	server.cmd = exec.Command("bash", "-c", script, "isolated-template", inputs[0], inputs[1], inputs[2], work, socket)
+pg_exec_server "$bin" "$4/data" "" "$5" -c max_connections=64 -c shared_buffers=16MB -c unix_socket_permissions=0700 "${@:6}"`
+	args := []string{"-c", script, "isolated-template", inputs[0], inputs[1], inputs[2], work, socket}
+	server.cmd = exec.Command("bash", append(args, options...)...)
 	server.cmd.Stdout, server.cmd.Stderr = log, log
 	server.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := server.cmd.Start(); err != nil {
@@ -457,9 +459,9 @@ func (s *templateServer) stop() error {
 	return os.RemoveAll(s.work)
 }
 
-func isolatedTemplateAdmin(t *testing.T) url.URL {
+func isolatedTemplateAdmin(t *testing.T, options ...string) url.URL {
 	t.Helper()
-	server := startTemplateServer(t)
+	server := startTemplateServer(t, options...)
 	t.Cleanup(func() {
 		if err := server.stop(); err != nil {
 			t.Error(err)
@@ -768,7 +770,10 @@ func requireTemplateDatabaseDefaults(t *testing.T, store *Store) {
 func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	admin := adminDatabaseURL(t)
+	if deadline, bounded := t.Deadline(); !bounded || time.Until(deadline) >= 24*time.Hour {
+		t.Fatal("the private checkpoint observation requires a test deadline below checkpoint_timeout=1d")
+	}
+	admin := isolatedTemplateAdmin(t, "-c", "autovacuum=off", "-c", "shared_preload_libraries=", "-c", "checkpoint_timeout=1d", "-c", "max_wal_size=1GB")
 	ladder := ladderOver(t, admin, ladderTestSet)
 	template := ladder.template(t, admin, 1)
 	for _, statement := range []string{
@@ -779,14 +784,61 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 	} {
 		adminExec(t, admin, statement)
 	}
+	observer, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = observer.Close(context.Background()) })
+	var templateBytes int64
+	if err := observer.QueryRow(ctx, "select pg_database_size($1)", template).Scan(&templateBytes); err != nil {
+		t.Fatal(err)
+	}
+	if templateBytes > 16<<20 {
+		t.Fatalf("the private checkpoint observation requires its three tiny source copies to stay below automatic WAL checkpoint volume; the source holds %d bytes, want at most 16 MiB", templateBytes)
+	}
+	if _, err := observer.Exec(ctx, "checkpoint"); err != nil {
+		t.Fatalf("complete the private server's setup checkpoint: %v", err)
+	}
+	checkpoint := func(t *testing.T) string {
+		t.Helper()
+		var lsn string
+		if err := observer.QueryRow(t.Context(), "select checkpoint_lsn::text from pg_control_checkpoint()").Scan(&lsn); err != nil {
+			t.Fatalf("read the private server's latest completed checkpoint: %v", err)
+		}
+		return lsn
+	}
+	requireCopyCheckpoint := func(t *testing.T, name, before string, want bool) {
+		t.Helper()
+		after := checkpoint(t)
+		if changed := before != after; changed != want {
+			t.Errorf("%s changed the private server's completed checkpoint from %s to %s: %t, want %t", name, before, after, changed, want)
+		}
+		t.Logf("%s: completed checkpoint %s -> %s", name, before, after)
+	}
+	adminPool, err := testdb.OpenAdminPool(admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adminPool.Close)
 	for _, control := range []struct {
-		name   string
-		create func(testing.TB, string, string, string, ...string) string
+		name           string
+		create         func(testing.TB, string, string, string, ...string) string
+		wantCheckpoint bool
 	}{
-		{name: "a file-copy-only control", create: testdb.DatabaseOn},
+		{name: "a file-copy-only control", create: testdb.DatabaseOn, wantCheckpoint: true},
 		{name: "a WAL-logged-only control", create: testdb.WALLoggedDatabaseOn},
+		{
+			name: "a pooled file-copy-only control",
+			create: func(t testing.TB, _ string, template, prefix string, set ...string) string {
+				return adminPool.DatabaseOn(t, template, prefix, set...)
+			},
+			wantCheckpoint: true,
+		},
 	} {
-		conn, err := pgx.Connect(ctx, control.create(t, admin.String(), template, "dispatch_test"))
+		before := checkpoint(t)
+		copied := control.create(t, admin.String(), template, "dispatch_test")
+		requireCopyCheckpoint(t, control.name, before, control.wantCheckpoint)
+		conn, err := pgx.Connect(ctx, copied)
 		if err != nil {
 			t.Fatal(err)
 		}

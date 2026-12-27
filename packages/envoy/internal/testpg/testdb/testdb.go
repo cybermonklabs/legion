@@ -37,8 +37,8 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 
 // WALLoggedDatabaseOn is DatabaseOn with PostgreSQL's WAL_LOG copy strategy in place of
 // FILE_COPY, which forces a checkpoint before and after each copy. Each copy writes about as much
-// write-ahead log as its template's size, so only the one capped test that
-// docs/testing/a-database-a-go-test-creates.md names uses it, for its tiny template.
+// write-ahead log as its template's size, so its use is limited to the capped workload and its
+// fixture self-check named in docs/testing/a-database-a-go-test-creates.md.
 func WALLoggedDatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	return databaseOn(t, nil, walLog, adminURL, template, prefix, set...)

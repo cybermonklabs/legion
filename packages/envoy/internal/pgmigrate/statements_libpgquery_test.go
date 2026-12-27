@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -20,7 +22,8 @@ type libpgQueryWalk struct {
 	calls        []RelationName
 	placeholders map[string]string
 	replaced     int
-	datums       map[string][]string
+	datums       map[string][]bool
+	parameters   []bool
 	parsed       string
 	plControl    bool
 	plNonControl bool
@@ -223,14 +226,25 @@ func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt,
 	return settingRefusal(how+" … set", w.settingOf(text, s.Name))
 }
 
-func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string) anySize {
+func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string, requireDecodedSchema bool) anySize {
 	for _, node := range options {
 		option := node.GetDefElem()
 		set := option.GetArg().GetVariableSetStmt()
 		if option.GetDefname() != "set" || set == nil || set.Kind == pg_query.VariableSetKind_VAR_RESET_ALL {
 			continue
 		}
-		if refusal := functionSettingRefusal(w.settingOf(text, set.Name)); refusal.why != "" {
+		setting := w.settingOf(text, set.Name)
+		if requireDecodedSchema && set.Name == "search_path" && option.GetLocation() >= 0 && int(option.GetLocation()) < len(w.parsed) {
+			scanned, err := pgquery.Scan(w.parsed[option.GetLocation():])
+			tokens := slices.DeleteFunc(scanned.GetTokens(), func(token *pg_query.ScanToken) bool {
+				return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
+			})
+			if err != nil || len(tokens) >= 3 && tokens[0].GetToken() == pg_query.Token_SET && tokens[1].GetToken() == pg_query.Token_SCHEMA &&
+				tokens[2].GetToken() == pg_query.Token_USCONST {
+				setting = eitherSetting
+			}
+		}
+		if refusal := functionSettingRefusal(setting); refusal.why != "" {
 			return refusal
 		}
 	}
@@ -316,7 +330,7 @@ var plainIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 func typeIdentity(tn *pg_query.TypeName) string {
 	parts := stringParts(tn.Names)
-	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public" && !catalogTypeNames[parts[1]]) {
+	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public" && !postgresCatalogTypeNames[parts[1]]) {
 		parts = parts[1:]
 	}
 	for i, part := range parts {
@@ -466,7 +480,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		w.emit(AlterDomain{Domain: w.names(n.CreateDomainStmt.Domainname)}, whole)
 	case *pg_query.Node_AlterFunctionStmt:
 		s := n.AlterFunctionStmt
-		w.emit(AlterFunction{Function: w.names(s.Func.Objname), refusal: w.functionSettings(s.Actions, text)}, whole)
+		w.emit(AlterFunction{Function: w.names(s.Func.Objname), refusal: w.functionSettings(s.Actions, text, true)}, whole)
 	case *pg_query.Node_CreateFunctionStmt:
 		return w.createFunction(n.CreateFunctionStmt, text, whole)
 	case *pg_query.Node_DoStmt:
@@ -484,11 +498,11 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			w.emit(DynamicSQL{}, nil)
 			return nil
 		}
-		outerControl, outerNonControl := w.plControl, w.plNonControl
-		w.plControl, w.plNonControl = false, false
+		outerControl, outerNonControl, outerParameters := w.plControl, w.plNonControl, w.parameters
+		w.plControl, w.plNonControl, w.parameters = false, false, nil
 		err := w.body(language, body, "create function pg_temp.ib_do() returns void language plpgsql as $ib_do$"+body+"$ib_do$")
 		controlOnly := w.plControl && !w.plNonControl
-		w.plControl, w.plNonControl = outerControl, outerNonControl
+		w.plControl, w.plNonControl, w.parameters = outerControl, outerNonControl, outerParameters
 		if err != nil {
 			return err
 		}
@@ -1003,7 +1017,7 @@ func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {
 }
 
 func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text string, whole []protoreflect.Message) error {
-	f := CreateFunction{Name: w.names(s.Funcname), refusal: w.functionSettings(s.Options, text)}
+	f := CreateFunction{Name: w.names(s.Funcname), refusal: w.functionSettings(s.Options, text, false)}
 	var args []string
 	for _, node := range s.Parameters {
 		p := node.GetFunctionParameter()
@@ -1034,26 +1048,6 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 		}
 		w.sqlBodies[len(w.statements)] = true
 	}
-	if f.Language == "plpgsql" {
-		if result := s.ReturnType; result != nil && !result.Setof && !result.PctType && len(result.ArrayBounds) == 0 && len(result.Typmods) == 0 {
-			names := stringParts(result.Names)
-			f.trigger = len(names) == 1 && names[0] == "trigger" ||
-				len(names) == 2 && names[0] == "pg_catalog" && names[1] == "trigger"
-		}
-		var parameters strings.Builder
-		for _, node := range s.Parameters {
-			p := node.GetFunctionParameter()
-			switch p.Mode {
-			case pg_query.FunctionParameterMode_FUNC_PARAM_IN, pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT,
-				pg_query.FunctionParameterMode_FUNC_PARAM_OUT, pg_query.FunctionParameterMode_FUNC_PARAM_INOUT,
-				pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC, pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
-			default:
-				return fmt.Errorf("libpg_query parameter %q has unsupported mode %v", p.Name, p.Mode)
-			}
-			appendBinding(&parameters, p.Name, plDatum{kind: parameterKind(p.ArgType), integer: w.integerKeywordType(p.ArgType)})
-		}
-		f.parameters = parameters.String()
-	}
 	w.emit(f, whole)
 	if body := s.SqlBody; body != nil {
 		if body.GetReturnStmt() != nil {
@@ -1073,7 +1067,14 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 		return nil
 	}
 	if f.Language == "plpgsql" {
-		return w.body(f.Language, f.Body, text)
+		outer := w.parameters
+		w.parameters = nil
+		for _, node := range s.Parameters {
+			w.parameters = append(w.parameters, systemIntegerType(node.GetFunctionParameter().GetArgType(), w.parsed))
+		}
+		err := w.body(f.Language, f.Body, text)
+		w.parameters = outer
+		return err
 	}
 	return w.body(f.Language, f.Body, "")
 }
@@ -1103,7 +1104,7 @@ func (w *libpgQueryWalk) plpgsql(text string) error {
 	for _, function := range functions {
 		f := function["PLpgSQL_function"]
 		outer := w.datums
-		w.datums = datumTypes(f["datums"])
+		w.datums = w.datumIntegers(f["datums"])
 		err := w.plExpressionsIn(f["datums"])
 		if err == nil {
 			err = w.plStatement(f["action"])
@@ -1116,10 +1117,10 @@ func (w *libpgQueryWalk) plpgsql(text string) error {
 	return nil
 }
 
-func datumTypes(v any) map[string][]string {
-	types := map[string][]string{}
+func (w *libpgQueryWalk) datumIntegers(v any) map[string][]bool {
+	integers := map[string][]bool{}
 	list, _ := v.([]any)
-	for _, item := range list {
+	for i, item := range list {
 		datum, _ := item.(map[string]any)
 		for _, value := range datum {
 			d, _ := value.(map[string]any)
@@ -1127,62 +1128,118 @@ func datumTypes(v any) map[string][]string {
 			if !ok {
 				continue
 			}
-			datatype, _ := d["datatype"].(map[string]any)
-			typ, _ := datatype["PLpgSQL_type"].(map[string]any)
-			typname, _ := typ["typname"].(string)
-			types[refname] = append(types[refname], typname)
+			integer := false
+			if i < len(w.parameters) {
+				integer = w.parameters[i]
+			} else {
+				datatype, _ := d["datatype"].(map[string]any)
+				typ, _ := datatype["PLpgSQL_type"].(map[string]any)
+				typname, _ := typ["typname"].(string)
+				integer = declaredSystemInteger(typname)
+			}
+			integers[refname] = append(integers[refname], integer)
 		}
 	}
-	return types
+	return integers
 }
 
-var integerTypeNames = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
+func declaredSystemInteger(typname string) bool {
+	text := "select null::" + typname
+	tree, err := parseTree(text)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return false
+	}
+	targets := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()
+	if len(targets) != 1 {
+		return false
+	}
+	cast := targets[0].GetResTarget().GetVal().GetTypeCast()
+	return cast != nil && systemIntegerType(cast.GetTypeName(), text)
+}
+
+var systemIntegerKeywords = map[pg_query.Token]bool{
+	pg_query.Token_SMALLINT: true, pg_query.Token_INT_P: true, pg_query.Token_INTEGER: true, pg_query.Token_BIGINT: true,
+}
+
+func systemIntegerType(tn *pg_query.TypeName, text string) bool {
+	parts := stringParts(tn.GetNames())
+	if tn.GetPctType() || tn.GetSetof() || len(tn.GetArrayBounds()) != 0 || len(tn.GetTypmods()) != 0 || len(parts) != 2 ||
+		parts[0] != "pg_catalog" || parts[1] != "int2" && parts[1] != "int4" && parts[1] != "int8" {
+		return false
+	}
+	at := int(tn.GetLocation())
+	if at < 0 || at >= len(text) {
+		return false
+	}
+	word := text[at:]
+	if end := strings.IndexFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$' }); end >= 0 {
+		word = word[:end]
+	}
+	scanned, err := pgquery.Scan(word)
+	return err == nil && len(scanned.GetTokens()) == 1 && systemIntegerKeywords[scanned.GetTokens()[0].GetToken()]
+}
 
 func (w *libpgQueryWalk) integerVariable(argument *pg_query.Node) bool {
 	fields := argument.GetColumnRef().GetFields()
 	if len(fields) != 1 || fields[0].GetString_() == nil {
 		return false
 	}
-	types := w.datums[fields[0].GetString_().GetSval()]
-	return len(types) == 1 && integerTypeNames[strings.ToLower(strings.TrimSpace(types[0]))]
+	integers := w.datums[fields[0].GetString_().GetSval()]
+	return len(integers) == 1 && integers[0]
 }
 
-func parameterKind(tn *pg_query.TypeName) plDatumKind {
-	parts := stringParts(tn.Names)
-	if len(tn.ArrayBounds) != 0 {
-		return plScalar
+var postgresCatalogTypeNames = func() map[string]bool {
+	names := map[string]bool{}
+	for _, name := range strings.Fields(`
+		aclitem any anyarray anycompatible anycompatiblearray anycompatiblemultirange anycompatiblenonarray
+		anycompatiblerange anyelement anyenum anymultirange anynonarray anyrange bit bool box bpchar bytea char cid
+		cidr circle cstring date datemultirange daterange event_trigger fdw_handler float4 float8 gtsvector
+		index_am_handler inet int2 int2vector int4 int4multirange int4range int8 int8multirange int8range internal
+		interval json jsonb jsonpath language_handler line lseg macaddr macaddr8 money name numeric nummultirange
+		numrange oid oidvector path pg_attribute pg_brin_bloom_summary pg_brin_minmax_multi_summary pg_class
+		pg_ddl_command pg_dependencies pg_lsn pg_mcv_list pg_ndistinct pg_node_tree pg_proc pg_snapshot pg_type point
+		polygon record refcursor regclass regcollation regconfig regdictionary regnamespace regoper regoperator regproc
+		regprocedure regrole regtype table_am_handler text tid time timestamp timestamptz timetz trigger tsm_handler
+		tsmultirange tsquery tsrange tstzmultirange tstzrange tsvector txid_snapshot unknown uuid varbit varchar void
+		xid xid8 xml
+		_record _aclitem _bit _bool _box _bpchar _bytea _char _cid _cidr _circle _cstring _date _datemultirange
+		_daterange _float4 _float8 _gtsvector _inet _int2 _int2vector _int4 _int4multirange _int4range _int8
+		_int8multirange _int8range _interval _json _jsonb _jsonpath _line _lseg _macaddr _macaddr8 _money _name
+		_numeric _nummultirange _numrange _oid _oidvector _path _pg_lsn _pg_snapshot _point _polygon _refcursor
+		_regclass _regcollation _regconfig _regdictionary _regnamespace _regoper _regoperator _regproc _regprocedure
+		_regrole _regtype _text _tid _time _timestamp _timestamptz _timetz _tsmultirange _tsquery _tsrange
+		_tstzmultirange _tstzrange _tsvector _txid_snapshot _uuid _varbit _varchar _xid _xid8 _xml`) {
+		names[name] = true
 	}
-	if tn.PctType || len(parts) == 0 {
-		return plUnknown
+	for _, relation := range strings.Fields(`
+		pg_aggregate pg_am pg_amop pg_amproc pg_attrdef pg_attribute pg_auth_members pg_authid pg_cast pg_class
+		pg_collation pg_constraint pg_conversion pg_database pg_db_role_setting pg_default_acl pg_depend
+		pg_description pg_enum pg_event_trigger pg_extension pg_foreign_data_wrapper pg_foreign_server
+		pg_foreign_table pg_index pg_inherits pg_init_privs pg_language pg_largeobject pg_largeobject_metadata
+		pg_namespace pg_opclass pg_operator pg_opfamily pg_parameter_acl pg_partitioned_table pg_policy pg_proc
+		pg_publication pg_publication_namespace pg_publication_rel pg_range pg_replication_origin pg_rewrite
+		pg_seclabel pg_sequence pg_shdepend pg_shdescription pg_shseclabel pg_statistic pg_statistic_ext
+		pg_statistic_ext_data pg_subscription pg_subscription_rel pg_tablespace pg_transform pg_trigger pg_ts_config
+		pg_ts_config_map pg_ts_dict pg_ts_parser pg_ts_template pg_type pg_user_mapping
+		pg_aios pg_available_extension_versions pg_available_extensions pg_backend_memory_contexts pg_config
+		pg_cursors pg_file_settings pg_group pg_hba_file_rules pg_ident_file_mappings pg_indexes pg_locks pg_matviews
+		pg_policies pg_prepared_statements pg_prepared_xacts pg_publication_tables pg_replication_origin_status
+		pg_replication_slots pg_roles pg_rules pg_seclabels pg_sequences pg_settings pg_shadow pg_shmem_allocations
+		pg_shmem_allocations_numa pg_stat_activity pg_stat_all_indexes pg_stat_all_tables pg_stat_archiver
+		pg_stat_bgwriter pg_stat_checkpointer pg_stat_database pg_stat_database_conflicts pg_stat_gssapi pg_stat_io
+		pg_stat_progress_analyze pg_stat_progress_basebackup pg_stat_progress_cluster pg_stat_progress_copy
+		pg_stat_progress_create_index pg_stat_progress_vacuum pg_stat_recovery_prefetch pg_stat_replication
+		pg_stat_replication_slots pg_stat_slru pg_stat_ssl pg_stat_subscription pg_stat_subscription_stats
+		pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions pg_stat_user_indexes pg_stat_user_tables
+		pg_stat_wal pg_stat_wal_receiver pg_stat_xact_all_tables pg_stat_xact_sys_tables pg_stat_xact_user_functions
+		pg_stat_xact_user_tables pg_statio_all_indexes pg_statio_all_sequences pg_statio_all_tables
+		pg_statio_sys_indexes pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes
+		pg_statio_user_sequences pg_statio_user_tables pg_stats pg_stats_ext pg_stats_ext_exprs pg_tables
+		pg_timezone_abbrevs pg_timezone_names pg_user pg_user_mappings pg_views pg_wait_events`) {
+		names[relation], names["_"+relation] = true, true
 	}
-	name, schema := parts[len(parts)-1], ""
-	if len(parts) > 1 {
-		schema = parts[len(parts)-2]
-	}
-	switch {
-	case schema != "" && schema != "pg_catalog", schema == "" && name != "record" && !catalogTypeNames[name]:
-		return plUnknown
-	case name == "record":
-		return plRecord
-	case strings.HasPrefix(name, "any"), strings.HasPrefix(name, "pg_"):
-		return plUnknown
-	}
-	return plScalar
-}
-
-var (
-	integerKeywordSource = regexp.MustCompile(`^(?i:(smallint|integer|int|bigint))(?:[^\pL\pN_$]|$)`)
-	integerKeywordTypes  = map[string]string{"smallint": "int2", "int": "int4", "integer": "int4", "bigint": "int8"}
-)
-
-func (w *libpgQueryWalk) integerKeywordType(tn *pg_query.TypeName) bool {
-	parts, at := stringParts(tn.Names), int(tn.Location)
-	if tn.PctType || tn.Setof || len(tn.ArrayBounds) != 0 || len(tn.Typmods) != 0 || len(parts) != 2 || parts[0] != "pg_catalog" || at < 0 || at >= len(w.parsed) {
-		return false
-	}
-	keyword := integerKeywordSource.FindStringSubmatch(w.parsed[at:])
-	return keyword != nil && integerKeywordTypes[strings.ToLower(keyword[1])] == parts[1]
-}
+	return names
+}()
 
 func (w *libpgQueryWalk) plExpressionsIn(v any) error {
 	switch v := v.(type) {
@@ -1532,6 +1589,7 @@ func comparableReading(st Statement, refusals bool) Statement {
 		s.why = ""
 		return s
 	case CreateFunction:
+		s.parameters, s.trigger = "", false
 		if !refusals {
 			s.refusal = anySize{}
 		}

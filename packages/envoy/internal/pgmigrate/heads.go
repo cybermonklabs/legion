@@ -140,7 +140,10 @@ func (s *stmt) relationIdentifier(i int) bool {
 
 func (s *stmt) relationObject(i int) nameRef {
 	n := s.object(i)
-	n.ok = n.ok && len(n.parts) <= 2 && s.relationIdentifier(i) && !s.punct(n.to, ".")
+	if n.ok && (len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".")) {
+		n.ok = false
+		delete(s.r.objects, s.toks[i].id)
+	}
 	return n
 }
 
@@ -403,7 +406,7 @@ func (s *stmt) comment() {
 	st := TableStatement{Kind: TableComment}
 	target := -1
 	if s.is(1, "on") {
-		target = 3
+		target = 2 + s.objectKind(2)
 		switch s.word(2) {
 		case "role", "database", "tablespace":
 			st.CommentTarget = s.word(2)
@@ -429,20 +432,12 @@ func (s *stmt) comment() {
 			if s.is(3, "view") {
 				st.CommentTarget = "materialized view"
 				st.CommentScope = CommentLocal
-				target = 4
 			}
 		case "publication":
 			st.CommentTarget = "publication"
 		}
 	}
 	if target > 0 && s.r.template {
-		switch {
-		case s.is(2, "foreign", "table"), s.is(2, "event", "trigger"), s.is(2, "access", "method"), s.is(2, "large", "object"),
-			s.is(2, "operator", "class"), s.is(2, "operator", "family"):
-			target = 4
-		case s.is(2, "foreign", "data", "wrapper"), s.is(2, "text", "search"):
-			target = 5
-		}
 		if n := s.name(target); n.ok {
 			s.admitName(n.from, n.to)
 			i := n.to
@@ -472,6 +467,17 @@ func (s *stmt) argumentTypes(from, to int) {
 			}
 		}
 	}
+}
+
+func (s *stmt) objectKind(i int) int {
+	switch {
+	case s.is(i, "foreign", "data", "wrapper"), s.is(i, "text", "search"):
+		return 3
+	case s.is(i, "foreign", "table"), s.is(i, "event", "trigger"), s.is(i, "access", "method"), s.is(i, "large", "object"),
+		s.is(i, "operator", "class"), s.is(i, "operator", "family"), s.is(i, "materialized", "view"):
+		return 2
+	}
+	return 1
 }
 
 var grantObjects = map[string]bool{

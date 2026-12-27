@@ -355,8 +355,16 @@ It reads the size of an index as that of the table that owns it, and judges an `
 The reader reads an `execute`'s `format` template only where it holds no quote of either kind, no backslash, no comment and no dollar quote, and each placeholder is a plain `%I`, a plain `%L`, or a plain `%s` of a variable or routine parameter whose complete type is one of the unquoted keyword types `smallint`, `integer`, `int` or `bigint`.
 A placeholder stands between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end: a `%s` of any other value inserts raw SQL, and a placeholder with a position, a flag or a width, beside a quote or an identifier's character, or a negative integer after a `-`, can join or end a token.
 Each placeholder also needs a proved identifier or value slot that preserves mandatory facts for every permitted rendering; an integer's NULL-empty rendering or an identifier that can be a keyword cannot hide a call, setting or conflict target.
-A partial or failed read claims no placeholder; a statement judged by size accepts integer data outside its object-name and bound slots only where the complete value expression proves its role.
+A template query's clause production supplies both those facts and the placeholder permissions; a partial or failed read commits neither.
+A statement judged by size accepts integer data outside its object-name and bound slots only where the complete value expression proves its role.
 The binding is the innermost one: an exception handler's `SQLSTATE` and `SQLERRM` are text, while a copied, quoted, qualified, modified or array type establishes no integer-template permission.
+A cursor alias keeps the bound cursor's loop-record behavior; a local `%TYPE` copy keeps scalar or record target eligibility without granting integer-template permission.
+An unquoted SQL value-function keyword is the SQL expression, not a same-named integer variable.
+Static SQL field notation can call the last name as an unqualified unary function when no column has that name, so the guard follows that possible call conservatively even when a real column would win.
+Proven PL datum fields and column-only grammar positions do not contribute those calls.
+`SET SCHEMA` followed by a string constant is a `search_path` setting in direct settings, role, user or database settings, and routine options.
+In `ALTER FUNCTION`, `ALTER PROCEDURE` and `ALTER ROUTINE`, that string-valued option follows the admitted routine-local `search_path` policy; an identifier-valued `SET SCHEMA`, including a double-quoted identifier, moves the routine and is refused.
+An unreadable value or a runtime template remains refused.
 A keyword type always names `pg_catalog`'s type, while a name such as `int4` can name a type, a domain or a relation's row type of any schema, whose text `%s` writes as raw SQL.
 The rule reads only an `execute`'s template: a `format` call elsewhere, such as a `raise`'s, runs nothing.
 A `do` body, a function body or an `execute` string in which a plain string holds a backslash right before a `'` is SQL the reader cannot read too, since PostgreSQL reads it when it runs, with the `standard_conforming_strings` of that moment, and the backslash then ends the string elsewhere.

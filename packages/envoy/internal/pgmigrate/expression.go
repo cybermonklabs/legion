@@ -86,7 +86,7 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		if !complete {
 			return end, false
 		}
-		if word == "cast" && s.r.template {
+		if word == "cast" {
 			s.syntaxArguments(i+2, end-1)
 		}
 		i = end
@@ -131,21 +131,23 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 			return i, false
 		}
 		s.admitName(n.from, n.to)
-		if i = n.to; s.punct(i, "(") {
+		if i = n.to; !s.punct(i, "(") {
+			if last := len(n.parts) - 1; last > 0 && !s.punct(i, ".") && (n.placeholders == nil || n.placeholders[last] == "") {
+				markToken(&s.r.projections, s.toks[n.from].id)
+			}
+		} else {
 			end, _, complete := s.expressionScope(i, b)
 			if !complete {
 				return end, false
 			}
-			if s.r.template {
-				s.callArguments(n, i, end)
-			}
+			s.callArguments(n, i, end)
 			i = end
 			if s.is(i, "within", "group") && s.punct(i+2, "(") {
 				end, _, complete = s.expressionScope(i+2, b)
 				if !complete {
 					return end, false
 				}
-				if s.r.template && s.is(i+3, "order", "by") {
+				if s.is(i+3, "order", "by") {
 					s.admitSortList(i+5, end-1)
 				}
 				i = end
@@ -155,7 +157,7 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 				if !complete {
 					return end, false
 				}
-				if s.r.template && s.is(i+2, "where") {
+				if s.is(i+2, "where") {
 					s.admitItem(i+3, end-1)
 				}
 				i = end
@@ -166,9 +168,7 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 					if !complete {
 						return end, false
 					}
-					if s.r.template {
-						s.windowSpecification(i+1, end-1)
-					}
+					s.windowSpecification(i+1, end-1)
 					i = end
 				} else {
 					if !s.relationIdentifier(i) {
@@ -204,6 +204,9 @@ func (s *stmt) expressionPostfix(i, b int) (int, bool) {
 				return i, false
 			}
 			s.admitName(i+1, i+2)
+			if isNamePart(s.toks[i+1].kind) && s.r.placeholderAt(s.toks, i+1) == "" {
+				markToken(&s.r.projections, s.toks[i+1].id)
+			}
 			i += 2
 		default:
 			return i, true
@@ -283,6 +286,10 @@ func (s *stmt) syntaxWord(k int) bool {
 }
 
 func (s *stmt) syntaxSegment(from, to int) {
+	if (s.is(from-1, "as") || s.is(from-1, "returning")) && s.typeSpan(from, to) {
+		s.admitName(from, to)
+		return
+	}
 	if s.admitItem(from, to) {
 		return
 	}

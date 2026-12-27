@@ -51,7 +51,7 @@ func (s *stmt) alter() {
 			s.emit(RenameType{From: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 		default:
 			if s.is(n.to, "set", "default") {
-				s.admitExpression(n.to+2, len(s.toks))
+				s.admitWholeExpression(n.to+2, len(s.toks))
 			} else {
 				s.admitDefinitionValues(n.to, len(s.toks))
 			}
@@ -71,16 +71,28 @@ func (s *stmt) alter() {
 		switch {
 		case s.is(next, "rename", "to"):
 			s.emit(RenameFunction{Function: n.name, To: s.renamedTo(n, next+2)}, s.all())
-		case s.is(next, "set", "schema"):
+		case s.is(next, "set", "schema") && !s.literalOrigin(next+2) && (next+2 >= len(s.toks) || !isStringLiteral(s.toks[next+2].kind)):
 			s.emit(RenameFunction{Function: n.name, To: s.movedTo(n, next+2)}, s.all())
 		case s.is(next, "depends"), s.is(next, "no", "depends"):
 			s.unclassified()
 		default:
 			f := AlterFunction{Function: n.name}
 			for j := next; j < len(s.toks); j++ {
-				if (s.is(j, "set") || s.is(j, "reset")) && !s.is(j, "reset", "all") {
-					f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
+				if !s.is(j, "set") && !s.is(j, "reset") {
+					continue
 				}
+				option := s.setReset(j, true)
+				if option.complete && option.setting == "search_path" && s.is(j, "set", "schema") && !s.literalOrigin(j+2) {
+					_, option.complete = literalValue(s.sql, s.toks[j+2])
+				}
+				setting := option.setting
+				if !option.complete {
+					setting = eitherSetting
+				}
+				if !option.all {
+					f.refusal = cmp.Or(f.refusal, functionSettingRefusal(setting))
+				}
+				j = max(j, option.end-1)
 			}
 			s.emit(f, s.all())
 		}
@@ -170,9 +182,6 @@ func (s *stmt) storageOptions(open, end int) {
 }
 
 func (s *stmt) admitDefinitionValues(i, b int) {
-	if !s.r.template {
-		return
-	}
 	for i < b {
 		switch {
 		case s.clause(i, "default") && !s.is(i-1, "set") && !s.is(i-1, "by"):
@@ -295,14 +304,7 @@ func (s *stmt) ownedObject() {
 	if k < 0 {
 		k = s.find(2, "rename", "to")
 	}
-	object := 2
-	switch {
-	case s.is(1, "foreign", "data", "wrapper"), s.is(1, "text", "search"):
-		object = 4
-	case s.is(1, "event", "trigger"), s.is(1, "large", "object"), s.is(1, "foreign", "table"), s.is(1, "operator", "class"):
-		object = 3
-	}
-	n := s.name(object)
+	n := s.name(1 + s.objectKind(1))
 	end := n.to
 	if s.punct(end, "(") {
 		end = s.closing(end) + 1
@@ -664,13 +666,13 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 			}
 		}
 		if st.Using = s.is(next, "using"); st.Using {
-			s.admitExpression(next+1, b)
+			s.admitWholeExpression(next+1, b)
 			next = b
 		}
 		st.partial = s.unplaced(next, b, "alter column … type")
 		s.emit(st, scope, table.span())
 	case s.is(i, "set", "default"):
-		s.admitExpression(i+2, b)
+		s.admitWholeExpression(i+2, b)
 		safe("alter column set default", column, b)
 	case s.is(i, "drop", "default"), s.is(i, "set", "not", "null"), s.is(i, "drop", "not", "null"):
 		form := "alter column " + s.word(i) + " not null"
@@ -808,7 +810,14 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 	}
 	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
 	column.TypeArrayDimensions, column.TypeModifiers = typ.dimensions, typ.mods
+	mark := len(s.r.claims)
 	s.admitDefinitionValues(next, b)
+	partial := func(why string) (AddedColumn, []RelationName, string, bool) {
+		if why != "" {
+			s.unclaim(mark)
+		}
+		return column, refs, why, true
+	}
 	refs, ok = s.columnReferences(next, b)
 	if !ok {
 		return column, refs, "", false
@@ -840,11 +849,9 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 				i += 2
 			}
 		case s.is(i, "default"):
-			mark := len(s.r.claims)
 			end, ok := s.bExpr(i+1, b)
 			if !ok {
-				s.unclaim(mark)
-				return column, refs, "a default the reader does not read whole", true
+				return partial("a default the reader does not read whole")
 			}
 			column.DefaultCalls = append(column.DefaultCalls, s.defaultCalls(i+1, end)...)
 			i = end
@@ -868,7 +875,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 					i++
 				}
 			default:
-				return column, refs, s.unplaced(i, b, "a generated column"), true
+				return partial(s.unplaced(i, b, "a generated column"))
 			}
 		case s.is(i, "unique"), s.is(i, "primary", "key"):
 			if s.is(i, "unique") {
@@ -902,7 +909,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 				i = end
 				continue
 			}
-			return column, refs, s.unplaced(i, b, "a column's definition"), true
+			return partial(s.unplaced(i, b, "a column's definition"))
 		}
 	}
 	return column, refs, "", true

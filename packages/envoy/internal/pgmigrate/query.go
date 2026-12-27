@@ -1,8 +1,12 @@
 package pgmigrate
 
+import "slices"
+
 func (s *stmt) dml() {
+	mark := len(s.r.claims)
 	q := s.readQuery(0, len(s.toks))
 	if q.failure != queryOK {
+		s.unclaim(mark)
 		s.emitQuery(q)
 		return
 	}
@@ -122,14 +126,18 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 			return
 		}
 		s.bounded(end).query(q, i+1, end, top)
-		mark := len(s.r.claims)
-		s.clauses(q, end+1, b, "", false)
 		if s.r.template {
-			tail := &queryRead{}
-			if s.sourceClauses(tail, end+1, b) < b || tail.failure != queryOK {
-				s.unclaim(mark)
-			}
+			s.queryEnd(q, s.sourceClauses(q, end+1, b), b)
+			return
 		}
+		attempt := *q
+		attempt.writes = slices.Clone(q.writes)
+		attempt.conflicts = slices.Clone(q.conflicts)
+		if next := s.sourceClauses(&attempt, end+1, b); attempt.failure == queryOK && next == b {
+			*q = attempt
+			return
+		}
+		s.clauses(q, end+1, b, "", false)
 		return
 	}
 	head := i
@@ -170,122 +178,24 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 			return
 		}
 	}
-	mark := len(s.r.claims)
+	if s.r.template {
+		s.queryEnd(q, s.queryClauses(q, head, i, b, top), b)
+		return
+	}
+	attempt := *q
+	attempt.writes = slices.Clone(q.writes)
+	attempt.conflicts = slices.Clone(q.conflicts)
+	if next := s.queryClauses(&attempt, head, i, b, top); attempt.failure == queryOK && next == b {
+		*q = attempt
+		return
+	}
 	s.clauses(q, i, b, s.word(head), top)
-	if s.r.template && !s.admitClauses(head, i, b) {
-		s.unclaim(mark)
-	}
 }
 
-func (s *stmt) admitClauses(head, i, b int) bool {
-	q := &queryRead{}
-	switch {
-	case s.is(head, "update"):
-		if s.is(i, "set") {
-			i = s.updateAssignments(q, i+1, b)
-		}
-		if s.is(i, "from") {
-			i = s.tableList(q, i+1, b)
-		}
-		i = s.admitWhere(q, i, b)
-	case s.is(head, "delete"):
-		if s.is(i, "using") {
-			i = s.tableList(q, i+1, b)
-		}
-		i = s.admitWhere(q, i, b)
-	case s.is(head, "merge"):
-		i = s.mergeActions(q, i, b)
-	case s.is(head, "select"):
-		i = s.outputList(q, i, b)
-		if s.is(i, "into") {
-			i = s.selectInto(q, i+1, b)
-		}
-		if s.is(i, "from") {
-			i = s.tableList(q, i+1, b)
-		}
-		i = s.sourceClauses(q, i, b)
-	case s.is(head, "values"), s.is(head, "table"):
-		i = s.sourceQuery(q, i, b)
-	case s.is(head, "call"):
-		if n := s.name(head + 1); n.ok {
-			s.admitName(n.from, n.to)
-			if s.punct(n.to, "(") {
-				i = s.queryScope(q, n.to, b)
-			}
-		}
+func (s *stmt) queryEnd(q *queryRead, i, b int) {
+	if q.failure == queryOK && i < b {
+		s.failAt(q, i)
 	}
-	if s.is(i, "returning") {
-		i = s.outputList(q, i, b)
-	}
-	return q.failure == queryOK && i >= b
-}
-
-func (s *stmt) admitWhere(q *queryRead, i, b int) int {
-	switch {
-	case s.is(i, "where", "current", "of"):
-		s.admitName(i+3, i+4)
-		return i + 4
-	case s.is(i, "where"):
-		return s.qualification(q, i+1, b)
-	}
-	return i
-}
-
-func (s *stmt) mergeActions(q *queryRead, i, b int) int {
-	if !s.is(i, "using") {
-		return i
-	}
-	if i = s.tableFactor(q, i+1, b); !s.is(i, "on") {
-		return i
-	}
-	for i = s.qualification(q, i+1, b); s.is(i, "when") && q.failure == queryOK; {
-		i++
-		if s.is(i, "not") {
-			i++
-		}
-		if !s.is(i, "matched") {
-			return i
-		}
-		if i++; s.is(i, "by", "source") || s.is(i, "by", "target") {
-			i += 2
-		}
-		if s.is(i, "and") {
-			i = s.qualification(q, i+1, b)
-		}
-		if !s.is(i, "then") {
-			return i
-		}
-		switch i++; {
-		case s.is(i, "update", "set"):
-			i = s.updateAssignments(q, i+2, b)
-		case s.is(i, "delete"):
-			i++
-		case s.is(i, "do", "nothing"):
-			i += 2
-		case s.is(i, "insert"):
-			if i++; s.punct(i, "(") {
-				end := s.closing(i)
-				s.admitNames(i+1, end)
-				i = end + 1
-			}
-			if s.is(i, "overriding") {
-				i += 3
-			}
-			switch {
-			case s.is(i, "default", "values"):
-				i += 2
-			case s.is(i, "values") && s.punct(i+1, "("):
-				end := s.closing(i + 1)
-				s.expression(q, i+2, end)
-				i = end + 1
-			default:
-				return i
-			}
-		default:
-			return i
-		}
-	}
-	return i
 }
 
 func (s *stmt) keyword(q *queryRead, i int, word string) bool {
@@ -485,6 +395,7 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, top bool) {
 		case s.clause(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
 			i = s.selectInto(q, i+1, b)
 		default:
+			markToken(&s.r.unread, s.toks[i].id)
 			i++
 		}
 	}
@@ -663,7 +574,7 @@ func (s *stmt) argumentList(open int) bool {
 }
 
 func (s *stmt) caseArms(from, to int) {
-	if !s.r.template {
+	if from >= to {
 		return
 	}
 	arm := from
@@ -685,10 +596,8 @@ func (s *stmt) caseArms(from, to int) {
 }
 
 func (s *stmt) expression(q *queryRead, a, b int) {
-	if s.r.template {
-		for _, item := range s.items(a, b) {
-			s.admitItem(item.from, item.to)
-		}
+	for _, item := range s.items(a, b) {
+		s.admitItem(item.from, item.to)
 	}
 	for i := a; i < b; {
 		if s.punct(i, "(") || s.punct(i, "[") || s.scopeKeyword(i, "case") {

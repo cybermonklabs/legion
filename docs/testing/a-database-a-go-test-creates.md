@@ -5,9 +5,9 @@ Without it, PostgreSQL 15 and later copy the source database through the write-a
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
 `storetest`'s own test fails when a clone writes more than a hundredth of its template's size.
-The one exception is `TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike` in `packages/envoy/internal/dispatch/store`, which takes its copies of the tiny `guardBase` template (`things` alone, 100 rows) through `testdb.WALLoggedDatabaseOn` (`strategy wal_log`).
+The one workload exception is `TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike` in `packages/envoy/internal/dispatch/store`, which takes its copies of the tiny `guardBase` template (`things` alone, 100 rows) through `testdb.WALLoggedDatabaseOn` (`strategy wal_log`).
 It runs 82 serial row-and-bound leaves plus one TOAST-name lookup, each on a fresh database, under the 60-second case cap; `file_copy` forces a checkpoint before and after each creation, whereas `wal_log` trades write-ahead log volume for avoiding those checkpoints while keeping per-leaf database isolation.
-On an isolated PostgreSQL 18.7 fixture server (`wal_level = replica`, `wal_compression = off`, `full_page_writes = off`, zero other client backends), that template measured 8,173,247 bytes (7.8 MiB) and one `WALLoggedDatabaseOn` call wrote 4,587,640 bytes (4.4 MiB) of WAL (an estimated 363.1 MiB across 83 copies, not a measured aggregate, with background server activity not excluded).
+Its fixture self-check, `TestSeededTemplateCopiesPreserveDatabaseDefaults`, exercises that opt-in beside the direct and pooled `file_copy` creators on an isolated server while checking defaults, JIT, independent copies and cleanup.
 Every other `testdb.DatabaseOn` and `testdb.AdminPool.DatabaseOn` caller keeps `strategy file_copy`.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set

@@ -14,6 +14,9 @@ type statementReader struct {
 	retained      map[uint64]bool
 	declarations  map[uint64]bool
 	objects       map[uint64]bool
+	procedural    map[uint64]bool
+	projections   map[uint64]bool
+	unread        map[uint64]bool
 	nextToken     uint64
 	functionDepth int
 	dormant       []statementRange
@@ -216,7 +219,7 @@ func (r *statementReader) readTemplate(text string, origins []templateOrigin, va
 	return err
 }
 
-func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(name string) (declared, integer bool), using bool) error {
+func (r *statementReader) dynamic(sql string, tokens []sqlToken, argument func(i int) plDatum, using bool) error {
 	switch {
 	case len(tokens) == 1 && isStringLiteral(tokens[0].kind):
 		r.statements = append(r.statements, DynamicSQL{why: dynamicLiteral})
@@ -233,14 +236,10 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(n
 				return false
 			}
 			a := arguments[k]
-			if a.to != a.from+1 || !isNamePart(tokens[a.from].kind) {
-				return false
-			}
-			_, integer := variable(identifierAt(sql, tokens, a.from))
-			return integer
+			return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && argument(a.from).integer
 		}
 		if text, origins, ok := renderTemplate(value, templatePlaceholder, integerArgument); ok {
-			return r.readTemplate(text, origins, valueArguments(sql, tokens, arguments, variable), using)
+			return r.readTemplate(text, origins, valueArguments(sql, tokens, arguments, argument), using)
 		}
 		if st, ok := placeholderConstraint(value); ok {
 			r.statements = append(r.statements, st)
@@ -253,7 +252,7 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(n
 	return nil
 }
 
-func valueArguments(sql string, tokens []sqlToken, arguments []span, variable func(name string) (declared, integer bool)) bool {
+func valueArguments(sql string, tokens []sqlToken, arguments []span, argument func(i int) plDatum) bool {
 	for _, a := range arguments {
 		if a.to != a.from+1 {
 			return false
@@ -261,7 +260,7 @@ func valueArguments(sql string, tokens []sqlToken, arguments []span, variable fu
 		token := tokens[a.from]
 		switch token.kind {
 		case sqlWord, sqlQuotedIdentifier:
-			if declared, _ := variable(identifierAt(sql, tokens, a.from)); !declared {
+			if argument(a.from).kind == plMissing {
 				return false
 			}
 		case sqlString:
@@ -579,27 +578,74 @@ func init() {
 
 func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[uint64]bool) {
 	for i := 0; i < len(tokens); {
-		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
+		if !isNamePart(tokens[i].kind) {
 			i++
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		if punctAt(sql, tokens, n.to, "(") && !skip[tokens[i].id] {
-			ignored := n.name.Placeholder != "" && r.objects[tokens[i].id] ||
-				len(n.parts) == 1 && (reservedName(sql, tokens, i) || wordAt(sql, tokens, i) == "values")
-			if !ignored {
-				r.calls = append(r.calls, n.name)
-				if r.functionDepth == 0 && !r.declarations[tokens[i].id] {
-					if r.retained[tokens[i].id] {
-						r.retainedCalls = append(r.retainedCalls, n.name)
-					} else {
-						r.executedCalls = append(r.executedCalls, n.name)
+		if punctAt(sql, tokens, i-1, ".") {
+			receiver := i - 2
+			datum := receiver >= 0 && r.procedural[tokens[receiver].id]
+			selected := receiver >= 0 && (punctAt(sql, tokens, receiver, ")") || punctAt(sql, tokens, receiver, "]") ||
+				tokens[receiver].kind == sqlParam)
+			if !datum && !punctAt(sql, tokens, n.to, "(") {
+				for k, part := range n.parts {
+					at := i + 2*k
+					if (r.projections[tokens[at].id] || selected && r.unread[tokens[at].id]) &&
+						(n.placeholders == nil || n.placeholders[k] == "") {
+						r.call(tokens[at].id, RelationName{Name: part})
 					}
 				}
 			}
+			i = n.to
+			continue
+		}
+		switch {
+		case skip[tokens[i].id]:
+		case punctAt(sql, tokens, n.to, "("):
+			ignored := r.objects[tokens[i].id] ||
+				len(n.parts) == 1 && (reservedName(sql, tokens, i) || wordAt(sql, tokens, i) == "values")
+			if !ignored {
+				r.call(tokens[i].id, n.name)
+			}
+		case r.fieldProjection(sql, tokens, n):
+			r.call(tokens[i].id, RelationName{Name: n.parts[len(n.parts)-1]})
 		}
 		i = n.to
 	}
+}
+
+func (r *statementReader) call(id uint64, name RelationName) {
+	r.calls = append(r.calls, name)
+	if r.functionDepth == 0 && !r.declarations[id] {
+		if r.retained[id] {
+			r.retainedCalls = append(r.retainedCalls, name)
+		} else {
+			r.executedCalls = append(r.executedCalls, name)
+		}
+	}
+}
+
+func (r *statementReader) fieldProjection(sql string, tokens []sqlToken, n nameRef) bool {
+	last := len(n.parts) - 1
+	switch {
+	case last < 1, n.placeholders != nil && n.placeholders[last] != "", r.procedural[tokens[n.from].id]:
+		return false
+	case r.projections[tokens[n.from].id]:
+		return true
+	case punctAt(sql, tokens, n.to, "."), punctAt(sql, tokens, n.to, "%"), punctAt(sql, tokens, n.from-1, "::"):
+		return false
+	case n.to < len(tokens) && isStringLiteral(tokens[n.to].kind):
+		return false
+	}
+	return r.unread[tokens[n.from].id]
+}
+
+func markToken(marked *map[uint64]bool, id uint64) {
+	if *marked == nil {
+		*marked = make(map[uint64]bool)
+	}
+	(*marked)[id] = true
 }
 
 func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[uint64]bool) {

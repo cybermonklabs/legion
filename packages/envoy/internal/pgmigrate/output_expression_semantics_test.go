@@ -113,6 +113,15 @@ func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) 
 		{name: "values_before_tail", sql: "insert into public.ib_t values (9), (10) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
 		{name: "default_values_without_tail", sql: "insert into public.ib_t default values", table: "ib_t"},
 		{name: "values_without_tail", sql: "insert into public.ib_t values (9), (10)", table: "ib_t"},
+		{name: "for_read_only_before_tail", sql: "insert into public.ib_t select 9 for read only on conflict (id) do nothing returning id", table: "ib_t", target: "(id)"},
+		{name: "for_read_only_independent_key", sql: "insert into public.ib_t (select 9 for read only) on conflict (independent_id) do nothing returning id", table: "ib_t", target: "(independent_id)"},
+		{name: "for_read_only_without_tail", sql: "insert into public.ib_t select 9 for read only", table: "ib_t"},
+		{name: "tablesample_repeatable_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a tablesample system (10) repeatable (7) on conflict (id) do nothing returning id", table: "ib_t", target: "(id)"},
+		{name: "tablesample_independent_key", sql: "insert into public.ib_t select 9 from public.ib_a tablesample bernoulli (10) on conflict (independent_id) do nothing returning id", table: "ib_t", target: "(independent_id)"},
+		{name: "tablesample_without_tail", sql: "insert into public.ib_t select 9 from public.ib_a tablesample system (10)", table: "ib_t"},
+		{name: "overriding_system_before_tail", sql: "insert into public.ib_t (id) overriding system value values (9) on conflict (id) do nothing returning id", table: "ib_t", target: "(id)"},
+		{name: "overriding_user_independent_key", sql: "insert into public.ib_t overriding user value select 9 on conflict (independent_id) do nothing returning id", table: "ib_t", target: "(independent_id)"},
+		{name: "overriding_without_tail", sql: "insert into public.ib_t overriding user value select 9", table: "ib_t"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := DML{Writes: []RelationName{{Name: row.table}}}
@@ -229,8 +238,6 @@ func TestReadStatementsKeepsPersistenceWordIntoTargets(t *testing.T) {
 	}
 }
 
-// RETURNING WITH (OLD AS …, NEW AS …) is PostgreSQL 18's and libpg_query's grammar is PostgreSQL
-// 17's, so these rows hold literal facts and only each control without the option meets libpg_query.
 func TestReadStatementsKeepsReturningWithOutputAliases(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -1006,38 +1006,3 @@ func TestReadStatementsKeepsUnicodeCallsInPLExpressionFragments(t *testing.T) {
 		})
 	}
 }
-
-func TestReadStatementsGivesCursorForLoopsRecordTargets(t *testing.T) {
-	t.Parallel()
-	for _, cursor := range []struct{ name, declaration, use string }{
-		{name: "plain", declaration: "c cursor for select 1 as id;", use: "c"},
-		{name: "parameterized", declaration: "c cursor (k int) for select k as id;", use: "c(1)"},
-	} {
-		t.Run(cursor.name, func(t *testing.T) {
-			for _, row := range []struct {
-				name, stmt string
-				valid      bool
-			}{
-				{name: "record_field", stmt: "select 2 into r.id", valid: true},
-				{name: "quoted_record_field", stmt: `select 2 into "r"."id"`, valid: true},
-				{name: "strict_record_field", stmt: "select 2 into strict r.id", valid: true},
-				{name: "field_in_scalar_list", stmt: "select 2, 3 into v, r.id", valid: true},
-				{name: "whole_record", stmt: "select 2 as id into r", valid: true},
-				{name: "whole_record_first_in_scalar_list", stmt: "select 2, 3 into r, v"},
-				{name: "whole_record_last_in_scalar_list", stmt: "select 2, 3 into v, r"},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					body := " declare v integer; " + cursor.declaration + " begin for r in " + cursor.use + " loop " + row.stmt + "; end loop; end "
-					if !row.valid {
-						requirePLBodyRejected(t, "ib_cursor", body, row.stmt, false)
-						return
-					}
-					requirePLBody(t, "ib_cursor", body, plBodyWant{
-						facts:    []Placed{{Statement: DML{}, At: strings.Index(body, row.stmt)}},
-						followed: []FollowedStatement{{Function: RelationName{Name: "ib_cursor"}, Statement: DML{}}},
-					})
-				})
-			}
-		})
-	}
-}

@@ -80,6 +80,33 @@ func checkCatalogTargetBindings(t *testing.T, database *Store, target string, wa
 	}
 }
 
+type catalogTargetKey struct {
+	name, tables string
+	held         int
+	reliance     bool
+}
+
+var catalogTargetKeys = []catalogTargetKey{
+	{name: "plain_unique_index_is_not_an_independent_key", tables: ibPlainKey, reliance: true},
+	{name: "independent_primary_key_survives", tables: catalogTargetPrimaryKey, held: 1},
+}
+
+func checkWithoutOrdinaryIndex(t *testing.T, database *Store, statement string, relies bool) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := database.Pool.Exec(t.Context(), statement)
+	if relies {
+		var failure *pgconn.PgError
+		if !errors.As(err, &failure) || failure.Code != "42P10" {
+			t.Errorf("the statement without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
+		}
+	} else if err != nil {
+		t.Errorf("the statement without its ordinary index failed: %v", err)
+	}
+}
+
 func TestAddedMigrationsConflictTargetsKeepCatalogTimeIdentity(t *testing.T) {
 	t.Parallel()
 	const callBeforeReplacement = `do $d$ begin
@@ -687,14 +714,7 @@ func TestAddedMigrationsPLIntoKeepsTheWrittenConflictTable(t *testing.T) {
 		{name: "three_name_datum_ends_before_the_relation_suffix",
 			sql: "do $$ <<blk>> declare r public.ib_pair; begin insert into public into blk.r.a .ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a; end $$"},
 	} {
-		for _, key := range []struct {
-			name, tables string
-			held         int
-			reliance     bool
-		}{
-			{name: "plain_unique_index_is_not_an_independent_key", tables: ibPlainKey, reliance: true},
-			{name: "independent_primary_key_survives", tables: catalogTargetPrimaryKey, held: 1},
-		} {
+		for _, key := range catalogTargetKeys {
 			t.Run(statement.name+"/"+key.name, func(t *testing.T) {
 				files := []string{key.tables + "\n" + decoys, ibBuild, statement.sql}
 				database, refusals := catalogCallWitness(t, files, nil)
@@ -726,18 +746,7 @@ func TestAddedMigrationsPLIntoKeepsTheWrittenConflictTable(t *testing.T) {
 					t.Errorf("PL INTO run left target=%d/%d into decoy=%d public decoy=%d source=%d plain keys=%d independent keys=%d; want 1/3, 0, 0, 0, 1, %d",
 						rows, sum, intoRows, publicRows, sourceRows, plain, held, key.held)
 				}
-				if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
-					t.Fatal(err)
-				}
-				_, err := database.Pool.Exec(t.Context(), statement.sql)
-				if key.reliance {
-					var failure *pgconn.PgError
-					if !errors.As(err, &failure) || failure.Code != "42P10" {
-						t.Errorf("the actual PL conflict table without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
-					}
-				} else if err != nil {
-					t.Errorf("the independent primary key did not preserve the actual PL upsert: %v", err)
-				}
+				checkWithoutOrdinaryIndex(t, database, statement.sql, key.reliance)
 				readRows()
 				if rows != 1 || sum != 3 || intoRows != 0 || publicRows != 0 || sourceRows != 0 {
 					t.Errorf("the no-ordinary-index probe left target=%d/%d into decoy=%d public decoy=%d source=%d; want 1/3, 0, 0, 0",
@@ -810,14 +819,7 @@ func TestAddedMigrationsPLUnicodeSurvivorsKeepTheCatalogTarget(t *testing.T) {
 		{name: "uescape_callable_survives_into_excision",
 			sql: `do $$ declare v integer; begin select (U&"ib!005fhidden" into v uescape '!' (1, 2)); end $$`},
 	} {
-		for _, key := range []struct {
-			name, tables string
-			held         int
-			reliance     bool
-		}{
-			{name: "plain_unique_index_is_not_an_independent_key", tables: ibPlainKey, reliance: true},
-			{name: "independent_primary_key_survives", tables: catalogTargetPrimaryKey, held: 1},
-		} {
+		for _, key := range catalogTargetKeys {
 			t.Run(statement.name+"/"+key.name, func(t *testing.T) {
 				files := []string{catalogTargetBase(key.tables, "ib_t", callee) + ";\n" + decoys, ibBuild, statement.sql}
 				database, refusals := catalogCallWitness(t, files, nil)
@@ -840,18 +842,7 @@ func TestAddedMigrationsPLUnicodeSurvivorsKeepTheCatalogTarget(t *testing.T) {
 					}
 				}
 				checkRows()
-				if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
-					t.Fatal(err)
-				}
-				_, err := database.Pool.Exec(t.Context(), statement.sql)
-				if key.reliance {
-					var failure *pgconn.PgError
-					if !errors.As(err, &failure) || failure.Code != "42P10" {
-						t.Errorf("the Unicode survivor without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
-					}
-				} else if err != nil {
-					t.Errorf("the independent primary key did not preserve the Unicode survivor: %v", err)
-				}
+				checkWithoutOrdinaryIndex(t, database, statement.sql, key.reliance)
 				checkRows()
 			})
 		}

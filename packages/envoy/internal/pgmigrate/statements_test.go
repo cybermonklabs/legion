@@ -422,26 +422,24 @@ func TestSameReadingsKeepsMandatoryPartialFacts(t *testing.T) {
 func requireTemplateRefusal(t *testing.T, reader string, placed Placed, class string) {
 	t.Helper()
 	why, fix := AnySizeRefusal(placed)
-	reason, remedy := strings.ToLower(why), strings.ToLower(fix)
-	keyword := strings.Contains(reason, "keyword")
-	conflict := strings.Contains(reason, "conflict")
 	switch class {
 	case "keyword", "template":
 		if _, ok := placed.Statement.(DynamicSQL); !ok {
 			t.Errorf("%s = %#v, want DynamicSQL for an uncertain %s production", reader, placed.Statement, class)
 		}
-		if !strings.Contains(reason, "template") || keyword != (class == "keyword") || conflict {
-			t.Errorf("%s reason = %q, want the %s-template semantic class", reader, why, class)
+		matches := why != "" && why != dynamicKeyword
+		if class == "keyword" {
+			matches = why == dynamicKeyword
+		}
+		if !matches || fix != fixDynamic {
+			t.Errorf("%s refusal = (%q, %q), want the %s-template class and its supported route", reader, why, fix, class)
 		}
 	case "conflict":
-		if _, ok := placed.Statement.(DML); !ok || !conflict || !strings.Contains(reason, "placeholder") {
-			t.Errorf("%s = %#v, reason %q; want retained DML with uncertain conflict facts", reader, placed.Statement, why)
+		if _, ok := placed.Statement.(DML); !ok || why != conflictRefusal.why || fix != conflictRefusal.fix {
+			t.Errorf("%s = %#v, refusal (%q, %q); want retained DML with uncertain conflict facts", reader, placed.Statement, why, fix)
 		}
 	default:
 		t.Fatalf("unknown template refusal class %q", class)
-	}
-	if why == "" || fix == "" || !strings.Contains(remedy, "template") && !strings.Contains(remedy, "top level") && !strings.Contains(remedy, "top-level") {
-		t.Errorf("%s refusal = %q; remedy = %q; want a reason and a route through a supported template or top-level statement", reader, why, fix)
 	}
 }
 
@@ -694,18 +692,18 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			want: []Statement{f(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`), DynamicSQL{}}, readerOnly: true},
 		{sql: inDo(`begin perform set_config('standard_conforming_strings', 'off', true); execute $e$select 'a\'' ; alter table t add constraint j unique (c); --'$e$; end`),
 			want: []Statement{DML{}, DynamicSQL{}, NoTable{Head: "set_config"}}, readerOnly: true},
-		{name: "cte_insert_head_identifier", sql: inDo("begin execute format('with c as (%I into %I values (1) on conflict (id) do nothing returning id) select * from c', 'insert', 't'); end"), refusal: "head", readerOnly: true},
-		{name: "cte_update_head_identifier", sql: inDo("begin execute format('with c as (%I t set id = 1 returning id) select * from c', 'update'); end"), refusal: "head", readerOnly: true},
-		{name: "cte_delete_head_identifier", sql: inDo("begin execute format('with c as (%I from t returning id) select * from c', 'delete'); end"), refusal: "head", readerOnly: true},
-		{name: "cte_merge_head_identifier", sql: inDo("begin execute format('with c as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from c', 'merge'); end"), refusal: "head", readerOnly: true},
-		{name: "nested_recursive_insert_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t values (1) returning id) select * from d) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
-		{name: "nested_recursive_delete_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I from t returning id) select * from d) select * from c', 'delete'); end"), refusal: "head", readerOnly: true},
-		{name: "nested_recursive_merge_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from d) select * from c', 'merge'); end"), refusal: "head", readerOnly: true},
-		{name: "second_cte_head_identifier", sql: inDo("begin execute format('with a as (select 1), c as (%I into t values (1) returning id) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
-		{name: "recursive_cte_head_identifier", sql: inDo("begin execute format('with recursive c as (%I into t values (1) returning id) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
-		{name: "nested_recursive_cte_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I t set id = 1 returning id) select * from d) select * from c', 'update'); end"), refusal: "head", readerOnly: true},
-		{name: "nested_parenthesized_head_identifier", sql: inDo("begin execute format('select * from ((with recursive c as (select 1) %I from t returning id)) q', 'delete'); end"), refusal: "head", readerOnly: true},
-		{name: "insert_source_cte_head_identifier", sql: inDo("begin execute format('insert into t with c as (%I s set id = 1 returning id) select id from c', 'update'); end"), refusal: "head", readerOnly: true},
+		{name: "cte_insert_head_identifier", sql: inDo("begin execute format('with c as (%I into %I values (1) on conflict (id) do nothing returning id) select * from c', 'insert', 't'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "cte_update_head_identifier", sql: inDo("begin execute format('with c as (%I t set id = 1 returning id) select * from c', 'update'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "cte_delete_head_identifier", sql: inDo("begin execute format('with c as (%I from t returning id) select * from c', 'delete'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "cte_merge_head_identifier", sql: inDo("begin execute format('with c as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from c', 'merge'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nested_recursive_insert_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t values (1) returning id) select * from d) select * from c', 'insert'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nested_recursive_delete_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I from t returning id) select * from d) select * from c', 'delete'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nested_recursive_merge_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from d) select * from c', 'merge'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "second_cte_head_identifier", sql: inDo("begin execute format('with a as (select 1), c as (%I into t values (1) returning id) select * from c', 'insert'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "recursive_cte_head_identifier", sql: inDo("begin execute format('with recursive c as (%I into t values (1) returning id) select * from c', 'insert'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nested_recursive_cte_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I t set id = 1 returning id) select * from d) select * from c', 'update'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nested_parenthesized_head_identifier", sql: inDo("begin execute format('select * from ((with recursive c as (select 1) %I from t returning id)) q', 'delete'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "insert_source_cte_head_identifier", sql: inDo("begin execute format('insert into t with c as (%I s set id = 1 returning id) select id from c', 'update'); end"), want: dynamic, refusal: keyword, readerOnly: true},
 		{name: "null_integer_after_on", sql: inDo("declare pad integer; begin execute format('insert into %I values (10) on %s conflict (%I) do nothing', 't', pad, 'id'); end"), want: dynamic, refusal: keyword, readerOnly: true},
 		{name: "nonnull_integer_after_on", sql: inDo("declare pad integer := 1; begin execute format('insert into %I values (10) on %s conflict (%I) do nothing', 't', pad, 'id'); end"), want: dynamic, refusal: keyword, readerOnly: true},
 		{name: "null_integer_after_on_literal_facts", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on %s conflict (id) do nothing', pad); end"), want: dynamic, refusal: keyword, readerOnly: true},
@@ -971,6 +969,28 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 					}
 				})
 			}
+			want := row.want
+			checkFacts := func(reader string, statements []Statement) {
+				t.Helper()
+				facts, expected := statements, want
+				if row.targetLeaf != "" && len(statements) == 1 {
+					if dml, ok := statements[0].(DML); ok {
+						pattern := want[0].(DML)
+						if len(dml.Conflicts) != 1 {
+							t.Fatalf("%s read %#v, want exactly one conflict with its placeholder-bearing target", reader, dml)
+						}
+						dml.Conflicts = slices.Clone(dml.Conflicts)
+						pattern.Conflicts = slices.Clone(pattern.Conflicts)
+						dml.Conflicts[0].Target, pattern.Conflicts[0].Target = comparableTemplateConflictTargets(t, dml.Conflicts[0].Target, pattern.Conflicts[0].Target, row.targetLeaf, row.targetLiteral)
+						facts, expected = []Statement{dml}, []Statement{pattern}
+					}
+				}
+				if row.renderings != nil {
+					requireStatements(t, reader+": "+row.sql, publicFacts(facts), publicFacts(expected))
+				} else {
+					requireStatements(t, reader+": "+row.sql, facts, expected)
+				}
+			}
 			var got []Statement
 			if row.readerOnly {
 				var err error
@@ -996,12 +1016,12 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 				if !placed.InBody || !placed.Template {
 					t.Errorf("template origin lost from placed statement: %#v", placed)
 				}
-				requireStatements(t, row.sql, []Statement{placed.Statement}, got)
+				checkFacts("ReadPieces", []Statement{placed.Statement})
 				withCalls, _, err := ReadStatementsAndCalls(row.sql)
 				if err != nil {
 					t.Fatal(err)
 				}
-				requireStatements(t, row.sql, withCalls, got)
+				checkFacts("ReadStatementsAndCalls", withCalls)
 				if len(withCalls) != 1 {
 					t.Fatalf("ReadStatementsAndCalls = %#v, want exactly one template outcome", withCalls)
 				}
@@ -1011,33 +1031,12 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 					if why != "" || fix != "" {
 						t.Errorf("safe identifier or data-value slot refused: %q; %q", why, fix)
 					}
-				case "head":
-					requireTemplateRefusal(t, "placeholder query head", placed, "keyword")
-					requireTemplateRefusal(t, "ReadStatementsAndCalls query head", Placed{Statement: withCalls[0], InBody: true, Template: true}, "keyword")
-					row.want = dynamic
 				default:
 					requireTemplateRefusal(t, "template", placed, row.refusal)
 					requireTemplateRefusal(t, "ReadStatementsAndCalls template", Placed{Statement: withCalls[0], InBody: true, Template: true}, row.refusal)
 				}
 			}
-			facts, want := got, row.want
-			if row.targetLeaf != "" && len(got) == 1 {
-				if dml, ok := got[0].(DML); ok {
-					expected := row.want[0].(DML)
-					if len(dml.Conflicts) != 1 {
-						t.Fatalf("read %#v, want exactly one conflict with its placeholder-bearing target", dml)
-					}
-					dml.Conflicts = slices.Clone(dml.Conflicts)
-					expected.Conflicts = slices.Clone(expected.Conflicts)
-					dml.Conflicts[0].Target, expected.Conflicts[0].Target = comparableTemplateConflictTargets(t, dml.Conflicts[0].Target, expected.Conflicts[0].Target, row.targetLeaf, row.targetLiteral)
-					facts, want = []Statement{dml}, []Statement{expected}
-				}
-			}
-			if row.renderings != nil {
-				requireStatements(t, row.sql, publicFacts(facts), publicFacts(want))
-			} else {
-				requireStatements(t, row.sql, facts, want)
-			}
+			checkFacts("ReadStatements", got)
 			if row.calls != nil {
 				if calls := callsOf(t, row.sql); !slices.Equal(calls, row.calls) {
 					t.Errorf("ReadStatementsAndCalls calls = %#v, want %#v", calls, row.calls)
