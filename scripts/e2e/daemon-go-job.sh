@@ -120,9 +120,42 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   copy_checkout=false
 fi
 work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
+proc_stat='^([0-9]+) \(.*\) ([A-Za-z])( -?[0-9]+){18} ([0-9]+) '
+boot_id='' pid_ns='' client=''
+if { read -r boot_id </proc/sys/kernel/random/boot_id && pid_ns=$(readlink /proc/self/ns/pid) && read -r stat </proc/self/stat; } 2>/dev/null &&
+  [[ $stat =~ $proc_stat ]]; then
+  client="${BASH_REMATCH[1]} ${BASH_REMATCH[4]} $boot_id $pid_ns"
+fi
+daemon_go_left_by_dead_client() {
+  local dir=$1 line pid start stat recent
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
+  if { read -r line <"$dir/client"; } 2>/dev/null && [[ $line =~ ^([0-9]+)\ ([0-9]+)\ ([0-9a-f-]{36})\ (.+)$ ]]; then
+    pid=${BASH_REMATCH[1]} start=${BASH_REMATCH[2]}
+    if [ -n "$boot_id" ] && [ "${BASH_REMATCH[3]}" != "$boot_id" ]; then return 0; fi
+    if [ "${BASH_REMATCH[3]} ${BASH_REMATCH[4]}" = "$boot_id $pid_ns" ]; then
+      [ -e "/proc/$pid" ] || return 0
+      { read -r stat <"/proc/$pid/stat"; } 2>/dev/null && [[ $stat =~ $proc_stat ]] || return 1
+      [[ ${BASH_REMATCH[2]} = [XZ] || ${BASH_REMATCH[4]} != "$start" ]]
+      return
+    fi
+  elif [ ! -f "$dir/tree.index" ]; then
+    return 1
+  fi
+  recent=$(find "$dir" -mmin -720 -print -quit 2>/dev/null) && [ -z "$recent" ]
+}
+for left in "$work_root"/daemon-go-job.*; do
+  daemon_go_left_by_dead_client "$left" || continue
+  chmod -R u+w -- "$left" 2>/dev/null || true
+  if why=$(rm -rf -- "$left" 2>&1); then
+    echo "daemon-go-job: removed $left, which a client that no longer runs left" >&2
+  else
+    echo "daemon-go-job: warning: cannot remove $left, which a client that no longer runs left: ${why%%$'\n'*}" >&2
+  fi
+done
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
 trap 'rm -rf -- "$work"' EXIT
+[ -z "$client" ] || printf '%s\n' "$client" >"$work/client" || refuse "cannot write in the work directory $work"
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
