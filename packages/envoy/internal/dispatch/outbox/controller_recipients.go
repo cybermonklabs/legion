@@ -262,48 +262,45 @@ func loadHeldControllerRecipients(ctx context.Context, deps Deps, copies []fallb
 	return look, nil
 }
 
-func (l *lookups) heldControllerDestination(held fallbackCopy, event model.Event, mentions mentionDeliveries, forward *roleForward) (string, error) {
+func (l *lookups) heldControllerDestination(held fallbackCopy, event model.Event, mentions mentionDeliveries, forward *roleForward) (destination string, invalid bool, err error) {
 	if role, isRole := strings.CutPrefix(held.destination, contracts.RoleTopicPrefix); isRole {
 		if held.kind == targetMentions && held.key == "role:"+role {
-			return held.destination, nil
+			return held.destination, false, nil
 		}
 		controllerRole := isControllerRole(role)
 		if forward != nil {
 			if _, controller := l.holders[forward.holder]; controller || controllerRole {
 				if held.kind == sessionMentions && held.key == forward.holder && mentions.decidesCopyFor(held.key) {
 					subject, valid := addDirectSession(held.key)
-					if !valid {
-						return "", fmt.Errorf("%s: %q", invalidDirectSubject, held.key)
-					}
-					return subject, nil
+					return subject, !valid, nil
 				}
-				return "", nil
+				return "", false, nil
 			}
 		}
 		if controllerRole {
-			return "", nil
+			return "", false, nil
 		}
 		if l.unread != nil {
-			return "", l.unread
+			return "", false, l.unread
 		}
-		return held.destination, nil
+		return held.destination, false, nil
 	}
 	session, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix)
 	_, controller := l.holders[session]
 	if !direct || !controller && l.unread == nil || mentions.decidesCopyFor(session) {
-		return held.destination, nil
+		return held.destination, false, nil
 	}
 	root, answered, err := commentReplySessions(event, l)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if root == session || answered == session {
-		return held.destination, nil
+		return held.destination, false, nil
 	}
 	if !controller {
-		return "", l.unread
+		return "", false, l.unread
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func (d *destinations) dedupeControllerAnswer(item *batchEvent) {

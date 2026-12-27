@@ -1455,6 +1455,8 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, handed)})
 		case decision == fallbackSettles:
 			records = append(records, fallbackRecord{held: held, settled: true})
+		case decision == fallbackInvalidSubject:
+			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 		case decision == fallbackWithdrawn:
 			// The author deleted the comment (fallbackCopyWithdrawn): the copy is withdrawn. Its
 			// row is settled with nothing sent, so that it is not claimed again; a row the delete
@@ -1515,6 +1517,7 @@ const (
 	// fallbackWithdrawn: the copy would be published, but the author has deleted the comment
 	// (fallbackCopyWithdrawn); the row is settled with nothing sent.
 	fallbackWithdrawn
+	fallbackInvalidSubject
 )
 
 // fallbackSend is the copy a pass publishes for one row: the envelope, whose dedupe key is the
@@ -1637,9 +1640,12 @@ func decideFallbackCopy(
 		item.DedupeKey = key
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
-	destination, err := controllerPolicy.heldControllerDestination(held, event.event, deliveries, forward)
+	destination, invalid, err := controllerPolicy.heldControllerDestination(held, event.event, deliveries, forward)
 	if err != nil {
 		return 0, fallbackSend{}, err
+	}
+	if invalid {
+		return fallbackInvalidSubject, fallbackSend{}, nil
 	}
 	if destination == "" {
 		return fallbackSettles, fallbackSend{}, nil
