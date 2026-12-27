@@ -18,10 +18,16 @@ bazel query "rdeps(//..., set($(cat "$RUNNER_TEMP/set")), 1)" 2>/dev/null | sort
 comm -13 "$RUNNER_TEMP/gosrcs" "$RUNNER_TEMP/holders" > "$RUNNER_TEMP/users"
 echo "PROBE targets that hold a go_srcs: $(wc -l < "$RUNNER_TEMP/users")"
 cat "$RUNNER_TEMP/gosrcs" "$RUNNER_TEMP/users" | sort -u > "$RUNNER_TEMP/both"
-echo "PROBE building $(wc -l < "$RUNNER_TEMP/both") targets each way"
+echo "PROBE analysing $(wc -l < "$RUNNER_TEMP/both") targets each way, and building the go_srcs targets and dispatch's checkout_builds"
 
+# The first pass analyses alone: it catches a rule that refuses a generated file where it wants a
+# source one, which is what broke here, and it writes no output tree. A build of both configurations
+# of every holder fills the work volume: 96Gi was not enough (pod evicted, run …-bb5c).
 for setting in false true; do
-  bazel build --config=ci -k --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/both" > "$RUNNER_TEMP/build-$setting.log" 2>&1
+  bazel build --config=ci -k --nobuild --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/both" > "$RUNNER_TEMP/analyse-$setting.log" 2>&1
+  echo "PROBE record=$setting analysis exit $?"
+  grep -v -E "$noise" "$RUNNER_TEMP/analyse-$setting.log" | grep -E '^ERROR|Build DID NOT|analysis of target' | cut -c1-400 | sort -u | head -20
+  bazel build --config=ci -k --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/gosrcs" //packages/envoy/cmd/dispatch:checkout_builds > "$RUNNER_TEMP/build-$setting.log" 2>&1
   echo "PROBE record=$setting exit $?"
   grep -v -E "$noise" "$RUNNER_TEMP/build-$setting.log" | grep -E '^ERROR|^compilepkg:|^nogo:|Build DID NOT|Build completed' | cut -c1-400 | sort -u | head -20
   # The files each go_srcs reports, so that the two readings can be compared by name.
