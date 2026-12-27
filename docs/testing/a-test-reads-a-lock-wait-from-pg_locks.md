@@ -24,3 +24,8 @@ The other `storetest` helpers that read a lock wait name their backends too:
 - `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_queue_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.
   The runner holds the migration key, session-level, on the connection it applies a migration on, for as long as that migration waits for a lock, and no other session of a test's database holds it.
   A second session that asks for a row the holder has locked waits on the first waiter's tuple lock, so `pg_blocking_pids` names the first waiter and not the holder; `waitingBehind` walks the queue past it.
+
+The daemon's `testpg.WaitsBehindTheBarrier` watches a writer wait behind the exclusive project barrier, then cancels the writer, releases the barrier and waits for the writer to return.
+`testpg.ReturnsUnheld` checks that a writer returns with no barrier held; an ordinary refusal still counts as a return.
+A writer's panic fails the test in either check, whatever the check returns, so no control can pass on a panic.
+A control that panics on purpose captures the report, so that the test's output does not show it as a failure.
