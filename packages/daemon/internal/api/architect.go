@@ -1789,13 +1789,13 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 }
 
 func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
-	verb, again := "accepted", "Sign off again"
+	verb, again, ends := "accepted", "Sign off again", "done or in icebox"
 	if a.act == "close_root" {
-		verb, again = "closed", "Close the tree again"
+		verb, again, ends = "closed", "Close the tree again", "done"
 	}
 	if len(children) == 0 {
-		return fmt.Sprintf("Dispatch refused the %s write of %s's %s while a child of another project is open, so nothing was recorded: %v. %s once each open child of another project is done or in icebox",
-			a.status, a.issue, a.act, cause, again)
+		return fmt.Sprintf("Dispatch refused the %s write of %s's %s while a child of another project is open, so nothing was recorded: %v. %s once each open child of another project is %s",
+			a.status, a.issue, a.act, cause, again, ends)
 	}
 	named := make([]string, len(children))
 	for i, child := range children {
@@ -1810,8 +1810,8 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	}
 	return fmt.Sprintf("%s is not %s while these Dispatch children of it in other projects are open: %s. Dispatch refused the %s write, so nothing was recorded. "+
 		"A parent is %s after its children, a child of another project included; that project's daemon runs the child, and its own architect or a person moves it. "+
-		"%s once each one is done or in icebox",
-		a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
+		"%s once each one is %s",
+		a.issue, verb, strings.Join(named, ", "), a.status, verb, again, ends)
 }
 
 type rootRoute struct{ code, forChild, rule, notOwner string }

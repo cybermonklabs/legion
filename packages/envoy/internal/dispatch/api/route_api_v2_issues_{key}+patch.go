@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"notifies nobody; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
-			"(any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
+			"(any status but done, or, for retro, any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
 			"issues, in key order, each such child but one of a private project that the "+
 			"request's credential, naming one project, does not name, so issues can be empty. A design_gates step "+
 			"named twice, "+

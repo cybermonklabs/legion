@@ -580,7 +580,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.RefuseOpenForeignChildren {
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

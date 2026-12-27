@@ -18,13 +18,15 @@ import (
 )
 
 type acceptanceRoute struct {
-	act, path, writes, again string
-	body                     map[string]any
+	act, path, writes, again, ends string
+	body                           map[string]any
 }
 
+// ends is what ends Dispatch's refusal over a child of another project: the sign-off counts a
+// child in icebox closed, and the final close counts it open.
 var acceptanceRoutes = []acceptanceRoute{
-	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again"},
-	{act: "close_root", path: "/legion/v1/roots/close", writes: "done", again: "Close the tree again",
+	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again", ends: "done or in icebox"},
+	{act: "close_root", path: "/legion/v1/roots/close", writes: "done", again: "Close the tree again", ends: "done",
 		body: map[string]any{"reason": "The human decided no change is needed."}},
 }
 
@@ -167,12 +169,12 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "these Dispatch children of it in other projects are open: OTHR-5 (OTHR, triage)",
-			step:  "{again} once each one is done or in icebox"},
+			step:  "{again} once each one is {ends}"},
 		{name: "Dispatch names no open child of another project", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project"}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
-			step:  "{again} once each open child of another project is done or in icebox"},
+			step:  "{again} once each open child of another project is {ends}"},
 		{name: "Dispatch's parent status rule names the issues below it", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's.",
@@ -226,12 +228,15 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 						body[key] = value
 					}
 					message := refused(t, h.request(http.MethodPost, route.path, body, nil), row.status, row.code)
-					say := strings.NewReplacer("{act}", route.act, "{writes}", route.writes, "{again}", route.again).Replace
+					say := strings.NewReplacer("{act}", route.act, "{writes}", route.writes, "{again}", route.again, "{ends}", route.ends).Replace
 					if cause := say(row.cause); !strings.Contains(message, cause) {
 						t.Errorf("the %s refusal says %q, want it naming its cause, %q", row.code, message, cause)
 					}
 					if step := say(row.step); !strings.Contains(message, step) {
 						t.Errorf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
+					}
+					if strings.Contains(row.step, "{ends}") && !strings.HasSuffix(message, say(row.step)) {
+						t.Errorf("the %s refusal says %q, want it ending on %q, so it names what ends the refusal of a %s and nothing more", row.code, message, say(row.step), route.act)
 					}
 					if row.status == http.StatusBadGateway && strings.Contains(h.serverLog.String(), "code=CLOSE_CHECKS_NOT_PASSING") {
 						t.Errorf("a gateway failure logged a checks conflict:\n%s", h.serverLog)

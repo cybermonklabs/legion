@@ -1012,13 +1012,29 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	})
 	r.awaitCloseWaitDocument(root, "the child in backlog", child)
 	r.sessionStatus(child, architect, "icebox")
-	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
-		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
+	inIcebox := r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
+		if filed, listed := read.child(child); !listed || filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
 		}
 		return nil
 	})
-	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
+	r.awaitIssue(root, "the child in icebox", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(issue.CloseWait.OpenChildren, func(open api.CloseWaitIssueView) bool { return open.Key == child }) {
+			return fmt.Errorf("its closeWait %+v names no open child %s: a child in icebox still holds the close", issue.CloseWait, child)
+		}
+		return nil
+	})
+	r.sessionStatus(child, architect, record.DoneStatus)
+	r.awaitCloseRead(root, "the child's close", inIcebox.readAt, func(read doneByChecksRead) error {
+		if filed, listed := read.child(child); listed && filed.Status != record.DoneStatus {
+			return fmt.Errorf("the read's children name %s as %+v, want it done", child, filed)
+		}
+		return nil
+	})
+	r.awaitIssue(root, "the child's close", inPhase(phase.Done))
 }
 
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {

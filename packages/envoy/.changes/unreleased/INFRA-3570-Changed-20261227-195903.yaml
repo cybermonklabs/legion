@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An acceptance write that carries `refuse_open_foreign_children` with status `done`, the Legion
+  daemon's `close_root`, is refused with `409 FOREIGN_CHILD_OPEN` while a child of another project
+  is in any status but `done`, `icebox` included. With status `retro`, the daemon's sign-off, a child
+  in `icebox` still counts as closed.
+time: 2026-12-27T19:59:03Z
+custom:
+  Issue: INFRA-3570

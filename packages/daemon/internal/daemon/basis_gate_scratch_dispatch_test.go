@@ -1432,9 +1432,16 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
 
 	r.setStatus(under.Key, "icebox")
+	status, refusal = r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
+		"reason": "The human decided no change is needed."})
+	if status != http.StatusConflict || refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refusal.Error, under.Key) || strings.Contains(refusal.Error, "in icebox") {
+		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 409 SIGNOFF_CHILD_OPEN naming %s and offering no icebox: the close counts a child in icebox open",
+			admitted.Key, under.Key, status, refusal, under.Key)
+	}
+	r.setStatus(under.Key, "done")
 	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
 		"reason": "The human decided no change is needed."}); status != http.StatusOK {
-		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
+		t.Fatalf("the close of %s with %s done = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
 	}
 	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
 		closed := r.record(admitted.Key)
@@ -1443,7 +1450,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	if shown := r.issue(admitted.Key).Status; shown != "done" {
 		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)
 	}
-	t.Logf("the close of %s was taken with %s in icebox", admitted.Key, under.Key)
+	t.Logf("the close of %s was taken with %s done", admitted.Key, under.Key)
 }
 
 func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *testing.T) {

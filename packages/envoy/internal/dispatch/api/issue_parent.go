@@ -409,7 +409,7 @@ func (e openForeignChildrenError) Error() string {
 		}
 		named = ": " + strings.Join(children, ", ")
 	}
-	return fmt.Sprintf("%s has an open child of another project%s; it is accepted or closed only once each is done or in icebox",
+	return fmt.Sprintf("%s has an open child of another project%s; it is accepted only once each is done or in icebox, and closed only once each is done",
 		e.issue, named)
 }
 
@@ -418,14 +418,20 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 }
 
 // refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
+func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
+	// A close (done) waits for every open child, icebox included; a sign-off (retro) counts a child
+	// in icebox closed.
+	closed := []string{"done"}
+	if status != "done" {
+		closed = append(closed, "icebox")
+	}
 	rows, err := tx.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
+		where i.parent_key = $1 and i.project_key <> $2 and i.status <> all($3::text[])
 		order by i.key
-	`, key, project)
+	`, key, project, closed)
 	if err != nil {
 		return err
 	}

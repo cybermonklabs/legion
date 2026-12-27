@@ -200,6 +200,21 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		}
 	})
 
+	t.Run("control: a Dispatch child in icebox holds no sign-off, as at main", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedAcceptingAncestor(t, pool)
+		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+		refusedWith(t, signOffNow(t, pool, "signoff-over-backlog", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
+
+		mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
+		if result := signOffNow(t, pool, "signoff-over-icebox", basisAncestor); result.Refusal != nil {
+			t.Fatalf("the sign-off with LEGION-303 in icebox = %+v, want it accepted: an ordinary acceptance counts icebox closed, and only the close counts it open", result.Refusal)
+		}
+		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
+			t.Fatalf("P = %s after the sign-off, want retro", got)
+		}
+	})
+
 	t.Run("a step carried to a handed-over root does not hold the sign-off", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
@@ -230,8 +245,8 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
 		message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children: each child holds the close until Dispatch shows it done, in icebox or on the backlog too, released or not. " +
-			"A cancel closes a child the same way, as done with its reason. Close the tree again once none of them is open. " +
+			"A parent closes after its children. Each child holds the close until Dispatch shows it done; a child in icebox, triage or backlog still holds it, released or not. " +
+			"A cancel closes a child: it is done with a reason. Close the tree again once every child is done. " +
 			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
