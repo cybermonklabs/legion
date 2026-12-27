@@ -177,6 +177,55 @@ func Static(x Item) { x.idle() }
 	}
 }
 
+func TestADeclarationSaysThatItCanLookAtAFileBelowTheOSPackage(t *testing.T) {
+	standard := pkgs{}
+	for path, source := range map[string]string{
+		"errors":  "package errors\n\nfunc Is(err, target error) bool { return false }\n",
+		"os":      "package os\n\nfunc StartProcess(name string, args []string, attr any) (any, error) { return nil, nil }\n\nfunc ReadFile(name string) ([]byte, error) { return nil, nil }\n",
+		"os/exec": "package exec\n\ntype Cmd struct{}\n\nfunc (*Cmd) Run() error { return nil }\n\nfunc Command(name string) *Cmd { return nil }\n\ntype ExitError struct{}\n",
+		"syscall": "package syscall\n\ntype Errno uintptr\n\nfunc (Errno) Error() string { return \"\" }\n\nconst ECONNRESET = Errno(1)\n\nfunc Open(path string, mode, perm int) (int, error) { return 0, nil }\n\nfunc Readlink(path string, buf []byte) (int, error) { return 0, nil }\n\nfunc Close(fd int) error { return nil }\n\nfunc Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) { return 0, 0, 0 }\n",
+	} {
+		_, standard[path] = check(t, nil, path, map[string]string{"x.go": source})
+	}
+	s, _ := check(t, standard, "p", map[string]string{"p.go": `package p
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"syscall"
+)
+
+func Starts() error { return exec.Command("x").Run() }
+
+func StartsLater() func() error { return func() error { return exec.Command("x").Run() } }
+
+func Forks() { _, _ = os.StartProcess("x", nil, nil) }
+
+func Opens() { _, _ = syscall.Open("x", 0, 0) }
+
+func ByNumber() { _, _, _ = syscall.Syscall(0, 0, 0, 0) }
+
+var held = syscall.Readlink
+
+func Reads() { _, _ = os.ReadFile("x") }
+
+func IsReset(err error) bool { return errors.Is(err, syscall.ECONNRESET) }
+
+func Closes(fd int) error { return syscall.Close(fd) }
+
+func Failed(err *exec.ExitError) bool { return err != nil }
+`})
+	for id, want := range map[string]bool{
+		"p.Starts": true, "p.StartsLater": true, "p.Forks": true, "p.Opens": true, "p.ByNumber": true, "p.held": true,
+		"p.Reads": false, "p.IsReset": false, "p.Closes": false, "p.Failed": false,
+	} {
+		if got := decl(t, s, id).Below; got != want {
+			t.Errorf("%s can look below the os package: %t, want %t", id, got, want)
+		}
+	}
+}
+
 func TestAnInitializerRunsUnlessItIsOnTheListOfInertForms(t *testing.T) {
 	_, q := check(t, nil, "q", map[string]string{"q.go": "package q\n\nfunc F() int { return 1 }\n\nvar V = 1\n"})
 	for expr, runs := range map[string]bool{

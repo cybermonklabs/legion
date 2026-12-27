@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -263,6 +264,68 @@ func TestSpace(t *testing.T) {
 	w.run()
 	if said := w.run()["TestSpace"]; strings.HasPrefix(said, "kept ") || !strings.Contains(said, "space") {
 		t.Errorf("the engine says %q", said)
+	}
+}
+
+// The Go runtime counts the processors of its container from files that are other ones in each container. The count is
+// what matters to a test, and with the files in it no record would hold on another machine. A test that can have read
+// one of them itself has them in its record.
+func TestARecordNamesTheCountOfProcessorsAndNotTheContainer(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"runtime"
+	"syscall"
+	"testing"
+)
+
+const file = "/proc/self/mountinfo"
+
+func TestCount(t *testing.T) {
+	// Another file of the same place is nothing to these.
+	_, err := os.ReadFile("/proc/self/stat")
+	t.Log(runtime.GOMAXPROCS(0), err)
+}
+
+func TestReads(t *testing.T) {
+	if _, err := os.ReadFile(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStarts(t *testing.T) {
+	if err := exec.Command("/bin/cat", file).Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCalls(t *testing.T) {
+	fd, err := syscall.Open(file, syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if _, err := syscall.Read(fd, make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+}
+`,
+	})
+	w.settled()
+	for test, want := range map[string]bool{"TestCount": false, "TestReads": true, "TestStarts": true, "TestCalls": true} {
+		out, err := exec.Command(w.program, "show", "--store", w.store, root+test).Output()
+		if err != nil || !strings.Contains(string(out), `"processors"`) {
+			t.Fatalf("the record of %s does not name the processors: %v\n%s", test, err, out)
+		}
+		for _, name := range []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup/"} {
+			if got := strings.Contains(string(out), `{"file":"`+name); got != want {
+				t.Errorf("the record of %s names %s: %t, want %t", test, name, got, want)
+			}
+		}
 	}
 }
 

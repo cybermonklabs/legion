@@ -333,6 +333,9 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		}
 		if p.watched != "" {
 			r.Parts, r.Asked = []part{{Files: []string{p.watched}, Asked: r.Asked}}, nil
+			if p.onlyCounts(b, run) {
+				r.Parts = append(r.Parts, part{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}})
+			}
 		}
 		lines = append(lines, r)
 	}
@@ -351,6 +354,27 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		}
 	}
 	return nil
+}
+
+// container is what the Go runtime of each program reads as it starts, to count the processors that it may use. All of it
+// is another text in each container, so no record that names it would hold on another machine.
+var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup"}
+
+// onlyCounts says whether nothing but the Go runtime can have looked at container. Then the count of processors stands for
+// it. The marks tell what Go code looked at through the os package, and the analysis which functions of this project can
+// look below it. A package of another module that does so, to read one of these, is not seen here.
+func (p *process) onlyCounts(b *analysis.Binary, run uses.Process) bool {
+	looked := func(s marks.Seen) bool {
+		// Of a process by its number too, as in /proc/123/cgroup.
+		name, isProc := strings.CutPrefix(s[1], "/proc/")
+		return s[0] != "getenv" && (isProc && slices.Contains([]string{"cgroup", "mountinfo"}, filepath.Base(name)) || strings.HasPrefix(s[1], "/sys/fs/cgroup"))
+	}
+	below := func(i int32) bool { return b.Uses[i].Below }
+	if slices.ContainsFunc(p.marks.SharedSeen, looked) || slices.ContainsFunc(run.Shared, below) {
+		return false
+	}
+	return !slices.ContainsFunc(p.marks.Tests, func(t marks.Test) bool { return slices.ContainsFunc(t.Seen, looked) }) &&
+		!slices.ContainsFunc(run.Tests, func(t uses.Test) bool { return slices.ContainsFunc(t.Own, below) })
 }
 
 // both are the names that a declaration of this name has in the package under test and in its external test

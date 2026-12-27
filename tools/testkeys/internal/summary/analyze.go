@@ -134,7 +134,7 @@ func (a *analysis) file(f File) (inits []string) {
 func (a *analysis) add(d Decl, h hash.Hash, m *mentions) {
 	d.Local = hex.EncodeToString(h.Sum(nil))
 	delete(m.refs, d.ID)
-	d.Refs = sorted(m.refs)
+	d.Refs, d.Below = sorted(m.refs), m.below
 	if m.unresolved != "" && a.s.Unknown == "" {
 		a.s.Unknown = d.ID + " uses the name " + m.unresolved + ", which the type checker did not resolve"
 	}

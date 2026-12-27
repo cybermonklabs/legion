@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 )
 
 type mentions struct {
@@ -11,6 +12,7 @@ type mentions struct {
 	refs       map[string]bool
 	names      map[token.Pos]string
 	unresolved string
+	below      bool
 }
 
 func (a *analysis) newMentions() *mentions {
@@ -51,9 +53,33 @@ func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, u
 }
 
 func (m *mentions) object(obj types.Object) {
+	m.below = m.below || goesBelow(obj)
 	if id := declID(obj); id != "" && m.own(obj.Pkg().Path()) {
 		m.refs[id] = true
 	}
+}
+
+// goesBelow says whether a function can look at a file with no word to Go's test logger, which hears of what the os
+// package does: it starts a program, or it is of a package of system calls and takes a name or the number of a call.
+func goesBelow(obj types.Object) bool {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Pkg() == nil {
+		return false
+	}
+	switch fn.Pkg().Path() {
+	case "os":
+		return fn.Name() == "StartProcess"
+	case "os/exec":
+		return true
+	case "syscall", "golang.org/x/sys/unix":
+		for param := range fn.Signature().Params().Variables() {
+			if types.Identical(param.Type(), types.Typ[types.String]) {
+				return true
+			}
+		}
+		return strings.Contains(fn.Name(), "Syscall")
+	}
+	return false
 }
 
 func declID(obj types.Object) string {

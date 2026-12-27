@@ -18,8 +18,8 @@ import (
 // Refs are the declarations it mentions, Vars those of them that are variables, and Writes the
 // variables its code writes, by their place in the table.
 //
-// Runs says that every process of the binary executes it before any test, and Var that it is
-// a variable.
+// Runs says that every process of the binary executes it before any test, Var that it is a variable, and Below that its
+// own code can look at a file with no word to Go's test logger.
 type Use struct {
 	ID     string  `json:"id"`
 	Code   string  `json:"code"`
@@ -28,6 +28,7 @@ type Use struct {
 	Writes []int32 `json:"writes,omitempty"`
 	Runs   bool    `json:"runs,omitempty"`
 	Var    bool    `json:"var,omitempty"`
+	Below  bool    `json:"below,omitempty"`
 }
 
 const codeFormat = "go-code/v1"
@@ -55,7 +56,7 @@ func (g *Graph) Uses() []Use {
 	}, edges)
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
-		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var"}
+		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Below: d.Below}
 		parts := []string{codeFormat, d.ID, d.Local}
 		for _, j := range g.refs[i] {
 			parts = append(parts, g.decls[j].ID, shown[j])
