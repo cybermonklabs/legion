@@ -852,16 +852,23 @@ BROWSER_SPLIT_SPECS = {
     },
     "e2e/inbox-document-place.e2e.ts": {
         "seconds": 66,
+        "size": "small",
         "shards": [
-            2195,
-            2196,
+            2202,
+            2203,
+            2204,
+            2205,
+            2206,
+            2207,
         ],
     },
     "e2e/inbox-open-completion.e2e.ts": {
         "seconds": 34,
+        "size": "small",
         "shards": [
-            2197,
-            2198,
+            2208,
+            2209,
+            2210,
         ],
     },
     "e2e/inbox-phone.e2e.ts": {
@@ -873,10 +880,17 @@ BROWSER_SPLIT_SPECS = {
     },
     "e2e/inbox-thread-parity.e2e.ts": {
         "seconds": 93,
+        "size": "small",
         "shards": [
-            2199,
-            2200,
-            2201,
+            2211,
+            2212,
+            2213,
+            2214,
+            2215,
+            2216,
+            2217,
+            2218,
+            2219,
         ],
     },
     "e2e/inbox.e2e.ts": {
