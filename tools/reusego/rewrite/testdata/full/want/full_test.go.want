@@ -1,3 +1,4 @@
+//line testdata/full/src/full_test.go:1
 package full; import __legionrectest "github.com/sjawhar/legion/tools/reusego/rechook/rectest"
 
 import (

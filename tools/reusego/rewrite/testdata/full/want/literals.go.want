@@ -1,3 +1,4 @@
+//line testdata/full/src/literals.go:1
 package full
 
 import "sort"

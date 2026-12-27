@@ -1,3 +1,4 @@
+//line testdata/full/src/full.go:1
 // Package full holds one of each shape the rewriter decides about.
 package full
 
