@@ -26,6 +26,7 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
+import { holdRequests } from "./held-press";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
@@ -605,10 +606,25 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
+    const reads = await holdRequests(page, "GET", /\/api\/v1\/comments\/[^/]+$/);
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/comments`);
     const queuedReadAnswer = nextPostRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
     const queuedMessage = (await (await queuedAnswer).json()) as Comment;
+    try {
+      await expect
+        .poll(
+          async () => {
+            const answer = await page.request.get(`/api/v1/comments/${queuedMessage.id}`);
+            expect(answer.ok(), `the post read answered ${answer.status()}`).toBe(true);
+            return ((await answer.json()) as PostRead).comment.deliveries?.at(-1)?.state;
+          },
+          { message: "the server never settled the message", timeout: 20_000 }
+        )
+        .not.toBe("pending");
+    } finally {
+      await reads.release();
+    }
     const queuedReadResponse = await queuedReadAnswer;
     expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/comments/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as PostRead;
