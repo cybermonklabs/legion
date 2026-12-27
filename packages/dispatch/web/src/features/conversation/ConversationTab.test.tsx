@@ -883,7 +883,9 @@ test("a message a hidden session received reads as sent to the role it was addre
     const latest = await screen.findByText("Sent to role:reviewer (Send)");
     const sentCard = latest.closest<HTMLElement>("[data-turn]");
     if (sentCard === null) throw new Error("the sent message is drawn in no turn");
-    expect(within(sentCard).getByText("Attempt 1: Sent to role:reviewer (BTW)")).toBeInTheDocument();
+    expect(
+      within(sentCard).getByText("Attempt 1: Sent to role:reviewer (BTW)")
+    ).toBeInTheDocument();
     expect(within(sentCard).queryByRole("link")).not.toBeInTheDocument();
 
     const failedHeadline = await screen.findByText(

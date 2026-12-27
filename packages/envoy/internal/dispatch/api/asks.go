@@ -851,7 +851,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			-- An ask's own project_key stays empty until the key fill reaches it, so its owner names the project.
-			where (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
+			-- At a cut an ask can stand before the first state its issue has, and is then not listed.
+			where (a.issue_key is null or i.key is not null)
+				and (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their

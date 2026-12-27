@@ -39,8 +39,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//     for every other (refuseStatusChangeKey).
-
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20

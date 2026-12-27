@@ -37,7 +37,7 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 		return response
 	}
 
-	createdPayload := func(login, version, id string) []byte {
+	createdPayload := func(login, version, eventType, id string) []byte {
 		t.Helper()
 		path := "/api/" + version + "/issues/" + issue + "/events"
 		response := read(login, path)
@@ -60,16 +60,18 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 			if err := json.Unmarshal(event.Payload, &named); err != nil {
 				t.Fatalf("decode an event of %s: %v", path, err)
 			}
-			if strings.HasSuffix(event.Type, ".created") && named.ID == id {
+			if event.Type == eventType && named.ID == id {
 				return event.Payload
 			}
 		}
-		t.Fatalf("%s holds no event of the new item %s for %s: %s", path, id, login, response.Body)
+		t.Fatalf("%s holds no %s of the new item %s for %s: %s", path, eventType, id, login, response.Body)
 		return nil
 	}
 
-	for _, item := range []struct{ kind, written, field string }{
-		{"comments", "a comment", "body"}, {"asks", "a question", "question"}, {"messages", "a message", "body"},
+	for _, item := range []struct{ kind, written, field, event string }{
+		{"comments", "a comment", "body", "comment.created"},
+		{"asks", "a question", "question", "ask.opened"},
+		{"messages", "a message", "body", "message.created"},
 	} {
 		t.Run(item.kind, func(t *testing.T) {
 			write := func(key string) string {
@@ -81,7 +83,7 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 					at := "/api/" + version + "/" + item.kind + "/"
 					for what, answers := range map[string][2][]byte{
 						"the item":  {read(login, at+ofHidden).Body.Bytes(), read(login, at+ofMissing).Body.Bytes()},
-						"its event": {createdPayload(login, version, ofHidden), createdPayload(login, version, ofMissing)},
+						"its event": {createdPayload(login, version, item.event, ofHidden), createdPayload(login, version, item.event, ofMissing)},
 					} {
 						if !strings.Contains(string(answers[0]), typed(hidden)) {
 							t.Errorf("%s reads %s, %s on %s, as %s, want the words as they were typed: %s", login, item.written, what, version, answers[0], typed(hidden))
@@ -95,7 +97,7 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 					}
 				}
 			}
-			if member := createdPayload(brokerTestPerson, "v1", ofHidden); !strings.Contains(string(member), `"references_changed":[{`) {
+			if member := createdPayload(brokerTestPerson, "v1", item.event, ofHidden); !strings.Contains(string(member), `"references_changed":[{`) {
 				t.Errorf("the event names no reference for a member, so the others' events prove nothing: %s", member)
 			}
 		})

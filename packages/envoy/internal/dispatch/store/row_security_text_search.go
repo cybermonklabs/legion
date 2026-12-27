@@ -70,8 +70,6 @@ func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 			classes.unfilledRow(search.table, "t"), readable)), nil
 }
 
-// searchTermCountsSQL looks a queued write up with "is true" around the condition, which keeps it a hashed lookup: as a
-// join, for which the planner takes hidden for one row, it can read hidden once for each queued write.
 func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 	comments, err := RowSecurityPredicate(classes, "comments", "t", requestRowViewer)
 	if err != nil {
@@ -125,7 +123,8 @@ func everySearchItemReadableSQL() string {
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count
 // a project's words without what the request may not read. The match operator is not leakproof, so a policy on the
-// table takes its index from any search that the request runs itself.
+// table takes its index from any search that the request runs itself. The counts look a queued write up with "is true"
+// around the condition, which keeps it a hashed lookup: a join can read the hidden comments once for each queued write.
 func RowSecurityTextSearchSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	for _, search := range textSearches {

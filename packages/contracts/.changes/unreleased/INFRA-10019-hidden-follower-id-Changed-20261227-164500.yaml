@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   `session_id` is optional in the payloads of `ask.follower_added`, `ask.follower_removed`, `thread.follower_added` and `thread.follower_removed`. Dispatch leaves it out for a reader who may not see the follower.
+  An entry of `references_changed` can name its `project`, and the answer of a command run's reversal can count the changes that it left out in `unavailable`.
 time: 2026-12-27T16:45:00Z
 custom:
   Issue: INFRA-10019
