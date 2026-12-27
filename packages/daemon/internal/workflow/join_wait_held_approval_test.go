@@ -380,7 +380,7 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 	for _, variant := range []string{"held", "dismissed before the report", "dismissed at the gate"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
+			f, apply, pr, approval := gateWaitOn(t, testedInputA(), seedTestedInputAPass)
 			dismissal := approval
 			dismissal.State = "dismissed"
 			if variant == "dismissed before the report" {
@@ -393,7 +393,7 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 				}
 				apply("dismiss-3", dismissal)
 			}
-			m := answerTheGate(t, f, pr)
+			m := answerTheGateWith(t, f, pr, map[string]string{testedInputARead: "head-a"})
 			decision := joinWaitDecision(reviewerRowOf(t, f.pool, f.issue.Key, "m"))
 			t.Logf("end: M state %s, place %+v, wait %q; row decision %s", m.State, m.Place, m.StepWait, decision)
 			if variant == "held" {
