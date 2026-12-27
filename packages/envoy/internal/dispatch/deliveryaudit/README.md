@@ -93,10 +93,19 @@ are the union of two sets:
   If a queued fallback has an invalid address, the outbox settles that row without sending, and logs the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
-while it is unpublished. The outbox reads the route and the followers at that moment. The route and
-the claim are each read from the latest `issue.*` event at or before that moment whose payload
-carries them. `issue.created` and `issue.updated` carry both. `issue.claimed` and `issue.released`
-carry only the claim. The `issues` row is used only when no such event exists.
+while it is unpublished. The scripts rebuild the route, the claim and the followers as they stood at
+that moment. The route and the claim are each read from the latest `issue.*` event at or before that
+moment whose payload carries them. `issue.created` and `issue.updated` carry both. `issue.claimed`
+and `issue.released` carry only the claim. The `issues` row is used only when no such event exists.
+
+That is not always when Dispatch chose the recipients. A write records its event's recipients when
+it commits, as rows of `event_recipients`, and marks the event in `event_recipients_written`; the
+outbox sends a marked event to those rows, whatever changed since. It reads the route, the claim and
+the followers when it publishes only for an event with no mark, which an older build wrote. So where
+one of them changed between a marked event's write and its publish, `comments.csv` can list the new
+target as owed and not addressed, and the target that got the comment as `addressed-only`, though
+the outbox did as the write said. `route_used`, `claim_used` and `owed_reasons` have the same limit.
+Neither script reads `event_recipients`, whose rows name the recipients of a marked event.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
