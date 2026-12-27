@@ -1,8 +1,8 @@
-name: catch-up paired repeats
+name: catch-up delay on the last repairs
 
 on:
   push:
-    branches: ['scratch/INFRA-9513-pair']
+    branches: ['scratch/INFRA-9513-delay2']
 
 permissions:
   contents: read
@@ -19,14 +19,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-          sparse-checkout: .github/infra9513-pair
+          sparse-checkout: .github/infra9513-delay2
           persist-credentials: false
       - name: Repeat the four cases on both builds
-        run: bash .github/infra9513-pair/run.sh "$RUNNER_TEMP/results" 300
+        run: bash .github/infra9513-delay2/run.sh "$RUNNER_TEMP/results" 300
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: pair-${{ matrix.runner }}
+          name: delay2-${{ matrix.runner }}
           path: ${{ runner.temp }}/results/
           retention-days: 14
           if-no-files-found: error
