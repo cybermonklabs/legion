@@ -529,10 +529,18 @@ async function directReplyCommand(
   if (!hostSession) {
     throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
   }
-  if ((optionalStringArray(args, "mentions") ?? []).length > 0) {
-    throw new ToolInputError(input.tool, [
-      `comment ${id} is a direct post, whose answer reaches its own conversation alone, so mentions would be dropped: answer it without them, and reach another party with a comment on an issue`,
-    ]);
+  const dropped = [
+    ...((optionalStringArray(args, "mentions") ?? []).length > 0 ? ["mentions"] : []),
+    ...(optionalString(args, "delivery") === undefined ? [] : ["delivery"]),
+  ];
+  if (dropped.length > 0) {
+    throw new ToolInputError(
+      input.tool,
+      dropped.map(
+        (name) =>
+          `comment ${id} is a direct post, whose answer reaches its own conversation alone, so ${name} would be dropped: answer it without ${name}, and reach another party with a comment on an issue`
+      )
+    );
   }
   const body = await postWithPictures(stringArg(args, "body"), `agent/${hostSession}`, (upload) =>
     client.agentArtifact(hostSession, upload)

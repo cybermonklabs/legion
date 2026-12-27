@@ -2102,18 +2102,25 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("a bare --reply-to to a direct post refuses mentions and posts nothing", async () => {
-    const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
+  for (const [name, dropped] of Object.entries({
+    mentions: ["role:architect"],
+    delivery: "aside",
+  })) {
+    test(`a bare --reply-to to a direct post refuses ${name} and posts nothing`, async () => {
+      const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
 
-    const failure = await sessionCall(
-      "dispatch_comment",
-      { ...bareReply("On it."), mentions: ["role:architect"] },
-      dispatch.fetchImpl
-    ).catch((error: unknown) => error);
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...bareReply("On it."), [name]: dropped },
+        dispatch.fetchImpl
+      ).catch((error: unknown) => error);
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
-  });
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect(messageFor(failure)).toContain(`${name} would be dropped`);
+      expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
+    });
+  }
+
 
   test("a bare --reply-to to an id no comment has says so and posts nothing", async () => {
     const dispatch = recordingDispatch(() =>
