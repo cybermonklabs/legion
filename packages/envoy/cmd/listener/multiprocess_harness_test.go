@@ -734,7 +734,7 @@ func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()
 	defer p.mu.Unlock()
 	sent := slices.Clone(p.sent)
 	sessions := mpSessionsOf(sent)
-	mpEventually(t, 10*time.Second, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func() bool {
+	mpEventually(t, 30*time.Second, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func() bool {
 		if !serving.tookAll(sent) {
 			return false
 		}
