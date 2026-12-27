@@ -187,7 +187,7 @@ func (r *placementReader) parentHeld(kindExpr, idExpr string) string {
 }
 
 func (r *placementReader) documentIssue(address string) string {
-	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `
+	return `(select nullif(owner_document.issue_key, owner_document.issue_key) from artifacts owner_document where owner_document.ref_key = ` + address + `
 		and ` + documentReadable("owner_document", r.seen, r.viewer) + `)`
 }
 
