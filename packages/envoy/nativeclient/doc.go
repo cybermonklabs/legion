@@ -74,10 +74,12 @@
 // sent-through validation. Predecessor copies move neither read_seq nor mailbox_seq. A
 // predecessor's retention gap item, which catch-up sends in place of a copy that is not for the
 // successor, is reported as a retention gap of that predecessor's mailbox at the item's sequence,
-// and that predecessor's progress passes it only once the host answers. A page larger than the live
-// buffer is taken as handled prefixes, each followed by the same page from its reported progress.
-// A truncated prefix that moved no progress waits Periods.Retry before the next attempt. During that
-// wait a wanted own-mailbox read can run; it finishes before the inherited retry sends.
+// and that predecessor's progress passes it only once the host answers. A retention gap on the
+// frame of a predecessor's copy is reported before that copy in the same form, at the copy's
+// sequence. A page larger than the live buffer is taken as handled prefixes, each followed by the
+// same page from its reported progress. A truncated prefix that moved no progress waits
+// Periods.Retry before the next attempt. During that wait a wanted own-mailbox read can run; it
+// finishes before the inherited retry sends.
 //
 // A refused copy holds the context's later copies until its dead letter is durable. Where catch-up
 // refuses the dead letter with an answer no retry can change, as copy_not_found once the copy has

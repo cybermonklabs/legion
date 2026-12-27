@@ -20,7 +20,8 @@ import (
 // the same page again, from the progress the prefix reported, after Periods.Retry where the prefix
 // moved none and so comes again. The copies go to the host one at a
 // time in the order they came, a refused one to the dead-letter intake and a retention gap item as
-// a retention gap report of its predecessor's mailbox. A predecessor's completed prefix advances
+// a retention gap report of its predecessor's mailbox. A retention gap on a copy's own frame is
+// reported the same way, before that copy. A predecessor's completed prefix advances
 // when the host's durable record holds a copy, the intake acknowledges its refusal, the host
 // answers its gap report, or an explicit bad_request or copy_not_found excludes the copy. Exclusion
 // reports progress without a handled/refused record and never passes unprocessed or pending work.
@@ -31,13 +32,23 @@ import (
 
 // inheritedState is a context's predecessor mail: wanted while a tail answer offered it or a page
 // named the predecessor to go on from (from), hold while its next attempt waits for a retry, the
-// progress not yet reported in a request an answer took, and the attempt in progress.
+// progress not yet reported in a request an answer took, the attempt in progress, and the last copy
+// whose gap the host was told, which a read asked again can send with its gap once more.
 type inheritedState struct {
 	wanted   bool
 	hold     bool
 	from     string
 	progress native.ProgressReport
 	attempt  *inheritedAttempt
+	told     gapPlace
+}
+
+// gapPlace is the predecessor's copy whose frame carried a retention gap: its stream, mailbox and
+// sequence.
+type gapPlace struct {
+	stream  string
+	subject string
+	seq     uint64
 }
 
 // inheritedAttempt is one inherited read: its request, the pending request its frames are accepted
@@ -211,6 +222,9 @@ func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 	}
 	if i := c.first(entryInherited); i >= 0 {
 		e := c.buf[i]
+		if m.reportInheritedGap(c, &e.frame) {
+			return true
+		}
 		c.remove(i)
 		m.handle(c, e)
 		return true
@@ -227,6 +241,23 @@ func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 	}
 	c.inherited.from = a.result.Next
 	c.inherited.wanted = a.result.Next != ""
+	return true
+}
+
+// reportInheritedGap reports the retention gap before the predecessor's copy frame f carries, and
+// says whether it did: the copy stays buffered behind the report. The report has a gap item's form,
+// since catch-up can send one gap either way and the host keys both alike.
+func (m *Machine) reportInheritedGap(c *contextState, f *native.Frame) bool {
+	if f.GapBefore == nil {
+		return false
+	}
+	g := Gap{Kind: f.GapBefore.Kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence}
+	at := gapPlace{stream: g.MailboxStreamID, subject: g.MailboxSubject, seq: g.MailboxSeq}
+	if c.inherited.told == at {
+		return false
+	}
+	c.inherited.told = at
+	m.reportGap(c, g, nil)
 	return true
 }
 

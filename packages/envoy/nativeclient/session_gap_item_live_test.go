@@ -70,13 +70,21 @@ func (h *gapItemHost) ReportGap(ctx context.Context, g nativeclient.Gap) (native
 	return outcome, nil
 }
 
-// gapItemSetup starts the rig, its context's position and the real catch-up service, whose chain
-// links the session to predecessor P (inheritedP), gone. P's mailbox gets B, P's direct copy, which
-// is for the successor, then C, a copy of gapItemTopic and so not for the successor, whose
-// Envoy-Mailbox-Predecessor names B; no later copy is for the successor. B is then deleted, which
-// leaves the stream as retention would leave it, with no wait for an age. It returns the rig, P's
-// mailbox and C's sequence.
+// gapItemSetup is removedSetup whose C is a copy of gapItemTopic and so not for the successor; no
+// later copy is for the successor.
 func gapItemSetup(t *testing.T) (*liveRig, string, uint64) {
+	t.Helper()
+	return removedSetup(t, func(r *liveRig, mailbox, pctx string, pred native.MailboxPredecessor) uint64 {
+		return storeAfterRemoved(t, r, mailbox, pctx, pred)
+	})
+}
+
+// removedSetup starts the rig, its context's position and the real catch-up service, whose chain
+// links the session to predecessor P (inheritedP), gone. P's mailbox gets B, P's direct copy, which
+// is for the successor, then C, the copy store stores, whose Envoy-Mailbox-Predecessor names B. B is
+// then deleted, which leaves the stream as retention would leave it, with no wait for an age. It
+// returns the rig, P's mailbox and C's sequence.
+func removedSetup(t *testing.T, store func(r *liveRig, mailbox, pctx string, pred native.MailboxPredecessor) uint64) (*liveRig, string, uint64) {
 	t.Helper()
 	r := newLiveRig(t, false)
 	r.position()
@@ -90,7 +98,7 @@ func gapItemSetup(t *testing.T) (*liveRig, string, uint64) {
 	}
 	operator := &bus.Client{Conn: r.operator.Conn()}
 	removed := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(1)})
-	item := storeAfterRemoved(t, r, mailbox, pctx, native.MailboxPredecessor{Seq: removed})
+	item := store(r, mailbox, pctx, native.MailboxPredecessor{Seq: removed})
 	mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatal(err)
@@ -307,9 +315,19 @@ func releaseReport(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireT
 // tail check goes and that neither it nor any earlier tail check or inherited read carries P's
 // progress at or past item, nor has catch-up stored it. Then it releases the answer and checks that
 // the first tail check or inherited read after it carries P's progress at item, which catch-up
-// stores, and that the host got one report and was shown no copy.
-func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost, item uint64) {
+// stores, and that the host got one report and was shown the copies at shown, none of them before
+// it answered.
+func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost, item uint64, shown ...uint64) {
 	t.Helper()
+	copies := func() []uint64 {
+		var seqs []uint64
+		for _, c := range r.host.calls.all() {
+			if c.copy != nil {
+				seqs = append(seqs, c.copy.MailboxSeq)
+			}
+		}
+		return seqs
+	}
 	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 	sent := len(sentOn(tap.carried.all(), tail))
 	r.clock.Advance(sessionPeriods.Heartbeat)
@@ -325,6 +343,9 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	if got := inheritedProgress(t, r, inheritedP).Progress; got >= item {
 		t.Fatalf("catch-up stored P's progress %d through the gap item at %d before the host answered its report", got, item)
 	}
+	if got := copies(); len(got) != 0 {
+		t.Fatalf("the host was shown the copies at %v before it answered the gap's report", got)
+	}
 	releaseReport(t, r, s, tap, host)
 	r.inheritedReadsEnded(s, "the own read after the inherited read")
 	inheritedTailReports(t, r, tap, inheritedP, item)
@@ -335,10 +356,8 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	if got := host.reports.all(); len(got) != 1 {
 		t.Fatalf("the host got %d reports of the gap item at %d, want one: %+v", len(got), item, got)
 	}
-	for _, c := range r.host.calls.all() {
-		if c.copy != nil {
-			t.Fatalf("the host was shown the copy at %d; P's mailbox holds nothing for the successor", c.copy.MailboxSeq)
-		}
+	if got := copies(); !slices.Equal(got, shown) {
+		t.Fatalf("the host was shown the copies at %v, want %v", got, shown)
 	}
 	inheritedNoNativeReceipts(t, r, tap)
 }
@@ -453,4 +472,24 @@ func TestGoVGapMarkersCase4APredecessorsRetentionGapItemIsToldOnceWithinARun(t *
 		}
 		inheritedNoNativeReceipts(t, r, restarted)
 	})
+}
+
+// P's next copy after the removed one is for the successor, so catch-up tells the gap on that copy's
+// own frame. The host gets the report a gap item in the copy's place would give, and only after its
+// answer the copy, and P's progress passes the copy after both. Catches: a library that gives the
+// host the copy and never says that mail before it was lost.
+func TestGoVGapMarkersCase4AGapBeforeAPredecessorsCopyIsToldBeforeIt(t *testing.T) {
+	t.Parallel()
+	r, mailbox, seq := removedSetup(t, func(r *liveRig, _, pctx string, pred native.MailboxPredecessor) uint64 {
+		return r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Predecessor: &pred, Data: r.envelope(2)})
+	})
+	host := newGapItemHost(r.durableHost().run(nil), true)
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "inherited-gap-before-copy", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host })
+	frame := awaitItemFrame(t, r, tap, mailbox, seq, "")
+	if headerValue(frame.header, native.HeaderGapKind) != native.GapKindRetention || headerValue(frame.header, native.HeaderMarker) != "" || len(frame.body) == 0 {
+		t.Fatalf("the frame of %d is no copy with a retention gap before it: %q", seq, frame.header)
+	}
+	awaitItemReport(t, r, s, host, mailbox, seq)
+	heldThenPassed(t, r, s, tap, host, seq, seq)
 }

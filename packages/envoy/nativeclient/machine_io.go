@@ -757,9 +757,10 @@ type Gap struct {
 	// MailboxStreamID is the mailbox stream identity the gap is under: for stream_replaced, the
 	// new one.
 	MailboxStreamID string
-	// MailboxSubject and MailboxSeq name the gap marker a mailbox stores, and are empty for a gap
-	// the machine learned from an answer and for a context_unknown marker's report, which names no
-	// position; a role mailbox's gap names its mailbox always.
+	// MailboxSubject and MailboxSeq name the gap marker a mailbox stores, or the predecessor's copy
+	// that a retention gap comes before, and are empty for any other gap the machine learned from a
+	// read and for a context_unknown marker's report, which names no position; a role mailbox's gap
+	// names its mailbox always.
 	MailboxSubject string
 	MailboxSeq     uint64
 	// FirstSeq is a read's retention gap's first sequence: the first copy it returned above the
