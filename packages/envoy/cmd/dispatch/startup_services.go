@@ -99,10 +99,16 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
-	embedder, err := selectEmbedder(ctx, boot)
-	if err != nil {
-		slog.Error("dispatch: build the embedder", "error", err)
-		startup.exitBoot()
+	var embedder embed.Embedder
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+	} else {
+		client, err := newEmbedder(ctx, boot.Embedder)
+		if err != nil {
+			slog.Error("dispatch: build the embedder", "error", err)
+			startup.exitBoot()
+		}
+		embedder = client
 	}
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
@@ -223,23 +229,6 @@ func (startup *startupState) configureRuntime() {
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares
-}
-
-func selectEmbedder(ctx context.Context, boot bootConfig) (embed.Embedder, error) {
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-		return nil, nil
-	}
-	if boot.EmbedderFile != "" {
-		client, err := embed.NewFile(boot.EmbedderFile)
-		if err != nil {
-			return nil, err
-		}
-		slog.Warn("dispatch: meaning search embeds from DISPATCH_TEST_EMBEDDER_FILE, which calls no model service; its vectors rank nothing a model embedded",
-			"place", embed.PlaceDev, "identity", client.Identity(), "file", boot.EmbedderFile)
-		return client, nil
-	}
-	return newEmbedder(ctx, boot.Embedder)
 }
 
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {

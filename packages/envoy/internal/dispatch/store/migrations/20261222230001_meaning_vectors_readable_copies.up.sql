@@ -9,8 +9,8 @@
 -- owner repair queue stays for what hides nothing: a re-embed, an undelete, a document's cleared
 -- mark, and a move a route might add, which meaning_vectors_owner_changed still queues.
 --
--- The delete leaves each deleted copy's entry dead in the partition's graph until the index
--- upkeep (INFRA-8789) next rebuilds it: an owner of N copies leaves exactly N dead entries. That
+-- The delete leaves each deleted copy's entry dead in the partition's graph until a vacuum's index
+-- pass or a rebuild removes it: an owner of N copies leaves exactly N dead entries. That
 -- is the delete of a row every reader of the partition could read until then, the same entries a
 -- twin that deleted the row at the same step holds, so it changes no reader's results by what
 -- they may not read.
@@ -81,9 +81,6 @@ $$;
 -- plan time and locks no other. p_owner_keys are the owners' window keys as the advisory key names
 -- them (split_part(window id, '#', 1): an issue's key, a document's id, comment/<id>,
 -- message/<id>, ask/<id>), in the order of p_owners.
---
--- Migration 20261222230010 replaces it with one that also counts the copies it deletes
--- (meaning_vectors_count_removal), once the index upkeep's tables it reads exist.
 create function public.meaning_vectors_delete_copies(p_project text, p_kind text, p_owners text[], p_owner_keys text[])
 returns void
 language plpgsql set plan_cache_mode = force_custom_plan as $$

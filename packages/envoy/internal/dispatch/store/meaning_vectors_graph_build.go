@@ -24,10 +24,9 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // holds it in shared mode, session-level, from before its statement is sent until the connection
 // closes, also past the stop of the process that sent it (buildOutlivingContext), so a session
 // that finds it held knows some process's graph builds still run. A graph pass finds it held at its
-// start and builds nothing; BuildSearchIndexes and the index upkeep's rebuilds start nothing while
-// it is held, since a concurrent build or a REINDEX CONCURRENTLY waits for a running partial graph
-// build before it turns valid. The coordinator key cannot serve for this: its holder's exclusive
-// hold would keep the builds' own sessions from taking it.
+// start and builds nothing; BuildSearchIndexes starts nothing while it is held, since a concurrent
+// build waits for a running partial graph build before it turns valid. The coordinator key cannot
+// serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
@@ -274,7 +273,6 @@ const (
 	graphStopFill        = "the meaning vector fill is not done or is paused"
 	graphStopConnection  = "no connection of the shared pool came within the bound"
 	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
-	graphStopGiveWay     = "the index upkeep holds its maintenance key"
 )
 
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, builds []MeaningGraphBuild) (built []string, err error) {
@@ -344,9 +342,12 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if err := readyMeaningGraphBuildSession(ctx, conn); err != nil {
 		return graphLaunch{}, errors.Join(fmt.Errorf("ready meaning graph %s's session: %w", build.Index, err), p.s.endGraphBuildSession(ctx, pooled, nil))
 	}
-	stop, err := p.othersRun(ctx)
-	if err != nil || stop != "" {
-		return graphLaunch{stop: stop}, errors.Join(err, p.s.endGraphBuildSession(ctx, pooled, nil))
+	held, err := advisoryKeyHeld(ctx, p.coordinator, SearchIndexLockKey)
+	if err != nil {
+		return graphLaunch{}, errors.Join(fmt.Errorf("read whether a search index build runs: %w", err), p.s.endGraphBuildSession(ctx, pooled, nil))
+	}
+	if held {
+		return graphLaunch{stop: graphStopSearchBuild}, p.s.endGraphBuildSession(ctx, pooled, nil)
 	}
 	settings := graph.settings(p.workers)
 	build.Settings = &settings
@@ -358,13 +359,8 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		started := time.Now()
 		slog.Info(meaningGraphBuildingLine, "index", build.Index, "maintenance_work_mem", build.Settings.MaintenanceWorkMem,
 			"workers", build.Settings.ParallelWorkers, "leftover", state == searchIndexLeftover)
-		var outlived bool
-		err := p.locking.RetryMaintenanceDeadlocks(worker, build.Name, func(ctx context.Context) error {
-			var err error
-			outlived, err = p.s.buildOutlivingContext(ctx, pooled, build.Index, table, func(sent func()) error {
-				return p.locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
-			})
-			return err
+		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, func(sent func()) error {
+			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, nil, sent)
 		})
 		if !outlived {
 			err = p.s.endGraphBuildSession(worker, pooled, err)
@@ -377,25 +373,6 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		done <- graphReturn{backend: backend, err: err}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
-}
-
-func (p *graphPass) othersRun(ctx context.Context) (string, error) {
-	held, err := advisoryKeyHeld(ctx, p.coordinator, SearchIndexLockKey)
-	if err != nil {
-		return "", fmt.Errorf("read whether a search index build runs: %w", err)
-	}
-	if held {
-		return graphStopSearchBuild, nil
-	}
-	if g := p.s.locking.GiveWay; g != nil {
-		if err := p.coordinator.QueryRow(ctx, advisoryPairHeldSQL, g.Namespace, g.Key).Scan(&held); err != nil {
-			return "", fmt.Errorf("read whether the index upkeep holds its key: %w", err)
-		}
-		if held {
-			return graphStopGiveWay, nil
-		}
-	}
-	return "", nil
 }
 
 func (p *graphPass) pastBuild(ctx context.Context, backends []uint32) ([]uint32, error) {
@@ -436,24 +413,8 @@ const advisoryKeyHeldSQL = `select exists (select from pg_catalog.pg_locks
 	  and database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
 	  and classid = (($1::bigint >> 32) & 4294967295)::oid and objid = ($1::bigint & 4294967295)::oid)`
 
-const advisoryPairHeldSQL = `select exists (select from pg_catalog.pg_locks
-	where locktype = 'advisory' and granted and objsubid = 2
-	  and database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
-	  and classid = ($1::int4::bigint & 4294967295)::oid and objid = ($2::int4::bigint & 4294967295)::oid)`
-
 func advisoryKeyHeld(ctx context.Context, q Queryer, key int64) (bool, error) {
 	var held bool
 	err := q.QueryRow(ctx, advisoryKeyHeldSQL, key).Scan(&held)
 	return held, err
-}
-
-// MeaningGraphBuildsRun reads, on a pooled connection, whether a session holds
-// MeaningGraphBuildsKey: whether some process's meaning graph builds run. The index upkeep starts no
-// rebuild while they do.
-func (s *Store) MeaningGraphBuildsRun(ctx context.Context) (bool, error) {
-	held, err := advisoryKeyHeld(ctx, s.Pool, MeaningGraphBuildsKey)
-	if err != nil {
-		return false, fmt.Errorf("read whether meaning graph builds run: %w", err)
-	}
-	return held, nil
 }

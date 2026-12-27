@@ -272,12 +272,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			started := time.Now()
 			slog.Info("dispatch: building a search index", "index", target, "leftover", !swap && catalog.current == searchIndexLeftover)
 			migration := pgmigrate.Migration{Name: "search index " + target, SQL: statement, NonTransactional: true}
-			buildErr := locking.RetryMaintenanceDeadlocks(ctx, migration.Name, func(ctx context.Context) error {
-				var err error
-				outlived, err = s.buildOutlivingContext(ctx, pooled, target, "search_items", func(sent func()) error {
-					return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
-				})
-				return err
+			var buildErr error
+			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", func(sent func()) error {
+				return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
 			})
 			if buildErr != nil {
 				if outlived {
@@ -437,9 +434,9 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 }
 
 // IndexBuildLocking is the lock discipline the store's own concurrent index builds and drops run
-// under: the store's (locking), its give-way among it (WithGiveWay), with the lock watch and a
-// holder's diagnosis reading on a second connection of the shared pool (searchIndexWatchConn), so
-// a build or a drop adds no connection to ConnectionsPerProcess.
+// under: the store's (locking), with the lock watch and a holder's diagnosis reading on a second
+// connection of the shared pool (searchIndexWatchConn), so a build or a drop adds no connection to
+// ConnectionsPerProcess.
 func (s *Store) IndexBuildLocking() pgmigrate.Locking {
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn

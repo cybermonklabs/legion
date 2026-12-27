@@ -291,8 +291,7 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			return true, nil
 		}
 		var timedOut *pgmigrate.LockTimeoutError
-		var deadlock *pgmigrate.DeadlockWithMaintenanceError
-		if errors.As(err, &timedOut) || errors.As(err, &deadlock) {
+		if errors.As(err, &timedOut) {
 			return false, deferredRetirementError(err)
 		}
 		if errors.Is(err, ErrIndexRetirementDeferred) {

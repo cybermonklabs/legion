@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -453,14 +453,14 @@ func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store
 		problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_CPUS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_CPUS=%d is under 1 + DISPATCH_MEANING_GRAPH_BUILD_WORKERS=%d: each build counts one CPU and one for each worker", budget.CPUs, budget.Workers))
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_MEMORY")); raw != "" {
-		memory, err := indexupkeep.ParseMemory(raw)
+		memory, err := parseGraphBuildMemory(raw)
 		switch {
 		case err != nil:
 			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY: %w", err))
 		case memory < store.MinGraphBuildMemory:
 			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q (expected at least 64MB, the least a graph build gets)", raw))
 		default:
-			if err := indexupkeep.ValidateBuildMemory(memory, budget.Workers); err != nil {
+			if err := validateGraphBuildMemory(memory, budget.Workers); err != nil {
 				problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q: %w", raw, err))
 			} else {
 				budget.MemoryBytes = memory
@@ -471,3 +471,37 @@ func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store
 }
 
 const maxGraphBuildWorkers = 8
+
+const graphBuildMemoryCeiling int64 = 44 << 30
+
+const maxMaintenanceWorkMemKB = 2147483647
+
+var graphBuildMemoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+
+var graphBuildMemoryUnitsKB = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+
+func parseGraphBuildMemory(raw string) (int64, error) {
+	parts := graphBuildMemoryPattern.FindStringSubmatch(raw)
+	if parts == nil {
+		return 0, fmt.Errorf("the build memory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", raw)
+	}
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
+		return 0, fmt.Errorf("the build memory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", raw, int64(maxMaintenanceWorkMemKB))
+	}
+	return number * graphBuildMemoryUnitsKB[parts[2]] << 10, nil
+}
+
+func validateGraphBuildMemory(bytes int64, workers int) error {
+	switch {
+	case bytes <= 0:
+		return fmt.Errorf("the build memory is %d bytes; it must be positive", bytes)
+	case bytes > maxMaintenanceWorkMemKB<<10:
+		return fmt.Errorf("the build memory is %d bytes, more than PostgreSQL's largest maintenance_work_mem, %dkB", bytes, int64(maxMaintenanceWorkMemKB))
+	case workers > 0 && bytes > graphBuildMemoryCeiling:
+		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB, with %d build workers: on the production tier a "+
+			"parallel HNSW build's shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB "+
+			"was refused with SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers)
+	}
+	return nil
+}
