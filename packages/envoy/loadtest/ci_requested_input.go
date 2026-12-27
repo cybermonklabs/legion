@@ -24,7 +24,7 @@ const (
 
 	crDefaultVerifyHeadsPerHour    = 3780
 	crDefaultMinimumDistinctVerify = 3615
-	crVerifySource                 = "accepted chosen stress workload: 63 new verify-request heads a minute (3,780 an hour), with at least 3,615 distinct actual verify-request heads in each measured hour; chosen above the merge base's verify loop, which answers one head at a time (nominally about 22 a minute at four reads and the harness's GitHub latency), and below the head's, which answers up to 8 at once at five GitHub request starts a second (nominally 75 heads a minute at four reads a head, before pauses between passes); not a measured production arrival rate"
+	crVerifySource                 = "accepted chosen stress workload: 63 new verify-request heads a minute (3,780 an hour), with at least 3,615 distinct actual verify-request heads in each measured hour; at four reads and the harness's GitHub latency, the merge base's one-head-at-a-time loop nominally serves about 22 heads a minute and the head's loop starts up to five GitHub requests a second across 8 answers, nominally 75 heads a minute before pauses between passes; the runs determine actual capacity and margin; not a measured production arrival rate"
 	crStressInterpretation         = "A stress failure alone does not establish production's cause. Counts deduplicate actual listener requests, not log lines or pushed events, by measured head: canonical repository (owner/repo, lower-cased) and lower-cased head SHA, without the pull-request number."
 
 	crDefaultReadHeadsPerHour = 12
