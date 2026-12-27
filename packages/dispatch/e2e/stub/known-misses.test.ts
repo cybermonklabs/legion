@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
 import { knownMisses, requestKey, unknownMisses } from "./known-misses";
+import { stubOrigin } from "./origin";
 
-const origin = "http://127.0.0.1:4319";
+const origin = stubOrigin();
+const { hostname, port } = new URL(origin);
+const stubPort = port || "80";
+const otherPort = stubPort === "1" ? "2" : "1";
 const document = "2b0f22b5-5971-42d8-8e43-77b1cfea5590";
 const other = "6c21e6fb-8f0a-4e15-9f0a-2f5b3f4f9b10";
 
@@ -73,9 +77,9 @@ describe("requestKey", () => {
       row: "the list draws",
     });
     const elsewhere = [
-      { method: "GET", url: "http://localhost:4319/api/v1/issues?state=open" },
-      { method: "GET", url: "http://127.0.0.1:4444/api/v1/issues?state=open" },
-      { method: "GET", url: "https://127.0.0.1:4319/api/v1/issues?state=open" },
+      { method: "GET", url: `http://localhost:${stubPort}/api/v1/issues?state=open` },
+      { method: "GET", url: `http://${hostname}:${otherPort}/api/v1/issues?state=open` },
+      { method: "GET", url: `https://${hostname}:${stubPort}/api/v1/issues?state=open` },
     ];
     expect(unknownMisses(elsewhere, listed, "stub", "the list draws")).toEqual(elsewhere);
   });
@@ -95,7 +99,10 @@ describe("requestKey", () => {
       request: "GET //stub/api/v1/issues?state=open",
       row: "the list draws",
     });
-    const elsewhere = { method: "GET", url: "http://localhost:4319/api/v1/issues?state=open" };
+    const elsewhere = {
+      method: "GET",
+      url: `http://localhost:${stubPort}/api/v1/issues?state=open`,
+    };
     expect(unknownMisses([elsewhere], listed, "stub", "the list draws")).toEqual([elsewhere]);
   });
 
