@@ -145,6 +145,32 @@ func keyedWriteWhoseCopyCommitsAfterTheSecondRun(t *testing.T) {
 	}
 }
 
+func repeatOfAKeyInFlightHeldAtItsBody(t *testing.T) {
+	const row = "the repeat of a key in flight, held at its body until the first answered and the copy committed"
+	rig := newProbeRig(t, &storetest.StatementArgsRecorder{})
+	message := rig.directMessage(t)
+	key := "ownerless-probe-repeat-" + uuid.NewString()
+	edit := func() *http.Request {
+		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/comments/"+message, map[string]any{"body": "An edit."}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.SetPathValue("id", message)
+		return request
+	}
+	holdRequestKey(t, rig.database, heldKey{login: "alice", key: key, request: edit(), pattern: "/api/v1/comments/{id}"})
+	body, served := serveHeldUnannounced(t, rig.handler, edit())
+	testwait.UntilBeforeAnswer(t, "it read its body", row, served, body.wasRead)
+	seedExec(t, rig.database, "the first request's answer", `
+		update request_keys set leased_at = null, status = 404, response = '{"error":"comment not found","code":"NOT_FOUND"}' where idempotency_key = $1
+	`, key)
+	rig.copyMessage(t, message)
+	body.free()
+	answer := testwait.Receive(t, row+" to answer", served)
+	requireMessageRefused(t, row, answer)
+	if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
+		t.Errorf("%s is marked %s %q, want a refusal that replays nothing", row, contracts.IdempotencyReplayedHeader, replayed)
+	}
+}
+
 type bothTracers struct{ first, second pgx.QueryTracer }
 
 func (tracers bothTracers) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

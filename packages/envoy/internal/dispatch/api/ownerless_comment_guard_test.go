@@ -403,13 +403,16 @@ func TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing(t *testing.
 // message committed just after the first run's read, a read of the message's id is refused 403
 // THREAD_FORBIDDEN by the read just around the handler; a keyed write held at its body until the
 // copy commits claims no key before its 403; and a keyed write whose copy commits just after the
-// second run's read is refused with no Idempotency-Key named on it and no row in request_keys.
+// second run's read is refused with no Idempotency-Key named on it and no row in request_keys. A
+// repeat whose key's first request is in flight, held at its body until that request has answered
+// and the copy has committed, is refused so too and replays nothing.
 func TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]func(*testing.T){
 		"a read whose copy commits after the first run":         readOfAMessagesIDWhoseCopyCommitsAfterTheFirstRun,
 		"a keyed write held at its body":                        keyedWriteHeldAtItsBody,
 		"a keyed write whose copy commits after the second run": keyedWriteWhoseCopyCommitsAfterTheSecondRun,
+		"a repeat of a key in flight held at its body":          repeatOfAKeyInFlightHeldAtItsBody,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -459,10 +462,15 @@ type heldBody struct {
 
 func serveHeld(t *testing.T, handler http.Handler, request *http.Request) (*heldBody, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
+	request.Header.Set("Expect", "100-continue")
+	return serveHeldUnannounced(t, handler, request)
+}
+
+func serveHeldUnannounced(t *testing.T, handler http.Handler, request *http.Request) (*heldBody, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
 	body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: request.Body}
 	testcleanup.Add(t, body.free)
 	request.Body = io.NopCloser(body)
-	request.Header.Set("Expect", "100-continue")
 	served := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
