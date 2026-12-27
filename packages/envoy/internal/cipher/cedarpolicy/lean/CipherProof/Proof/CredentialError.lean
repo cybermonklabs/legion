@@ -24,8 +24,8 @@ variable [sem : go.Semantics]
 variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
-/-- `fmt.Errorf(format, xs...)` returns an error that is not nil. A hypothesis for now, at the
-one format text and the two argument values the credential body builds. -/
+/-- `fmt.Errorf(format, xs...)` returns an error that is not nil. The theorems named `errorf_` in
+`Proof/ErrorfRows.lean` and `Proof/ErrorfPolicy.lean` prove it at each format and arguments that `compile` uses. -/
 def ErrorfIsError (format : GoString) (xs : List GoInterface) : Prop :=
   ∀ sl : GoSlice,
     {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ (sl ↦* xs : IProp GF) }}

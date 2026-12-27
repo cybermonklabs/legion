@@ -39,8 +39,8 @@ One iteration of the credential loop, for a row whose kind is not `github-app`: 
 into `credentials` and no view is made.
 
 The row's name is not empty and is not already a key, so the early return at `snapshot.go:45`
-is not taken. That branch calls `fmt.Errorf` with `%d` and `%q`, which nothing proves yet, and
-it is kept out by those two hypotheses rather than by an assumption about `Errorf`.
+is not taken. `Proof/CredentialError.lean` is about that branch, and those two hypotheses keep it out of this
+theorem.
 
 `compile`'s three result cells are held and given back unchanged: only the early return writes
 them, and this run does not take it. The profile loop's step has the same three.

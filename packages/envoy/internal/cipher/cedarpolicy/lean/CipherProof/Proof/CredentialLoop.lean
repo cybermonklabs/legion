@@ -1,6 +1,6 @@
 /-
 The loop of `compile` over a revision's credentials, for rows whose names are not empty and are distinct.
-On other rows `compile` returns an error, and that is not proved here.
+On other rows `compile` returns an error: `Proof/CredentialLoopAny.lean` and `Proof/ErrorfRows.lean`.
 -/
 module
 
@@ -177,11 +177,11 @@ noncomputable def credLoopInv (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Lo
 The credential loop of `compile` (`snapshot.go:44-52`) over rows whose names are not empty and
 are distinct, and whose names and keys the starting maps do not already hold.
 
-**Those four are conditions on the input, not facts about the Go.** What the Go does with the
-rows they leave out is open and this theorem says nothing about it: an empty name returns
+**Those four are conditions on the input, not facts about the Go.** This theorem says nothing about the rows
+they leave out. An empty name returns
 `fmt.Errorf("revision %d: invalid or duplicate credential name %q", …)` at `snapshot.go:46`, and
 a repeated name is found in `credentials` by the lookup at `:45` and returns the same error.
-Both need a spec for `fmt.Errorf` with `%d` and `%q`, which nothing proves yet.
+`wp_credential_loop` in `Proof/ErrorfRows.lean` is for every list of rows.
 -/
 theorem wp_credential_loop_distinctNonEmptyNames
     (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc) (cv : Compiled) (rev : w64)

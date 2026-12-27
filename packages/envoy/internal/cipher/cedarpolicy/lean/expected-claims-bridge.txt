@@ -88,6 +88,9 @@ Perennial.CipherBridge.profPrefixOk_step
 Perennial.CipherBridge.wp_profile_loop_any
 Perennial.CipherBridge.wp_profile_loop
 Perennial.CipherBridge.profile_views_new
+# Both loops with what they end in as a postcondition, which is the form that compile itself can use.
+Perennial.CipherBridge.wp_credential_loop_ends
+Perennial.CipherBridge.wp_profile_loop_ends
 Perennial.CipherBridge.wp_profile_body_error_name
 Perennial.CipherBridge.wp_profile_body_error_noCredential
 Perennial.CipherBridge.wp_profile_body_notApp
