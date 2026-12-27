@@ -461,16 +461,24 @@ func (walk *ownerlessWalk) holdWrites(t *testing.T) {
 		if request.Body == nil {
 			request.Body, request.As, under = map[string]any{}, tourBearer(walk.tour.personToken), "a person's token and an empty object"
 		}
+		callers := map[string]tourCaller{under: request.As}
+		if step.route.Caller.Kind == callerFollower {
+			callers["the followed session's own token and an empty object"] = walk.agent
+		}
 		keys := []string{""}
 		if keyedMethod(step.route) {
 			keys = append(keys, "ownerless-guard-held-"+uuid.NewString())
 		}
-		for _, key := range keys {
-			name := step.name + " under " + under + ", without a key"
-			if key != "" {
-				name = step.name + " under " + under + ", with a key"
+		for under, as := range callers {
+			sent := request
+			sent.As = as
+			for _, key := range keys {
+				name := step.name + " under " + under + ", without a key"
+				if key != "" {
+					name = step.name + " under " + under + ", with a key"
+				}
+				t.Run(name, func(t *testing.T) { walk.holdWrite(t, name, step.route, sent, key) })
 			}
-			t.Run(name, func(t *testing.T) { walk.holdWrite(t, name, step.route, request, key) })
 		}
 	}
 }
@@ -493,6 +501,13 @@ func (walk *ownerlessWalk) holdWrite(t *testing.T, name string, route apiRoute, 
 	}
 	if key != "" {
 		walk.requireNoKeyRow(t, row, key, since)
+	}
+	var follows int
+	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from comment_thread_follows where comment_id = $1`, id).Scan(&follows); err != nil {
+		t.Fatalf("count the followers of %s: %v", id, err)
+	}
+	if follows != 0 {
+		t.Errorf("%s: the copy holds %d followers, want none", row, follows)
 	}
 
 	twinID, twinKey, absentID, absentKey := walk.directMessage(t), "", uuid.NewString(), ""
