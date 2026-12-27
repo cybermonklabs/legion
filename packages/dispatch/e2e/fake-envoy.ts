@@ -84,10 +84,19 @@ function listRefusal(lists: Exclude<ListsState, "ok">, retryAfterSeconds: number
   );
 }
 
+interface RegistryHold {
+  readonly promise: Promise<void>;
+  readonly release: () => void;
+  held: boolean;
+  reads: number;
+  aborted: number;
+}
+
 interface FakeEnvoyState {
   readonly sessions: FakeSession[];
   readonly liveSessions: Set<string>;
   readonly records: Map<string, SessionRecord>;
+  readonly registryHolds: Map<string, RegistryHold>;
   readonly states: Map<string, SessionState>;
   readonly stoppedSessions: Set<string>;
   readonly sendStates: Map<string, ConnectionState>;
@@ -117,6 +126,7 @@ function emptyState(): FakeEnvoyState {
     publishedKeys: new Set(),
     publishes: [],
     records: new Map(),
+    registryHolds: new Map(),
     sendDelays: new Map(),
     sendStates: new Map(),
     sendStatuses: new Map(),
@@ -320,6 +330,19 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname.startsWith("/v1/registry/")) {
       const sessionID = decodeURIComponent(url.pathname.slice("/v1/registry/".length));
+      const hold = state.registryHolds.get(sessionID);
+      if (hold?.held === true && includes(url, "stopped")) {
+        hold.reads += 1;
+        const aborted = () => {
+          hold.aborted += 1;
+        };
+        request.signal.addEventListener("abort", aborted, { once: true });
+        try {
+          await hold.promise;
+        } finally {
+          request.signal.removeEventListener("abort", aborted);
+        }
+      }
       const record = state.records.get(sessionID) ?? "present";
       if (record === "unreadable") {
         return Response.json(
@@ -441,6 +464,7 @@ const server = Bun.serve({
       return keptAnswer(published, eventID, answered);
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
+      for (const hold of state.registryHolds.values()) hold.release();
       state = emptyState();
       return Response.json({ ok: true });
     }
@@ -454,6 +478,7 @@ const server = Bun.serve({
       );
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/sessions") {
+      for (const hold of state.registryHolds.values()) hold.release();
       const sessions = (await request.json()) as FakeSession[];
       const ids = sessions.map((session) => session.session_id);
       state = {
@@ -469,6 +494,37 @@ const server = Bun.serve({
         unsubscribeCalls: state.unsubscribeCalls,
       };
       return Response.json({ ok: true });
+    }
+    if (url.pathname.startsWith("/__fixture/registry-holds/")) {
+      const sessionID = decodeURIComponent(url.pathname.slice("/__fixture/registry-holds/".length));
+      if (request.method === "PUT") {
+        const body = (await request.json()) as { held?: unknown };
+        if (typeof body.held !== "boolean") {
+          return Response.json({ error: "held must be true or false" }, { status: 400 });
+        }
+        const previous = state.registryHolds.get(sessionID);
+        if (body.held && previous?.held !== true) {
+          const barrier = Promise.withResolvers<void>();
+          state.registryHolds.set(sessionID, {
+            aborted: 0,
+            held: true,
+            promise: barrier.promise,
+            reads: 0,
+            release: barrier.resolve,
+          });
+        } else if (!body.held && previous !== undefined) {
+          previous.held = false;
+          previous.release();
+        }
+      } else if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      const hold = state.registryHolds.get(sessionID);
+      return Response.json({
+        aborted: hold?.aborted ?? 0,
+        held: hold?.held ?? false,
+        reads: hold?.reads ?? 0,
+      });
     }
     if (request.method === "PUT" && url.pathname.startsWith("/__fixture/role-claims/")) {
       const role = decodeURIComponent(url.pathname.slice("/__fixture/role-claims/".length));
