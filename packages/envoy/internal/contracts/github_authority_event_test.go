@@ -133,8 +133,8 @@ func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.
 				t.Errorf("payload %v, want kind %s, action %s, installation_id %s and account %s", flat, tc.event, tc.body["action"], wantInstallation, wantAccount)
 			}
 			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
-			if err != nil || !ok || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 {
-				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want the event, naming nothing to end", got, ok, err)
+			if err != nil || !ok || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 || got.Account != wantAccount {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want the event of account %s, naming nothing to end", got, ok, err, wantAccount)
 			}
 		})
 	}
@@ -214,7 +214,7 @@ func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPay
 		"kind": "installation_repositories", "action": "removed", "installation_id": "2", "repository_ids": "1296269,7",
 		"account": "octocat", "zz_optional_field": "a field a newer listener adds",
 	}))
-	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "removed", Delivery: "delivery", InstallationID: 2, RepositoryIDs: []int64{1296269, 7}}
+	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "removed", Delivery: "delivery", InstallationID: 2, Account: "octocat", RepositoryIDs: []int64{1296269, 7}}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}
