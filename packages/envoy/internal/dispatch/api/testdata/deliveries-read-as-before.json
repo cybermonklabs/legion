@@ -2503,13 +2503,6 @@
       "deleted_by": null,
       "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
-      "mentions": [
-        {
-          "target": "role:mention-holder",
-          "delivery": "steer",
-          "session_id": null
-        }
-      ],
       "deliveries": [
         {
           "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -2524,6 +2517,13 @@
           "resolve_error": null,
           "reply_id": null,
           "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "mentions": [
+        {
+          "target": "role:mention-holder",
+          "delivery": "steer",
+          "session_id": null
         }
       ],
       "reply_block": null,
@@ -2657,13 +2657,6 @@
       "deleted_by": null,
       "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
-      "mentions": [
-        {
-          "target": "session:s-connected",
-          "delivery": "steer",
-          "session_id": "s-connected"
-        }
-      ],
       "deliveries": [
         {
           "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -2678,6 +2671,13 @@
           "resolve_error": null,
           "reply_id": null,
           "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "mentions": [
+        {
+          "target": "session:s-connected",
+          "delivery": "steer",
+          "session_id": "s-connected"
         }
       ],
       "reply_block": null,
