@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A search, at the present and at a past time, and the related-item check find a post that was a
+  message by its words, as they find any comment, and a search of the present ranks it with the
+  meaning of its own windows. A post that shares no word with the query is no longer found, until
+  comments have a search by meaning. A comment with no issue and no document, such as a direct
+  post, gets no embedding window and no vector.
+time: 2026-12-27T18:00:00Z
+custom:
+  Issue: INFRA-9373
