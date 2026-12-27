@@ -478,11 +478,9 @@ func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
 			docSocket = requireHost(ctx.devSignInHost, docSocket)
 		}
 		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if opensDocumentSocket(req) {
-				if _, pattern := mux.Handler(req); pattern != "" {
-					docSocket.ServeHTTP(w, req)
-					return
-				}
+			if _, pattern := mux.Handler(req); pattern != "" {
+				docSocket.ServeHTTP(w, req)
+				return
 			}
 			mux.ServeHTTP(w, req)
 		})

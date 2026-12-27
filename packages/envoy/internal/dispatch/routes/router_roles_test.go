@@ -63,6 +63,18 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 						}
 					}
 				}
+				if set.Has(roles.Rooms) {
+					for _, method := range []string{http.MethodGet, http.MethodHead} {
+						response := httptest.NewRecorder()
+						handler.ServeHTTP(response, httptest.NewRequest(method, "http://other.example/ws/doc/X", nil))
+						if response.Code != http.StatusMisdirectedRequest {
+							t.Errorf("%s /ws/doc/X for another host answered %d %s, want 421", method, response.Code, response.Body.String())
+						}
+						if process := response.Header().Get("X-Dispatch-Process"); process != "" {
+							t.Errorf("%s /ws/doc/X for another host named process %q, so it reached the document socket", method, process)
+						}
+					}
+				}
 				if !set.Has(roles.Rooms) {
 					request := devSignInRequest(t, devSignInOrigin+"/ws/doc/X")
 					response := httptest.NewRecorder()
