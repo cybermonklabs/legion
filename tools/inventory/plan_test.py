@@ -121,6 +121,7 @@ class BunCommandTests(unittest.TestCase):
             rule("//c:bun_test", "sh_test",
                  args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
                        "bun", "run", "test"],
+                 data=["//packages/contracts:src/x.test.ts", "//packages/contracts:src/x.ts"],
                  tags=["bun-case-cap", "bun-runner"]),
         ])
 
@@ -151,10 +152,33 @@ class BunCommandTests(unittest.TestCase):
         line, = by_label(document)["//c:bun_test"]["unknown"]
         self.assertIn("//c:bun_test: its Bun command runs no tracked file", line)
 
+    def files(self, given, *words, directory="p"):
+        """The files of a target whose rule gives its test these files, for these words."""
+        tracked = ["p/a.test.ts", "p/b.test.ts", "p/b.fixture.ts", "p/q/BUILD.bazel",
+                   "p/q/c.test.ts", "p/live.ts"]
+        graph = RuleGraph([rule(
+            "//c:bun_test", "sh_test", tags=["bun-case-cap", "bun-runner"],
+            data=[f"//p:{path.removeprefix('p/')}" for path in given or tracked],
+            args=[self.BUN, "--directory", directory, "--junit", "--", "bun", "test", *words])])
+        return by_label(plan.plan(graph, tracked))["//c:bun_test"]["bun"]["files"]
+
+    def test_two_targets_that_split_a_directory_by_their_rules_run_their_own_files(self):
+        """Their commands are one: `bun test`, which runs each test file it finds."""
+        self.assertEqual(self.files(["p/a.test.ts"]), ["p/a.test.ts"])
+        self.assertEqual(self.files(["p/b.test.ts", "p/b.fixture.ts", "p/q/c.test.ts"]),
+                         ["p/b.test.ts", "p/q/c.test.ts"])
+
+    def test_a_directory_named_in_the_command_runs_its_test_files_alone(self):
+        self.assertEqual(self.files(None, "p/q", directory="."), ["p/q/c.test.ts"])
+
+    def test_a_file_the_command_names_in_full_runs_whatever_its_name(self):
+        self.assertEqual(self.files(None, "./live.ts"), ["p/live.ts"])
+
     def filtered(self, *more, script="bun test"):
         """The Bun section of a target whose command ends in these words."""
         graph = RuleGraph([rule(
             "//c:bun_test", "sh_test", tags=["bun-case-cap", "bun-runner"],
+            data=["//packages/contracts:src/x.test.ts"],
             args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
                   "bun", "run", "test", *more])])
         with TemporaryDirectory() as temp:
@@ -277,7 +301,7 @@ class RigBesideBunTests(unittest.TestCase):
             rule("//l:bun_test", "sh_test",
                  args=["$(rlocationpath @bun//:bun)", "--directory", "packages/pi-legion",
                        "--junit", "--", "bun", "run", "test:main"],
-                 data=["//bazel/go:wrapper.sh"],
+                 data=["//bazel/go:wrapper.sh", "//packages/pi-legion:src/x.test.ts"],
                  tags=["bun-case-cap", "go-case-cap", "bun-runner"]),
         ])
 

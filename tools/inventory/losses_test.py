@@ -57,9 +57,10 @@ SKIPS = [{"import_path": "github.com/sjawhar/legion/p", "test": "TestNeeds", "li
           "runs_in": [THERE]}]
 
 
-def whole_run(invocation, labels):
+def whole_run(invocation, labels, fails="pass"):
     """A complete run of these targets: each test that is expected of a target ended in each of
-    its run numbers."""
+    its run numbers. TestFails ends as `fails`: a run under test is complete with a failure in it,
+    and a run that is to say which names there are must have passed."""
     run = Run(invocation)
 
     def add(label, *report, **action):
@@ -68,7 +69,7 @@ def whole_run(invocation, labels):
 
     for number in (1, 2):
         add(GO, go_report([("TestA", "pass"), ("TestA/x", "pass"), ("TestA/computed", "pass"),
-                               ("TestB", "pass"), ("TestFails", "fail")]), run=number, runs=2)
+                               ("TestB", "pass"), ("TestFails", fails)]), run=number, runs=2)
     # Bazel splits this one: each shard runs its own tests and its own cells of TestMatrix. The
     # first attempts of both shards failed, so each shard has a retry that stands.
     for shard, own in ((1, "TestOne"), (2, "TestTwo")):
@@ -97,7 +98,7 @@ def plan(labels):
                  "executable": label[2:].replace(":", "/")}
                 for label, shards in ((SHELL, 0), (SHARDED, 2), (LIVE, 0))]
     return {"targets": [entry for entry in entries if entry["label"] in labels],
-            "restricted": [], "excluded": [], "unknown": []}
+            "commit": COMMIT, "restricted": [], "excluded": [], "unknown": []}
 
 
 class Files(NamedTuple):
@@ -266,10 +267,36 @@ def target_losses(files):
         yield Loss("target gone", (label,), gone(label))
 
 
-def losses(files):
+def failures(label, path, text):
+    """Each case that ran, ended as a failure. In a run that says which names there are, a test
+    that failed can have stopped before it named them all."""
+    for case in CASE.finditer(text):
+        if not left_out(label, case) and "<skipped" not in case.group(0):
+            again = re.search(r'classname="[^"]*"|file="[^"]*" line="\d+"|status="run"',
+                              case.group(0)).group(0)
+            changed = case_xml(case.group(1), "fail", again)
+            yield Loss("case ended as fail", (label, case.group(1)),
+                       report_change(path, text[:case.start()] + changed + text[case.end():]))
+
+
+def early_failure(label, parent, *, fails):
+    """The damage of a test that lost its subtests: where it `fails`, it stopped before it named
+    one of them, and otherwise the run says nothing of why they are not there."""
+    def damage(files):
+        for path, text in files.reports.items():
+            if not path.startswith(label[2:].replace(":", "/") + "/"):
+                continue
+            kept = CASE.sub(lambda case: "" if case.group(1).startswith(parent + "/") else
+                            case_xml(parent, "fail", 'classname="pkg"')
+                            if fails and case.group(1) == parent else case.group(0), text)
+            files.reports[path] = kept
+    return Loss("early failure", (label, parent), damage)
+
+
+def losses(files, proof):
     """Each single loss of this run. An attempt that a later one replaced ended nothing, so only
     the attempts that stand lose an end here; a report or a result of any attempt that is not
-    there is unread."""
+    there is unread. A failed test is a loss of a run that is `proof` of the names alone."""
     yield from target_losses(files)
     for number, ids, path, stands in standing(files):
         yield from action_losses(number, ids)
@@ -279,6 +306,8 @@ def losses(files):
             yield from stopped(number, ids)
             yield from replaced_reports(ids["label"], path, text)
             yield from case_losses(ids["label"], path, text)
+            if proof:
+                yield from failures(ids["label"], path, text)
     for number, event in enumerate(files.events):
         if "testSummary" in event["id"]:
             yield from summary_losses(number, event)
@@ -313,7 +342,9 @@ class Scene:
         self.declared = {label: names for label, names in DECLARED.items() if label in labels}
         for label, names in self.declared.items():
             (self.lists / f"{evidence.mangle(label)}.txt").write_text("\n".join(names) + "\n")
-        self.files = {name: left_by(whole_run(f"{name}-invocation", labels)) for name in RUNS}
+        self.files = {name: left_by(whole_run(f"{name}-invocation", labels,
+                                              "fail" if name == "under" else "pass"))
+                      for name in RUNS}
         self.documents = {name: self.document(name, files) for name, files in self.files.items()}
 
     def laid_out(self, name, files):
@@ -352,12 +383,13 @@ class Scene:
             bun_directories=dict.fromkeys(FILTERS, ""),
             role="reference" if name == "reference" else "under-test")
 
-    def verdict(self, damaged=None, loss=None):
+    def verdict(self, **damaged):
+        """The verdict where each run named here has the loss given for it."""
         documents = dict(self.documents)
-        if loss is not None:
-            files = copy.deepcopy(self.files[damaged])
+        for name, loss in damaged.items():
+            files = copy.deepcopy(self.files[name])
             loss.damage(files)
-            documents[damaged] = self.document(damaged, files)
+            documents[name] = self.document(name, files)
         return compare.compare(documents["evidence"], [documents["under"]],
                                references=[documents["reference"]], require_uncached=True)
 
@@ -365,9 +397,9 @@ class Scene:
         """Each loss that the verdict passes or does not name, as its run, its kind and what went
         wrong, with every loss made counted in `made`."""
         for name in damaged:
-            for loss in losses(self.files[name]):
+            for loss in losses(self.files[name], proof=name != "under"):
                 made[name, loss.kind] += 1
-                verdict = self.verdict(name, loss)
+                verdict = self.verdict(**{name: loss})
                 said = "\n".join(f"{row['label']}: {row['detail']}" for row in verdict["findings"])
                 if verdict["verdict"] == "pass":
                     yield name, loss.kind, f"{loss.named}: passes"
@@ -413,10 +445,44 @@ class LossesTests(unittest.TestCase):
             kinds[kind] += count
         print(f"losses made: {made.total()}, {dict(by_run)}, by kind {dict(sorted(kinds.items()))}")
         self.assertEqual(missed, [])
-        # A generator that made nothing would find nothing. Each run has a loss of every kind.
+        # A generator that made nothing would find nothing. Each run has a loss of every kind, but
+        # for the failed test, which is no loss of the run under test.
         self.assertEqual({name for name, count in by_run.items() if count}, set(RUNS))
-        self.assertEqual({(name, kind) for name in RUNS for kind in kinds}, set(made))
+        self.assertEqual({(name, kind) for name in RUNS for kind in kinds}
+                         - {("under", "case ended as fail")}, set(made))
         self.assertGreater(made.total(), 1000)
+
+    def test_names_lost_at_one_place_in_every_run_are_named(self):
+        """The run of the inventory and the reference failed before a test named its subtests, and
+        the run under test lacks them too. No two of the three disagree, so only that a failed run
+        proves no list tells it from a complete run."""
+        for scene in self.scenes():
+            for label, parent in ((GO, "TestA"), (SPLIT, "TestMatrix")):
+                if label not in scene.labels:
+                    continue
+                with self.subTest(label=label):
+                    failed = early_failure(label, parent, fails=True)
+                    verdict = scene.verdict(evidence=failed, reference=failed,
+                                            under=early_failure(label, parent, fails=False))
+                    self.assertNotEqual(verdict["verdict"], "pass")
+                    said = " ".join(row["detail"] for row in verdict["findings"])
+                    self.assertIn(f"({parent})", said)
+
+    def test_a_failed_test_is_no_loss_of_the_run_under_test(self):
+        """It ran and it says how it ended, so the run is complete, and not green."""
+        made = 0
+        for scene in self.scenes():
+            for _, ids, path, stands in standing(scene.files["under"]):
+                text = scene.files["under"].reports[path]
+                if not stands or 'status="run"' in text:
+                    continue  # Bazel's one failed case is no word of the test's own.
+                for loss in failures(ids["label"], path, text):
+                    made += 1
+                    with self.subTest(named=loss.named):
+                        lines = [row for row in scene.verdict(under=loss)["findings"]
+                                 if "skip" not in row["kind"]]
+                        self.assertEqual(lines, [])
+        self.assertGreater(made, 0)
 
     def test_a_result_that_a_later_attempt_replaced_is_no_loss(self):
         made = 0
@@ -426,7 +492,7 @@ class LossesTests(unittest.TestCase):
                     continue  # The list then does not hold the case, which the other run reports.
                 made += 1
                 with self.subTest(run=name, named=loss.named):
-                    self.assertEqual(scene.verdict(name, loss)["findings"], [])
+                    self.assertEqual(scene.verdict(**{name: loss})["findings"], [])
         self.assertGreater(made, 0)
 
     def test_the_cases_catch_a_comparison_that_takes_a_lost_end_for_an_end(self):

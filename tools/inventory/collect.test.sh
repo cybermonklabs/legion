@@ -61,6 +61,7 @@ print(json.dumps({"type": "RULE", "rule": {
   rule //bazel/casecap/census:census go_binary
   rule //tools/inventory/cases:cases go_binary
 } > "$root/rules.jsonl"
+echo stub-commit > "$root/rules.jsonl.commit"
 
 cat > "$stubs/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -359,6 +360,8 @@ check "complete: the sharded listing sets the shard as the wrapper does" \
 
 cli_log=$(cat "$STUB_CLI_LOG")
 check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
+check "complete: the saved rules keep the commit they are of" \
+  "$(is "$(cat "$out/rules.jsonl.commit" 2> /dev/null)" stub-commit)"
 check "complete: the plan reads the file Bazel runs for each target" \
   "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
 check "complete: the configured graph is asked with the flags of the run" \

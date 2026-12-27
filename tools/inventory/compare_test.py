@@ -397,6 +397,28 @@ class ReferenceQualityTests(unittest.TestCase):
                             if row["run"] == "reference-run"][:1]
                 self.assertIn("TestC/sub1", finding["detail"])
 
+    def test_two_references_that_failed_at_one_place_prove_nothing(self):
+        """TestC stopped in its set-up in both, so both name none of its subtests, and neither
+        disagrees with the other or with an inventory made from one of them."""
+        held, references = inventory(), []
+        held["targets"][0]["tests"] = [test for test in held["targets"][0]["tests"]
+                                       if test["name"] != "TestC/sub1"]
+        observed = full()
+        for run in ("reference-run", "another-reference"):
+            document = reference(run)
+            document["targets"][0]["actions"][0]["status"] = "FAILED"
+            references.append(document)
+        for document in (observed, *references):
+            tests = document["targets"][0]["tests"]
+            tests[:] = [test for test in tests if test["name"] != "TestC/sub1"]
+            if document is not observed:
+                tests[0]["result"] = "fail"
+        document = compare.compare(held, [observed], references=references)
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual({row["run"] for row in named(document, "reference-incomplete")},
+                         {"reference-run", "another-reference"})
+        self.assertIn("(TestC)", named(document, "reference-incomplete")[0]["detail"])
+
     def test_a_run_that_does_not_name_itself_a_reference_is_incomplete(self):
         document = compare.compare(inventory(), [full()],
                                    references=[reference(role="under-test")])
@@ -1352,7 +1374,7 @@ class ReportWriterTests(unittest.TestCase):
         document = self.judged(["unfinished"], ["pass"])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(kinds(document), {"reference-empty", "reference-uncovered",
-                                           "test-not-in-reference"})
+                                           "test-not-in-reference", "reference-incomplete"})
 
     def test_a_later_attempt_that_passed_stands_on_both_sides(self):
         document = self.judged(["unfinished", "pass"], ["unfinished", "pass"])

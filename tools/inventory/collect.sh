@@ -313,6 +313,8 @@ plan=$out/plan.json
 rules_file=$out/rules.jsonl
 if [[ -n $rules && $rules != "$rules_file" ]]; then
   cp -- "$rules" "$rules_file"
+  # The commit the answer is of. Without it cli.py plan calls the plan UNKNOWN.
+  [[ ! -f $rules.commit ]] || cp -- "$rules.commit" "$rules_file.commit"
 fi
 plan_status=0
 target_args=()

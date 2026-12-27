@@ -251,8 +251,8 @@ class Scene:
               hand=(), commit="c0ffee", labels=None, unreadable=()):
         # A plan the planner wrote always says what a target selection narrowed it by and which
         # tests no full run selects; the plan that says neither has its own control in
-        # WholeInventoryTests.
-        plan_doc = {"restricted": [], "excluded": [], **plan_doc}
+        # WholeInventoryTests. It says as well which commit its rule graph is of.
+        plan_doc = {"restricted": [], "excluded": [], "commit": commit, **plan_doc}
         return build.build(
             plan_doc, census=list(census), cases=list(cases),
             bun_rows=bun_rows or {}, lists_dir=self.lists, shard_lists_dir=self.shard_lists,
@@ -465,8 +465,9 @@ class CensusSelectionTests(unittest.TestCase):
 
 
 class EvidenceRunTests(unittest.TestCase):
-    """The run the inventory is made from is held to the rule a run under test is held to. A test
-    it did not end can name subtests of its own when it runs, and no list holds them."""
+    """The run the inventory is made from is held to the rule a run under test is held to, and to
+    one more: it is evidence for the names that a test computes only where it passed. A test that
+    failed or was stopped can have named only some of its subtests, and no list holds the others."""
 
     def built(self, *reports, **action):
         with TemporaryDirectory() as temp:
@@ -485,19 +486,40 @@ class EvidenceRunTests(unittest.TestCase):
         return go_report([(name, changed.get(name, "pass")) for name in DECLARED
                           if changed.get(name, "pass") is not None])
 
-    def test_a_run_that_ended_every_test_is_complete(self):
-        for report in (self.whole(), self.whole(TestB="fail")):
-            target = self.built(report)
-            self.assertEqual(target["status"], "complete", target["unknown"])
+    def test_a_run_that_passed_every_test_is_complete(self):
+        target = self.built(self.whole())
+        self.assertEqual(target["status"], "complete", target["unknown"])
+
+    def test_a_test_that_failed_leaves_the_target_unknown(self):
+        """`t.Fatal` in its set-up ends a test before it names one of its subtests, and the scan
+        of the sources need not see that it names any."""
+        line, = self.built(self.whole(TestB="fail"))["unknown"]
+        self.assertIn("//p:api_test: run 1 shard 1 attempt 1 ended FAILED (TestB), so it can have "
+                      "stopped before it named each test that it computes", line)
+
+    def test_a_failure_of_an_attempt_that_was_run_again_and_passed_is_none(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", self.whole(TestB="fail"), attempt=1, attempts=2)
+            scene.report("//p:api_test", self.whole(), attempt=2, attempts=2)
+            document = scene.build(
+                {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                              "variant": variant(), "unknown": []}]},
+                census=[census_answer("//p:api_test", DECLARED)],
+                cases=[cases_answer("//p:api_test")])
+        target, = document["targets"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
 
     def test_a_declared_test_the_run_did_not_end_leaves_the_target_unknown(self):
         """The run died in TestC, so TestD never started: the report holds nothing of it."""
         for state in ("unfinished", "panic"):
             with self.subTest(state=state):
                 unknown = self.built(self.whole(TestC=state, TestD=None))["unknown"]
-                self.assertEqual(len(unknown), 2, unknown)
-                self.assertIn("TestC: run 1 of the evidence started", unknown[0])
-                self.assertIn("TestD: run 1 of the evidence reports no result of it", unknown[1])
+                self.assertEqual(len(unknown), 3, unknown)
+                self.assertIn("attempt 1 ended FAILED (TestC)", unknown[0])
+                self.assertIn("TestC: run 1 of the evidence started", unknown[1])
+                self.assertIn("TestD: run 1 of the evidence reports no result of it", unknown[2])
 
     def test_each_run_number_of_the_evidence_is_held_to_every_test(self):
         line, = self.built(self.whole(), self.whole(TestB=None))["unknown"]
@@ -505,8 +527,8 @@ class EvidenceRunTests(unittest.TestCase):
 
     def test_an_action_that_was_stopped_leaves_the_target_unknown(self):
         """The report names an end of every test, and the run was stopped all the same."""
-        line, = self.built(self.whole(), status="TIMEOUT")["unknown"]
-        self.assertIn("run 1 shard 1 attempt 1 ended TIMEOUT", line)
+        for line in self.built(self.whole(), status="TIMEOUT")["unknown"]:
+            self.assertIn("run 1 shard 1 attempt 1 ended TIMEOUT", line)
 
 
 class ComputedTests(unittest.TestCase):
@@ -701,7 +723,6 @@ class UnknownTests(unittest.TestCase):
         plan_doc = {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
                                  "variant": variant(), "unknown": []}]}
         for report, status in ((go_report([(name, "pass") for name in DECLARED]), "complete"),
-                               (go_report([(name, "fail") for name in DECLARED]), "complete"),
                                (bazel_report("p/api_test", code=142, seconds=60),
                                 "unknown")):
             with self.subTest(status=status), TemporaryDirectory() as temp:
@@ -712,7 +733,8 @@ class UnknownTests(unittest.TestCase):
                                        cases=[cases_answer("//p:api_test")])
             target = targets_by_label(document)["//p:api_test"]
             self.assertEqual(target["status"], status, target["unknown"])
-            self.assertEqual([line for line in target["unknown"] if "wrote no report" in line],
+            self.assertEqual([line for line in target["unknown"]
+                              if "wrote no report" in line or "ended FAILED" in line],
                              target["unknown"])
 
     def test_the_status_rule_needs_a_test_as_well_as_no_unknown_item(self):
@@ -1115,6 +1137,60 @@ class BunConditionalTests(unittest.TestCase):
         self.assertIn("declared:s.sh:7", condition["evidence"])
 
 
+class BunLoadTests(unittest.TestCase):
+    """A Bun file names its cases while it loads. The reports are the ones Bun 1.4.4 wrote for
+    files that did not finish: nothing of a file that throws at its top or cannot import, and the
+    other cases of a file whose `describe` callback throws. Each time Bun exits 1, which another
+    test's failure explains as well, so nothing but a passing run says that every file loaded."""
+
+    FILES = ("b/whole.test.ts", "b/other.test.ts")
+
+    def built(self, *cases, status=None, rows=None):
+        """The target of a run that reported these (file, case, result) rows."""
+        report = '<?xml version="1.0"?><testsuites name="bun test"><testsuite name="x">' + "".join(
+            f'<testcase name="{name}" file="{file}" line="4">'
+            f'{"<failure/>" if result == "fail" else ""}</testcase>'
+            for file, name, result in cases) + "</testsuite></testsuites>"
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//b:bun_test", report, status=status)
+            document = scene.build(
+                {"targets": [{"label": "//b:bun_test", "runner": "bun", "unknown": [],
+                              "bun": {"directory": "", "files": list(self.FILES)}}]},
+                census=[], cases=[],
+                bun_rows={**{file: {"staticRows": [], "computedNames": True}
+                             for file in self.FILES}, **(rows or {})})
+        return document["targets"][0]
+
+    def test_a_run_that_passed_and_reports_each_file_is_complete(self):
+        target = self.built((self.FILES[0], "one", "pass"), (self.FILES[1], "two", "pass"))
+        self.assertEqual(target["status"], "complete", target["unknown"])
+
+    def test_a_file_the_report_holds_nothing_of_is_unknown_and_named(self):
+        """Whatever else the run says: Bun passes a file that computed no case at all."""
+        for status in (None, "FAILED"):
+            with self.subTest(status=status):
+                target = self.built((self.FILES[0], "one", "pass"), status=status)
+                self.assertTrue([line for line in target["unknown"] if
+                                 f"{self.FILES[1]}: run 1 of the evidence reports no case" in line])
+
+    def test_a_file_whose_scan_names_no_case_is_held_to_the_report_as_well(self):
+        """It takes its cases from a module it imports, so nothing but the run names them."""
+        for row, unknown in (({"staticRows": [], "computedNames": False}, True),
+                             ({"staticRows": [[self.FILES[1], "two"]], "computedNames": False},
+                              False)):
+            with self.subTest(row=row):
+                target = self.built((self.FILES[0], "one", "pass"), rows={self.FILES[1]: row})
+                self.assertEqual(any("reports no case of it, so nothing says which cases it "
+                                     "computes" in line for line in target["unknown"]), unknown)
+
+    def test_a_file_that_loaded_in_part_is_unknown_though_another_test_explains_the_failure(self):
+        """Both files are in the report, and one of them lacks the cases of its group."""
+        target = self.built((self.FILES[0], "one", "fail"), (self.FILES[1], "beside", "pass"))
+        self.assertEqual(target["status"], "unknown")
+        self.assertIn("ended FAILED", target["unknown"][0])
+
+
 class BunFilterTests(unittest.TestCase):
     """A Bun target whose own command holds `-t`. Bun reports each case the pattern leaves out as
     skipped, so such a target expects the others alone, as a Go target with a `-test.run` does.
@@ -1285,71 +1361,41 @@ class BunRowsContractTests(unittest.TestCase):
 
     The parser needs the repository's pinned TypeScript compiler. Bazel declares it a runfile of
     this test and names it in `BUN_TIMEOUT_TYPESCRIPT_RUNFILE`, as it does for casecap's own
-    test; outside Bazel `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it. A
-    build that declared the compiler and delivered no file is this target's own fault, so the
-    case fails there and names the path it was given. Only a checkout that holds no compiler at
-    all skips: a skip under Bazel would report 'no compiler' for a build that promised one, and
-    the contract would go unchecked in every run that matters."""
+    test; outside Bazel `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it."""
 
     REPO = Path(__file__).resolve().parents[2]
 
     def compiler(self):
+        """The compiler that the environment or the checkout gives. It is never none: a skip for
+        want of it once hid a failure of this test until ci ran it."""
         runfile = os.environ.get("BUN_TIMEOUT_TYPESCRIPT_RUNFILE")
         if runfile is not None:
-            declared = Path(os.environ.get("TEST_SRCDIR", ""), runfile)
-            if not declared.is_file():
-                self.fail(f"BUN_TIMEOUT_TYPESCRIPT_RUNFILE names {declared}, which is no file: "
-                          "the build declares the pinned TypeScript compiler a runfile of this "
-                          "test, so this case is not skipped for want of one")
-            return declared
-        if "BUN_TIMEOUT_TYPESCRIPT" in os.environ:
-            return Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
-        local = self.REPO / "node_modules/typescript/lib/typescript.js"
-        return local if local.is_file() else None
+            found = Path(os.environ.get("TEST_SRCDIR", ""), runfile)
+        elif "BUN_TIMEOUT_TYPESCRIPT" in os.environ:
+            found = Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        else:
+            found = self.REPO / "node_modules/typescript/lib/typescript.js"
+        if not found.is_file():
+            self.fail(f"{found} is no file, and this test needs the pinned TypeScript compiler: run "
+                      "it under Bazel, run `bun install`, or name one in BUN_TIMEOUT_TYPESCRIPT")
+        return found
 
     def test_the_fixture_is_the_answer_the_parser_writes(self):
-        compiler = self.compiler()
-        if compiler is None:
-            self.skipTest("no TypeScript compiler: BUN_TIMEOUT_TYPESCRIPT names none and the "
-                          "checkout holds no node_modules/typescript/lib/typescript.js")
         sources = {path: [path, text] for path, text in CONTRACTS_SOURCES.items()}
         from casecap import bun_timeouts
-        self.assertEqual(bun_timeouts.parse_sources(sources, compiler), CONTRACTS_BUN_ROWS)
+        self.assertEqual(bun_timeouts.parse_sources(sources, self.compiler()), CONTRACTS_BUN_ROWS)
 
-
-class BunCompilerDeclarationTests(unittest.TestCase):
-    """A skip for want of the TypeScript compiler is honest only where nothing promised one.
-    Under Bazel the compiler is a declared runfile of `build_test`, so a skip there says 'no
-    compiler' of a build that delivered one, and the contract between `build` and the parser
-    goes unchecked in exactly the runs a check is read from. These cases run
-    `BunRowsContractTests` itself and read its outcome."""
-
-    CASE = "test_the_fixture_is_the_answer_the_parser_writes"
-
-    def outcome(self, environment, repo):
-        """`BunRowsContractTests`'s own outcome under an environment and a checkout root."""
-        case = BunRowsContractTests(self.CASE)
-        with mock.patch.dict(os.environ, environment, clear=True), \
-                mock.patch.object(BunRowsContractTests, "REPO", Path(repo)):
-            return case.run(unittest.TestResult())
-
-    def test_a_compiler_the_build_declared_and_did_not_deliver_fails_the_case(self):
-        with TemporaryDirectory() as temp:
-            result = self.outcome(
-                {"TEST_SRCDIR": temp, "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "bun/typescript.js"},
-                temp)
-            self.assertEqual(result.skipped, [])
-            self.assertEqual(result.errors, [])
-            self.assertEqual(len(result.failures), 1)
-            self.assertIn(str(Path(temp, "bun/typescript.js")), result.failures[0][1])
-
-    def test_a_checkout_that_holds_no_compiler_at_all_skips(self):
-        """Outside Bazel nothing declared a compiler, so the case has none to be held to."""
-        with TemporaryDirectory() as temp:
-            result = self.outcome({}, temp)
-            self.assertEqual(result.failures, [])
-            self.assertEqual(result.errors, [])
-            self.assertEqual(len(result.skipped), 1)
+    def test_a_compiler_that_is_not_there_fails_the_case_and_skips_nothing(self):
+        for environment in ({"TEST_SRCDIR": "/none", "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "ts.js"},
+                            {"BUN_TIMEOUT_TYPESCRIPT": "/none/ts.js"}, {}):
+            with self.subTest(environment=environment), TemporaryDirectory() as temp, \
+                    mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch.object(BunRowsContractTests, "REPO", Path(temp)):
+                case = BunRowsContractTests("test_the_fixture_is_the_answer_the_parser_writes")
+                result = case.run(unittest.TestResult())
+                self.assertEqual((result.skipped, result.errors), ([], []))
+                (_, said), = result.failures
+                self.assertIn("ts.js" if environment else "typescript.js", said)
 
 
 class HarnessTargetTests(unittest.TestCase):
@@ -1449,7 +1495,8 @@ class HarnessTargetTests(unittest.TestCase):
             self.assertEqual(target["status"], "unknown")
             self.assertEqual(target["tests"], [])
             self.assertIsNone(target["writer"])
-            line, = target["unknown"]
+            stopped, line = target["unknown"]
+            self.assertIn("run 1 shard 1 attempt 1 ended FAILED", stopped)
             self.assertIn("//p:shell_test: its test failed and wrote no report", line)
 
     def test_a_shard_that_ended_before_its_report_leaves_the_target_unknown(self):
@@ -1577,7 +1624,7 @@ class WholeInventoryTests(unittest.TestCase):
             scene.list_of("//p:api_test", DECLARED)
             scene.report("//p:api_test", go_report([(name, "pass") for name in DECLARED]))
             document = build.build(
-                self.plan_doc(excluded=[]),
+                {**self.plan_doc(excluded=[]), "commit": "c0ffee"},
                 census=[census_answer("//p:api_test", DECLARED)],
                 cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
                 shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
@@ -1596,7 +1643,7 @@ class WholeInventoryTests(unittest.TestCase):
             scene.list_of("//p:api_test", DECLARED)
             scene.report("//p:api_test", go_report([(name, "pass") for name in DECLARED]))
             document = build.build(
-                self.plan_doc(restricted=[]),
+                {**self.plan_doc(restricted=[]), "commit": "c0ffee"},
                 census=[census_answer("//p:api_test", DECLARED)],
                 cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
                 shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,

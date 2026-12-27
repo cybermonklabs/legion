@@ -24,6 +24,7 @@ LABEL = "//p:t_test"
 VARIANT = {"Label": LABEL, "Files": ["p/a_test.go"], "Tags": [], "Arch": "amd64", "Run": "",
            "Skip": "", "ExactTag": "", "Shard": 0, "Shards": 1, "Race": True}
 PLAN = {"schema": "legion.inventory.plan.v1", "excluded": [], "restricted": [], "unknown": [],
+        "commit": "c0ffee",
         "targets": [{"label": LABEL, "runner": "go", "binary": "//p:t_inner", "variant": VARIANT,
                      "unknown": []}]}
 CENSUS = {"Label": LABEL, "Names": ["TestA"], "Absent": []}
@@ -130,12 +131,58 @@ class Scene:
         return cli.main(["compare", "--inventory", self.path("inventory.json"), *paths, *extra])
 
 
+def saved(root, *rules, commit="c0ffee"):
+    """A saved answer of the query of the graph, and beside it the commit it is of."""
+    (root / "rules.jsonl").write_text("".join(line + "\n" for line in rules))
+    if commit is not None:
+        (root / "rules.jsonl.commit").write_text(commit + "\n")
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         """Bazel runs these tests in a tree git knows nothing of."""
-        listed = mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set())
-        listed.start()
-        self.addCleanup(listed.stop)
+        for held in (mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set()),
+                     mock.patch.object(cli, "_head", return_value="c0ffee")):
+            held.start()
+            self.addCleanup(held.stop)
+
+    def planned(self, root, *, head="c0ffee"):
+        """The exit code and the plan of the graph saved under `root`, in a tree at `head`."""
+        (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
+        with mock.patch.object(cli, "_head", return_value=head):
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--executables", str(root / "executables.tsv"),
+                             "--out", str(root / "plan.json")])
+        return code, json.loads((root / "plan.json").read_text())
+
+    def test_the_plan_names_the_commit_of_its_graph(self):
+        with TemporaryDirectory() as temp:
+            saved(Path(temp), rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
+            code, document = self.planned(Path(temp))
+        self.assertEqual((code, document["commit"]), (0, "c0ffee"))
+
+    def test_a_graph_saved_at_another_commit_is_refused(self):
+        """A target added since is in no rule of it, and the plan would name nothing left out."""
+        for commit, said in (("0ld", "is of 0ld and this tree of c0ffee"),
+                             (None, "nothing says which commit the saved rule graph")):
+            with self.subTest(commit=commit), TemporaryDirectory() as temp:
+                saved(Path(temp), rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]),
+                      commit=commit)
+                code, document = self.planned(Path(temp))
+                self.assertEqual(code, 2)
+                line, = document["unknown"]
+                self.assertIn(said, line)
+
+    def test_the_answer_of_its_own_query_is_saved_with_its_commit(self):
+        """So a later plan of the same tree reads it, and a plan of a later tree refuses it."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            lines = [rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"])]
+            with mock.patch("bazel_patterns.query_lines", return_value=lines):
+                self.assertEqual(self.planned(root)[0], 0)
+            self.assertEqual((root / "rules.jsonl.commit").read_text(), "c0ffee\n")
+            self.assertEqual(self.planned(root)[0], 0)
+            self.assertEqual(self.planned(root, head="n3w")[0], 2)
 
     def test_a_tree_whose_files_git_does_not_list_is_named(self):
         """A Bun target's files are picked from the tracked ones, so a listing that failed and a
@@ -144,8 +191,7 @@ class PlanTests(unittest.TestCase):
         with TemporaryDirectory() as temp, \
                 mock.patch.object(cli.bun_timeouts, "tracked_files", side_effect=failed):
             root = Path(temp)
-            (root / "rules.jsonl").write_text(
-                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            saved(root, rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
             (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
                              "--executables", str(root / "executables.tsv"),
@@ -159,8 +205,7 @@ class PlanTests(unittest.TestCase):
     def test_a_graph_with_a_harness_test_plans_it_and_passes(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "rules.jsonl").write_text(
-                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            saved(root, rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
             (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
                              "--executables", str(root / "executables.tsv"),
@@ -174,8 +219,7 @@ class PlanTests(unittest.TestCase):
         """Without it nothing but the run under test names the case of a report Bazel writes."""
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "rules.jsonl").write_text(
-                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            saved(root, rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
                              "--out", str(root / "plan.json")])
             document = json.loads((root / "plan.json").read_text())
@@ -185,8 +229,7 @@ class PlanTests(unittest.TestCase):
     def test_an_executables_answer_that_cannot_be_read_is_named(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "rules.jsonl").write_text(
-                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            saved(root, rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
             (root / "executables.tsv").write_text("//p:shell_test p/shell_test\n")
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
                              "--executables", str(root / "executables.tsv"),
@@ -199,10 +242,26 @@ class PlanTests(unittest.TestCase):
     def test_a_graph_that_names_no_test_is_incomplete(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "rules.jsonl").write_text(rule("//p:library", "go_library") + "\n")
+            saved(root, rule("//p:library", "go_library"))
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
                              "--out", str(root / "plan.json")])
         self.assertEqual(code, 2)
+
+
+class PlanCommitTests(unittest.TestCase):
+    """A plan is of one commit, and a run or an inventory of another one is not read by it."""
+
+    def test_a_plan_of_another_commit_or_of_none_is_named(self):
+        for commit in ("0ld", None):
+            with self.subTest(commit=commit), TemporaryDirectory() as temp:
+                scene = Scene(temp)
+                scene.write("plan.json", json.dumps({**PLAN, "commit": commit}))
+                self.assertEqual(scene.build("--commit", "c0ffee"), 2)
+                self.assertTrue([line for line in scene.read("inventory.json")["unknown"]
+                                 if "rule graph is of" in line])
+                self.assertEqual(scene.observe(), 2)
+                self.assertTrue([line for line in scene.read("observations.json")["unknown"]
+                                 if "rule graph is of" in line])
 
 
 class BuildTests(unittest.TestCase):
@@ -369,7 +428,8 @@ class ObserveTests(unittest.TestCase):
             scene = Scene(temp)
             scene.ran("//c:bun_test", BUN_REPORT)
             scene.write("plan.json", json.dumps({
-                "schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
+                "schema": "legion.inventory.plan.v1", "commit": "c0ffee",
+                "excluded": [], "unknown": [], "targets": [
                     {"label": "//c:bun_test", "runner": "bun", "unknown": [],
                      "bun": {"directory": "packages/contracts",
                              "files": ["packages/contracts/x.test.ts"]}}]}))
@@ -559,7 +619,7 @@ class HarnessRunTests(unittest.TestCase):
         entry = {"label": HARNESS, "runner": "target", "unknown": [], "shards": 0,
                  "executable": executable}
         (root / "plan.json").write_text(json.dumps(
-            {"schema": "legion.inventory.plan.v1", "targets": [entry], "excluded": [],
+            {"schema": "legion.inventory.plan.v1", "commit": "c0ffee", "targets": [entry], "excluded": [],
              "restricted": [], "unknown": []}))
         for name in ("census.jsonl", "cases.jsonl"):
             (root / name).write_text("")

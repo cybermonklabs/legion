@@ -7,7 +7,9 @@ target's come from the uncached run and the literal rows of the files it runs.
 
 The run the inventory is made from is held to the rule a run under test is held to, by the same
 reader (`inventory.outcomes`): an expected test it did not end leaves its target UNKNOWN, since the
-subtests that test would have named are in no list.
+subtests that test would have named are in no list. It is held to one rule more. It is evidence for
+the names a target computes only where it finished computing them, so each of its test actions must
+have passed.
 """
 
 import json
@@ -97,14 +99,17 @@ class Run:
         self.targets = evidence.read_targets(bep, testlogs, directories) if bep else {}
         self.view = {label: outcomes.outcomes(row, graph_named=label not in reporting)
                      for label, (row, _) in self.targets.items()}
+        self.answers = outcomes.fresh([row for row, _ in self.targets.values()], self.view)
 
     def of(self, label, unknown):
-        """What the run says of the names of one target, by run number, with what is unread of it
-        added to `unknown`."""
+        """What the run says of the names of one target, by run number, with what is unread of it,
+        and why it is no evidence for the names the target computes, added to `unknown`."""
         if label not in self.targets:
             unknown.append(f"{label}: no uncached run report under {self.testlogs}")
             return {}
-        unknown.extend(self.targets[label][1])
+        row, unread = self.targets[label]
+        unknown.extend(unread)
+        unknown.extend(f"{label}: {line}" for line in outcomes.unpassed(row))
         return self.view[label]
 
     def writers(self, label):
@@ -183,7 +188,7 @@ def _hold_run(label, tests, found, skips, run, unknown):
                 reason = outcome.detail
             elif condition is None:
                 reason = "reported it skipped with no configuration that makes it run"
-            elif outcomes.ended_in(name, label, condition["runs_in"], run.view):
+            elif outcomes.ended_in(name, label, condition["runs_in"], run.answers):
                 continue
             elif condition["runs_in"]:
                 reason = (f"skipped it, and {', '.join(condition['runs_in'])}, which its "
@@ -436,6 +441,16 @@ def _bun_target(target, *, bun_rows, run, skips, skips_path, hand):
         unknown.append(f"{label}: the test wrote no report, so the report is Bazel's one case and "
                        "nothing says which of its cases ran")
         found = {}
+    # Bun reports nothing of a file that did not load, and nothing of one that computed no case.
+    # The scan of a file whose names are all literal says which cases it holds, whether it ran or
+    # not. One that names no case at all takes them from a module it imports.
+    computing = [path for path in section["files"] if path in bun_rows
+                 and (bun_rows[path].get("computedNames") or not bun_rows[path].get("staticRows"))]
+    for number, names in sorted(found.items()):
+        loaded = {json.loads(name)[0] for name in names if name.startswith("[")}
+        unknown.extend(f"{label}: {path}: run {number} of the evidence reports no case of it, so "
+                       "nothing says which cases it computes"
+                       for path in computing if path not in loaded)
     # A Bun case's identity is a JSON array, which no Go test's name is.
     run_cases = {name for name in _reported(found) if name.startswith("[")}
     hand_cases = {case for case in _hand_cases(label, hand) if case.startswith("[")}
@@ -630,6 +645,13 @@ def build(plan_doc, *, census, cases, bun_rows, lists_dir, shard_lists_dir, run_
     if excluded is None:
         unknown.append("the plan does not say which tests no full run selects, so nothing "
                        "accounts for a target the inventory holds no list for")
+    planned_at = plan_doc.get("commit")
+    if not planned_at:
+        unknown.append("the plan does not say which commit its rule graph is of, so a target "
+                       "added since would be in no list")
+    elif commit and planned_at != commit:
+        unknown.append(f"the plan's rule graph is of {planned_at} and this evidence of {commit}, "
+                       "so a target added between them would be in no list")
     evidence_run = read = None
     if bep is None:
         unknown.append("no build event file of the run that wrote the reports was given, so "
