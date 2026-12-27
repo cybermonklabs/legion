@@ -200,6 +200,7 @@ import hashlib
 import subprocess
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -237,14 +238,13 @@ def test_image_tags():
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     steps = listener["jobs"]["publish_test_images"]["steps"]
     [source] = [s["run"] for s in steps if s.get("id") == "source"]
-    [recipe_step] = [s for s in steps if s.get("id") == "postgres"]
+    [recipe_step] = [s for s in steps if s.get("id") == "recipes"]
     [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
-    assert recipe_step["env"]["RELEASE_SHA"] == publish_step["env"]["RELEASE_SHA"] == "${{ steps.source.outputs.commit }}"
-    assert publish_step["env"]["POSTGRES_REQUIRED"] == "${{ steps.postgres.outputs.required }}"
-    postgres_recipe, publish = recipe_step["run"], publish_step["run"]
+    publish = publish_step["run"]
     repo = "example/project"
     sha = "1f3c11ddba500baf7e6fb54fa53c941ff1936b91"
     old = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"
+    current = "b20773220d2e17ffa9ad8a0d576d1c478bf95008"
     digest = "sha256:" + "8" * 64
     postgres_digest = "sha256:" + "6" * 64
     index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
@@ -275,14 +275,22 @@ def test_image_tags():
                 image_archive.addfile(info, io.BytesIO(index))
     bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
     old_bazel = "6" * 40
+    packages, envoy, docker, old_docker, loadtest = [digit * 40 for digit in "789ab"]
     git_trees = {
-        sha: [("bazel", "tree", bazel)],
-        old: [("bazel", "tree", old_bazel)],
+        sha: [("bazel", "tree", bazel), ("packages", "tree", packages)],
+        old: [("bazel", "tree", old_bazel), ("packages", "tree", "c" * 40)],
+        current: [("bazel", "tree", old_bazel), ("packages", "tree", packages)],
         bazel: [("images", "tree", images)],
         old_bazel: [("images", "tree", old_images)],
         images: [("postgres", "tree", postgres_tree)],
         old_images: [("nats-hub", "tree", "0" * 40)],
         postgres_tree: [("BUILD.bazel", "blob", blob)],
+        packages: [("envoy", "tree", envoy)],
+        envoy: [("docker", "tree", docker)],
+        docker: [("loadtest.Dockerfile", "blob", loadtest)],
+        "c" * 40: [("envoy", "tree", "d" * 40)],
+        "d" * 40: [("docker", "tree", old_docker)],
+        old_docker: [("envoy.Dockerfile", "blob", "e" * 40)],
     }
     curl = work / "bin" / "curl"
     curl.write_text(f"""#!/usr/bin/env python3
@@ -295,7 +303,7 @@ base = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"
 url = sys.argv[-1]
 assert url.startswith(base), url
 sha = url.removeprefix(base)
-if sha not in trees:
+if sha not in trees or os.environ.get("UNAVAILABLE_TREE") == sha:
     sys.exit(22)
 print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
                   "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
@@ -355,24 +363,36 @@ fi
     selected = output.read_text().strip().removeprefix("commit=")
     assert selected == sha, selected
 
-    def recipe_required(commit, **overrides):
+    def recipe_requirements(commit, **overrides):
         output.unlink(missing_ok=True)
-        result = run(postgres_recipe, RELEASE_SHA=commit, **overrides)
+        calls.unlink(missing_ok=True)
+        result = run(recipe_step["run"], RELEASE_SHA=commit, **overrides)
         if result.returncode != 0:
-            assert not output.exists(), result
+            assert not output.exists() and not calls.exists(), result
             return None
-        return output.read_text().strip().removeprefix("required=")
+        results = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        step_outputs = {"source": {"commit": commit}, recipe_step["id"]: results}
+        inputs = {}
+        for name, expression in publish_step["env"].items():
+            step, key = re.fullmatch(r"\$\{\{\s*steps\.(\w+)\.outputs\.(\w+)\s*\}\}", expression).groups()
+            inputs[name] = step_outputs[step][key]
+        return inputs
 
-    required = recipe_required(selected)
-    old_required = recipe_required(old)
-    assert (required, old_required) == ("true", "false")
-    assert recipe_required("9" * 40) is None
-    assert recipe_required(selected, TRUNCATED_TREE=images) is None
+    required = recipe_requirements(selected)
+    current_required = recipe_requirements(current)
+    old_required = recipe_requirements(old)
+    assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "true"}
+    assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false"}
+    assert recipe_requirements("f" * 40) is None
+    assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
+    assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
+    assert recipe_requirements(selected, UNAVAILABLE_TREE=docker) is None
 
-    def assert_published(images, commit=selected, postgres_required=required):
+    def assert_published(images, commit=selected, requirements=required):
         calls.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
-        result = run(publish, RELEASE_SHA=commit, POSTGRES_REQUIRED=postgres_required)
+        result = run(publish, **requirements)
         assert result.returncode == 0, result.stderr
         log = calls.read_text().splitlines()
         copies = [line for line in log if line.startswith("skopeo ")]
@@ -396,24 +416,27 @@ fi
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
     assert_published(archives)
+    assert_published(archives.keys() - {"postgres-fixture"}, current, current_required)
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
     amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
-    for missing in (amd64, arm64):
-        held = work / missing.name
-        missing.rename(held)
-        partial = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required)
-        assert partial.returncode != 0 and missing.name in partial.stderr, partial.stderr
-        held.rename(missing)
-    for artifact in (amd64, arm64):
-        shutil.rmtree(artifact)
-    assert_published(archives.keys() - {"loadtest"})
+    for missing in ((amd64, arm64), (amd64,), (arm64,)):
+        for artifact in missing:
+            artifact.rename(work / artifact.name)
+        calls.unlink(missing_ok=True)
+        rejected = run(publish, **current_required)
+        assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
+        assert missing[0].name in rejected.stderr and not calls.exists(), rejected
+        for artifact in missing:
+            (work / artifact.name).rename(artifact)
     postgres = root / "oci" / archives["postgres-fixture"][0][0]
 
     def assert_no_writes(**overrides):
         calls.unlink(missing_ok=True)
-        rejected = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required, **overrides)
+        rejected = run(publish, **dict(required, **overrides))
         assert rejected.returncode != 0 and not calls.exists(), rejected
         return rejected
 
+    assert_no_writes(LOADTEST_REQUIRED="")
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
     assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
     assert_no_writes(WRONG_CONFIG_FOR="arm64")
@@ -423,8 +446,10 @@ fi
     assert postgres.name in assert_no_writes().stderr
     postgres.parent.rmdir()
     assert postgres.name in assert_no_writes().stderr
+    for artifact in (amd64, arm64):
+        shutil.rmtree(artifact)
     assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
-    wrong = run(publish, RELEASE_SHA=old, POSTGRES_REQUIRED=old_required, WORKER_DIGEST="sha256:" + "9" * 64)
+    wrong = run(publish, **old_required, WORKER_DIGEST="sha256:" + "9" * 64)
     assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
 

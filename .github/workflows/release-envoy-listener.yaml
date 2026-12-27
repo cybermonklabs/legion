@@ -236,39 +236,45 @@ jobs:
           fi
           printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
-      - name: Determine whether the selected commit has the PostgreSQL recipe
-        id: postgres
+      - name: Determine which optional images the selected commit defines
+        id: recipes
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
         run: |
           # Read only Git object metadata from this public repository, without a token.
-          tree=$RELEASE_SHA
-          for component in bazel images postgres BUILD.bazel; do
-            metadata=$(curl --fail --silent --show-error --max-time 20 \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree")
-            entry=$(jq -er --arg sha "$tree" --arg name "$component" '
-              select(.sha == $sha and .truncated == false and (.tree | type == "array"))
-              | [.tree[] | select(.path == $name)]
-              | if length == 0 then "missing"
-                elif length == 1 and (.[0].sha | test("^[0-9a-f]{40}$"))
-                then .[0] | [.type, .sha] | @tsv
-                else error("Invalid Git tree entry")
-                end
-            ' <<< "$metadata")
-            if [[ $entry == missing ]]; then
-              echo 'required=false' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            read -r kind tree <<< "$entry"
-            case "$component:$kind" in
-              BUILD.bazel:blob) ;;
-              BUILD.bazel:*) exit 1 ;;
-              *:tree) ;;
-              *) exit 1 ;;
-            esac
-          done
-          echo 'required=true' >> "$GITHUB_OUTPUT"
+          recipe_required() {
+            local tree=$RELEASE_SHA component metadata entry kind
+            while (($#)); do
+              component=$1
+              shift
+              metadata=$(curl --fail --silent --show-error --max-time 20 \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree") || return
+              entry=$(jq -er --arg sha "$tree" --arg name "$component" '
+                select(.sha == $sha and .truncated == false and (.tree | type == "array"))
+                | [.tree[] | select(.path == $name)]
+                | if length == 0 then "missing"
+                  elif length == 1 and (.[0].sha | test("^[0-9a-f]{40}$"))
+                  then .[0] | [.type, .sha] | @tsv
+                  else error("Invalid Git tree entry")
+                  end
+              ' <<< "$metadata") || return
+              if [[ $entry == missing ]]; then
+                echo false
+                return
+              fi
+              read -r kind tree <<< "$entry"
+              if (($#)); then
+                [[ $kind == tree ]] || return 1
+              else
+                [[ $kind == blob ]] || return 1
+              fi
+            done
+            echo true
+          }
+          postgres=$(recipe_required bazel images postgres BUILD.bazel)
+          loadtest=$(recipe_required packages envoy docker loadtest.Dockerfile)
+          printf 'postgres=%s\nloadtest=%s\n' "$postgres" "$loadtest" >> "$GITHUB_OUTPUT"
       # Consume only archives from the identified build run; do not check out its source.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -285,7 +291,8 @@ jobs:
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
-          POSTGRES_REQUIRED: ${{ steps.postgres.outputs.required }}
+          POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
+          LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
         run: |
           digest_of() {
             tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
@@ -326,6 +333,20 @@ jobs:
             record "$image" "$tag" "sha256:${sum%% *}"
           }
 
+          case "$LOADTEST_REQUIRED" in
+            true)
+              for arch in amd64 arm64; do
+                archive="loadtest-oci-$arch/loadtest-$arch.oci.tar"
+                if [[ ! -f "$RUNNER_TEMP/oci/$archive" ]]; then
+                  echo "::error::Missing required loadtest archive: $archive." >&2
+                  exit 1
+                fi
+              done
+              ;;
+            false) ;;
+            *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
+          esac
+
           # Validate the entire required fixture locally before writing any registry tag.
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
           postgres_source="oci:$RUNNER_TEMP/postgres-fixture-checked:fixture"
@@ -353,8 +374,7 @@ jobs:
           registry="ghcr.io/$GITHUB_REPOSITORY"
           publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
           publish_index "$registry/envoy" "$tag" envoy-image-oci envoy
-          # Older source commits produce no loadtest artifacts. A partial pair must still fail.
-          if [[ -e "$RUNNER_TEMP/oci/loadtest-oci-amd64" || -e "$RUNNER_TEMP/oci/loadtest-oci-arm64" ]]; then
+          if [[ $LOADTEST_REQUIRED == true ]]; then
             publish_index "$registry/loadtest" "$tag" loadtest-oci loadtest
           fi
           publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
