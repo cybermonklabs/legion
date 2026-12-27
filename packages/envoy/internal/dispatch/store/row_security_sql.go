@@ -25,8 +25,33 @@ type RowSecurityViewer struct {
 	Parties  string
 	Person   string
 	Session  string
+	// AllPublic yields whether the reader is a full member while no project is private, who then reads each row that
+	// names a project. It asks the settings of a request, which every login may set for itself, so a rule for another
+	// login than the requests' leaves it empty.
+	AllPublic string
 	// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
 	Anonymous bool
+}
+
+func (v RowSecurityViewer) whileAllPublic(column string) string {
+	if v.AllPublic == "" {
+		return ""
+	}
+	return "(" + column + " is not null and " + v.AllPublic + ") or "
+}
+
+// seesProject is whether the reader sees the project of a row. PostgreSQL makes a hash table of the subquery, and would
+// compare a row with each entry of an array.
+func (v RowSecurityViewer) seesProject(key string) string {
+	return v.whileAllPublic(key) + key + " in (select unnest(" + v.Projects + "))"
+}
+
+// seesProjects is whether the reader sees every project that a row lists. A null in the list stands for a project that
+// is not known, and ?& passes over it. The subquery names no column of the row, or the policy of a partitioned table
+// could not be copied onto a partition.
+func (v RowSecurityViewer) seesProjects(keys string) string {
+	return v.whileAllPublic(keys) + "((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + v.Projects + ") k) ?& " + keys +
+		" and array_position(" + keys + ", null) is null)"
 }
 
 // RowSecurityColumns describes the stored protection columns from the canonical inventory.
@@ -81,7 +106,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
 	key := column(table.KeyColumn())
-	home := key + " = any((" + viewer.Projects + ")::text[])"
+	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
 		owner, parties := column("owner"), column(table.PartiesColumn())
 		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
@@ -119,9 +144,9 @@ func RowSecurityTargetPredicate(classes RowSecurityList, name, alias string, vie
 }
 
 func rowSecurityTargetPredicate(target string, eachTarget bool, column func(string) string, viewer RowSecurityViewer) string {
-	guard := target + " = '' or " + target + " = any((" + viewer.Projects + ")::text[])"
+	guard := target + " = '' or " + viewer.seesProject(target)
 	if eachTarget {
-		guard = target + " <@ (" + viewer.Projects + ")::text[]"
+		guard = viewer.seesProjects(target)
 	}
 	owners := "not " + column("target_owner_required") + " or (" + viewer.Open + ") or " + column("target_parties") + " && (" + viewer.Parties + ")::text[]"
 	return "((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))"
@@ -146,8 +171,8 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
-		filter + " <@ (" + viewer.Projects + ")::text[] and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
-		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + makerProject + " = any((" + viewer.Projects + ")::text[]) else " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
+		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) + " else " +
 		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
 }
 
@@ -321,11 +346,7 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 	if table.View {
 		return fmt.Sprintf("alter view %s set (security_invoker = true);\n", relation), nil
 	}
-	predicate, err := RowSecurityPredicate(classes, name, "", RowSecurityViewer{
-		Projects: "(select public.dispatch_viewer_projects())",
-		Open:     "(select public.dispatch_viewer_open())",
-		Parties:  "(select public.dispatch_viewer_parties())",
-	})
+	predicate, err := RowSecurityPredicate(classes, name, "", requestRowViewer)
 	if err != nil {
 		return "", err
 	}
@@ -345,11 +366,7 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		fmt.Fprintf(&sql, "create policy %s on %s for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
 	}
 	if name == "search_items" {
-		source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
-			Projects: "(select public.dispatch_viewer_projects())",
-			Open:     "(select public.dispatch_viewer_open())",
-			Parties:  "(select public.dispatch_viewer_parties())",
-		})
+		source, err := RowSecuritySourcePredicate(classes, name, "s", requestRowViewer)
 		if err != nil {
 			return "", err
 		}

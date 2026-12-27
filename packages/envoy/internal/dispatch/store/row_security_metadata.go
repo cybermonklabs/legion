@@ -68,11 +68,7 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
-	predicate, err := RowSecurityPredicate(classes, table, "", RowSecurityViewer{
-		Projects: "(select public.dispatch_viewer_projects())",
-		Open:     "(select public.dispatch_viewer_open())",
-		Parties:  "(select public.dispatch_viewer_parties())",
-	})
+	predicate, err := RowSecurityPredicate(classes, table, "", requestRowViewer)
 	if err != nil {
 		return RowSecurityMetadata{}, err
 	}
@@ -156,13 +152,9 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 }
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
-	readPolicy := searchRecordPredicate("", RowSecurityViewer{
-		Projects: "(select public.dispatch_viewer_projects())",
-		Open:     "(select public.dispatch_viewer_open())",
-		Parties:  "(select public.dispatch_viewer_parties())",
-		Person:   "(select public.dispatch_viewer_person())",
-		Session:  "(select public.dispatch_viewer_session())",
-	})
+	reader := requestRowViewer
+	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
+	readPolicy := searchRecordPredicate("", reader)
 	complete := `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
 		` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null` +
 		` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`
