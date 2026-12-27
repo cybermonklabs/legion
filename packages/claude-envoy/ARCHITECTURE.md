@@ -32,6 +32,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   An abort during the start closes the session's records at once; after the start only `shutdown` closes them, once it has given the last saves their time.
 
 - Claude's host-record file and transcript retain their original session binding across a restart.
+  A session keeps host records only when it is served under its transcript's ID, since they find a message's row by that ID.
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.

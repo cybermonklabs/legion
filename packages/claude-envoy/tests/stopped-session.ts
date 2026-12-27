@@ -23,6 +23,7 @@ import { claudeRowText } from "../src/claude-rows"
 import {
   attributeModRow,
   type ChannelSessionOptions,
+  claudeTurnStopParts,
   startChannelSession,
   terminalNotifier,
   userTurnDispatchClient,
@@ -491,6 +492,7 @@ export async function claudeProcess(
         },
       },
     }),
+    claudeTurnStopParts,
   )
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {

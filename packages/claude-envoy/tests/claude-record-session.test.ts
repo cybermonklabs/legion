@@ -3,7 +3,11 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { ClaudeKeeper } from "../src/claude-keeper"
-import { type ChannelSessionOptions, startChannelSession } from "../src/envoy-channel-server"
+import {
+  type ChannelSessionOptions,
+  claudeTurnStopParts,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -277,6 +281,7 @@ test("a person's message that comes before the terminal's mod connects waits for
         },
       },
     }),
+    claudeTurnStopParts,
   )
   try {
     nats.emitRelay(FIRST, {
