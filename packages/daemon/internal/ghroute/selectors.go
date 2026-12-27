@@ -1,6 +1,7 @@
 package ghroute
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -451,6 +452,9 @@ func (s *selectors) fromWorkingDirectory(remotes func() ([]Remote, error), honou
 		advice = "name it in the endpoint, repos/<owner>/<repo>/…"
 	}
 	listed, err := remotes()
+	if errors.As(err, new(*NotStarted)) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("cannot tell which repository the command targets: the working directory's git remotes, from which gh takes the command's own repository, cannot be read (%v), so it sends no token; %s", err, advice)
 	}
