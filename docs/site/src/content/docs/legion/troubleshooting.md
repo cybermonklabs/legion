@@ -987,8 +987,14 @@ failures is an hour old (the line `supervise: this claim's launches failed launc
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
 to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
-out`). An architect's claim never fails this way: past each budget it is launched again, and only
-the hour of failed launches spaces its tries:
+out`). An architect's claim never fails this way, nor for a system prompt too large for its
+launcher's start frame or a GitHub token not minted within the hour: past each budget it is launched
+again, each such launch counts as a failed launch, and only the hour of failed launches spaces its
+tries. Each time a child issue's architect reaches the limit a worker fails at, the architect of the
+parent issue is told once with a `worker-died` notice, which is dropped unsent once the child's
+architect has run again or been stopped (`supervise: an architect reached the limit a worker fails
+at`); a root's architect tells nobody, and its failures stay on its issue. A session name the claim
+does not hold still fails an architect:
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
@@ -1570,7 +1576,7 @@ An architect whose plugin was built before the daemon API contract entry that ad
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+A root's architect that fails at its acceptance is started again the same way. The `worker-died`, with its failure record, stays on the root for the architect's next session, and tells that session to ask whether to park the root where it fails at each start for a cause that stays. The controller is not told.
 
 ## Which role made a commit
 
