@@ -20,17 +20,18 @@ body: |-
   entry execution refuses the measured window by entry name; missing guard metadata fails closed.
   An empty coverage block contributes one unit for each execution rather than disappearing.
   Every byte the runtime's map hasher hashes counts once, whether a map, `sync.Map`,
-  `hash/maphash` or another caller reaches it.
-  The runtime's own allocation, growth and profiling copies and zeroing, and a growing
-  map's rehash of the keys it already holds, remain bounded by allocated bytes
-  instead. This includes only the fresh allocation in
-  `bytes.growSlice`; its subsequent copy and all explicit or reused-capacity clears
-  stay counted. The statement reader adds no allocation or work to its own window.
+  `hash/maphash` or another caller reaches it, including rehashes during map growth.
+  Float32 and float64 zero and NaN hashes count their widths without changing their
+  results or randomness; array and struct visits in map-key error checks count as map steps.
+  The runtime's own allocation, growth and profiling copies and zeroing remain bounded by
+  allocated bytes instead, not the hashing of held keys. This includes only the fresh
+  allocation in `bytes.growSlice`; its subsequent copy and all explicit or reused-capacity
+  clears stay counted. The statement reader adds no allocation or work to its own window.
   Each growth leaf bounds every count with its existing growth limit. A comparison
   fails when the busiest raw coverage count at the smaller size, multiplied by the
   square of the input growth, reaches 2^32. The build refuses missing or changed
-  runtime rune-counting, goroutine-start, map-hash adapter, equality and coverage hooks
-  instead of silently returning zero counts.
+  runtime rune-counting, goroutine-start, float-hash branch, map-hash adapter, equality and
+  coverage hooks instead of silently returning zero counts.
 time: 2026-12-23T02:00:00Z
 custom:
     Issue: INFRA-8087

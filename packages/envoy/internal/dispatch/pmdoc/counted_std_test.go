@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"maps"
+	"math"
 	"math/big"
 	"os"
 	"path"
@@ -231,7 +232,7 @@ var uncountedStd = map[string]string{
 	"internal/runtime/exithook":      "runs registered hooks at process exit, after every window",
 	"internal/runtime/gc":            "allocator size classes and heap layout, which bytes allocated bound",
 	"internal/runtime/gc/scan":       "the collector's heap scan, which the window disables",
-	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits and every byte the runtime map hasher hashes, for a map or any other caller; its allocation and growth, rehash included, stay in bytes allocated",
+	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits, array and struct visits while checking keys, and every byte the runtime map hasher hashes, including growth rehashes and other callers; allocated bytes bound only table storage allocation and copying",
 	"internal/runtime/math":          "computes on fixed-width machine words",
 	"internal/runtime/pprof/label":   "NewSet keeps the caller's label slice without walking it",
 	"internal/runtime/sys":           "compiler intrinsics on one machine word a call",
@@ -372,8 +373,9 @@ func countedStdToolchain(t *testing.T, dir string) (countedToolchain, error) {
 }
 
 const (
-	stdCheckMode  = "std-check"
-	stdCheckBytes = 1001
+	stdCheckMode          = "std-check"
+	stdCheckBytes         = 1001
+	stdCheckSmallMapSlots = 8
 )
 
 const (
@@ -568,6 +570,21 @@ func stdCheckEqual(a, b string) bool { return a == b }
 //go:noinline
 func stdCheckLess(a, b string) bool { return a < b }
 
+type stdCheckFloat32Key struct {
+	floats [3]float32
+	text   string
+}
+
+type stdCheckFloat64Key struct {
+	floats [3]float64
+	text   string
+}
+
+type stdCheckWalkKey struct {
+	array [3]any
+	value any
+}
+
 type stdCheckWork struct {
 	text, other, differs, lookup string
 	textBytes, otherBytes, same  []byte
@@ -583,6 +600,16 @@ type stdCheckWork struct {
 	boxedLookup                  any
 	seed                         maphash.Seed
 	flags                        []int
+	fast32                       map[uint32]int
+	fast64                       map[uint64]int
+	boxed32, boxed64             any
+	float32s                     map[stdCheckFloat32Key]int
+	float64s                     map[stdCheckFloat64Key]int
+	float32Key, nan32Key         stdCheckFloat32Key
+	float64Key, nan64Key         stdCheckFloat64Key
+	boxedNaN32, boxedNaN64       any
+	walkKey                      stdCheckWalkKey
+	nilWalk, emptyWalk           map[stdCheckWalkKey]int
 }
 
 func newStdCheckWork() *stdCheckWork {
@@ -601,20 +628,35 @@ func newStdCheckWork() *stdCheckWork {
 		seed:    maphash.MakeSeed(),
 		flags:   make([]int, stdCheckBytes),
 	}
+	w.fast32, w.fast64 = map[uint32]int{}, map[uint64]int{}
+	w.float32s, w.float64s = map[stdCheckFloat32Key]int{}, map[stdCheckFloat64Key]int{}
+	w.emptyWalk = map[stdCheckWalkKey]int{}
 	w.differs = "b" + w.text[1:]
 	w.textBytes, w.otherBytes, w.same = []byte(w.text), []byte(w.other), []byte(w.text)
 	w.flags[len(w.flags)-1] = 7
 	w.boxedLookup = w.lookup
-	// The first Load builds the trie's root, an allocation a measured lookup would count.
 	w.indirect.Load(w.boxedLookup)
-	// A small map holds eight keys in one group, so a ninth grows it to a table that rehashes them.
-	for i := range 8 {
+	for i := range stdCheckSmallMapSlots {
 		w.growing[strconv.Itoa(i)] = i
 	}
 	for i := range 64 {
 		w.table[strconv.Itoa(i)] = i
 		w.boxed[strconv.Itoa(i)] = i
+		w.fast32[uint32(i)] = i
+		w.fast64[uint64(i)] = i
 	}
+	w.boxed32, w.boxed64 = uint32(7), uint64(7)
+	w.boxed[w.boxed32], w.boxed[w.boxed64] = 7, 7
+	w.float32Key = stdCheckFloat32Key{floats: [3]float32{0, 1, 2}, text: w.lookup}
+	w.float64Key = stdCheckFloat64Key{floats: [3]float64{0, 1, 2}, text: w.lookup}
+	w.float32s[w.float32Key], w.float64s[w.float64Key] = 7, 7
+	w.float32Key.floats[0] = math.Float32frombits(1 << 31)
+	w.float64Key.floats[0] = math.Float64frombits(1 << 63)
+	w.nan32Key = stdCheckFloat32Key{floats: w.float32Key.floats, text: w.float32Key.text}
+	w.nan64Key = stdCheckFloat64Key{floats: w.float64Key.floats, text: w.float64Key.text}
+	w.nan32Key.floats[1], w.nan64Key.floats[1] = float32(math.NaN()), math.NaN()
+	w.boxedNaN32, w.boxedNaN64 = w.nan32Key, w.nan64Key
+	w.walkKey = stdCheckWalkKey{array: [3]any{uint32(1), uint64(2), w.lookup}}
 	return w
 }
 
@@ -637,8 +679,20 @@ func (w *stdCheckWork) steps() []stdCheckStep {
 		{name: "a lookup that misses a map", do: func() { _, held = w.table[w.lookup] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
 		{name: "a generic array key lookup", do: func() { value = w.generic[w.key] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdCompared: 32, stdMapSteps: 1, stdMapHashed: 32}, minMapSteps: true},
 		{name: "an interface key lookup that misses a map", do: func() { _, held = w.boxed[w.boxedLookup] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "a fast32 key lookup", do: func() { value = w.fast32[7] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdMapSteps: 1, stdMapHashed: 4}, minMapSteps: true},
+		{name: "a fast64 key lookup", do: func() { value = w.fast64[7] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdMapSteps: 1, stdMapHashed: 8}, minMapSteps: true},
+		{name: "an interface uint32 key lookup", do: func() { value = w.boxed[w.boxed32] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdMapSteps: 1, stdMapHashed: 4}, minMapSteps: true},
+		{name: "an interface uint64 key lookup", do: func() { value = w.boxed[w.boxed64] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdMapSteps: 1, stdMapHashed: 8}, minMapSteps: true},
+		{name: "a composite float32 key lookup with signed zero", do: func() { value, held = w.float32s[w.float32Key] }, answer: func() string { return strconv.Itoa(value) + ":" + strconv.FormatBool(held) }, wantAnswer: "7:true", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 12}, minMapSteps: true},
+		{name: "a composite float64 key lookup with signed zero", do: func() { value, held = w.float64s[w.float64Key] }, answer: func() string { return strconv.Itoa(value) + ":" + strconv.FormatBool(held) }, wantAnswer: "7:true", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 24}, minMapSteps: true},
+		{name: "a composite float32 key lookup with NaN", do: func() { _, held = w.float32s[w.nan32Key] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 12}, minMapSteps: true},
+		{name: "a composite float64 key lookup with NaN", do: func() { _, held = w.float64s[w.nan64Key] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 24}, minMapSteps: true},
+		{name: "an interface composite float32 key lookup with NaN", do: func() { _, held = w.boxed[w.boxedNaN32] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 12}, minMapSteps: true},
+		{name: "an interface composite float64 key lookup with NaN", do: func() { _, held = w.boxed[w.boxedNaN64] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + 24}, minMapSteps: true},
+		{name: "a nonpanicking composite key lookup in a nil map", do: func() { _, held = w.nilWalk[w.walkKey] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 6}},
+		{name: "a nonpanicking composite key delete in an empty map", do: func() { delete(w.emptyWalk, w.walkKey) }, answer: func() string { return strconv.Itoa(len(w.emptyWalk)) }, wantAnswer: "0", want: [7]uint64{stdMapSteps: 5}},
 		{name: "a lookup that misses a sync.Map", do: func() { _, held = w.indirect.Load(w.boxedLookup) }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapHashed: stdCheckBytes}, minMapSteps: true},
-		{name: "an insert that grows a small map", do: func() { w.growing[w.lookup] = 7 }, answer: func() string { return strconv.Itoa(len(w.growing)) }, wantAnswer: "9", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "an insert that grows a small map", do: func() { w.growing[w.lookup] = 7 }, answer: func() string { return strconv.Itoa(len(w.growing)) }, wantAnswer: strconv.Itoa(stdCheckSmallMapSlots + 1), want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes + stdCheckSmallMapSlots}, minMapSteps: true},
 		{name: "maphash.String", do: func() { sum = maphash.String(w.seed, w.lookup) }, answer: func() string {
 			var written maphash.Hash
 			written.SetSeed(w.seed)

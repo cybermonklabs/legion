@@ -45,14 +45,8 @@ var runtimeUserWork = map[string]bool{
 	"reflect_typedmemclrpartial": true,
 }
 
-// mapAllocation names the map functions whose work allocated bytes bound: their loops count no
-// steps, and their rehash of the keys a growing map already holds charges no hashed bytes.
-var mapAllocation = map[string]bool{"NewMap": true, "newTable": true, "reset": true, "replaceTable": true, "installTableSplit": true, "growToTable": true, "split": true, "grow": true, "clone": true, "Clone": true, "cloneGroup": true, "mapKeyError": true, "mapKeyError2": true}
+var mapAllocation = map[string]bool{"NewMap": true, "newTable": true, "reset": true, "replaceTable": true, "installTableSplit": true, "growToTable": true, "split": true, "grow": true, "clone": true, "Clone": true, "cloneGroup": true}
 
-// Every runtime hasher but a map's fast paths reaches the memHash leaves (memHashAES,
-// memHashFallback and their 32- and 64-bit forms) through the adapters of memhash_aes.go and
-// memhash_noaes.go. The overlay charges hashed bytes at each leaf call, so adapters of another
-// shape could charge a key twice or not at all.
 const mapHashAESAdapters = `package maps
 func MemHash(p unsafe.Pointer, h, s uintptr) uintptr {
 	if UseAeshash {
@@ -124,6 +118,53 @@ func countrunes(s string) int {
 		return fmt.Errorf("runtime/proc.go has no newproc1 of the shape the counted overlay knows")
 	}
 	s.change(set, spawn.Body.Lbrace+1, spawn.Body.Lbrace+1, "\nif callergp != nil && callergp.pmdocCounting && !pmdocRuntimeCaller(callerpc) { callergp.pmdocWork[6]++ };\n")
+
+	const floatShape = `package runtime
+func f32hash(p unsafe.Pointer, h uintptr) uintptr {
+	f := *(*float32)(p)
+	switch {
+	case f == 0:
+		return trimHash(c1 * (c0 ^ h))
+	case f != f:
+		return trimHash(c1 * (c0 ^ h ^ uintptr(rand())))
+	default:
+		return memhash(p, h, 4)
+	}
+}
+func f64hash(p unsafe.Pointer, h uintptr) uintptr {
+	f := *(*float64)(p)
+	switch {
+	case f == 0:
+		return trimHash(c1 * (c0 ^ h))
+	case f != f:
+		return trimHash(c1 * (c0 ^ h ^ uintptr(rand())))
+	default:
+		return memhash(p, h, 8)
+	}
+}`
+	s, set, file, err = open("runtime/alg.go")
+	if err != nil {
+		return err
+	}
+	known, err = parser.ParseFile(token.NewFileSet(), "float hashes", floatShape, parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	have, shapes := declarations(file), declarations(known)
+	for _, hook := range []struct {
+		name  string
+		bytes string
+	}{{"f32hash", "4"}, {"f64hash", "8"}} {
+		want := shapes[hook.name].(*ast.FuncDecl)
+		fn, ok := have[hook.name].(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil || syntax(fn.Type) != syntax(want.Type) || syntax(fn.Body) != syntax(want.Body) {
+			return fmt.Errorf("runtime/alg.go has no %s of the shape the counted overlay knows", hook.name)
+		}
+		for _, branch := range fn.Body.List[1].(*ast.SwitchStmt).Body.List[:2] {
+			clause := branch.(*ast.CaseClause)
+			s.change(set, clause.Colon+1, clause.Colon+1, "\npmdocCountedMapWork(0, "+hook.bytes+");\n")
+		}
+	}
 	return nil
 }
 
@@ -316,15 +357,6 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 				continue
 			}
 			if mapAllocation[fn.Name.Name] {
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						if fun, ok := call.Fun.(*ast.SelectorExpr); ok && fun.Sel.Name == "Hasher" {
-							s.change(set, call.Pos(), call.Pos(), "pmdocMapRehash(")
-							s.change(set, call.Lparen, call.Lparen+1, ", ")
-						}
-					}
-					return true
-				})
 				continue
 			}
 			if strings.HasPrefix(fn.Name.Name, "runtime_map") {
@@ -520,15 +552,6 @@ func pmdocCountedMapWork(steps, hashed uintptr) {
 	}
 }
 
-//go:linkname pmdocCountedMapRehash
-func pmdocCountedMapRehash(hasher func(unsafe.Pointer, uintptr) uintptr, key unsafe.Pointer, seed uintptr) uintptr {
-	gp := getg()
-	hashed := gp.pmdocWork[5]
-	hash := hasher(key, seed)
-	gp.pmdocWork[5] = hashed
-	return hash
-}
-
 //go:linkname pmdocCountedMapCleared
 //go:nosplit
 func pmdocCountedMapCleared(n uintptr) {
@@ -540,16 +563,13 @@ func pmdocCountedMapCleared(n uintptr) {
 
 const mapCountedSource = `package maps
 
-import "unsafe"
+import _ "unsafe"
 
 //go:linkname pmdocMapWork runtime.pmdocCountedMapWork
 func pmdocMapWork(steps, hashed uintptr)
 
 //go:linkname pmdocMapCleared runtime.pmdocCountedMapCleared
 func pmdocMapCleared(n uintptr)
-
-//go:linkname pmdocMapRehash runtime.pmdocCountedMapRehash
-func pmdocMapRehash(hasher func(unsafe.Pointer, uintptr) uintptr, key unsafe.Pointer, seed uintptr) uintptr
 
 func pmdocHash(n, hash uintptr) uintptr {
 	pmdocMapWork(0, n)

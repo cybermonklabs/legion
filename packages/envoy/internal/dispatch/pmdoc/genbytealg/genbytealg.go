@@ -10,13 +10,19 @@
 // The overlay also counts the builtins' work where the compiler sends it: the bytes copy and
 // append move (runtime.memmove), the bytes == inspects up to the first word that differs
 // (runtime.memequal, in Go), the bytes clear zeroes (runtime.memclrNoHeapPointers), the groups,
-// slots and calls of each map operation, and each byte the runtime map hasher hashes, once,
-// whether a map, sync.Map, hash/maphash or another caller reaches it (internal/runtime/maps).
+// slots and calls of each map operation, array and struct visits while checking keys, and each
+// byte the runtime map hasher hashes, once, whether a map, sync.Map, hash/maphash or another
+// caller reaches it. Rehashing held keys during map growth counts at the same hash leaves.
 // Each count is a field of the goroutine that does the work, which only that goroutine starts,
 // reads and stops; the runtime's own copies and zeroing for allocation, growth, collection and
-// profiling go to entries that count nothing, and a growing map's rehash takes back its bytes.
-// The exact nil append that allocates bytes.growSlice's buffer also runs in that allocation
-// path; its subsequent copy and explicit clears stay counted.
+// profiling go to entries that count nothing. Allocated bytes bound table storage allocation
+// and copying, not hashing. The exact nil append that allocates bytes.growSlice's buffer also
+// runs in that allocation path; its subsequent copy and explicit clears stay counted.
+//
+// Runtime hash adapters must keep the known shape that reaches one memHash leaf per call;
+// the overlay refuses unknown shapes to prevent missing or doubled charges. The zero and NaN
+// branches of runtime.f32hash and runtime.f64hash bypass those leaves, so shape-checked hooks
+// charge their widths there. Their default branches already reach memhash and count there.
 //
 // An uninstrumented internal/coverage/cfile reader measures process-wide standard-library
 // statement growth inside the operation window. It prepares metadata, weights, package IDs and
