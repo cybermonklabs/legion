@@ -147,6 +147,7 @@ describe("the dispatch command surface", () => {
 
   test("config help and error metadata name only accepted flags", () => {
     expect([...commandFlags("dispatch_config")].sort()).toEqual([
+      "--deadline-at",
       "--dry-run",
       "--help",
       "--project",

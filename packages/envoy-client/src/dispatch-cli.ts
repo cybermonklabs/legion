@@ -10,6 +10,7 @@ import {
   commandName,
   commandNamePattern,
   commandsHelp,
+  deadlineAtGiven,
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
@@ -23,7 +24,7 @@ import {
   withinDeadline,
 } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
-import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { DEADLINE_PASSED, OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
   callDispatch,
@@ -379,6 +380,11 @@ export async function runDispatchCli(
   }
 
   const job = isJobResult(argv);
+  const given = job ? undefined : deadlineAtGiven(argv);
+  if (given !== undefined) {
+    const late = deadlineAtRefusal(commandName(given.tool), given.deadlineAt, Date.now());
+    if (late?.code === DEADLINE_PASSED) return refuse(late.text, late.code, given.tool);
+  }
   let parsed: ParsedCommand;
   try {
     parsed = parseCommand(argv, io);
@@ -698,8 +704,12 @@ export async function runDispatchCli(
             : seconds % 60 === 0
               ? `${minutes} min`
               : `${minutes} min ${seconds % 60} s`;
+        const waits = `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome.`;
+        const finishes = `Dispatch finishes ${finishedWriteText(toldRunning)} either way`;
         io.stderr(
-          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+          key === idempotencyKey
+            ? `${waits} ${finishes}, and if this command is stopped, the same command run again under --idempotency-key ${key}, from the same directory, machine and session, returns its outcome while Dispatch keeps the key.\n`
+            : `${waits} Do not stop it: ${finishes}, and a stopped command cannot tell whether it landed.\n`
         );
       },
     });

@@ -111,6 +111,7 @@ It carries the write's key as `key` and the last safe error as `last` and `cause
 It is deliberately not a `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
 Without `running`, the message gives the last answer, attempt count and possible effect.
 It says to read the write back before a new command sends a new key.
+Under a key its caller gave (`dispatch comment --idempotency-key`) it says instead that the same command run again under that key, from the same directory, machine and session, returns the first attempt's outcome while Dispatch keeps the key (`callerKey`).
 When a deadline ends the wait for a write that Dispatch is, or may be, still running, the error carries `running`.
 Its `running.told` is true when Dispatch answered `409 KEY_IN_FLIGHT`, and false when the run is inferred from silence.
 The message then says to collect the outcome with the same request under the same `Idempotency-Key`, not a new-key command.
@@ -158,7 +159,7 @@ So an answer that names this call's key back is Dispatch's word about this write
 A landing needs that key.
 The client takes a write as made, with its answer gone, only from an answer that names the call's key back.
 The rule is the same for a 2xx and for a `409 KEY_COMMITTED` (`#missingWriteAnswer`).
-A key that a caller gives is the call's key: `docEdit` and the upload of a project's document take one.
+A key that a caller gives is the call's key: `docEdit`, the upload of a project's document and `comment`, which `dispatch comment --idempotency-key` gives, take one.
 An empty key names no request, so no answer names it back, and an answer that names no key is no landing of it.
 
 A write that Dispatch made and whose answer is gone is a `DispatchWriteLandedError`, with `code`, a `DispatchLandedCode`, and `status`.

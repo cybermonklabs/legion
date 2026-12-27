@@ -11,11 +11,12 @@ import { bearerCredential } from "../bearer";
 import { commandFlags, commandHelp, parseCommand } from "../dispatch-command";
 import { runDispatchCli } from "../dispatch-cli";
 import {
+  askOnceWithinDryRun,
   deadlineAtRefusal,
   dispatchClientFor,
   LONGEST_DEADLINE_MS,
 } from "../dispatch-commands/context";
-import { DEADLINE_PASSED, REFUSED, USAGE } from "../dispatch-commands/exit-codes";
+import { DEADLINE_PASSED, OK, REFUSED, USAGE } from "../dispatch-commands/exit-codes";
 import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("dispatch-deadline-at");
@@ -25,6 +26,9 @@ const COMMENT_PATH = "/api/v1/issues/DSP-1/comments";
 const ISSUES_PATH = "/api/v1/issues";
 const COMMENT = ["comment", "--issue", "DSP-1", "--body", "Over to you."] as const;
 const READ = ["api", "--path", ISSUES_PATH] as const;
+const ROUND_TRIP = "/api/v1/markdown/round-trip";
+const UPLOAD = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--content-file"] as const;
+const NOTES = "# Notes\n\n* one\n";
 const AT = 1_798_331_100_000;
 const CUT_JSON = '{"issues": [{"key": "DSP-1"';
 const WHOAMI = { session: "ses-1", owner: null, project: "DSP" };
@@ -37,6 +41,11 @@ const noFiles = {
 interface Ran {
   readonly code: number;
   readonly stdout: string;
+  readonly stderr: string;
+}
+
+function notFound(call: FakeDispatchCall): Response {
+  return Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 });
 }
 
 function tokenEnvironment(stateDir: string): Record<string, string> {
@@ -50,9 +59,18 @@ function tokenEnvironment(stateDir: string): Record<string, string> {
   };
 }
 
+function hostlessEnvironment(stateDir: string): Record<string, string> {
+  return {
+    HOME: stateDir,
+    DISPATCH_SESSION_ID: "ses-1",
+    DISPATCH_URL,
+    DISPATCH_TOKEN: TOKEN,
+  };
+}
+
 function brokerEnvironment(stateDir: string): Record<string, string> {
   const tokenFile = join(stateDir, "projected-token");
-  writeFileSync(tokenFile, fixtureSecret("projected"));
+  writeFileSync(tokenFile, fixtureSecret("proj"));
   return {
     HOME: stateDir,
     DISPATCH_HOST: "omp",
@@ -69,20 +87,24 @@ async function run(
   argv: readonly string[],
   stateDir: string,
   env: Readonly<Record<string, string>>,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  readText: (path: string) => string = (path) => readFileSync(path, "utf-8")
 ): Promise<Ran> {
   resetAdviceMemory();
   let stdout = "";
+  let stderr = "";
   const code = await runDispatchCli(argv, env, {
     stdout: (text) => {
       stdout += text;
     },
-    stderr: () => {},
-    readText: (path) => readFileSync(path, "utf-8"),
+    stderr: (text) => {
+      stderr += text;
+    },
+    readText,
     cwd: stateDir,
     fetchImpl,
   });
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 function cutBody(signal: AbortSignal | undefined): ReadableStream<Uint8Array> {
@@ -198,6 +220,163 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     expect(dispatch.calls).toEqual([]);
   });
 
+  test.each([
+    ["stdin", "-"],
+    ["a file", "body.md"],
+  ] as const)("a deadline already past is refused before the command reads %s for a flag", async (_label, path) => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch();
+    const read: string[] = [];
+    const ran = await run(
+      ["comment", "--issue", "DSP-1", "--body-file", path, "--deadline-at", String(Date.now() - 60_000)],
+      stateDir,
+      tokenEnvironment(stateDir),
+      dispatch.fetchImpl,
+      (named) => {
+        read.push(named);
+        return "Over to you.";
+      }
+    );
+    expect(ran.code, ran.stdout).toBe(DEADLINE_PASSED);
+    expect(ran.stdout).toStartWith("dispatch comment was not called: its deadline, --deadline-at ");
+    expect(read).toEqual([]);
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  test("a malformed --deadline-at stays the parse's usage refusal", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch();
+    const ran = await run(
+      [...COMMENT, "--deadline-at", "soon"],
+      stateDir,
+      tokenEnvironment(stateDir),
+      dispatch.fetchImpl
+    );
+    expect(ran.code, ran.stdout).toBe(USAGE);
+    expect(ran.stdout).toContain(
+      '--deadline-at takes a time in milliseconds since the Unix epoch, a whole number above 0, not "soon"'
+    );
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  test("the client of dispatch api with no host ends at the command's deadline", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => (call.url.pathname === ISSUES_PATH ? hang(call.signal) : notFound(call)),
+    });
+    const reads = (): FakeDispatchCall[] =>
+      dispatch.calls.filter((call) => call.url.pathname === ISSUES_PATH);
+    let ended: Ran | undefined;
+    jest.useFakeTimers();
+    try {
+      const deadlineAt = Date.now() + 1_000;
+      const call = run(
+        [...READ, "--deadline-at", String(deadlineAt)],
+        stateDir,
+        hostlessEnvironment(stateDir),
+        dispatch.fetchImpl
+      ).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the read to go out", () => reads().length === 1);
+      jest.advanceTimersByTime(999);
+      await turn();
+      expect(ended).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the command to end at its deadline", () => ended !== undefined);
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(REFUSED);
+    expect(reads()).toHaveLength(1);
+    expect((reads()[0]?.signal?.reason as Error | undefined)?.name).toBe("TimeoutError");
+  });
+
+  test("the dry run's own client ends at the command's deadline, before the dry run's 5 s bound", async () => {
+    const stateDir = makeDirectory();
+    const notes = join(stateDir, "notes.md");
+    writeFileSync(notes, NOTES);
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        if (call.url.pathname === "/api/v1/whoami") return Response.json(WHOAMI);
+        if (call.method === "POST" && call.url.pathname === ROUND_TRIP) return hang(call.signal);
+        return notFound(call);
+      },
+    });
+    const roundTrips = (): FakeDispatchCall[] =>
+      dispatch.calls.filter((call) => call.url.pathname === ROUND_TRIP);
+    let ended: Ran | undefined;
+    jest.useFakeTimers();
+    try {
+      const deadlineAt = Date.now() + 1_000;
+      const call = run(
+        [...UPLOAD, notes, "--dry-run", "--deadline-at", String(deadlineAt)],
+        stateDir,
+        tokenEnvironment(stateDir),
+        dispatch.fetchImpl
+      ).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the dry run's question to Dispatch", () => roundTrips().length === 1);
+      jest.advanceTimersByTime(999);
+      await turn();
+      expect(ended).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the dry run to end at the command's deadline", () => ended !== undefined);
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(OK);
+    expect(ended?.stdout).toBe(
+      `${JSON.stringify({ issue: "DSP-1", name: "notes.md", content: NOTES }, null, 2)}\n`
+    );
+    expect(ended?.stderr).toContain("the dry run could not ask Dispatch about the text");
+    expect(roundTrips()).toHaveLength(1);
+    expect((roundTrips()[0]?.signal?.reason as Error | undefined)?.name).toBe("TimeoutError");
+  });
+
+  test("a client's own smaller bound stays under the deadline, and a larger one is cut to the time left", async () => {
+    const sooner: AbortSignal[] = [];
+    const later: AbortSignal[] = [];
+    const hanging = (signals: AbortSignal[]): typeof fetch =>
+      (async (_input: string | URL | Request, init?: RequestInit) => {
+        const signal = init?.signal ?? undefined;
+        if (signal === undefined) throw new Error("a Dispatch request went out with no signal");
+        signals.push(signal);
+        return await hang(signal);
+      }) as typeof fetch;
+    const config = { url: DISPATCH_URL, credential: bearerCredential(TOKEN) };
+    jest.useFakeTimers();
+    try {
+      const own = dispatchClientFor(
+        { config, fetchImpl: hanging(sooner), deadlineAt: Date.now() + 10_000 },
+        askOnceWithinDryRun(2_000)
+      )
+        .whoami()
+        .catch(() => undefined);
+      const cut = dispatchClientFor(
+        { config, fetchImpl: hanging(later), deadlineAt: Date.now() + 1_000 },
+        askOnceWithinDryRun(20_000)
+      )
+        .whoami()
+        .catch(() => undefined);
+      await turnsUntil("both requests to go out", () => sooner.length + later.length === 2);
+      jest.advanceTimersByTime(999);
+      expect([sooner[0]?.aborted, later[0]?.aborted]).toEqual([false, false]);
+      jest.advanceTimersByTime(1);
+      expect([sooner[0]?.aborted, later[0]?.aborted]).toEqual([false, true]);
+      jest.advanceTimersByTime(999);
+      expect(sooner[0]?.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(sooner[0]?.aborted).toBe(true);
+      await Promise.all([own, cut]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a deadline that ends while a write is on the wire aborts it, and the command reports it unsettled, not posted", async () => {
     const stateDir = makeDirectory();
     const dispatch = fakeDispatchFetch({
@@ -234,6 +413,7 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     expect(ended?.code, ended?.stdout).toBe(REFUSED);
     expect(ended?.stdout).toContain("had no definitive answer when its deadline ended it");
     expect(ended?.stdout).toContain("may or may not have taken effect");
+    expect(ended?.stdout).toContain("a new command sends it under a new key");
     expect(ended?.stdout).not.toContain("Posted comment");
     expect(posts()).toHaveLength(1);
     expect((posts()[0]?.signal?.reason as Error | undefined)?.name).toBe("TimeoutError");

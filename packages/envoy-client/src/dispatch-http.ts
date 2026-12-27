@@ -321,7 +321,8 @@ export class DispatchWriteUnsettledError extends Error {
     readonly attempts: number,
     readonly key: string | undefined,
     unanswered?: string,
-    readonly running?: WriteRunning
+    readonly running?: WriteRunning,
+    readonly callerKey = false
   ) {
     let answer: string;
     let why =
@@ -348,8 +349,12 @@ export class DispatchWriteUnsettledError extends Error {
     const next =
       key === undefined
         ? ": check whether it did before retrying it."
-        : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
-          "write back before you send it again: a new command sends it under a new key.";
+        : callerKey
+          ? ". Dispatch finishes an attempt it received whatever this command does, and the " +
+            `same command run again under --idempotency-key ${key}, from the same directory, ` +
+            "machine and session, returns the first attempt's outcome while Dispatch keeps the key."
+          : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
+            "write back before you send it again: a new command sends it under a new key.";
     const bound =
       last instanceof DispatchServiceError && last.fromDispatch
         ? boundEnding(last.code, attempts, key)
@@ -822,6 +827,7 @@ interface WriteProgress {
 
 interface WriteCall {
   readonly key: string;
+  readonly callerKey: boolean;
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
@@ -1135,6 +1141,7 @@ type WriteRow = ZodType;
 interface WriteOptions {
   readonly query?: object | undefined;
   readonly key?: string | undefined;
+  readonly callerKey?: boolean | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeFirstSend?: (() => void) | undefined;
 }
@@ -2025,7 +2032,7 @@ export class DispatchClient {
       ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
       WRITE_ROWS.comment,
       input,
-      { key }
+      { key, callerKey: key !== undefined }
     );
   }
 
@@ -2841,7 +2848,10 @@ export class DispatchClient {
         also: `${names}, `,
       }),
       write.progress.sent,
-      write.key
+      write.key,
+      undefined,
+      undefined,
+      write.callerKey
     );
   }
 
@@ -2853,7 +2863,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options.key, options.callerKey === true);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3032,9 +3042,16 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined,
+    callerKey = false
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
+      callerKey,
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
@@ -3802,7 +3819,14 @@ export class DispatchClient {
       running !== undefined || answer === undefined || answer.proxy !== undefined
         ? unansweredClause(event, request, last, running)
         : undefined;
-    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered, running);
+    return new DispatchWriteUnsettledError(
+      last,
+      progress.sent,
+      write.key,
+      unanswered,
+      running,
+      write.callerKey
+    );
   }
 
   #proxyUnreachable(

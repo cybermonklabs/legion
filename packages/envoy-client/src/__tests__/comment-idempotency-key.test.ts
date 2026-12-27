@@ -6,11 +6,11 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   IDEMPOTENCY_REPLAYED_HEADER,
 } from "@legion/contracts";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
-import { keyedLayer } from "../../test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { commandHelp, parseCommand } from "../dispatch-command";
 import { runDispatchCli } from "../dispatch-cli";
 import { OK, REFUSED, USAGE } from "../dispatch-commands/exit-codes";
@@ -22,6 +22,20 @@ const KEY = "linux-2713.recovery:DSP-1.comment-1";
 const COMMENT_PATH = "/api/v1/issues/DSP-1/comments";
 const COMMENT = ["comment", "--issue", "DSP-1", "--body", "Over to you."] as const;
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const PROJECT_SPEC = {
+  id: "artifact-42",
+  issue_key: null,
+  project: "DSP",
+  ref_key: "DSP/spec",
+  slug: "spec",
+  name: "spec.md",
+  kind: "doc",
+  primary: true,
+  created_by: { kind: "session", id: "session-1" },
+  created_at: "2026-09-20T00:00:00Z",
+  versions: [],
+};
+const CALLER_KEY_NEXT = `the same command run again under --idempotency-key ${KEY}, from the same directory, machine and session`;
 const noFiles = {
   readText(): string {
     throw new Error("no file is read");
@@ -31,6 +45,7 @@ const noFiles = {
 interface Ran {
   readonly code: number;
   readonly stdout: string;
+  readonly stderr: string;
 }
 
 function posted(id: string) {
@@ -54,6 +69,7 @@ async function run(
 ): Promise<Ran> {
   resetAdviceMemory();
   let stdout = "";
+  let stderr = "";
   const code = await runDispatchCli(
     argv,
     {
@@ -68,13 +84,15 @@ async function run(
       stdout: (text) => {
         stdout += text;
       },
-      stderr: () => {},
+      stderr: (text) => {
+        stderr += text;
+      },
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
       fetchImpl,
     }
   );
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 function keyedDispatch() {
@@ -268,5 +286,109 @@ describe("dispatch comment --idempotency-key <key>", () => {
     expect(ran.code, ran.stdout).toBe(USAGE);
     expect(ran.stdout).toContain("--idempotency-key does not go with --image");
     expect(dispatch.posts()).toEqual([]);
+  });
+
+  test("a key on a comment of a project's document is a usage error before anything is posted", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch({
+      handler: (call) =>
+        call.method === "GET" && call.url.pathname === "/api/v1/projects/DSP/artifacts/spec"
+          ? Response.json(PROJECT_SPEC)
+          : notFound(call),
+    });
+    const ran = await run(
+      [
+        "comment",
+        "--project",
+        "DSP",
+        "--artifact",
+        "spec",
+        "--body",
+        "Over to you.",
+        "--idempotency-key",
+        KEY,
+      ],
+      stateDir,
+      keyedLayer(dispatch.fetchImpl) as typeof fetch
+    );
+    expect(ran.code, ran.stdout).toBe(USAGE);
+    expect(ran.stdout).toContain(
+      "a comment on a project's document goes through another write, which takes no key of the caller's"
+    );
+    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  test("a write the deadline leaves unsettled under the caller's key says to run the same command again, not to read it back", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch({
+      handler: (call) =>
+        call.method === "POST" && call.url.pathname === COMMENT_PATH
+          ? hang(call.signal)
+          : notFound(call),
+    });
+    const posts = (): FakeDispatchCall[] =>
+      dispatch.calls.filter((call) => call.method === "POST");
+    let ended: Ran | undefined;
+    jest.useFakeTimers();
+    try {
+      const deadlineAt = Date.now() + 1_000;
+      const call = run(
+        [...COMMENT, "--idempotency-key", KEY, "--deadline-at", String(deadlineAt)],
+        stateDir,
+        keyedLayer(dispatch.fetchImpl) as typeof fetch
+      ).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the comment's POST to go out", () => posts().length === 1);
+      jest.advanceTimersByTime(1_000);
+      await turnsUntil("the command to end at its deadline", () => ended !== undefined);
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(REFUSED);
+    expect(ended?.stdout).toContain("may or may not have taken effect");
+    expect(ended?.stdout).toContain(
+      `${CALLER_KEY_NEXT}, returns the first attempt's outcome while Dispatch keeps the key.`
+    );
+    expect(ended?.stdout).not.toContain("a new command sends it under a new key");
+    expect(posts().map((call) => call.headers.get(IDEMPOTENCY_KEY_HEADER))).toEqual([KEY]);
+  });
+
+  test.each([
+    ["the caller's key", ["--idempotency-key", KEY], CALLER_KEY_NEXT],
+    ["a key the command makes", [], "Do not stop it: Dispatch finishes "],
+  ] as const)("the wait for a write Dispatch still runs, under %s, says what a stopped command can do", async (_label, flags, words) => {
+    const stateDir = makeDirectory();
+    let attempts = 0;
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        if (call.method !== "POST" || call.url.pathname !== COMMENT_PATH) return notFound(call);
+        attempts += 1;
+        return attempts === 1 ? keyInFlight() : Response.json(posted("comment-1"), { status: 201 });
+      },
+    });
+    let ended: Ran | undefined;
+    jest.useFakeTimers();
+    try {
+      const call = run(
+        [...COMMENT, ...flags],
+        stateDir,
+        keyedLayer(dispatch.fetchImpl) as typeof fetch
+      ).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the first attempt to go out", () => attempts === 1);
+      await turn();
+      await turnsUntil("the command to end", () => ended !== undefined, {
+        each: () => jest.advanceTimersByTime(100),
+      });
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(OK);
+    expect(ended?.stderr).toContain(words);
+    expect(attempts).toBe(2);
   });
 });

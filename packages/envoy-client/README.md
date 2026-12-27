@@ -1134,7 +1134,8 @@ It prints no hint if an existing subscription covers the issue or if the client 
 Those routes declare `NoRequestKey` and neither store nor replay their answers.
 Raw `sendRoute` calls also carry no key.
 Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
-the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
+the key its caller gives (`docEdit`, a project's upload and `comment`, which
+`dispatch comment --idempotency-key` gives, take one, and an empty key names
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
@@ -1178,6 +1179,7 @@ An increase in the count Dispatch reports restarts the bound, dated at the momen
 Dispatch keeps that count per process, in the memory of the process that reads the body, so an ask that reaches another replica, or a Dispatch older than the route, is answered 404, which tells the client nothing.
 The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
 The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
+With `--deadline-at <unix-ms>`, every client the command makes takes, in place of that 60 s, the time left until that deadline, or its own shorter bound, and never extends it.
 Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
 The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
 It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
@@ -1227,8 +1229,9 @@ A final refusal is one of these:
   (`src/dispatch-http.ts`) mints one per call, `dispatch-keyed-writes.test.ts` ("send one
   Idempotency-Key per write call") shows five writes going under five keys, and
   `dispatch-write-outcomes.test.ts` fails any run whose attempts carried two keys. A caller that
-  names its own key (`projectArtifact`, `docEdit`) names one intent with it, so `KEY_REUSED` there
-  means another writer of that intent;
+  names its own key (`projectArtifact`, `docEdit`, `comment` under
+  `dispatch comment --idempotency-key`) names one intent with it, so `KEY_REUSED` there means
+  another writer of that intent, or that intent sent again as a request that differs;
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
@@ -1289,7 +1292,10 @@ new identity.
 One change no identity sees is the broker binding another person to the same sign-in between two trades of one write; the broker does not do that today.
 When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
-it again, since a new command sends it under a new key; a write whose deadline ended while
+it again, since a new command sends it under a new key; under a key its caller gave
+(`dispatch comment --idempotency-key`) it says instead that the same command run again under that
+key, from the same directory, machine and session, returns the first attempt's outcome while
+Dispatch keeps the key; a write whose deadline ended while
 Dispatch may still run it (`running`) says instead that the same request under its key collects
 the outcome.
 A call that writes nothing (the markdown round trip, the related search, a result's dry run)
@@ -2273,7 +2279,8 @@ field the answer left out, so standard output stays the body alone. It is the co
 `dispatch_api`. With no `--method` it sends a GET (`DispatchClient.readRoute`); `--method` sends
 `POST`, `PUT`, `PATCH` or `DELETE` in its place (`DispatchClient.sendRoute`), and `GET` is no
 value of it. A write that a named command makes goes through that command (`dispatch --help` lists
-them), or, for an issue comment POST that carries an `Idempotency-Key`, through `dispatch proxy`:
+them), and an issue comment POST under an `Idempotency-Key` of the caller's goes through
+`dispatch comment --idempotency-key` or `dispatch proxy`:
 `dispatch api` is for a route no command sends, and it is how a script or a job writes, since a
 broker token is bound to a key and no script can send it as a bearer. `--body-file <file>` sends
 the file's text, `--body-file -` standard input, and `--body` its value, as the request's JSON body
@@ -2405,7 +2412,13 @@ on success. It exits 1 when Dispatch refused the call, Dispatch failed, the comm
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
 cannot use (above). A usage error
-includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
+includes every refusal of the flags or arguments before any request, and a corrupted `state.json`;
+the one usage error after a request is `dispatch comment --idempotency-key` on a project's
+document, refused once the read that finds the document has answered. It exits 4
+(`DEADLINE_PASSED`) when its `--deadline-at` had passed, or was less than 1 ms away, before it
+sent anything: it checks once before it reads any file or stdin a flag names, and once more after
+it parses its flags, before any request. A deadline that ends a request leaves the call refused or unsettled,
+and it exits 1.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
 The one exception is a call whose whole output is one JSON object (a call with `--json`,
