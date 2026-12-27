@@ -230,7 +230,7 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 // LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
 // string after discard all, NULL when never recorded).
 //
-//nolint:paralleltest // every statement runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
+//nolint:paralleltest // every statement that sets no bound of its own runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
 func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
@@ -504,19 +504,20 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 	if initial := lockWaitTimeoutIn(t, waiter); initial != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the session's default %s, or this test reads nothing", initial, wantDefault)
 	}
-	const readBound = time.Hour
-	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(readBound)); err != nil {
-		t.Fatalf("set the waiter transaction's own bound: %v", err)
-	}
-	if err := wait(`select set_config('dispatch.test_lock_wait_bound', setting, true) from pg_settings where name = 'statement_timeout'`)(ctx, waiter); err != nil {
-		t.Fatalf("run a statement in the lock's place that keeps the statement_timeout it runs under: %v", err)
-	}
-	var milliseconds int64
-	if err := waiter.QueryRow(ctx, `select current_setting('dispatch.test_lock_wait_bound')::bigint`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read the statement_timeout the statement in the lock's place ran under: %v", err)
-	}
-	if inPlace := time.Duration(milliseconds) * time.Millisecond; inPlace != readBound {
-		t.Fatalf("a statement in the lock's place runs under statement_timeout %s, want the transaction's own bound of %s", inPlace, readBound)
+	for _, readBound := range []time.Duration{RoleStatementTimeout / 3, time.Hour} {
+		if _, err := waiter.Exec(ctx, StatementTimeoutSetting(readBound)); err != nil {
+			t.Fatalf("set the waiter transaction's own bound: %v", err)
+		}
+		if err := wait(`select set_config('dispatch.test_lock_wait_bound', setting, true) from pg_settings where name = 'statement_timeout'`)(ctx, waiter); err != nil {
+			t.Fatalf("run a statement in the lock's place that keeps the statement_timeout it runs under: %v", err)
+		}
+		var milliseconds int64
+		if err := waiter.QueryRow(ctx, `select current_setting('dispatch.test_lock_wait_bound')::bigint`).Scan(&milliseconds); err != nil {
+			t.Fatalf("read the statement_timeout the statement in the lock's place ran under: %v", err)
+		}
+		if inPlace := time.Duration(milliseconds) * time.Millisecond; inPlace != readBound {
+			t.Fatalf("a statement in the lock's place runs under statement_timeout %s, want the transaction's own bound of %s", inPlace, readBound)
+		}
 	}
 	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(ownBound)); err != nil {
 		t.Fatalf("set the waiter transaction's own bound: %v", err)

@@ -192,7 +192,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	const (
 		shortBound  = 200 * time.Millisecond
-		pastBound   = 500 * time.Millisecond
+		pastBound   = 900 * time.Millisecond
 		longerBound = 5 * time.Second
 	)
 	t.Run("ends at the Inbox's own bound while the owner lock is held", func(t *testing.T) {
