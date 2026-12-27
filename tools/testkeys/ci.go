@@ -537,9 +537,16 @@ func (r *report) markdown() string {
 		return b.String()
 	}
 	b.WriteString("Every test ran as it would without this step; the step only reports.\n\n")
-	total, subtests, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0, 0
+	total, unknown, subtests, unnamed, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0, 0, 0, 0
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
+		if t.Key == "" {
+			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
+		}
+		if strings.HasPrefix(t.Name, keys.NoTest) {
+			unnamed++
+			continue
+		}
 		total++
 		if strings.Contains(t.Name, "/") {
 			subtests++
@@ -555,12 +562,8 @@ func (r *report) markdown() string {
 			cachedOnly++
 		}
 		if t.Key == "" {
-			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
+			unknown++
 		}
-	}
-	unknown := 0
-	for _, names := range reasons {
-		unknown += len(names)
 	}
 	s := r.keys.Stats
 	head := "Tests with no key (not reusable)"
@@ -570,6 +573,7 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| %s | %d |\n|---|---:|\n", head, unknown)
 	fmt.Fprintf(&b, "| Tests and subtests | %d |\n", total)
 	fmt.Fprintf(&b, "| Of those, subtests | %d |\n", subtests)
+	fmt.Fprintf(&b, "| Names of subtests in the source without the test that registers them | %d |\n", unnamed)
 	fmt.Fprintf(&b, "| Ran in this job | %d |\n", ran)
 	fmt.Fprintf(&b, "| Skipped in this job | %d |\n", skipped)
 	fmt.Fprintf(&b, "| Results Bazel copied from its cache, not runs | %d |\n", cachedOnly)

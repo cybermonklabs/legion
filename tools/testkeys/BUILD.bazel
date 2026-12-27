@@ -32,6 +32,7 @@ go_test(
         "captured_test.go",
         "ci_test.go",
         "cquery_test.go",
+        "explain_test.go",
         "options_test.go",
         "runfiles_test.go",
         "source_test.go",
@@ -52,5 +53,6 @@ go_test(
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",
         "//tools/testkeys/internal/store",
+        "//tools/testkeys/internal/summary",
     ],
 )

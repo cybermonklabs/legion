@@ -379,11 +379,12 @@ func TestTheFilesOfTheCaseCheckerJoinTheSettings(t *testing.T) {
 func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T) {
 	res := &keys.Result{
 		Tests: []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestA/sub", Key: "as"}, {Name: "TestA/sub/deeper", Key: "ad"},
-			{Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}, {Name: "TestC/gone", Key: "cg"}},
+			{Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}, {Name: "TestC/gone", Key: "cg"},
+			{Name: "TestC/looped", Unknown: "a loop registers it"}, {Name: "?p/p_test.go:7/named", Unknown: "a literal registers it"}},
 		Groups: []keys.Group{{Tests: []string{"TestA", "TestB"}, Vars: []keys.Join{{ID: "p.state", Tests: 2}}}},
 	}
 	bep, dir := writeRun(t,
-		shard{number: 1, cases: map[string]string{"TestA": "passed", "TestA/sub": "passed", "TestA/sub/deeper": "skipped", "TestC": "passed"}},
+		shard{number: 1, cases: map[string]string{"TestA": "passed", "TestA/sub": "passed", "TestA/sub/deeper": "skipped", "TestC": "passed", "TestC/looped": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
 	st := store.NewMemory()
 	r := &report{target: target, keys: res}
@@ -396,8 +397,10 @@ func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T
 		t.Fatalf("the subtest TestA/sub got no candidate pass of its own: %v", err)
 	}
 	text := r.markdown()
-	for _, want := range []string{"| Tests and subtests | 6 |", "| Of those, subtests | 3 |", "| Ran in this job | 3 |", "| Skipped in this job | 1 |",
+	for _, want := range []string{"| Tests with no key (not reusable) | 1 |", "| Tests and subtests | 7 |", "| Of those, subtests | 4 |",
+		"| Names of subtests in the source without the test that registers them | 1 |", "| Ran in this job | 4 |", "| Skipped in this job | 1 |",
 		"| Results Bazel copied from its cache, not runs | 1 |", "| Not run in this job | 1 |",
+		"- 1: a loop registers it (for example TestC/looped)", "- 1: a literal registers it (for example ?p/p_test.go:7/named)",
 		"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |",
 		"| Largest group | 2 |", "p.state: 2 tests reach it"} {
 		if !strings.Contains(text, want) {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -31,15 +32,22 @@ type testNode struct {
 //
 // tests are the binary's top-level tests and subs its constant-named subtests, each named as a go
 // test run reports it. The report of tests that share state is over top-level tests alone, since
-// a subtest leaves its state to the tests after it as its parent does.
+// a subtest leaves its state to the tests after it as its parent does. refused holds each
+// constant-named subtest that has no key, with the reason, and walked the scopes that the walk
+// over the registrations read. paths are the packages of decls, and packages those that hold the
+// binary's tests.
 type Graph struct {
 	decls    []*summary.Decl
+	paths    []string
+	packages []string
 	byID     map[string]int32
 	refs     [][]int32
 	writes   [][]int32
 	tests    []testNode
 	subs     []testNode
 	subIndex map[string]int
+	refused  map[string]string
+	walked   map[int32]bool
 	settings []string
 	order    []string
 	base     bitset
@@ -59,8 +67,8 @@ type Package struct {
 // packages that hold its tests. unknown, when set, says why no test has a key, for a reason that
 // no summary gives.
 func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests []string, unknown string) (*Graph, error) {
-	g := &Graph{byID: map[string]int32{}, subIndex: map[string]int{}, settings: settings, unknown: unknown}
-	byPath := map[string]*summary.Summary{}
+	g := &Graph{byID: map[string]int32{}, packages: tests, subIndex: map[string]int{}, refused: map[string]string{}, walked: map[int32]bool{}, settings: settings, unknown: unknown}
+	byPath, path := map[string]*summary.Summary{}, map[*summary.Decl]string{}
 	for _, s := range sums {
 		byPath[s.Path] = s
 		if s.Unknown != "" && g.unknown == "" {
@@ -68,6 +76,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 		}
 		for i := range s.Decls {
 			g.decls = append(g.decls, &s.Decls[i])
+			path[&s.Decls[i]] = s.Path
 		}
 	}
 	sort.Slice(g.decls, func(i, j int) bool { return g.decls[i].ID < g.decls[j].ID })
@@ -76,6 +85,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			return nil, fmt.Errorf("two declarations have the ID %s", d.ID)
 		}
 		g.byID[d.ID] = int32(i)
+		g.paths = append(g.paths, path[d])
 	}
 	g.refs, g.writes = make([][]int32, len(g.decls)), make([][]int32, len(g.decls))
 	for i, d := range g.decls {
@@ -125,9 +135,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			// Every test of the name joins the space below it, also one whose registrations the
 			// walk cannot name: testing numbers the names of all of them against each other, and
 			// the code of each runs for whichever name it takes.
-			d := g.decls[root]
-			registered[name] = append(registered[name],
-				registration{scope: g.scope(path+"."+name, root, d.Items, d.Escaping), stack: []int32{root}})
+			registered[name] = append(registered[name], registration{scope: g.scope(path+"."+name, root, g.decls[root].Scope), stack: []int32{root}})
 		}
 	}
 	for _, t := range g.tests {
@@ -219,7 +227,8 @@ func (g *Graph) reach(t testNode) bitset {
 	return reached
 }
 
-// Keys returns the key of every test and named subtest of the binary.
+// Keys returns the key of every test and named subtest of the binary, and then each constant name
+// that the source gives a subtest and that has no key, with the reason why.
 func (g *Graph) Keys() []TestKey {
 	digests := make([][sha256.Size]byte, len(g.decls))
 	for i, d := range g.decls {
@@ -247,6 +256,54 @@ func (g *Graph) Keys() []TestKey {
 		})
 		out[i].Key = hex.EncodeToString(h.Sum(nil))
 	})
+	for _, name := range slices.Sorted(maps.Keys(g.refused)) {
+		if _, keyed := g.subIndex[name]; !keyed {
+			out = append(out, TestKey{Name: name, Unknown: cmp.Or(g.unknown, g.refused[name])})
+		}
+	}
+	return append(out, g.unnamed()...)
+}
+
+// NoTest begins the name that stands for a subtest whose test the source does not say. No test has
+// such a name.
+const NoTest = "?"
+
+// unnamed lists the constant names that the source gives subtests without saying which test
+// registers them, in the packages that hold the binary's tests and in each other declaration that
+// a test reaches. The name that testing gives such a subtest is not known, so each stands under the
+// place of its registration.
+func (g *Graph) unnamed() []TestKey {
+	reached := slices.Clone(g.base)
+	for _, t := range g.tests {
+		g.walk(reached, g.refs, t.roots...)
+	}
+	var out []TestKey
+	for i, d := range g.decls {
+		path := g.paths[i]
+		if !reached.has(int32(i)) && !slices.Contains(g.packages, path) {
+			continue
+		}
+		add := func(name string, line int, why string) {
+			at := fmt.Sprintf("%s%s/%s:%d/%s", NoTest, path, d.File, line, rewriteSubtestName(name))
+			out = append(out, TestKey{Name: at, Unknown: cmp.Or(g.unknown, why)})
+		}
+		for _, s := range d.Sites {
+			add(s.Name, s.Line, s.Refused)
+		}
+		if g.walked[int32(i)] {
+			continue
+		}
+		var each func(items []summary.Item)
+		each = func(items []summary.Item) {
+			for _, item := range items {
+				if item.Call == "" {
+					add(item.Name, item.Line, d.ID+" registers it, and the source does not say which test calls that")
+				}
+				each(item.Items)
+			}
+		}
+		each(d.Items)
+	}
 	return out
 }
 
@@ -280,7 +337,8 @@ type Parts struct {
 	Unknown  string
 }
 
-// Parts returns the parts of the named test's key, or nil when the binary has no such test.
+// Parts returns the parts of the named test's key, or nil when the binary has no such test, or it
+// is a subtest without a key of its own.
 func (g *Graph) Parts(name string) *Parts {
 	node, ok := g.test(name)
 	if !ok {
@@ -310,23 +368,22 @@ func (g *Graph) Decl(id string) *summary.Decl {
 }
 
 // subtestScope is one body that registers subtests, as the walk over the registrations reads it:
-// node holds the body whole, self holds it without the closures it registers and is -1 where it
-// registers none, items are its registrations and esc says that its *testing.T reaches code the
-// summary cannot follow.
+// node holds the body whole, and self holds it without the closures it registers and is -1 where
+// it registers none. Both are -1 for the body of a closure that has no node of its own, because its
+// subtest has no key.
 type subtestScope struct {
-	id    string
-	node  int32
-	self  int32
-	items []summary.Item
-	esc   bool
+	id   string
+	node int32
+	self int32
+	summary.Scope
 }
 
-func (g *Graph) scope(id string, node int32, items []summary.Item, esc bool) subtestScope {
+func (g *Graph) scope(id string, node int32, registers summary.Scope) subtestScope {
 	self := int32(-1)
 	if i, ok := g.byID[id+"#self"]; ok {
 		self = i
 	}
-	return subtestScope{id: id, node: node, self: self, items: items, esc: esc}
+	return subtestScope{id: id, node: node, self: self, Scope: registers}
 }
 
 // runs is the node whose code runs for each subtest the scope registers: the self node, and where
@@ -340,13 +397,14 @@ func (sc subtestScope) runs() int32 {
 }
 
 // registration is one constant-named subtest: the name it is still to be given, whether the name
-// its code wrote was the empty one, the nodes whose code runs for it, the self node of the scope
-// that registers it and the declarations the walk expanded to reach it. A name that holds a slash
-// makes the same full name as a nesting of that depth, so a space reads one segment of it and
-// what is left waits for the space of that segment.
+// its code wrote was the empty one, why it has no key if it has none, the nodes whose code runs
+// for it, the self node of the scope that registers it and the declarations the walk expanded to
+// reach it. A name that holds a slash makes the same full name as a nesting of that depth, so a
+// space reads one segment of it and what is left waits for the space of that segment.
 type registration struct {
 	name      string
 	empty     bool
+	why       string
 	inherited []int32
 	owner     int32
 	scope     subtestScope
@@ -361,64 +419,66 @@ type registration struct {
 // src/testing/match.go counts by the whole name), so a registration whose name holds a slash
 // joins the space of its first segment, where it meets what the closures of that segment
 // register. Which closure runs under which of the names turns on the order in which the code
-// registers them, so each name holds the closures of all of them.
+// registers them, so each name holds the closures of all of them. Where that order also decides
+// which names there are, the registrations have no key (numberedByOrder).
+//
+// A registration without a key takes no part in the numbering, although testing counts it: its
+// code is in the self node of the scope that registers it, and so in the key of each name that it
+// can take.
 func (g *Graph) names(parent string, regs []registration) {
-	if len(regs) == 0 {
-		return
-	}
-	var order []string
-	spaces := map[string][]registration{}
+	var heads []string
+	here, deeper := map[string][]registration{}, map[string][]registration{}
 	for _, r := range regs {
-		head, _, _ := strings.Cut(r.name, "/")
-		if _, seen := spaces[head]; !seen {
-			order = append(order, head)
+		if r.why != "" {
+			g.refuse(parent, r)
+			continue
 		}
-		spaces[head] = append(spaces[head], r)
+		head, rest, cut := strings.Cut(r.name, "/")
+		if len(here[head])+len(deeper[head]) == 0 {
+			heads = append(heads, head)
+		}
+		if cut {
+			r.name = rest
+			deeper[head] = append(deeper[head], r)
+		} else {
+			here[head] = append(here[head], r)
+		}
 	}
-	for _, head := range order {
-		if base := parent + "/" + head; subtestNumbered(base) != base {
-			g.escape(regs)
-			return
+	byOrder, made := numberedByOrder(parent, heads, here), map[string]bool{}
+	for _, head := range heads {
+		if len(here[head]) == 0 || byOrder[head] {
+			continue
+		}
+		for _, name := range uniqueSubtestNames(head, len(here[head]), here[head][0].empty) {
+			made[name] = true
 		}
 	}
-	for _, head := range order {
-		base := parent + "/" + head
-		var here, deeper []registration
-		for _, r := range spaces[head] {
-			if _, rest, cut := strings.Cut(r.name, "/"); cut {
-				r.name = rest
-				deeper = append(deeper, r)
-				continue
+	for _, head := range heads {
+		if byOrder[head] {
+			for _, r := range deeper[head] {
+				r.name = head + "/" + r.name
+				here[head] = append(here[head], r)
 			}
-			here = append(here, r)
+			for _, r := range here[head] {
+				g.join(r.owner, r.scope.node)
+				r.why = "testing numbers it by the order in which it and another name are registered"
+				g.refuse(parent, r)
+			}
+			continue
 		}
-		// testing leaves the first registration of a name unnumbered unless the name its code
-		// wrote was the empty one, which it numbers from #00. Registrations that make one name
-		// and disagree there take their names from the order in which they run, which the source
-		// does not say, so the space gets no name at all.
-		empty := len(here) > 0 && here[0].empty
-		for _, r := range here {
-			if r.empty != empty {
-				g.escape(regs)
-				return
+		if len(here[head]) > 0 {
+			var roots []int32
+			for _, r := range here[head] {
+				roots = append(append(roots, r.inherited...), r.scope.node)
+			}
+			under, chain := g.gather(here[head])
+			for _, name := range uniqueSubtestNames(head, len(here[head]), here[head][0].empty) {
+				g.addSubtest(parent+"/"+name, roots)
+				g.names(parent+"/"+name, slices.Concat(under, inherit(deeper[name], chain)))
 			}
 		}
-		var roots []int32
-		for _, r := range here {
-			roots = append(append(roots, r.inherited...), r.scope.node)
-		}
-		under, chain := g.gather(here)
-		named := false
-		for _, full := range uniqueSubtestNames(parent, head, len(here), empty) {
-			g.addSubtest(full, roots)
-			kids := under
-			if full == base {
-				named, kids = true, slices.Concat(under, inherit(deeper, chain))
-			}
-			g.names(full, kids)
-		}
-		if !named {
-			g.names(base, deeper)
+		if !made[head] {
+			g.names(parent+"/"+head, deeper[head])
 		}
 	}
 }
@@ -457,44 +517,80 @@ func inherit(regs []registration, chain []int32) []registration {
 
 // collect reads the registrations of one scope: those it makes itself and those the functions it
 // hands its *testing.T to make for it. The nodes it returns beside them are those whose code runs
-// for each of them. A scope whose *testing.T escapes registers no name, and a call the walk does
-// not expand, because it is already on the walk's stack, names nothing either: the self node of
-// such a scope keeps what it registers instead, which is in the key of each name that reaches it.
+// for each of them. Where the test of the scope escapes, the scope's self node reaches all that
+// the scope registers and each function it hands the test to, so those nodes are none of the
+// functions' own. A call the walk does not expand, because it is already on the walk's stack,
+// names nothing, and the self node holds what it registers instead.
 func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32) {
+	if sc.node >= 0 {
+		g.walked[sc.node] = true
+	}
 	var regs []registration
 	chain := []int32{sc.runs()}
-	for _, item := range sc.items {
+	for _, item := range sc.Items {
 		id := cmp.Or(item.Sub, item.Call)
 		node, ok := g.byID[id]
-		if !ok {
+		if !ok && id != "" {
 			g.undeclared(sc.id, id)
 			continue
 		}
-		if item.Call == "" {
-			if sc.esc {
+		if item.Call != "" {
+			again := slices.Contains(stack, node)
+			if item.Refused == "" && (sc.Escaping || again) {
 				g.join(sc.self, node)
+			}
+			if again {
 				continue
 			}
-			regs = append(regs, registration{name: rewriteSubtestName(item.Name), empty: item.Name == "",
-				owner: sc.self, stack: stack, scope: g.scope(id, node, item.Items, item.Escaping)})
+			into, from := g.collect(g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node))
+			for i := range into {
+				into[i].why = cmp.Or(into[i].why, item.Refused, sc.Unfollowed)
+			}
+			regs = append(regs, into...)
+			if item.Refused == "" && !sc.Escaping {
+				chain = append(chain, from...)
+			}
 			continue
 		}
-		if sc.esc || slices.Contains(stack, node) {
-			g.join(sc.self, node)
-			continue
+		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, sc.Unfollowed),
+			owner: sc.self, stack: stack, scope: subtestScope{node: -1, self: -1, Scope: item.Scope}}
+		switch {
+		case id == "":
+		case g.decls[node].Kind == "sub":
+			r.scope = g.scope(id, node, item.Scope)
+			if sc.Escaping {
+				g.join(sc.self, node)
+			}
+		case slices.Contains(stack, node):
+			r.why = cmp.Or(r.why, "its body registers itself")
+		default:
+			r.scope, r.stack = g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node)
 		}
-		d := g.decls[node]
-		into, from := g.collect(g.scope(id, node, d.Items, d.Escaping), append(slices.Clone(stack), node))
-		regs, chain = append(regs, into...), append(chain, from...)
+		regs = append(regs, r)
 	}
 	return regs, chain
 }
 
-// escape leaves a name space without names, and keeps each closure of it in the key of every name
-// that reaches the scope which registers it.
-func (g *Graph) escape(regs []registration) {
-	for _, r := range regs {
-		g.join(r.owner, r.scope.node)
+const aroundIt = "the subtest around it has no key: "
+
+// refuse gives a name that stands in the source no key, with the reason why, and every name that
+// its code registers. Another registration of the same name can still have a key.
+func (g *Graph) refuse(parent string, r registration) {
+	name := parent + "/" + r.name
+	if r.empty {
+		name += "#00"
+	}
+	if _, seen := g.refused[name]; !seen {
+		g.refused[name] = r.why
+	}
+	why := r.why
+	if !strings.HasPrefix(why, aroundIt) {
+		why = aroundIt + why
+	}
+	regs, _ := g.collect(r.scope, r.stack)
+	for _, inner := range regs {
+		inner.why = cmp.Or(inner.why, why)
+		g.refuse(name, inner)
 	}
 }
 
@@ -564,40 +660,103 @@ func isSubtestSpace(r rune) bool {
 	return false
 }
 
-// subtestNumbered is the name without the "#%02d" suffix that testing would read in it, a copy of
-// parseSubtestNumber in src/testing/match.go of the Go distribution. A name of that shape makes
-// the name testing gives each of its siblings turn on the order in which they run, so the walk
-// gives no name under such a parent.
-func subtestNumbered(s string) string {
+// subtestNumber splits a name into the "#%02d" suffix that testing would read in it and the name
+// before it, or gives back the name itself. It is a copy of parseSubtestNumber in
+// src/testing/match.go of the Go distribution.
+func subtestNumber(s string) (string, int) {
 	i := strings.LastIndex(s, "#")
 	if i < 0 {
-		return s
+		return s, 0
 	}
 	prefix, suffix := s[:i], s[i+1:]
 	if len(suffix) < 2 || len(suffix) > 2 && suffix[0] == '0' {
-		return s
+		return s, 0
 	}
 	if suffix == "00" && !strings.HasSuffix(prefix, "/") {
-		return s
+		return s, 0
 	}
-	if n, err := strconv.ParseInt(suffix, 10, 32); err != nil || n < 0 {
-		return s
+	n, err := strconv.ParseInt(suffix, 10, 32)
+	if err != nil || n < 0 {
+		return s, 0
 	}
-	return prefix
+	return prefix, int(n)
 }
 
-// uniqueSubtestNames are the names testing gives k registrations of one name under one parent, in
+// numberedByOrder are the names of one space, of those in heads, that testing gives no name of
+// their own in every order of the registrations. here holds the registrations that end at each
+// name of the space.
+//
+// unique in src/testing/match.go of the Go distribution numbers the registrations of one name from
+// #01, or from #00 where the name is the empty one, and it passes over a number that a
+// registration before took by its own text, as "a#01" does. A registration with such a text takes
+// a further number itself where the numbering has already used its own. So a number that stands in
+// a name counts only where the name before it has as many registrations: "before #4557" keeps its
+// name beside fewer than 4557 others of "before ". A name "a/" and an empty name below "a" make one
+// full name as well, and the first of the two decides whether the numbers start at #00.
+func numberedByOrder(parent string, heads []string, here map[string][]registration) map[string]bool {
+	type numbered struct {
+		head string
+		n    int
+	}
+	explicit := map[string][]numbered{}
+	for _, head := range heads {
+		if prefix, n := subtestNumber(parent + "/" + head); len(prefix) < len(parent)+1+len(head) {
+			prefix = prefix[len(parent)+1:]
+			explicit[prefix] = append(explicit[prefix], numbered{head, n})
+		}
+	}
+	out, pushed := map[string]bool{}, map[string]bool{}
+	// A name is shorter than each that adds a number to it, so it is settled first.
+	for _, name := range slices.SortedStableFunc(slices.Values(heads), func(x, y string) int { return cmp.Compare(len(x), len(y)) }) {
+		regs := here[name]
+		if len(regs) == 0 {
+			continue
+		}
+		empty := slices.ContainsFunc(regs, func(r registration) bool { return r.empty })
+		if empty && slices.ContainsFunc(regs, func(r registration) bool { return !r.empty }) {
+			out[name] = true
+		}
+		// The numbers that testing can try for the name are those from first to below top.
+		first, top := 1, len(regs)
+		if empty {
+			first = 0
+		}
+		if pushed[name] {
+			top++
+		}
+		numbers := slices.SortedFunc(slices.Values(explicit[name]), func(x, y numbered) int { return cmp.Compare(x.n, y.n) })
+		for _, e := range numbers {
+			if len(here[e.head]) == 0 || e.n >= top {
+				continue
+			}
+			out[e.head], pushed[e.head] = true, true
+			if e.n >= first {
+				out[name] = true
+				top++
+			}
+		}
+		// A name that only begins the names of deeper registrations takes no number from this one,
+		// but this one can take the number that it holds.
+		for _, e := range numbers {
+			if out[name] && e.n >= first && e.n < top {
+				out[e.head] = true
+			}
+		}
+	}
+	return out
+}
+
+// uniqueSubtestNames are the names testing gives k registrations of one name in one space, in
 // the order they run: unique in src/testing/match.go of the Go distribution leaves the first as it
 // is and numbers the rest, and numbers every one of them when the name its code wrote was the
 // empty one. Which closure runs under which of them turns on the order in which the code
 // registers them, which an if can change, so each name holds the closures of all of them.
-func uniqueSubtestNames(parent, name string, k int, empty bool) []string {
-	base := parent + "/" + name
+func uniqueSubtestNames(name string, k int, empty bool) []string {
 	out := make([]string, k)
 	for i := range k {
-		out[i] = base
+		out[i] = name
 		if i > 0 || empty {
-			out[i] = fmt.Sprintf("%s#%02d", base, i)
+			out[i] = fmt.Sprintf("%s#%02d", name, i)
 		}
 	}
 	return out

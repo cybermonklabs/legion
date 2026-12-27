@@ -299,6 +299,9 @@ func items(list []Item) string {
 		if it.Escaping {
 			text += "!"
 		}
+		if it.Refused != "" {
+			text += "-"
+		}
 		if len(it.Items) > 0 {
 			text += "(" + items(it.Items) + ")"
 		}
@@ -352,7 +355,7 @@ func TestUnnamed(t *testing.T) {
 	name := First
 	t.Run(name, func(t *testing.T) {})
 	for range 2 {
-		t.Run("looped", func(t *testing.T) {})
+		t.Run("looped", func(t *testing.T) { t.Run("below", runner) })
 	}
 	t.Run("value", runner)
 	t.Run("kept", func(t *testing.T) {})
@@ -383,7 +386,7 @@ func NoScope(t *testing.T) { t.Log("plain") }
 	for id, want := range map[string]string{
 		"p.TestSiblings": "first second",
 		"p.TestNested":   "one(two)",
-		"p.TestUnnamed":  "kept",
+		"p.TestUnnamed":  "looped-(below) value kept",
 		"p.TestHelpers":  "call p.Local call q.Elsewhere",
 		"p.TestEscapes":  "held",
 		"p.TestWrites":   "writes reads",

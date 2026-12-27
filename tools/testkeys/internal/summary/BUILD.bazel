@@ -4,6 +4,7 @@ go_library(
     name = "summary",
     srcs = [
         "analyze.go",
+        "handed.go",
         "mentions.go",
         "subtests.go",
         "summary.go",
@@ -18,6 +19,9 @@ go_library(
 go_test(
     name = "summary_test",
     size = "small",  # keep
-    srcs = ["summary_test.go"],
+    srcs = [
+        "handed_test.go",
+        "summary_test.go",
+    ],
     embed = [":summary"],
 )

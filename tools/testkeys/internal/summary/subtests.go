@@ -1,35 +1,73 @@
 package summary
 
 import (
-	"cmp"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"hash"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
-// Item is one registration that a scope makes with its own *testing.T. A scope is the body of a
-// function that takes one *testing.T, or of a closure that registers a subtest.
+// Scope is what the body of a function that takes a test, or of the closure that a subtest runs,
+// registers with that test, in source order.
 //
-// With Sub, the scope calls Run outside every loop with the constant Name and a closure written
-// at the call. Sub is the ID of the node that holds the closure's whole body, and Items and
-// Escaping are those of the closure's own scope. Every other call of Run stays in the scope's
-// self node, and so in the key of each subtest that the scope registers.
+// Escaping says that the body also gives its test to code whose registrations are not among the
+// Items: a value keeps the test, a function takes it as an interface of another name than
+// testing.TB, a function literal registers with it, or a function of another module gets it. What
+// such code of the repository's own modules does is in the body or in what the body mentions, and
+// a module's version fixes what its code does, so each name of the scope then holds every closure
+// of it. Unfollowed is why those names have no key all the same: a function of another module that
+// gets the test can register a subtest with it, or keeps it for code that can.
+type Scope struct {
+	Items      []Item `json:"items,omitempty"`
+	Escaping   bool   `json:"escaping,omitempty"`
+	Unfollowed string `json:"unfollowed,omitempty"`
+}
+
+// Item is one registration that a scope makes with its own *testing.T: of the constant Name, on
+// the line Line of the scope's file.
+//
+// Sub is the ID of the node that holds what the subtest runs. It is the body of the closure
+// written at the call, whose own scope is the Item's, or the declaration of the function or the
+// method that the call names, whose scope is the declaration's. The scope mentions such a
+// declaration as it mentions any other, and the receiver of a method value with what that is made
+// from, so every name of the scope holds them: a subtest that changes the receiver is in the key
+// of the next one that uses it.
+//
+// Refused is why the name has no key, nor any name below it. What it runs is then in the scope's
+// own node like the rest of its code, and Sub is empty where that is a closure.
 //
 // With Call, the scope hands its *testing.T to the function of that ID, which is a scope too and
 // registers under the same parent.
 type Item struct {
-	Sub      string `json:"sub,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Items    []Item `json:"items,omitempty"`
-	Escaping bool   `json:"escaping,omitempty"`
-	Call     string `json:"call,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Sub     string `json:"sub,omitempty"`
+	Call    string `json:"call,omitempty"`
+	Refused string `json:"refused,omitempty"`
+	Scope
 }
 
+// Site is a registration of the constant Name whose test the source does not say, on the line Line
+// of its declaration's file. Refused is why.
+type Site struct {
+	Name    string `json:"name,omitempty"`
+	Line    int    `json:"line"`
+	Refused string `json:"refused"`
+}
+
+const (
+	inLoop    = "a loop registers it, so the source does not say how often"
+	inLiteral = "a function literal registers it, so the source does not say when or how often"
+	byType    = "the method that registers it is called by the name of its type"
+)
+
+// scope is a body that the analysis reads for its registrations. A dry one is the body of a subtest
+// without a key: the analysis reads which names it registers, and gives it no node.
 type scope struct {
 	fs   *fileScan
 	from token.Pos
@@ -38,25 +76,28 @@ type scope struct {
 	node ast.Node
 	body *ast.BlockStmt
 	t    types.Object
+	dry  bool
 }
 
 // subtests analyses the scope of a declaration that takes a test, a method of a value among them:
 // a helper registers under the test it is given, whoever declares it.
-func (a *analysis) subtests(fs *fileScan, from token.Pos, d *ast.FuncDecl, id string) ([]Item, bool) {
+func (a *analysis) subtests(fs *fileScan, from token.Pos, d *ast.FuncDecl, id string) Scope {
 	if d.Body == nil {
-		return nil, false
+		return Scope{}
 	}
 	return a.scope(scope{fs: fs, from: from, decl: d, id: id, node: d, body: d.Body, t: a.testingT(d.Type)})
 }
 
-func (a *analysis) scope(sc scope) ([]Item, bool) {
+func (a *analysis) scope(sc scope) Scope {
+	var out Scope
 	if sc.t == nil {
-		return nil, false
+		return out
 	}
-	var items []Item
-	var writers []string
+	// parts are the closures the scope registers and the functions it hands its test to, which its
+	// self node leaves out, and writers are those of them that another one can see.
+	var parts, writers []string
 	observed := false
-	cut, callees, escaping := []*ast.BlockStmt{}, map[*ast.Ident]bool{}, false
+	cut, callees := []*ast.BlockStmt{}, map[*ast.Ident]bool{}
 	ast.PreorderStack(sc.body, nil, func(n ast.Node, stack []ast.Node) bool {
 		t, ok := n.(*ast.Ident)
 		if !ok || a.p.Info.Uses[t] != sc.t {
@@ -69,74 +110,88 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 			// a subtest of it went. A read written before every registration still comes after one
 			// where a closure or a loop decides when it runs, and the source does not say when
 			// that is; a read whose value the code drops, such as t.Log, decides nothing.
-			observed = observed || len(items) > 0 ||
+			observed = observed || len(parts) > 0 ||
 				usedValue(stack) && (insideFuncLit(stack) || insideLoop(stack))
-			return true
-		}
-		if insideFuncLit(stack) {
-			if !a.handsOver(parent, t) {
-				escaping = true
-			} else {
-				observed = true
-			}
 			return true
 		}
 		if sel != nil {
 			call, _ := stack[len(stack)-2].(*ast.CallExpr)
 			if call == nil || call.Fun != sel {
-				escaping = true
+				out.Escaping = true
 				return true
 			}
-			name, lit := a.constantRun(call)
-			if lit == nil || insideLoop(stack) {
+			lit, declared, why := a.runBody(call)
+			if insideFuncLit(stack) {
+				out.Escaping, why = true, inLiteral
+			} else if insideLoop(stack) {
+				why = inLoop
+			}
+			name, constant := a.constantName(call)
+			if !constant {
 				return true
 			}
-			id := sc.id + "#run#" + strconv.Itoa(len(cut))
-			items = append(items, a.sub(sc, id, name, lit))
-			cut = append(cut, lit.Body)
-			if a.capturesLocal(lit) || usedValue(stack) {
-				writers = append(writers, id)
+			a.named[call] = true
+			item := Item{Name: name, Line: a.line(call), Sub: declared, Refused: why}
+			if lit != nil {
+				inner := sc
+				inner.dry = sc.dry || why != ""
+				if !inner.dry {
+					item.Sub = sc.id + "#run#" + strconv.Itoa(len(cut))
+					a.sub(sc, item.Sub, lit)
+					parts, cut = append(parts, item.Sub), append(cut, lit.Body)
+					if a.capturesLocal(lit) || usedValue(stack) {
+						writers = append(writers, item.Sub)
+					}
+				}
+				inner.id, inner.node, inner.body, inner.t = item.Sub, lit, lit.Body, a.testingT(lit.Type)
+				item.Scope = a.scope(inner)
 			}
+			out.Items = append(out.Items, item)
 			return true
 		}
 		call, _ := parent.(*ast.CallExpr)
-		if callee := a.scopeCallee(call, t); callee != nil {
+		if callee := a.scopeCallee(call, t); callee != nil && !insideFuncLit(stack) {
 			// Code outside the scope now holds the test. It can read how any subtest of the scope
 			// went, at a time the source does not say, so every registration of the scope joins
 			// the key of every other.
 			observed = true
-			items = append(items, Item{Call: declID(a.p.Info.Uses[callee])})
-			callees[callee] = true
+			id := declID(a.p.Info.Uses[callee])
+			parts, callees[callee] = append(parts, id), true
+			out.Items = append(out.Items, Item{Call: id})
 			return true
 		}
 		if !a.handsOver(parent, t) {
-			escaping = true
-		} else {
-			observed = true
+			out.Escaping = true
+			if out.Unfollowed == "" {
+				out.Unfollowed = a.unfollowed(call, t)
+			}
+			return true
+		}
+		observed = true
+		if fn, ok := a.p.Info.Uses[calleeIdent(call.Fun)].(*types.Func); ok && declID(fn) != "" {
+			why := byType
+			if insideFuncLit(stack) {
+				why = inLiteral
+			}
+			out.Items = append(out.Items, Item{Call: declID(fn), Refused: why})
 		}
 		return true
 	})
 	if observed {
-		writers = writers[:0]
-		for _, item := range items {
-			writers = append(writers, cmp.Or(item.Sub, item.Call))
-		}
+		writers = parts
 	}
-	if len(items) > 0 {
+	if len(parts) > 0 && !sc.dry {
 		a.self(sc, cut, callees, writers)
 	}
-	return items, escaping
+	return out
 }
 
-func (a *analysis) sub(sc scope, id, name string, lit *ast.FuncLit) Item {
+// sub emits the node that holds the whole body of a closure that a scope registers.
+func (a *analysis) sub(sc scope, id string, lit *ast.FuncLit) {
 	m := a.mentions(lit.Body)
 	h := a.start(sc.fs, "sub", sc.from, sc.decl)
 	a.source(sc.fs, h, lit.Body, m)
 	a.add(Decl{ID: id, Kind: "sub", File: sc.fs.Name}, h, m)
-	item := Item{Sub: id, Name: name}
-	sc.id, sc.node, sc.body, sc.t = id, lit, lit.Body, a.testingT(lit.Type)
-	item.Items, item.Escaping = a.scope(sc)
-	return item
 }
 
 // self emits the node that holds a scope without the bodies of the closures it registers. The
@@ -178,16 +233,122 @@ func (a *analysis) sourceWithout(fs *fileScan, h hash.Hash, node ast.Node, cut [
 	writeTokens(h, fs.Src, at, fs.tf.Offset(node.End()), name)
 }
 
-func (a *analysis) constantRun(call *ast.CallExpr) (string, *ast.FuncLit) {
+func (a *analysis) line(n ast.Node) int { return a.p.Fset.PositionFor(n.Pos(), false).Line }
+
+// constantName is the name that a call of Run gives its subtest, and whether a constant fixes it.
+func (a *analysis) constantName(call *ast.CallExpr) (string, bool) {
 	if len(call.Args) != 2 {
-		return "", nil
+		return "", false
 	}
-	lit, _ := call.Args[1].(*ast.FuncLit)
 	name := a.p.Info.Types[call.Args[0]].Value
-	if lit == nil || name == nil || name.Kind() != constant.String {
-		return "", nil
+	if name == nil || name.Kind() != constant.String {
+		return "", false
 	}
-	return constant.StringVal(name), lit
+	return constant.StringVal(name), true
+}
+
+// runBody is what a call of Run gives its subtest to run: the function literal written there, or
+// the ID of the declaration that the name written there stands for, or why it is neither.
+func (a *analysis) runBody(call *ast.CallExpr) (lit *ast.FuncLit, declared, why string) {
+	if len(call.Args) != 2 {
+		return nil, "", ""
+	}
+	body := ast.Unparen(call.Args[1])
+	switch body := body.(type) {
+	case *ast.FuncLit:
+		return body, "", ""
+	case *ast.CallExpr:
+		return nil, "", "its body is what " + types.ExprString(body.Fun) + " returns"
+	}
+	switch obj := a.p.Info.Uses[calleeIdent(body)].(type) {
+	case *types.Func:
+		if ofInterface(obj) {
+			return nil, "", "its body is " + types.ExprString(body) + ", a method of an interface"
+		}
+		if !a.p.Own(obj.Pkg().Path()) {
+			return nil, "", "its body is " + types.ExprString(body) + ", a function of another module"
+		}
+		if id := declID(obj); id != "" {
+			return nil, id, ""
+		}
+	case *types.Var:
+		return nil, "", "its body is the value of " + types.ExprString(body)
+	}
+	return nil, "", "its body is an expression that names no function"
+}
+
+func ofInterface(fn *types.Func) bool {
+	recv := fn.Signature().Recv()
+	return recv != nil && types.IsInterface(recv.Type())
+}
+
+// sites lists the registrations of constant names in a declaration that no scope of it holds,
+// because their test is not the parameter of the scope.
+func (a *analysis) sites(root ast.Node) []Site {
+	var out []Site
+	ast.PreorderStack(root, nil, func(n ast.Node, stack []ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || a.named[call] || !a.runs(call) {
+			return true
+		}
+		name, constant := a.constantName(call)
+		if !constant {
+			return true
+		}
+		why := "a value of the method Run registers it, and the source does not say of which test"
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" {
+			why = "it is registered with " + types.ExprString(sel.X) + ", and the source does not say which test that is"
+			if t, ok := ast.Unparen(sel.X).(*ast.Ident); ok && literalParam(a.p.Info.Uses[t], stack) {
+				why = "it is registered with the parameter of a function literal, and the source does not say which test that is"
+			}
+		}
+		if a.belowComputed(stack) {
+			why = "it is below a subtest whose name the code computes"
+		}
+		out = append(out, Site{Name: name, Line: a.line(call), Refused: why})
+		return true
+	})
+	return out
+}
+
+// runs reports whether a call calls the method Run of a *testing.T, by its name, as the method of
+// an interface or as a function value of that method's type.
+func (a *analysis) runs(call *ast.CallExpr) bool {
+	switch obj := a.p.Info.Uses[calleeIdent(call.Fun)].(type) {
+	case *types.Func:
+		if obj.Name() != "Run" || !ofInterface(obj) && (obj.Pkg() == nil || obj.Pkg().Path() != "testing") {
+			return false
+		}
+	case *types.Var:
+	default:
+		return false
+	}
+	sig, ok := a.p.Info.TypeOf(call.Fun).Underlying().(*types.Signature)
+	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 1 || !types.Identical(sig.Params().At(0).Type(), types.Typ[types.String]) {
+		return false
+	}
+	body, ok := sig.Params().At(1).Type().Underlying().(*types.Signature)
+	return ok && body.Params().Len() == 1 && body.Results().Len() == 0 && isTesting(body.Params().At(0).Type(), "T")
+}
+
+// belowComputed reports whether a registration at the top of stack stands in the closure of another
+// one whose name no constant fixes.
+func (a *analysis) belowComputed(stack []ast.Node) bool {
+	return slices.ContainsFunc(stack, func(n ast.Node) bool {
+		around, ok := n.(*ast.CallExpr)
+		if !ok || !a.runs(around) {
+			return false
+		}
+		_, constant := a.constantName(around)
+		return !constant
+	})
+}
+
+func literalParam(t types.Object, stack []ast.Node) bool {
+	return t != nil && slices.ContainsFunc(stack, func(n ast.Node) bool {
+		lit, ok := n.(*ast.FuncLit)
+		return ok && lit.Type.Pos() <= t.Pos() && t.Pos() < lit.Type.End()
+	})
 }
 
 func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
@@ -263,6 +424,24 @@ func (a *analysis) handsOver(parent ast.Node, t *ast.Ident) bool {
 	return false
 }
 
+// unfollowed is why the names of a scope have no key where the scope gives its test to a function
+// of another module by this call. It is nothing where that function registers no subtest with the
+// test and keeps it for no other code (Handed), and where the call is of our own code or is none.
+func (a *analysis) unfollowed(call *ast.CallExpr, t *ast.Ident) string {
+	if call == nil {
+		return ""
+	}
+	at := slices.Index(call.Args, ast.Expr(t))
+	callee := a.p.Info.Uses[calleeIdent(call.Fun)]
+	if at < 0 || callee == nil || callee.Pkg() == nil || a.p.Own(callee.Pkg().Path()) {
+		return ""
+	}
+	if why := givenTo(a.p.Info, call, at, a.p.Handed); why != "" {
+		return "the code that registers it gives its test to " + why
+	}
+	return ""
+}
+
 // capturesLocal reports whether a registered closure uses a variable that the code around it
 // declares. Such a closure can change what a later one reads, through a write of its own, a method
 // on it, a call it is passed to or an alias of it, and the analysis cannot tell those apart from a
@@ -322,7 +501,7 @@ func (a *analysis) testingT(f *ast.FuncType) types.Object {
 // isTestingParam reports whether a parameter takes the *testing.T of its caller: that type, or the
 // testing.TB interface, which a helper takes where it reports and cleans up alone. testing.TB has
 // no Run method, so code cannot register a subtest through it without taking the *testing.T back
-// out of it, which makes the scope of that parameter escape.
+// out of it, and what it registers then has no name here.
 func isTestingParam(t types.Type) bool {
 	if isTesting(t, "T") {
 		return true

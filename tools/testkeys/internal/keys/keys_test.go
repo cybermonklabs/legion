@@ -214,20 +214,21 @@ type step struct {
 	changed []string
 }
 
+// steps runs the tool, makes each edit in turn and runs it again. tests are the names that have a
+// key: each edit leaves them so, gives and takes no other name one, and changes the keys of those
+// that the step names.
 func (c *checkout) steps(tests []string, steps []step) *Result {
 	c.t.Helper()
 	e := engine()
 	prev := c.run(e)
-	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, tests) || len(prev.Tests) != len(tests) {
-		c.t.Fatalf("%d keys of the tests %v, want one for each of %v", len(prev.Tests), got, tests)
+	if got := keyedNames(prev); !slices.Equal(got, tests) || len(prev.Tests) != len(byName(prev)) {
+		c.t.Fatalf("the tests with a key are %v, want one key for each of %v; the others are %v", got, tests, withoutKey(prev))
 	}
 	for _, s := range steps {
 		s.edit()
 		next := c.run(e)
-		for name, key := range byName(next) {
-			if strings.HasPrefix(key, "unknown") {
-				c.t.Fatalf("after an edit to %s, %s has no key: %s", s.name, name, key)
-			}
+		if before, after := withoutKey(prev), withoutKey(next); !maps.Equal(before, after) {
+			c.t.Fatalf("an edit to %s left %v without a key, want %v as before it", s.name, after, before)
 		}
 		if got := changedTests(prev, next); !slices.Equal(got, s.changed) {
 			c.t.Errorf("an edit to %s changed the keys of %v, want %v", s.name, got, s.changed)
@@ -240,6 +241,28 @@ func (c *checkout) steps(tests []string, steps []step) *Result {
 		c.t.Errorf("the keys from stored summaries differ from the keys from nothing for %v", got)
 	}
 	return prev
+}
+
+func keyedNames(res *Result) []string {
+	var out []string
+	for _, t := range res.Tests {
+		if t.Key != "" {
+			out = append(out, t.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// withoutKey holds the reason of each name that has no key.
+func withoutKey(res *Result) map[string]string {
+	out := map[string]string{}
+	for _, t := range res.Tests {
+		if t.Key == "" {
+			out[t.Name] = t.Unknown
+		}
+	}
+	return out
 }
 
 func byName(res *Result) map[string]string {

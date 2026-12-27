@@ -1,0 +1,262 @@
+package keys
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+)
+
+// registered is one registration of a constant name, with the names its closure registers.
+type registered struct {
+	Name  string
+	Inner []string
+}
+
+// orders is a test that makes the registrations of each of a list of orders with testing itself,
+// each order under a parent of its own, and writes for each registration the name testing gave it:
+// first those of the order, then those of their closures, both as they stand in the list.
+const orders = `package orders
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+type registered struct {
+	Name  string
+	Inner []string
+}
+
+func TestOrders(t *testing.T) {
+	raw, err := os.ReadFile("orders.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all [][]registered
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	out := make([][][]string, len(all))
+	for i, order := range all {
+		t.Run("order", func(t *testing.T) {
+			under := t.Name() + "/"
+			for _, r := range order {
+				t.Run(r.Name, func(t *testing.T) {
+					names := []string{strings.TrimPrefix(t.Name(), under)}
+					for _, name := range r.Inner {
+						t.Run(name, func(t *testing.T) { names = append(names, strings.TrimPrefix(t.Name(), under)) })
+					}
+					out[i] = append(out[i], names)
+				})
+			}
+		})
+	}
+	if raw, err = json.Marshal(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("names.json", raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+// graphOf is the graph of one test, TestX, that makes these registrations. The closure of the
+// i-th has the ID run<i>, and the j-th that it registers run<i>.<j>.
+func graphOf(t *testing.T, regs []registered) *Graph {
+	t.Helper()
+	root := summary.Decl{ID: "p.TestX", Kind: "func", Local: "root"}
+	decls := []summary.Decl{{ID: "p.TestX#self", Kind: "self", Local: "self"}}
+	for i, r := range regs {
+		id := "run" + strconv.Itoa(i)
+		item := summary.Item{Sub: id, Name: r.Name}
+		decls = append(decls, summary.Decl{ID: id, Kind: "sub", Local: id})
+		for j, name := range r.Inner {
+			inner := id + "." + strconv.Itoa(j)
+			item.Items = append(item.Items, summary.Item{Sub: inner, Name: name})
+			decls = append(decls, summary.Decl{ID: inner, Kind: "sub", Local: inner})
+		}
+		if len(r.Inner) > 0 {
+			decls = append(decls, summary.Decl{ID: id + "#self", Kind: "self", Local: id + "#self"})
+		}
+		root.Items = append(root.Items, item)
+	}
+	g, err := NewGraph([]*summary.Summary{{Path: "p", Decls: append(decls, root), Tests: []string{"TestX"}}}, nil, nil, []string{"p"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// choices are the selections of n of these, each as often as it likes, in the order of the list.
+func choices(from []registered, n int) [][]registered {
+	if n == 0 {
+		return [][]registered{nil}
+	}
+	var out [][]registered
+	for i, r := range from {
+		for _, rest := range choices(from[i:], n-1) {
+			out = append(out, append([]registered{r}, rest...))
+		}
+	}
+	return out
+}
+
+func permutations(n int) [][]int {
+	if n == 0 {
+		return [][]int{nil}
+	}
+	var out [][]int
+	for _, p := range permutations(n - 1) {
+		for at := range n {
+			out = append(out, slices.Insert(slices.Clone(p), at, n-1))
+		}
+	}
+	return out
+}
+
+// A name has a key only where testing can give it to a registration, and its key holds each closure
+// that can run under it. A name written in the source has no key only where the order in which the
+// code registers the names does decide what testing makes of it. testing itself is the judge of all
+// three: a test runs every order of these registrations and says which name each one got.
+func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
+	t.Parallel()
+	var sets [][]registered
+	names := func(names ...string) (out []registered) {
+		for _, name := range names {
+			out = append(out, registered{Name: name})
+		}
+		return out
+	}
+	wide := append(names("a", "a#01", "a#02", "a#1", "a#001", "a#00", "a#4557", "", "#00", "#01", "a/", "a/b", "a#01/b"),
+		registered{"a", []string{"b"}}, registered{"a", []string{""}}, registered{"a#01", []string{"b"}}, registered{"a", []string{"b", "b#01"}})
+	for n := 1; n <= 3; n++ {
+		sets = append(sets, choices(wide, n)...)
+	}
+	sets = append(sets, choices(names("a", "a#01", "a#02", "a#03", "a#01#01"), 4)...)
+	sets = append(sets, choices(names("", "#00", "#01", "#02", "#00#01"), 4)...)
+	sets = append(sets, choices(names("a", "a#01", "a#02", "a#03"), 5)...)
+
+	var asked [][]registered
+	first := make([]int, len(sets))
+	for i, set := range sets {
+		first[i] = len(asked)
+		for _, p := range permutations(len(set)) {
+			var order []registered
+			for _, at := range p {
+				order = append(order, set[at])
+			}
+			asked = append(asked, order)
+		}
+	}
+	raw, err := json.Marshal(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCheckout(t, map[string]string{"orders/orders_test.go": orders, "orders/orders.json": string(raw)})
+	run := exec.Command("go", "test", "-count=1", "./orders")
+	run.Dir, run.Env = c.dir, c.goEnv()
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("the run that asks testing for the names failed: %v: %s", err, out)
+	}
+	if raw, err = os.ReadFile(filepath.Join(c.dir, "orders", "names.json")); err != nil {
+		t.Fatal(err)
+	}
+	var given [][][]string
+	if err := json.Unmarshal(raw, &given); err != nil {
+		t.Fatal(err)
+	}
+
+	keyed, refused := 0, 0
+	for i, set := range sets {
+		g := graphOf(t, set)
+		what := fmt.Sprintf("%q", set)
+		// Where two closures register subtests under one name, the walk counts those of both for each
+		// of its names. So it can number one further than testing does, under a name no run reports,
+		// and see a number as used that is free.
+		doubled := false
+		for j, r := range set {
+			doubled = doubled || len(r.Inner) > 0 && slices.ContainsFunc(slices.Delete(slices.Clone(set), j, j+1), func(o registered) bool { return o.Name == r.Name })
+		}
+		// ran holds, for each name, the closures that ran under it in some order. written holds, for
+		// each full name the source writes, the names that its registrations got in each order.
+		ran, written := map[string]map[string]bool{}, map[string]map[string]bool{}
+		perms := permutations(len(set))
+		for k, p := range perms {
+			got := map[string][]string{}
+			for at, names := range given[first[i]+k] {
+				r := set[p[at]]
+				for j, name := range names {
+					id, full := "run"+strconv.Itoa(p[at]), r.Name
+					if j > 0 {
+						id, full = id+"."+strconv.Itoa(j-1), r.Name+"/"+r.Inner[j-1]
+					}
+					if ran[name] == nil {
+						ran[name] = map[string]bool{}
+					}
+					ran[name][id] = true
+					got[full] = append(got[full], name)
+				}
+			}
+			for full, names := range got {
+				slices.Sort(names)
+				if written[full] == nil {
+					written[full] = map[string]bool{}
+				}
+				written[full][strings.Join(names, " ")] = true
+			}
+		}
+		without := map[string]bool{}
+		for _, k := range g.Keys() {
+			name, sub := strings.CutPrefix(k.Name, "TestX/")
+			if !sub {
+				continue
+			}
+			if k.Key == "" {
+				refused++
+				without[name] = true
+				continue
+			}
+			keyed++
+			if len(ran[name]) == 0 && !doubled {
+				t.Errorf("%s: %q has a key, and testing gives that name in no order", what, name)
+			}
+			for id := range ran[name] {
+				if _, held := g.Parts(k.Name).Decls[id]; !held {
+					t.Errorf("%s: %s can run under %q, and its key does not hold it", what, id, name)
+				}
+			}
+		}
+		for full := range written {
+			// testing numbers the empty name from #00.
+			name := full
+			if name == "" || strings.HasSuffix(name, "/") && !slices.ContainsFunc(set, func(r registered) bool { return r.Name == name }) {
+				name += "#00"
+			}
+			_, has := g.test("TestX/" + name)
+			if !has && !without[name] {
+				t.Errorf("%s: %q stands in the source and has neither a key nor a reason why not", what, full)
+			}
+			if without[name] && len(written[full]) == 1 && !doubled {
+				t.Errorf("%s: %q has no key, and testing names it %v in every order", what, full, slices.Sorted(maps.Keys(written[full])))
+			}
+		}
+		if t.Failed() {
+			return
+		}
+	}
+	// The rule is empty where one side of it never occurs.
+	if keyed < 1000 || refused < 100 {
+		t.Errorf("the sets gave %d names with a key and %d without, too few to judge either", keyed, refused)
+	}
+}

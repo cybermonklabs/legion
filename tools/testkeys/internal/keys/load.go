@@ -326,6 +326,9 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	} else {
 		st.exports.Data = data
 	}
+	if !p.Own && summary.TakesTest(pkg) {
+		st.exports.Handed = st.handed(conf, fset, files, asts)
+	}
 	if b, err := encode(st.exports); err == nil {
 		r.put(ctx, st.exportsKey(), b)
 	}
@@ -337,10 +340,44 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, broken)
 	}
 	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
-		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
+		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Handed: st.handedBy, Unknown: unknown})
 	if b, err := encode(&record{Format: recordFormat, Shape: st.shape, Summary: st.sum}); err == nil {
 		r.put(ctx, st.key, b)
 	}
+}
+
+// handed reads the function bodies of a package outside the repository's own modules, for what its
+// functions do with a test that they are given (summary.Handed). conf type-checks the package,
+// which is not read where that fails.
+func (st *pkgState) handed(conf types.Config, fset *token.FileSet, files []summary.File, asts []*ast.File) map[string]string {
+	info := &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Implicits:  map[ast.Node]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	conf.IgnoreFuncBodies = false
+	if _, err := conf.Check(st.pkg.Path, fset, asts, info); err != nil {
+		return nil
+	}
+	return summary.Handed(&summary.Package{Path: st.pkg.Path, Fset: fset, Files: files, Info: info}, st.handedBy)
+}
+
+// handedBy is what summary.Handed says of a parameter of a function of a package that this one
+// imports. The shape of this package holds the version of that one, so it is the same whatever the
+// store holds.
+func (st *pkgState) handedBy(fn *types.Func, param int) string {
+	for _, d := range st.deps {
+		if d.pkg.Path != fn.Pkg().Path() {
+			continue
+		}
+		if why, read := d.exports.Handed[summary.HandedKey(fn, param)]; read {
+			return why
+		}
+		return "the analysis does not read"
+	}
+	return "the package that calls it does not import"
 }
 
 // exportData recovers because gcexportdata panics on a package it cannot write.

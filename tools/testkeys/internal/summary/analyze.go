@@ -21,7 +21,8 @@ import (
 // Package is one package as a test binary compiles it, parsed with comments and type-checked with
 // the bodies of its functions. Language is its Go language version. Embeds maps each file it
 // embeds to the hash of its bytes. Own reports whether the package of a path is one of the
-// repository's own modules. Unknown, when set, says why the analysis cannot be trusted.
+// repository's own modules. Handed is what the function Handed says of a parameter of a function of
+// another package. Unknown, when set, says why the analysis cannot be trusted.
 type Package struct {
 	Path     string
 	Name     string
@@ -31,12 +32,13 @@ type Package struct {
 	Info     *types.Info
 	Embeds   map[string]string
 	Own      func(path string) bool
+	Handed   func(fn *types.Func, param int) string
 	Unknown  string
 }
 
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
-	a := &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{}}
+	a := &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{}, named: map[*ast.CallExpr]bool{}}
 	var inits []string
 	for _, f := range p.Files {
 		inits = append(inits, a.file(f)...)
@@ -53,10 +55,12 @@ func Analyze(p *Package) *Summary {
 	return a.s
 }
 
+// analysis reads one package. named holds each call of Run that some scope has as an Item.
 type analysis struct {
-	p    *Package
-	s    *Summary
-	vars map[types.Object]string
+	p     *Package
+	s     *Summary
+	vars  map[types.Object]string
+	named map[*ast.CallExpr]bool
 }
 
 type fileScan struct {
@@ -204,7 +208,8 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	}
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
-	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)
+	decl.Scope = a.subtests(fs, from, d, decl.ID)
+	decl.Sites = a.sites(d)
 	a.add(decl, h, m)
 	return initID
 }
@@ -276,7 +281,7 @@ func (a *analysis) constSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec) {
 }
 
 func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlank *int) {
-	runs := false
+	runs, sites := false, a.sites(s)
 	for _, v := range s.Values {
 		runs = runs || !inert(a.p.Info, v)
 	}
@@ -297,6 +302,7 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 		h := a.start(fs, "var", from, s)
 		a.source(fs, h, s, m)
 		decl.Writes, decl.Through = writtenVars(a.p.Info, s, true)
+		decl.Sites, sites = sites, nil
 		a.add(decl, h, m)
 	}
 }

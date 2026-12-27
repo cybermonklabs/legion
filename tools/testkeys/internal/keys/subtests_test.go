@@ -285,7 +285,7 @@ func TestThroughTB(t *testing.T) {
 var subtestNames = []string{
 	"TestDeep", "TestDeep/one", "TestDeep/one/two", "TestDeep/one/two/four", "TestDeep/one/two/three",
 	"TestDynamic", "TestDynamic/named",
-	"TestEscape", "TestEscape/own",
+	"TestEscape", "TestEscape/kept", "TestEscape/own",
 	"TestHelperOne", "TestHelperOne/local", "TestHelperOne/shared",
 	"TestHelperTwo", "TestHelperTwo/local", "TestHelperTwo/shared",
 	"TestNames", "TestNames/#00", "TestNames//healthz", "TestNames/a", "TestNames/a/b", "TestNames/a/b#01",
@@ -349,7 +349,7 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 		{"the setup of a helper of another package", helper("Prepare() != 20", "Prepare() != 0"), both},
 		{"the closure that helper registers", helper("Shared() != 21", "Shared() != 0"), both},
 		{"the closure a helper that keeps the *testing.T registers", helper("box.t == nil", "box.t != nil"),
-			[]string{"TestEscape", "TestEscape/own"}},
+			[]string{"TestEscape", "TestEscape/kept", "TestEscape/own"}},
 		{"the code of a helper the test hands its testing.TB to", helper("Checked() != 23", "Checked() != 0"),
 			[]string{"TestThroughTB", "TestThroughTB/after"}},
 	})
@@ -396,9 +396,9 @@ func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t, subtestFixture)
 	c.pkg = "./subs"
-	keyed := slices.Sorted(maps.Keys(byName(c.run(engine()))))
+	keyed := keyedNames(c.run(engine()))
 	ran := ranNames(t, c)
-	unnamed := []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01", "TestEscape/kept"}
+	unnamed := []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01"}
 	for _, name := range keyed {
 		if !slices.Contains(ran, name) {
 			t.Errorf("%s has a key, and the run of the package reports no test of that name: %v", name, ran)
@@ -414,7 +414,7 @@ func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
 			t.Errorf("the run reports no %s, so the names the analysis leaves out are not what this fixture runs: %v", name, ran)
 		}
 		if slices.Contains(keyed, name) {
-			t.Errorf("%s has a key, though no source names it", name)
+			t.Errorf("%s has a key, though the source does not say that it runs once", name)
 		}
 	}
 }
@@ -444,13 +444,8 @@ func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
 			c.pkg = "./subs"
 			e := engine()
 			plain, before := c.run(e), c.variant(e, tc.opt)
-			if got := slices.Sorted(maps.Keys(byName(before))); !slices.Equal(got, subtestNames) {
+			if got := keyedNames(before); !slices.Equal(got, subtestNames) {
 				t.Fatalf("the build with %s keys %v, want one key for each of %v", tc.name, got, subtestNames)
-			}
-			for name, key := range byName(before) {
-				if len(key) != 64 {
-					t.Errorf("%s has no key in the build with %s: %s", name, tc.name, key)
-				}
 			}
 			if got := changedTests(plain, before); !slices.Equal(got, subtestNames) {
 				t.Errorf("the build with %s shares the keys of the plain build for every test but %v, want a key of its own for each", tc.name, got)
@@ -520,7 +515,7 @@ func TestCycle(t *testing.T) {
 	c.pkg = "./subs"
 	res := c.run(engine())
 	want := []string{"TestCycle", "TestCycle/inner"}
-	if got := slices.Sorted(maps.Keys(byName(res))); !slices.Equal(got, want) {
+	if got := keyedNames(res); !slices.Equal(got, want) {
 		t.Fatalf("the tests of a binary whose helpers call each other are %v, want %v: a run of them registers that name again under a number, and a numbered name has no key", got, want)
 	}
 	c.edit("subs/subs_test.go", "first() != 1", "first() != 0")
@@ -529,34 +524,58 @@ func TestCycle(t *testing.T) {
 	}
 }
 
-func TestASubtestNamedLikeANumberedOneLeavesItsParentWithoutNames(t *testing.T) {
+// A number that a name holds is its own while testing numbers no other registration so far. Where it
+// does, the order of the registrations decides which of them takes the name, so neither has a key;
+// what else the test registers keeps its own.
+func TestANumberInANameCostsAKeyOnlyWhereTestingCanGiveItToAnother(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t, map[string]string{
-		"subs/subs.go": "package subs\n\nfunc first() int { return 1 }\n",
+		"subs/subs.go": "package subs\n\nfunc first() int { return 1 }\n\nfunc unrelated() int { return 1 }\n",
 		"subs/subs_test.go": `package subs
 
 import "testing"
 
-func TestAmbiguous(t *testing.T) {
-	t.Run("same", func(t *testing.T) {
+func TestNumbers(t *testing.T) {
+	t.Run("the branch was made before #4557", func(t *testing.T) {
 		if first() != 1 {
 			t.Fatal("first")
 		}
 	})
+	t.Run("same", func(t *testing.T) { t.Log("same") })
+	t.Run("same#01", func(t *testing.T) { t.Log("explicit") })
+}
+
+func TestTaken(t *testing.T) {
+	t.Run("same", func(t *testing.T) { t.Log("one") })
+	t.Run("same", func(t *testing.T) { t.Log("two") })
 	t.Run("same#01", func(t *testing.T) {
-		t.Log("explicit")
+		t.Run("below", func(t *testing.T) { t.Log("three") })
 	})
+	t.Run("other", func(t *testing.T) { t.Log("four") })
 }
 `,
 	})
 	c.pkg = "./subs"
-	res := c.run(engine())
-	if got, want := slices.Sorted(maps.Keys(byName(res))), []string{"TestAmbiguous"}; !slices.Equal(got, want) {
-		t.Fatalf("the tests of a parent whose names testing numbers against each other are %v, want %v", got, want)
+	last := c.steps([]string{"TestNumbers", "TestNumbers/same", "TestNumbers/same#01",
+		"TestNumbers/the_branch_was_made_before_#4557", "TestTaken", "TestTaken/other"}, []step{
+		{"a closure whose name holds a number", func() { c.edit("subs/subs.go", "return 1", "return 2") },
+			[]string{"TestNumbers", "TestNumbers/the_branch_was_made_before_#4557"}},
+		{"a function that no test uses", func() { c.edit("subs/subs.go", "unrelated() int { return 1", "unrelated() int { return 2") }, nil},
+		{"a closure whose name holds the number of no other", func() { c.edit("subs/subs_test.go", `"explicit"`, `"written"`) },
+			[]string{"TestNumbers", "TestNumbers/same#01"}},
+	})
+	const why = "testing numbers it by the order in which it and another name are registered"
+	if got, want := withoutKey(last), map[string]string{"TestTaken/same": why, "TestTaken/same#01": why,
+		"TestTaken/same#01/below": "the subtest around it has no key: " + why}; !maps.Equal(got, want) {
+		t.Errorf("the names without a key are %v, want %v", got, want)
 	}
-	c.edit("subs/subs_test.go", "\"explicit\"", "\"other\"")
-	if got, want := changedTests(res, c.run(engine())), []string{"TestAmbiguous"}; !slices.Equal(got, want) {
-		t.Fatalf("an edit in a closure of such a parent changed %v, want %v", got, want)
+	c.edit("subs/subs_test.go", `"two"`, `"second"`)
+	if got := changedTests(last, c.run(engine())); !slices.Contains(got, "TestTaken") {
+		t.Errorf("an edit in a closure without a key changed the keys of %v, want its test's among them", got)
+	}
+	if got, want := ranNames(t, c), []string{"TestNumbers", "TestNumbers/same", "TestNumbers/same#01", "TestNumbers/the_branch_was_made_before_#4557",
+		"TestTaken", "TestTaken/other", "TestTaken/same", "TestTaken/same#01", "TestTaken/same#01#01", "TestTaken/same#01#01/below"}; !slices.Equal(got, want) {
+		t.Errorf("a run of the package reports %v, want %v", got, want)
 	}
 }
 
@@ -575,7 +594,7 @@ func TestTheGraphNamesTheSubtestsOfABinaryOnce(t *testing.T) {
 			t.Errorf("%s is listed twice", k.Name)
 		}
 		seen[k.Name] = true
-		if len(k.Key) != 64 {
+		if len(k.Key) != 64 && k.Name != "TestDynamic/looped" {
 			t.Errorf("%s has no key: %q %q", k.Name, k.Key, k.Unknown)
 		}
 	}

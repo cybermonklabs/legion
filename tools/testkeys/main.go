@@ -354,10 +354,24 @@ func explain(w io.Writer, before, after *keys.Result, only string) error {
 				fmt.Fprintf(w, "%s: key unchanged\n", t.Name)
 			}
 			continue
+		case t.Key == "" && t == prev && after.Graph.Parts(t.Name) == nil:
+			if only != "" {
+				fmt.Fprintf(w, "%s: no key: %s\n", t.Name, t.Unknown)
+			}
+			continue
 		}
 		changed++
+		was, is := before.Graph.Parts(t.Name), after.Graph.Parts(t.Name)
+		if is == nil {
+			fmt.Fprintf(w, "%s: no key now: %s\n", t.Name, t.Unknown)
+			continue
+		}
+		if was == nil {
+			fmt.Fprintf(w, "%s: a key now, and none before: %s\n", t.Name, prev.Unknown)
+			continue
+		}
 		fmt.Fprintf(w, "%s: key changed\n", t.Name)
-		for _, ch := range keys.Diff(before.Graph.Parts(t.Name), after.Graph.Parts(t.Name)) {
+		for _, ch := range keys.Diff(was, is) {
 			where := ""
 			if d := after.Graph.Decl(ch.What); d != nil && d.File != "" {
 				where = " (" + d.File + ")"

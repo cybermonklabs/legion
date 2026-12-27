@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-const recordFormat = 4
+const recordFormat = 5
 
 type record struct {
 	Format  int              `json:"format"`
@@ -20,11 +20,15 @@ type record struct {
 	Summary *summary.Summary `json:"summary"`
 }
 
+// exportsRecord is what the importers of a package need of it: its types, as export data, and what
+// its functions do with a test that they are given, where it is not one of the repository's own
+// (summary.Handed).
 type exportsRecord struct {
-	Format int    `json:"format"`
-	Path   string `json:"path"`
-	Data   []byte `json:"data,omitempty"`
-	Failed string `json:"failed,omitempty"`
+	Format int               `json:"format"`
+	Path   string            `json:"path"`
+	Data   []byte            `json:"data,omitempty"`
+	Handed map[string]string `json:"handed,omitempty"`
+	Failed string            `json:"failed,omitempty"`
 }
 
 type keysetRecord struct {

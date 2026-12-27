@@ -89,6 +89,10 @@ type Stats struct {
 // TestKey is the key of one test, fuzz target or example. When the package under test and its
 // external test package both have a function of that name, the key covers both. Unknown says why
 // there is no key: a test with no key is never reusable.
+//
+// A constant-named subtest without a key stands under the name its source gives it. Where the
+// source does not say which test registers it, NoTest begins its Name, before the file and the
+// line of the registration.
 type TestKey struct {
 	Name    string `json:"name"`
 	Key     string `json:"key,omitempty"`

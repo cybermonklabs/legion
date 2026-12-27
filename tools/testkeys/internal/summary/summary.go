@@ -28,10 +28,10 @@
 package summary
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
-// an older analyser wrote is never read as a current one. Format 5 holds, beside the declarations
+// an older analyser wrote is never read as a current one. Format 6 holds, beside the declarations
 // a package writes, the synthetic nodes and the registration items that give a constant-named
-// subtest a key of its own (Decl's Items).
-const Format = 5
+// subtest a key of its own (Scope), and why each other constant name has none.
+const Format = 6
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -94,23 +94,23 @@ type Summary struct {
 // on it, which write it when they write through theirs. None of these enters a key: they are for
 // the report of tests that share state.
 //
-// Items are the registrations of the declaration's own scope, in source order, and Escaping says
-// that scope hands its *testing.T where the analysis cannot follow it, so no name it registers is
-// known (Item).
+// Scope is what a declaration that takes a test registers with it. Sites are the registrations of
+// constant names in the declaration's source that are in no scope of it, since the source does not
+// say which test makes them.
 type Decl struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"`
-	File     string   `json:"file"`
-	Local    string   `json:"local"`
-	Refs     []string `json:"refs,omitempty"`
-	Runs     bool     `json:"runs,omitempty"`
-	Task     bool     `json:"task,omitempty"`
-	Writes   []string `json:"writes,omitempty"`
-	Through  []Call   `json:"through,omitempty"`
-	Mutates  bool     `json:"mutates,omitempty"`
-	Calls    []string `json:"calls,omitempty"`
-	Items    []Item   `json:"items,omitempty"`
-	Escaping bool     `json:"escaping,omitempty"`
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	File    string   `json:"file"`
+	Local   string   `json:"local"`
+	Refs    []string `json:"refs,omitempty"`
+	Runs    bool     `json:"runs,omitempty"`
+	Task    bool     `json:"task,omitempty"`
+	Writes  []string `json:"writes,omitempty"`
+	Through []Call   `json:"through,omitempty"`
+	Mutates bool     `json:"mutates,omitempty"`
+	Calls   []string `json:"calls,omitempty"`
+	Sites   []Site   `json:"sites,omitempty"`
+	Scope
 }
 
 // Call is a call of a method on a package-level variable, by the IDs of both.
