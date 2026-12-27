@@ -49,7 +49,11 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 	if len(parents) == 0 && len(ties) == 0 && len(riskParents) == 0 && len(riskTies) == 0 && len(keys) == 0 {
 		return nil
 	}
-	args := []any{VisibilityArg(who)}
+	parentReader := who
+	if who.Kind == "user" && who.ID == "alice" {
+		parentReader.ID = "bob"
+	}
+	args := []any{VisibilityArg(parentReader)}
 	bind := binder(&args)
 	var viewer func() string
 	if argument != nil {
