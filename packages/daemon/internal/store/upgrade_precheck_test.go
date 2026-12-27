@@ -43,6 +43,12 @@ func recordBoot(t *testing.T, st *Store, project string) {
 	execAll(t, st, `insert into daemon_boot (project, started_at) values ('`+project+`', now())`)
 }
 
+func notConverted(t *testing.T, st *Store) *Store {
+	t.Helper()
+	execAll(t, st, fmt.Sprintf(`insert into schema_version (version) values (%d)`, unembeddedVersion))
+	return st
+}
+
 func checkStatus(t *testing.T, precheck UpgradePrecheck, name string) UpgradeCheck {
 	t.Helper()
 	at := slices.IndexFunc(precheck.Checks, func(check UpgradeCheck) bool { return check.Name == name })
@@ -54,7 +60,7 @@ func checkStatus(t *testing.T, precheck UpgradePrecheck, name string) UpgradeChe
 
 func TestAPrecheckOfACleanStoreBeforeTheObsoleteHoldsMigrationPrintsTheContract(t *testing.T) {
 	t.Parallel()
-	st := storeBefore(t, obsoleteHoldsVersion-1)
+	st := notConverted(t, storeBefore(t, obsoleteHoldsVersion-1))
 	recordBoot(t, st, precheckProject)
 
 	printed, err := json.Marshal(precheckRead(t, st, precheckProject))
@@ -280,8 +286,10 @@ func TestThePrecheckReadsTheHistoryAConversionCaptured(t *testing.T) {
 		return read
 	}
 	unavailable := []string{
-		"20261225235258 true unavailable_history", "20261225235259 true unavailable_history",
-		"20261225235300 true unavailable_history", "20261225235301 true unavailable_history",
+		"20261223231252 true unavailable_history", "20261225235258 true unavailable_history",
+		"20261225235259 true unavailable_history", "20261225235300 true unavailable_history",
+		"20261225235301 true unavailable_history", "20261225235303 false not_applied",
+		"20261225235304 false not_applied", "20261225235305 false not_applied",
 	}
 	if got := histories(); !slices.Equal(got, unavailable) {
 		t.Fatalf("control: with no cutover row the store applied those versions as %q; want %q", got, unavailable)
@@ -291,8 +299,10 @@ func TestThePrecheckReadsTheHistoryAConversionCaptured(t *testing.T) {
 		values ('converted', '{}'::bigint[], '%s',
 			'{"20261225235258":"captured","20261225235300":"captured"}'::jsonb)`, pg.LeaderAdmissionContract))
 	captured := []string{
-		"20261225235258 true captured", "20261225235259 true unavailable_history",
-		"20261225235300 true captured", "20261225235301 true unavailable_history",
+		"20261223231252 true unavailable_history", "20261225235258 true captured",
+		"20261225235259 true unavailable_history", "20261225235300 true captured",
+		"20261225235301 true unavailable_history", "20261225235303 false not_applied",
+		"20261225235304 false not_applied", "20261225235305 false not_applied",
 	}
 	if got := histories(); !slices.Equal(got, captured) {
 		t.Fatalf("with the conversion's capture the versions read %q; want %q", got, captured)
@@ -330,7 +340,7 @@ func TestThePrecheckDoesNotRefuseTheSuspendedWorkTheConversionCarries(t *testing
 			found = append(found, fmt.Sprintf("%d %d %v", finding.Migration, finding.Rows, finding.Issues))
 		}
 		slices.Sort(found)
-		want := []string{"20261225235259 1 [LEGION-1]", "20261225235301 1 [LEGION-1]", "20261225235301 1 [LEGION-1]"}
+		want := []string{"20261225235259 1 [LEGION-1]"}
 		if check.Status != UpgradeRefused || precheck.Status != UpgradeRefused || !slices.Equal(found, want) {
 			t.Fatalf("%s the check is %q and the precheck %q with the findings %q; want both refused and %q",
 				where, check.Status, precheck.Status, found, want)

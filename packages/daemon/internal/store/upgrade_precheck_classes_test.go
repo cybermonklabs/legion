@@ -15,7 +15,7 @@ const classQuiet = "PROOF-2"
 
 func classStore(t *testing.T) *Store {
 	t.Helper()
-	st := storeBefore(t, int(versionObsoleteHolds)-1)
+	st := notConverted(t, storeBefore(t, int(versionObsoleteHolds)-1))
 	recordBoot(t, st, precheckProject)
 	return st
 }
