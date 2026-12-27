@@ -90,6 +90,13 @@ const MAIN_ISSUE_LIST_LOAD_TEST_READS: Entry = {
   reads: 1,
 };
 
+const MAIN_CREDENTIAL_PROOF_READS: Entry = {
+  class: CLASSES.changesWithTheFormat,
+  evidence:
+    "main added it after a159b46f: the file is not in a159b46f's tree, and git log of the file names 0c906951da, repair credential proof inputs and live coverage (#14259), which git merge-base --is-ancestor finds on origin/main",
+  reads: 1,
+};
+
 export const TEXT_READERS: Record<string, Record<string, Entry>> = {
   "packages/daemon/internal/daemon/composed_workflows_obsolete_holds_way_back_live_test.go": {
     "route=/api/v1/whoami": {
@@ -200,6 +207,9 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
         "the guide gives the route term of c-server-production-route-p90.py's gcloud logging read over production's container logs, whose older builds wrote text lines; each term names both forms",
       reads: 1,
     },
+  },
+  "scripts/e2e/dispatch-compose-credential-live.py": {
+    'msg="dispatch: listening"': MAIN_CREDENTIAL_PROOF_READS,
   },
   "scripts/e2e/dispatch-delivery-intents.sh": {
     'msg="dispatch: request"': MAIN_DELIVERY_INTENTS_READS,
