@@ -576,6 +576,12 @@ go_srcs(
 
 # keep
 exports_files(
+    ["source_checks.bzl"],
+    visibility = ["//packages/envoy/internal/lint/internal/astread:__pkg__"],
+)
+
+# keep
+exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],
 )

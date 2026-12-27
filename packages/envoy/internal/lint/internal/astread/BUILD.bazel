@@ -18,7 +18,11 @@ go_analysis_test(
     name = "astread_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["table_test.go"],
+    srcs = [
+        "analysis_tables_test.go",
+        "table_test.go",
+    ],
+    data = ["//packages/envoy:source_checks.bzl"],  # keep
     embed = [":astread"],
     deps = ["@org_golang_x_tools//go/analysis"],
 )

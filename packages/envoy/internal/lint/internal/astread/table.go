@@ -20,8 +20,9 @@ type TableRow struct {
 }
 
 // AnalysisTables are the tables a package owns for the code-rule analyzers, the names
-// packages/envoy/source_checks.bzl's _ANALYSIS_TABLES requires in the owning library's srcs. A rule
-// that reads a file's text skips them: their rows quote the text other rules look for.
+// packages/envoy/source_checks.bzl's _ANALYSIS_TABLES requires in the owning library's srcs, and
+// TestAnalysisTablesAreTheBazelGuardsTables holds the two lists to each other. A rule that reads a
+// file's text skips them: their rows quote the text other rules look for.
 var AnalysisTables = []string{
 	"approvalreaders_exemptions.go",
 	"headcuts_exemptions.go",

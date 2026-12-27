@@ -4,8 +4,9 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
 
-# Each exemption table a code-rule analyzer reads in the package it governs; the Go analyzers'
-# astread.AnalysisTables holds the same names.
+# Each exemption table a code-rule analyzer reads in the package it governs. The Go analyzers'
+# astread.AnalysisTables holds the same names, and its TestAnalysisTablesAreTheBazelGuardsTables
+# reads this list: keep it one quoted name per line.
 _ANALYSIS_TABLES = [
     "approvalreaders_exemptions.go",
     "headcuts_exemptions.go",
