@@ -71,6 +71,14 @@
    "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold"
   ]
  },
+ "catchup_natslive_TestAHeldSendReachesNoServerAfterTheConfirmationPart1Of4": {
+  "declared": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart1Of4"
+  ],
+  "selected": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart1Of4"
+  ]
+ },
  "catchup_natslive_TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4": {
   "declared": [
    "TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4"
@@ -85,6 +93,14 @@
   ],
   "selected": [
    "TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4"
+  ]
+ },
+ "catchup_natslive_TestAHeldSendReachesNoServerAfterTheConfirmationPart4Of4": {
+  "declared": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart4Of4"
+  ],
+  "selected": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart4Of4"
   ]
  },
  "catchup_natslive_TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal": {
@@ -191,6 +207,14 @@
    "TestARefusedServerOnOneConnectionAloneStopsServing"
   ]
  },
+ "catchup_natslive_TestARenewalDecidesTheHeldSendAgainPart1Of2": {
+  "declared": [
+   "TestARenewalDecidesTheHeldSendAgainPart1Of2"
+  ],
+  "selected": [
+   "TestARenewalDecidesTheHeldSendAgainPart1Of2"
+  ]
+ },
  "catchup_natslive_TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": {
   "declared": [
    "TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours"
@@ -271,6 +295,14 @@
    "TestAWaitKeepsItsStartAcrossThreeReplicas"
   ]
  },
+ "catchup_natslive_TestAWaitKeepsItsStartAcrossTwoReplicas": {
+  "declared": [
+   "TestAWaitKeepsItsStartAcrossTwoReplicas"
+  ],
+  "selected": [
+   "TestAWaitKeepsItsStartAcrossTwoReplicas"
+  ]
+ },
  "catchup_natslive_TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswers": {
   "declared": [
    "TestAdmittedAnswersSendNothingAfterTheHubRefusesButHealthyStopAnswers"
@@ -317,6 +349,14 @@
   ],
   "selected": [
    "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation"
+  ]
+ },
+ "catchup_natslive_TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4": {
+  "declared": [
+   "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4"
+  ],
+  "selected": [
+   "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4"
   ]
  },
  "catchup_natslive_TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4": {
@@ -511,12 +551,28 @@
    "TestFirstDeployRow08NoList"
   ]
  },
+ "catchup_natslive_TestFirstDeployRow08NoPartitions": {
+  "declared": [
+   "TestFirstDeployRow08NoPartitions"
+  ],
+  "selected": [
+   "TestFirstDeployRow08NoPartitions"
+  ]
+ },
  "catchup_natslive_TestFirstDeployRow08PartitionAcquiring": {
   "declared": [
    "TestFirstDeployRow08PartitionAcquiring"
   ],
   "selected": [
    "TestFirstDeployRow08PartitionAcquiring"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow08PartitionDamaged": {
+  "declared": [
+   "TestFirstDeployRow08PartitionDamaged"
+  ],
+  "selected": [
+   "TestFirstDeployRow08PartitionDamaged"
   ]
  },
  "catchup_natslive_TestFirstDeployRow08RouterAcquiring": {
@@ -557,6 +613,14 @@
   ],
   "selected": [
    "TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt"
+  ]
+ },
+ "catchup_natslive_TestServingStopsWhenTheLastSendingConnectionCloses": {
+  "declared": [
+   "TestServingStopsWhenTheLastSendingConnectionCloses"
+  ],
+  "selected": [
+   "TestServingStopsWhenTheLastSendingConnectionCloses"
   ]
  },
  "catchup_natslive_TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming": {
@@ -669,6 +733,14 @@
   ],
   "selected": [
    "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits"
+  ]
+ },
+ "catchup_natslive_TestTwentyHeldAttemptsRunAtOnceWithinTheirBound": {
+  "declared": [
+   "TestTwentyHeldAttemptsRunAtOnceWithinTheirBound"
+  ],
+  "selected": [
+   "TestTwentyHeldAttemptsRunAtOnceWithinTheirBound"
   ]
  },
  "catchup_natslive_TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce": {
@@ -3799,7 +3871,6 @@
    "TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor"
   ],
   "selected": [
-   "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4",
    "TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor"
   ]
  },
@@ -3868,7 +3939,6 @@
    "TestAFramesAnswerKeepsACopyHiddenByAnOlderNewestItem"
   ],
   "selected": [
-   "TestAHeldSendReachesNoServerAfterTheConfirmationPart1Of4",
    "TestAFramesAnswerKeepsACopyHiddenByAnOlderNewestItem"
   ]
  },
@@ -3896,7 +3966,6 @@
    "TestASinceCursorNeverPassesAnItemHiddenByAnOlderTip"
   ],
   "selected": [
-   "TestAHeldSendReachesNoServerAfterTheConfirmationPart4Of4",
    "TestASinceCursorNeverPassesAnItemHiddenByAnOlderTip"
   ]
  },
@@ -5183,8 +5252,7 @@
    "TestARenewalDecidesTheHeldSendAgainPart1Of2"
   ],
   "selected": [
-   "TestDispatchsRemovalAnswersItsCommitAfterTheHeadMovesOnPastIt",
-   "TestARenewalDecidesTheHeldSendAgainPart1Of2"
+   "TestDispatchsRemovalAnswersItsCommitAfterTheHeadMovesOnPastIt"
   ]
  },
  "catchup_natslive_sharded_test_shard_462": {
@@ -5958,7 +6026,6 @@
    "TestAHolderWhoseRenewalsGoUnansweredTakesNoTokenPastItsCutoff"
   ],
   "selected": [
-   "TestFirstDeployRow08NoPartitions",
    "TestAHolderWhoseRenewalsGoUnansweredTakesNoTokenPastItsCutoff"
   ]
  },
@@ -5977,7 +6044,6 @@
    "TestAReplicaSentItsStopAdmitsNoReadAfterItAndFinishesItsAdmitted"
   ],
   "selected": [
-   "TestFirstDeployRow08PartitionDamaged",
    "TestAReplicaSentItsStopAdmitsNoReadAfterItAndFinishesItsAdmitted"
   ]
  },
@@ -7464,8 +7530,7 @@
    "TestAWaitKeepsItsStartAcrossTwoReplicas"
   ],
   "selected": [
-   "TestANonConnectionReadErrorInAHeldAttemptCountsFailed",
-   "TestAWaitKeepsItsStartAcrossTwoReplicas"
+   "TestANonConnectionReadErrorInAHeldAttemptCountsFailed"
   ]
  },
  "catchup_natslive_sharded_test_shard_694": {
@@ -7553,7 +7618,6 @@
    "TestAnInheritedReadKeepsItsWaitAcrossTwoReplicas"
   ],
   "selected": [
-   "TestTwentyHeldAttemptsRunAtOnceWithinTheirBound",
    "TestAnInheritedReadKeepsItsWaitAcrossTwoReplicas"
   ]
  },
@@ -8259,9 +8323,7 @@
   "declared": [
    "TestServingStopsWhenTheLastSendingConnectionCloses"
   ],
-  "selected": [
-   "TestServingStopsWhenTheLastSendingConnectionCloses"
-  ]
+  "selected": []
  },
  "catchup_natslive_sharded_test_shard_786": {
   "declared": [

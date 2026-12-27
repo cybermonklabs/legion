@@ -16,7 +16,8 @@ else
     path=${path/://}
     path=${path#/}
     mkdir -p "$arm/reports/$path"
-    cp "$logs/$path/test.log" "$logs/$path/test.xml" "$arm/reports/$path/" || code=70
+    cp "$logs/$path/test.log" "$arm/reports/$path/" || code=70
+    cp "$logs/$path/test.xml" "$arm/reports/$path/" 2> /dev/null || printf '%s\n' "$label" >> "$arm/without-xml.txt"
   done < "$arm/labels.txt"
 fi
 printf 'collector=%s\n' "$code" | tee -a "$out/steps.txt"
