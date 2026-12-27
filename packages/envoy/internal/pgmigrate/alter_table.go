@@ -23,7 +23,7 @@ func (s *stmt) movedTo(from nameRef, i int) RelationName {
 		}
 		return RelationName{Schema: schema, Name: from.name.Name, Placeholder: from.name.Placeholder}
 	}
-	return nameOfParts([]string{s.single(i), from.name.Name}, "")
+	return nameOfParts([]string{s.single(i), from.name.Name}, nil)
 }
 
 func (s *stmt) alter() {
@@ -50,6 +50,11 @@ func (s *stmt) alter() {
 		case s.is(n.to, "set", "schema"):
 			s.emit(RenameType{From: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 		default:
+			if s.is(n.to, "set", "default") {
+				s.admitExpression(n.to+2, len(s.toks))
+			} else {
+				s.admitDefinitionValues(n.to, len(s.toks))
+			}
 			movesNoName := slices.ContainsFunc(domainSubcommandsMovingNoName, func(words []string) bool { return s.is(n.to, words...) })
 			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(n.to, len(s.toks))), movesNoName: movesNoName}, s.all())
 		}
@@ -84,6 +89,12 @@ func (s *stmt) alter() {
 			s.emit(RenameSchema{Schema: s.single(2), To: s.single(5)}, s.all())
 			return
 		}
+		if s.r.template {
+			s.admitName(2, 3)
+			if s.is(3, "owner", "to") {
+				s.admitName(5, 6)
+			}
+		}
 		s.noTable()
 	case s.is(1, "trigger"):
 		s.onTable(TableRename, 2)
@@ -95,9 +106,12 @@ func (s *stmt) alter() {
 		s.alterRole()
 	case s.is(1, "database"):
 		s.alterDatabase()
-	case s.is(1, "extension"), s.is(1, "default", "privileges"):
-		s.noTable()
+	case s.is(1, "extension"):
+		s.extension(2)
+	case s.is(1, "default", "privileges"):
+		s.defaultPrivileges()
 	case s.word(1) != "" && (s.find(2, "rename", "to") >= 0 || s.find(2, "owner", "to") >= 0):
+		s.ownedObject()
 		s.noTable()
 	default:
 		s.unclassified()
@@ -109,6 +123,7 @@ func (s *stmt) alterRelation(i int, columns, classified bool) {
 		i += 2
 	}
 	n := s.name(i)
+	s.admitName(n.from, n.to)
 	switch {
 	case !n.ok:
 		s.unclassified()
@@ -119,6 +134,12 @@ func (s *stmt) alterRelation(i int, columns, classified bool) {
 	case columns && s.is(n.to, "rename"):
 		s.renameColumn(n, n.to+1)
 	case classified:
+		if s.is(n.to, "owner", "to") {
+			s.admitName(n.to+2, n.to+3)
+		}
+		if s.is(1, "sequence") {
+			s.sequenceOptions(n.to, len(s.toks))
+		}
 		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("alters", n.name, false)}, s.all())
 	default:
 		s.unclassified()
@@ -130,6 +151,169 @@ func (s *stmt) renameColumn(table nameRef, i int) {
 		i++
 	}
 	s.emit(RenameColumn{Table: table.name, From: s.single(i), To: s.single(i + 2)}, s.all())
+}
+
+func (s *stmt) storageOptions(open, end int) {
+	if !s.r.template {
+		return
+	}
+	for _, item := range s.items(open+1, end) {
+		n := s.name(item.from)
+		if !n.ok {
+			continue
+		}
+		s.admitName(n.from, n.to)
+		if s.punct(n.to, "=") {
+			s.admitExpression(n.to+1, item.to)
+		}
+	}
+}
+
+func (s *stmt) admitDefinitionValues(i, b int) {
+	if !s.r.template {
+		return
+	}
+	for i < b {
+		switch {
+		case s.clause(i, "default") && !s.is(i-1, "set") && !s.is(i-1, "by"):
+			mark := len(s.r.claims)
+			if end, ok := s.bExpr(i+1, b); ok {
+				s.admitExpression(i+1, end)
+				i = end
+				continue
+			}
+			s.unclaim(mark)
+			i++
+		case s.punct(i+1, "(") && (s.clause(i, "check") || s.clause(i, "as") || s.clause(i, "where")):
+			end := s.closing(i + 1)
+			s.admitExpression(i+2, end)
+			i = end + 1
+		case s.clause(i, "identity") && s.punct(i+1, "("):
+			end := s.closing(i + 1)
+			s.sequenceOptions(i+2, end)
+			i = end + 1
+		case s.clause(i, "with") && s.punct(i+1, "("):
+			s.storageOptions(i+1, s.closing(i+1))
+			i = s.closing(i+1) + 1
+		case s.clause(i, "exclude"):
+			if i++; s.is(i, "using") {
+				i += 2
+			}
+			if s.punct(i, "(") {
+				s.indexElements(i+1, s.closing(i))
+				i = s.closing(i) + 1
+			}
+		case s.punct(i, "("), s.punct(i, "["):
+			i = s.closing(i) + 1
+		default:
+			i++
+		}
+	}
+}
+
+func (s *stmt) sequenceOptions(i, to int) {
+	if !s.r.template {
+		return
+	}
+	for i < to {
+		switch {
+		case s.is(i, "as"):
+			_, next, ok := s.bounded(to).typeAt(i + 1)
+			if !ok {
+				return
+			}
+			s.admitName(i+1, next)
+			i = next
+		case s.is(i, "owned", "by"):
+			n := s.name(i + 2)
+			s.admitName(n.from, n.to)
+			i = max(n.to, i+3)
+		case s.is(i, "increment"), s.is(i, "minvalue"), s.is(i, "maxvalue"), s.is(i, "start"), s.is(i, "restart"), s.is(i, "cache"):
+			if i++; s.is(i, "by") || s.is(i, "with") {
+				i++
+			}
+			if s.punct(i, "-") || s.punct(i, "+") {
+				i++
+			}
+			s.admitValue(i)
+			i++
+		default:
+			i++
+		}
+	}
+}
+
+func (s *stmt) extension(i int) {
+	if s.r.template {
+		if s.is(i, "if", "not", "exists") {
+			i += 3
+		}
+		n := s.name(i)
+		s.admitName(n.from, n.to)
+		for k := n.to; k < len(s.toks); k++ {
+			switch {
+			case s.is(k, "schema"):
+				s.admitName(k+1, k+2)
+			case s.is(k, "version"), s.is(k, "update", "to"):
+				if s.is(k, "update") {
+					k++
+				}
+				s.admitName(k+1, k+2)
+				s.admitValue(k + 1)
+			}
+		}
+	}
+	s.noTable()
+}
+
+func (s *stmt) defaultPrivileges() {
+	if s.r.template {
+		i := 3
+		for {
+			if s.is(i, "for", "role") || s.is(i, "for", "user") {
+				i = s.roleList(i + 2)
+			} else if s.is(i, "in", "schema") {
+				names := s.names(i + 2)
+				if len(names) == 0 {
+					break
+				}
+				i = names[len(names)-1].to
+			} else {
+				break
+			}
+		}
+		s.privileges(i)
+	}
+	s.noTable()
+}
+
+func (s *stmt) ownedObject() {
+	if !s.r.template {
+		return
+	}
+	k := s.find(2, "owner", "to")
+	if k < 0 {
+		k = s.find(2, "rename", "to")
+	}
+	object := 2
+	switch {
+	case s.is(1, "foreign", "data", "wrapper"), s.is(1, "text", "search"):
+		object = 4
+	case s.is(1, "event", "trigger"), s.is(1, "large", "object"), s.is(1, "foreign", "table"), s.is(1, "operator", "class"):
+		object = 3
+	}
+	n := s.name(object)
+	end := n.to
+	if s.punct(end, "(") {
+		end = s.closing(end) + 1
+	}
+	if n.ok && end == k {
+		s.admitName(n.from, n.to)
+		if end > n.to {
+			s.argumentTypes(n.to+1, end-1)
+		}
+	}
+	s.admitName(k+2, k+3)
 }
 
 func (s *stmt) alterTable() {
@@ -145,6 +329,7 @@ func (s *stmt) alterTable() {
 		i++
 	}
 	table := s.name(i)
+	s.admitName(table.from, table.to)
 	if !table.ok {
 		s.unclassified()
 		return
@@ -157,6 +342,8 @@ func (s *stmt) alterTable() {
 	case s.is(next, "rename", "to"):
 		s.emit(RenameRelation{Relation: table.name, To: s.renamedTo(table, next+2)}, s.all())
 	case s.is(next, "rename", "constraint"):
+		s.admitName(next+2, next+3)
+		s.admitName(next+4, next+5)
 		s.emit(TableStatement{Kind: TableRename, Table: table.name}, s.all())
 	case s.is(next, "rename"):
 		s.renameColumn(table, next+1)
@@ -222,6 +409,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 			i += 2
 		}
 		end := i + 1
+		s.admitName(i, end)
 		if s.is(end, "restrict") || s.is(end, "cascade") {
 			end++
 		}
@@ -230,6 +418,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		s.alterColumn(table, a, b, safe, unclassified)
 	case "validate":
 		if s.is(a+1, "constraint") {
+			s.admitName(a+2, a+3)
 			safe("validate constraint", "", a+3)
 			return
 		}
@@ -237,6 +426,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	case "set":
 		switch {
 		case s.punct(a+1, "("):
+			s.storageOptions(a+1, s.closing(a+1))
 			safe("set (...)", "", s.closing(a+1)+1)
 		case s.is(a+1, "logged"), s.is(a+1, "unlogged"):
 			s.emit(TableRewrite{Table: t, Kind: RewriteSetLogged}, scope, table.span())
@@ -247,6 +437,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 	case "reset":
 		if s.punct(a+1, "(") {
+			s.storageOptions(a+1, s.closing(a+1))
 			safe("reset (...)", "", s.closing(a+1)+1)
 			return
 		}
@@ -259,6 +450,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 		switch {
 		case s.is(j, "trigger"), s.is(j, "rule"):
+			s.admitName(j+1, j+2)
 			safe(form+" "+s.word(j), "", j+2)
 		case j == a+1 && s.is(j, "row", "level", "security"):
 			safe(form+" row level security", "", j+3)
@@ -273,9 +465,12 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 			safe("no force row level security", "", a+5)
 		case s.is(a, "owner", "to"):
 			changesOwner = true
+			s.admitName(a+2, a+3)
 			safe("owner to", "", a+3)
 		case s.is(a, "replica", "identity", "using", "index"):
-			withIndex(s.name(a + 4).name)
+			n := s.name(a + 4)
+			s.admitName(n.from, n.to)
+			withIndex(n.name)
 			safe("replica identity", "", a+5)
 		case s.is(a, "replica", "identity"):
 			safe("replica identity", "", a+3)
@@ -284,6 +479,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 	case "detach":
 		if partition := s.name(a + 2); s.is(a+1, "partition") && partition.ok {
+			s.admitName(partition.from, partition.to)
 			end := partition.to
 			if s.is(end, "concurrently") || s.is(end, "finalize") {
 				end++
@@ -335,19 +531,24 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 	i, name := a+1, ""
 	if s.is(i, "constraint") {
 		name = s.single(i + 1)
+		s.admitName(i+1, i+2)
 		i += 2
 	}
 	switch placeholder := s.r.placeholderAt(s.toks, i); {
 	case placeholder != "" && name != "":
 		named := cmp.Or(s.r.placeholderAt(s.toks, i-1), name)
+		s.account(i-1, i+1)
 		s.emit(PlaceholderConstraint{Table: table.name, Name: named, Placeholder: placeholder}, scope, table.span(), span{i - 1, i + 1})
 	case s.is(i, "check") && s.punct(i+1, "("):
-		i = s.closing(i+1) + 1
+		end := s.closing(i + 1)
+		s.admitExpression(i+2, end)
+		i = end + 1
 		if s.is(i, "no", "inherit") {
 			i += 2
 		}
 		safe("add check", "", s.constraintAttributes(i))
 	case s.is(i, "foreign", "key") && s.punct(i+2, "("):
+		s.admitNames(i+3, s.closing(i+2))
 		i = s.closing(i+2) + 1
 		if !s.clause(i, "references") {
 			s.unclassified()
@@ -372,12 +573,15 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 		}
 		if s.is(j, "using", "index") {
 			used := s.name(j + 2)
+			s.admitName(used.from, used.to)
 			withIndex(used.name)
 			safe(form, "", s.constraintAttributes(used.to))
 			return
 		}
+		s.admitDefinitionValues(j, b)
 		s.emit(AddIndexConstraint{Table: table.name, Kind: kind, Name: name}, scope, table.span())
 	case s.is(i, "exclude"):
+		s.admitDefinitionValues(i, b)
 		s.emit(AddIndexConstraint{Table: table.name, Kind: ConstraintExclusion, Name: name}, scope, table.span())
 	default:
 		unclassified()
@@ -390,6 +594,7 @@ func (s *stmt) references(i, b int) (RelationName, int, bool) {
 		return RelationName{}, i, false
 	}
 	if i = n.to; s.punct(i, "(") {
+		s.admitNames(i+1, s.closing(i))
 		i = s.closing(i) + 1
 	}
 	if s.clause(i, "match") {
@@ -437,6 +642,7 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 		i++
 	}
 	column := s.single(i)
+	s.admitName(i, i+1)
 	i++
 	switch {
 	case s.is(i, "type"), s.is(i, "set", "data", "type"):
@@ -458,11 +664,13 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 			}
 		}
 		if st.Using = s.is(next, "using"); st.Using {
+			s.admitExpression(next+1, b)
 			next = b
 		}
 		st.partial = s.unplaced(next, b, "alter column … type")
 		s.emit(st, scope, table.span())
 	case s.is(i, "set", "default"):
+		s.admitExpression(i+2, b)
 		safe("alter column set default", column, b)
 	case s.is(i, "drop", "default"), s.is(i, "set", "not", "null"), s.is(i, "drop", "not", "null"):
 		form := "alter column " + s.word(i) + " not null"
@@ -472,6 +680,7 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 		}
 		safe(form, column, end)
 	case s.is(i, "set", "statistics"), s.is(i, "set", "storage"), s.is(i, "set", "compression"):
+		s.admitValue(i + 2)
 		end := i + 3
 		if s.punct(i+2, "-") {
 			end++
@@ -492,6 +701,7 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 		}
 		if s.is(end, "as", "identity") {
 			if end += 2; s.punct(end, "(") {
+				s.sequenceOptions(end+1, s.closing(end))
 				end = s.closing(end) + 1
 			}
 		}
@@ -510,8 +720,10 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 			case s.is(end, "set", "generated", "by", "default"):
 				end += 4
 			case s.is(end, "restart", "with") && end+2 < b && s.toks[end+2].kind == sqlNumber:
+				s.admitValue(end + 2)
 				end += 3
 			case s.is(end, "restart") && end+1 < b && s.toks[end+1].kind == sqlNumber:
+				s.admitValue(end + 1)
 				end += 2
 			case s.is(end, "restart"):
 				end++
@@ -596,6 +808,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 	}
 	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
 	column.TypeArrayDimensions, column.TypeModifiers = typ.dimensions, typ.mods
+	s.admitDefinitionValues(next, b)
 	refs, ok = s.columnReferences(next, b)
 	if !ok {
 		return column, refs, "", false
@@ -627,8 +840,10 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 				i += 2
 			}
 		case s.is(i, "default"):
+			mark := len(s.r.claims)
 			end, ok := s.bExpr(i+1, b)
 			if !ok {
+				s.unclaim(mark)
 				return column, refs, "a default the reader does not read whole", true
 			}
 			column.DefaultCalls = append(column.DefaultCalls, s.defaultCalls(i+1, end)...)
@@ -703,6 +918,7 @@ func (s *stmt) alterIndex() {
 		i += 2
 	}
 	index := s.name(i)
+	s.admitName(index.from, index.to)
 	switch {
 	case !index.ok:
 		s.unclassified()
@@ -718,6 +934,8 @@ func (s *stmt) alterIndex() {
 		for _, item := range items {
 			if !(s.is(item.from, "set") || s.is(item.from, "reset")) || !s.punct(item.from+1, "(") {
 				setOnly = false
+			} else {
+				s.storageOptions(item.from+1, s.closing(item.from+1))
 			}
 		}
 		if !setOnly {
@@ -740,6 +958,26 @@ func (s *stmt) alterType() {
 	case s.is(n.to, "rename", "attribute"):
 		s.emit(AlterTypeAttribute{Type: n.name}, s.all())
 	case s.is(n.to, "owner", "to"), s.is(n.to, "add", "value"), s.is(n.to, "rename", "value"):
+		if s.r.template {
+			s.admitName(n.from, n.to)
+			switch k := n.to + 2; {
+			case s.is(n.to, "owner", "to"):
+				s.admitName(k, k+1)
+			case s.is(n.to, "rename", "value"):
+				s.admitValue(k)
+				if s.is(k+1, "to") {
+					s.admitValue(k + 2)
+				}
+			default:
+				if s.is(k, "if", "not", "exists") {
+					k += 3
+				}
+				s.admitValue(k)
+				if s.is(k+1, "before") || s.is(k+1, "after") {
+					s.admitValue(k + 2)
+				}
+			}
+		}
 		s.noTable()
 	default:
 		for _, item := range s.items(n.to, len(s.toks)) {

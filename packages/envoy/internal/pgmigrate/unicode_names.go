@@ -42,9 +42,6 @@ func unicodeNames(text string, tokens []sqlToken) ([]sqlToken, error) {
 			return nil, unicodeNameError(text, token.start, end, why)
 		}
 		token.kind, token.end, token.identifier = sqlQuotedIdentifier, end, name
-		if token.id != 0 {
-			token.sourceEnd = end
-		}
 		folded = append(folded, token)
 	}
 	return folded, nil

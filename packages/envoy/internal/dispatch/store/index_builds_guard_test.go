@@ -91,6 +91,7 @@ func guardBase() fstest.MapFS {
 type guardRig struct {
 	admin    url.URL
 	template string
+	open     func(*testing.T, url.URL, string) *Store
 }
 
 func newGuardRig(t *testing.T) guardRig {
@@ -101,7 +102,7 @@ func newGuardRig(t *testing.T) guardRig {
 	}
 	name := store.Pool.Config().ConnConfig.Database
 	store.Pool.Close()
-	return guardRig{admin: adminDatabaseURL(t), template: name}
+	return guardRig{admin: adminDatabaseURL(t), template: name, open: openTemplateCopy}
 }
 
 type guardBound int
@@ -146,7 +147,7 @@ type guardOutcome struct {
 func (r guardRig) run(t *testing.T, row guardRow) guardOutcome {
 	t.Helper()
 	ctx := context.Background()
-	store := openTemplateCopy(t, r.admin, r.template)
+	store := r.open(t, r.admin, r.template)
 	set := guardBase()
 	for i, text := range row.before {
 		set[fmt.Sprintf("migrations/%04d_before_%d.up.sql", 100+i, i)] = &fstest.MapFile{Data: []byte(text)}
@@ -617,6 +618,7 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		}
 	})
 	rig := newGuardRig(t)
+	rig.open = openWALLoggedTemplateCopy
 	var toast string
 	if err := rig.run(t, guardRow{}).store.Pool.QueryRow(context.Background(), `select reltoastrelid::regclass::text from pg_class where oid = 'things'::regclass`).Scan(&toast); err != nil {
 		t.Fatal(err)

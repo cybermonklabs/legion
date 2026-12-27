@@ -251,7 +251,7 @@ type AlterDomain struct {
 type RenameSchema struct{ Schema, To string }
 
 // DynamicSQL is EXECUTE in a do body or a function body of SQL the reader does not read: any but a
-// format template it reads (formatTemplate), and a do or function body it does not read.
+// format template it reads (renderTemplate), and a do or function body it does not read.
 type DynamicSQL struct {
 	why string
 }
@@ -555,17 +555,25 @@ func NoBuildAlterSubcommands() []string { return slices.Clone(noBuildSubcommands
 // backslash and a U&'…' give DynamicSQL, since the reader does not decode their escapes, and so
 // does a body or an execute string a plain string of which holds a backslash right before a
 // quote, backslashBeforeQuote), and the SQL of each execute in such a body that it can read: a
-// string literal, or format's literal template of the one shape formatTemplate reads, whose %I and
+// string literal, or format's literal template of the one shape renderTemplate reads, whose %I and
 // %L placeholders read as names it does not know (RelationName's Placeholder), and whose %s reads
-// as a representative number where its argument is a known integer variable, while retaining
-// the placeholder's origin and possible empty rendering. A name or literal placeholder in a
-// judged statement (any kind but DML, TableStatement, Truncate, NoTable and CreateType) outside
-// its proved object-name slots makes that statement DynamicSQL. An unsupported execute also
-// gives DynamicSQL: the reader refuses a position it cannot prove. An alter table's add
-// constraint n whose whole constraint a %I or %L stands for reads as PlaceholderConstraint, and so
-// does a template whose one statement is such a subcommand with a %s there, whatever the %s's
-// argument, so the refusal names the statement. A name written U&"…" reads as the name
-// PostgreSQL's parser decodes (significantTokens). It runs on this package's own scanner, not
+// as a representative number where its argument is an integer variable or parameter declared
+// with the type keyword smallint, integer, int or bigint, while retaining the placeholder's
+// origin. Each placeholder must stand where the statement's grammar reads a name (%I), a value
+// (%L, or a %s read as an integer), or a part whose own refusal the statement carries (a setting
+// name, a conflict target); a placeholder no such part claims, such as one between a called name
+// and its argument list, makes the statement DynamicSQL, and one where the grammar takes a
+// keyword, such as alter role's optional in database and set or reset clause, gives DynamicSQL
+// too. A judged statement (any kind but DML, TableStatement, Truncate, NoTable and CreateType)
+// is also DynamicSQL when a placeholder stands outside its proved object-name and bound slots,
+// unless a complete value production claims it as an integer %s. A partial or failed production
+// withdraws its claims. An unsupported execute also gives DynamicSQL: the reader refuses a
+// position it cannot prove. An alter table's add constraint n whose whole constraint a %I or %L
+// stands for reads as PlaceholderConstraint, and so does a template whose one statement is such a
+// subcommand with a %s there, whatever the %s's argument, so the refusal names the statement.
+// A name written U&"…"
+// reads as the name PostgreSQL's parser decodes (significantTokens); in a PL/pgSQL body, after
+// the body's own words and INTO targets are read. It runs on this package's own scanner, not
 // libpg_query; TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds it to libpg_query's
 // reading. A text the lexer refuses, a U&"…" name PostgreSQL's parser refuses, and a PL/pgSQL
 // body whose structure it cannot follow, is an error.
@@ -612,20 +620,7 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 
 func readFunctionBody(f CreateFunction) (statementReader, error) {
 	var r statementReader
-	err := r.body(true, -1, func() error {
-		switch {
-		case f.Language != "plpgsql" && f.Language != "sql":
-			r.statements = append(r.statements, DynamicSQL{why: dynamicLanguage})
-		case backslashBeforeQuote(f.Body):
-			r.statements = append(r.statements, DynamicSQL{why: dynamicBackslash})
-		case f.Language == "plpgsql":
-			_, err := r.readPlpgsqlContext(f.Body, f)
-			return err
-		default:
-			return r.readSQL(f.Body)
-		}
-		return nil
-	})
+	err := r.body(true, -1, func() error { return r.routineBody(f) })
 	return r, err
 }
 
@@ -650,8 +645,8 @@ func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunctio
 type FunctionBodies struct{ readings map[functionBody]bodyReading }
 
 type functionBody struct {
-	language, body, parameters, qualifier string
-	trigger                               bool
+	language, body string
+	context        routineContext
 }
 
 type bodyReading struct {
@@ -665,11 +660,7 @@ type bodyReading struct {
 }
 
 func (b *FunctionBodies) read(f CreateFunction) bodyReading {
-	key := functionBody{language: f.Language, body: f.Body}
-	if f.Language == "plpgsql" {
-		key.parameters, key.qualifier = f.parameters, f.Name.Name
-		key.trigger = f.trigger
-	}
+	key := functionBody{language: f.Language, body: f.Body, context: f.routineContext()}
 	if r, ok := b.readings[key]; ok {
 		return r
 	}

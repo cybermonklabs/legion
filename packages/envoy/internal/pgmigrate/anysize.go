@@ -179,6 +179,7 @@ const (
 	dynamicLiteral   = "an execute of a string literal, whose SQL PostgreSQL reads only when it runs, with the settings of that moment"
 	dynamicTemplate  = "an execute of a format template other than in the plain shape, whose placeholders can add a subcommand, a statement or a comment"
 	dynamicKeyword   = "an execute of a format template whose placeholder stands where the grammar takes a keyword, which format's %I writes unquoted"
+	dynamicOrigin    = "an execute of a format template whose placeholder stands where no name or value of the grammar goes, so its rendering decides which statement runs"
 	dynamicUnlexed   = "an execute of a format template whose SQL PostgreSQL's lexer refuses"
 	dynamicLanguage  = "a body of a language the reader does not read"
 	dynamicEscape    = "a body written in a literal whose escapes the reader does not decode (an E'…' holding a backslash, or a U&'…')"

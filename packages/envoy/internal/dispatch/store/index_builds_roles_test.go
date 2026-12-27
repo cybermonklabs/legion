@@ -578,3 +578,261 @@ func TestGuardTemplateOriginsCannotChangeConflictFacts(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardPLUnicodeSurvivorsKeepTargetsAndSettings(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = `create schema ib_other;
+		create table ib_other.t (id integer primary key);
+		insert into ib_other.t values (11);
+		create table public.ib_other (id integer primary key);
+		create table public.public (id integer primary key);
+		create table public.t (id integer primary key);
+		create table public.ib_source ("merge" integer);
+		insert into public.ib_source values (7)`
+	const unchanged = `(select count(*) = 1 and sum(id) = 11 from ib_other.t)
+		and not exists (select from public.ib_other)
+		and not exists (select from public.public)
+		and (select count(*) = 1 and sum("merge") = 7 from public.ib_source)
+		and to_regclass('ib_other.hidden_merge') is null`
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "unicode_qualifier_does_not_join_the_merge_keyword",
+			sql:     `do $$ declare ib_other record; begin select U&"s".merge into ib_other.hidden_merge from public.ib_source s; end $$`,
+			refused: []string{"ib_other.hidden_merge"}, holds: "not exists (select from public.t)"},
+		{name: "quoted_unicode_column_keeps_a_variable_target",
+			sql:   `do $$ declare v integer; begin select U&"merge" into v from public.ib_source; if v is distinct from 7 then raise exception 'wrong Unicode assignment'; end if; end $$`,
+			holds: "not exists (select from public.t)"},
+		{name: "unicode_field_ends_before_the_written_relation",
+			sql:     `do $$ declare r record; begin insert into ib_other into r.U&"t" values (37) on conflict (id) do nothing returning id; end $$`,
+			refused: []string{"ib_other.t"}, holds: "not exists (select from public.t)"},
+		{name: "unicode_field_can_write_the_public_relation",
+			sql:   `do $$ declare r record; begin insert into public into r.U&"t" values (38) on conflict (id) do nothing returning id; end $$`,
+			holds: "(select count(*) = 1 and sum(id) = 38 from public.t)"},
+		{name: "unicode_field_keeps_the_surviving_setting_call",
+			sql:     `do $$ declare r record; begin select pg_catalog into r.U&"set_config"('search_path','pg_catalog',true); end $$`,
+			refused: []string{"search_path"}, holds: "not exists (select from public.t)"},
+		{name: "uescape_is_applied_after_into_excision",
+			sql:     `do $$ declare v text; begin select (U&"set!005fconfig" into v uescape '!' ('search_path','pg_catalog',true)); end $$`,
+			refused: []string{"search_path"}, holds: "not exists (select from public.t)"},
+		{name: "uescape_survivor_keeps_a_safe_setting",
+			sql:   `do $$ declare v text; begin select (U&"set!005fconfig" into v uescape '!' ('application_name','ib_unicode',true)); if v is distinct from 'ib_unicode' then raise exception 'wrong setting result'; end if; end $$`,
+			holds: "not exists (select from public.t)"},
+		{name: "adjacent_uescape_keeps_a_safe_call",
+			sql:   `do $$ declare v text; begin select U&"set!005fconfig" uescape '!' ('application_name','ib_unicode',true) into v; if v is distinct from 'ib_unicode' then raise exception 'wrong setting result'; end if; end $$`,
+			holds: "not exists (select from public.t)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{setup},
+				pending: []string{"create table marker_unicode_survivor (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_unicode_survivor", unchanged+" and ("+row.holds+")")
+		})
+	}
+}
+
+func TestGuardRoutineParametersKeepIntoOwnership(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = `create schema ib_other;
+		create table ib_other.t (id integer primary key);
+		insert into ib_other.t values (11);
+		create table public.ib_other (id integer primary key);
+		create table public.t (id integer primary key);
+		create type public.ib_record as (id integer, path text)`
+	const unchanged = `(select count(*) = 1 and sum(id) = 11 from ib_other.t)
+		and not exists (select from public.ib_other)`
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "split_mode_parameter_is_an_into_target",
+			sql: `create function public.ib_param(in out v integer) language plpgsql as $$ begin select 7 into v; end $$;
+				insert into public.t values (public.ib_param(1))`,
+			holds: "(select count(*) = 1 and sum(id) = 7 from public.t)"},
+		{name: "qualified_parameter_field_is_an_into_target",
+			sql: `create function public.ib_param(r public.ib_record) returns void language plpgsql as $$ begin
+				insert into public.t values (2) on conflict (id) do nothing returning id into ib_param.r.id;
+				if r.id is distinct from 2 then raise exception 'wrong parameter field'; end if;
+			end $$;
+			select public.ib_param(row(0, 'x')::public.ib_record)`,
+			holds: "(select count(*) = 1 and sum(id) = 2 from public.t)"},
+		{name: "qualified_parameter_ends_before_the_relation_suffix",
+			sql: `create function public.ib_param(r public.ib_record) returns void language plpgsql as $$ begin
+				insert into ib_other into ib_param.r.id .t values (2) on conflict (id) do nothing returning id;
+			end $$;
+			select public.ib_param(row(0, 'x')::public.ib_record)`,
+			refused: []string{"ib_other.t"},
+			holds:   "not exists (select from public.t) and to_regprocedure('public.ib_param(public.ib_record)') is null"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{setup},
+				pending: []string{"create table marker_parameter_into (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_parameter_into", unchanged+" and ("+row.holds+")")
+		})
+	}
+}
+
+func TestGuardPLRecordTargetsNeedTheirOwnContext(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const empty = "not exists (select from public.ib_fire)"
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "do_has_no_implicit_new",
+			sql: "do $$ begin select 7 into new.id; end $$", refused: []string{}, holds: empty},
+		{name: "do_has_no_implicit_old",
+			sql: "do $$ begin select 7 into old.id; end $$", refused: []string{}, holds: empty},
+		{name: "do_can_declare_its_own_new_record",
+			sql:   "do $$ declare new record; begin select 7 as id into new; select 9 into new.id; if new.id is distinct from 9 then raise exception 'wrong declared record'; end if; end $$",
+			holds: empty},
+		{name: "trigger_context_supplies_new",
+			sql: `create function public.ib_context() returns trigger language plpgsql as $$ begin select 7 into new.id; return new; end $$;
+				create trigger ib_context before insert on public.ib_fire for each row execute function public.ib_context();
+				insert into public.ib_fire values (1)`,
+			holds: "(select count(*) = 1 and sum(id) = 7 from public.ib_fire)"},
+		{name: "a_trigger_reading_is_not_reused_for_the_same_do_body",
+			sql: `create function public.ib_context() returns trigger language plpgsql as $f$ begin select 7 into new.id; end $f$;
+				do $f$ begin select 7 into new.id; end $f$`,
+			refused: []string{}, holds: empty + " and to_regprocedure('public.ib_context()') is null"},
+		{name: "a_whole_record_is_not_a_scalar_list_target",
+			sql: "do $$ declare v integer; r record; begin select 2, 3 into v, r; end $$", refused: []string{}, holds: empty},
+		{name: "a_cursor_record_is_not_a_scalar_list_target",
+			sql:     "do $$ declare c cursor for select 1 as id; v integer; begin for r in c loop select 2, 3 into v, r; end loop; end $$",
+			refused: []string{}, holds: empty},
+		{name: "a_cursor_record_field_is_an_into_target",
+			sql:   "do $$ declare c cursor for select 1 as id; begin for r in c loop select 2 into r.id; if r.id is distinct from 2 then raise exception 'wrong cursor field'; end if; insert into public.ib_fire values (r.id); end loop; end $$",
+			holds: "(select count(*) = 1 and sum(id) = 2 from public.ib_fire)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{"create table public.ib_fire (id integer)"},
+				pending: []string{"create table marker_record_context (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_record_context", row.holds)
+		})
+	}
+}
+
+func TestGuardTemplateIntegerBindingsNeedCompleteTypes(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = "create schema ib_other; create table public.ib_sink (v integer)"
+	const absent = `to_regclass('ib_other.via_handler') is null
+		and to_regclass('ib_other.via_pct') is null
+		and to_regclass('ib_other.via_twins') is null
+		and to_regclass('ib_other.via_param') is null`
+	const body = ` language plpgsql as $$ declare n alias for $1; begin execute format('select %s', n); end $$`
+	const integerTwin = "create function public.ib_twin(in out int4 integer)" + body
+	const textTwin = "create function public.ib_twin(in out int4 text)" + body
+	for _, row := range []struct {
+		name, sql, holds string
+		before, direct   []string
+		refused          []string
+	}{
+		{name: "handler_sqlerrm_shadows_an_outer_integer",
+			sql:     "do $$ declare sqlerrm int; begin raise exception '0; create table ib_other.via_handler(id int)'; exception when others then execute format('select %s', sqlerrm); end $$",
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "handler_can_still_use_an_unshadowed_integer",
+			sql:   "do $$ declare n integer := 4; begin raise exception 'handled'; exception when others then execute format('insert into public.ib_sink values (%s)', n); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 4 from public.ib_sink)"},
+		{name: "integer_named_text_percent_type_is_not_integer",
+			sql:     `do $$ declare "int" text; h int%type := '0; create table ib_other.via_pct(id int)'; begin execute format('select %s', h); end $$`,
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "keyword_integer_declaration_remains_supported",
+			sql:   "do $$ declare h bigint not null default 5; begin execute format('insert into public.ib_sink values (%s)', h); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 5 from public.ib_sink)"},
+		{name: "split_mode_integer_then_text",
+			sql:     integerTwin + ";\n" + textTwin + ";\nselect public.ib_twin('0; create table ib_other.via_twins(id int)'::text)",
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "split_mode_text_then_integer",
+			sql:     textTwin + ";\n" + integerTwin + ";\nselect public.ib_twin('0; create table ib_other.via_twins(id int)'::text)",
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "split_mode_integer_parameter_remains_supported",
+			sql:   integerTwin + ";\ninsert into public.ib_sink values (public.ib_twin(6))",
+			holds: "(select count(*) = 1 and sum(v) = 6 from public.ib_sink)"},
+		{name: "qualified_quoted_domain_parameter_is_not_integer",
+			direct: []string{`create domain public."int" as text`},
+			sql: `create function public.ib_payload(payload public."int") returns void language plpgsql as $$ begin execute format('select %s', payload); end $$;
+				select public.ib_payload('0; create table ib_other.via_param(id int)'::public."int")`,
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "catalog_deparsed_domain_parameter_is_not_integer",
+			before: []string{"create function public.ib_payload(payload text) returns void language plpgsql as $$ begin perform 1; end $$"},
+			direct: []string{`create domain public."int" as text;
+				create function public.ib_payload(payload public."int") returns void language plpgsql as $$ begin execute format('select %s', payload); end $$`},
+			sql:     `select public.ib_payload('0; create table ib_other.via_param(id int)'::public."int")`,
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{before: row.before, direct: append([]string{setup}, row.direct...),
+				pending: []string{"create table marker_integer_binding (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_integer_binding", absent+" and ("+row.holds+")")
+		})
+	}
+}
+
+func TestGuardTemplateCallGapsCannotHideSettings(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "null_integer_can_join_a_callable_to_its_arguments",
+			sql:     "do $$ declare pad integer; begin execute format('select (pg_catalog.set_config %s (%L,%L,true))', pad, 'search_path', 'pg_catalog'); end $$",
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "values_also_keeps_the_hidden_call",
+			sql:     "do $$ declare pad integer; begin execute format('values (pg_catalog.set_config %s (%L,%L,true))', pad, 'search_path', 'pg_catalog'); end $$",
+			refused: []string{}, holds: "not exists (select from public.ib_sink)"},
+		{name: "integer_data_beside_a_literal_call_remains_supported",
+			sql:   "do $$ declare n integer := 4; begin execute format('insert into public.ib_sink values (pg_catalog.length(%L) + %s)', 'abc', n); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 7 from public.ib_sink)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{"create table public.ib_sink (v integer)"},
+				pending: []string{"create table marker_call_gap (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_call_gap", row.holds)
+		})
+	}
+}
+
+func TestGuardTemplateOptionalRoleGrammarUsesDisposableRoles(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	for _, command := range []string{"role", "user"} {
+		for _, row := range []struct {
+			name, declaration, clause, arguments, setting string
+			refused                                       bool
+		}{
+			{name: "identifier_can_render_the_database_keyword", clause: "in %I %I set", arguments: "'database', current_database()", setting: "search_path to pg_catalog", refused: true},
+			{name: "null_integer_can_erase_before_database", declaration: "declare pad integer; ", clause: "in %s database %I set", arguments: "pad, current_database()", setting: "search_path to pg_catalog", refused: true},
+			{name: "identifier_can_render_the_set_keyword", clause: "in database %I %I", arguments: "current_database(), 'set'", setting: "search_path to pg_catalog", refused: true},
+			{name: "literal_setting_change_still_refuses", clause: "in database %I set", arguments: "current_database()", setting: "search_path to pg_catalog", refused: true},
+			{name: "ordinary_role_database_and_value_slots_remain_supported", clause: "in database %I set", arguments: "current_database()", setting: "statement_timeout to %L"},
+		} {
+			t.Run(command+"/"+row.name, func(t *testing.T) {
+				role, _ := guardRole(t, rig)
+				arguments := "'" + role + "', " + row.arguments
+				if !row.refused {
+					arguments += ", '7s'"
+				}
+				sql := "do $$ " + row.declaration + "begin execute format('alter " + command + " %I " + row.clause + " " + row.setting + "', " + arguments + "); end $$"
+				input := guardRow{pending: []string{"create table marker_role_grammar (v integer)", sql}}
+				if row.refused {
+					input.refused = []string{}
+				}
+				holds := `not exists (select from pg_db_role_setting s cross join lateral unnest(s.setconfig) v(setting)
+					where s.setrole = (select oid from pg_roles where rolname = '` + role + `')
+						and split_part(v.setting, '=', 1) = 'search_path')`
+				if !row.refused {
+					holds += ` and exists (select from pg_db_role_setting s
+						where s.setrole = (select oid from pg_roles where rolname = '` + role + `')
+							and s.setdatabase = (select oid from pg_database where datname = current_database())
+							and 'statement_timeout=7s' = any(s.setconfig))`
+				}
+				runGuardRoleRow(t, rig, input, "marker_role_grammar", holds)
+			})
+		}
+	}
+}

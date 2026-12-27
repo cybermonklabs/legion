@@ -33,6 +33,7 @@ func reservedName(sql string, tokens []sqlToken, i int) bool {
 
 func (s *stmt) object(i int) nameRef {
 	n := s.name(i)
+	s.admitName(n.from, n.to)
 	if n.ok && s.r.template && n.name.Placeholder != "" {
 		if s.r.objects == nil {
 			s.r.objects = make(map[uint64]bool)
@@ -181,16 +182,95 @@ func judged(st Statement) bool {
 }
 
 func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
-	if s.r.template && judged(st) {
-		for _, sp := range scope {
-			for i := sp.from; i < sp.to; i++ {
-				if origin := s.toks[i].origin; origin != nil && !origin.integer && !slices.ContainsFunc(allowed, func(a span) bool { return a.from <= i && i < a.to }) {
-					st = DynamicSQL{}
-				}
+	if s.r.template {
+		st = s.admitted(st, scope, allowed)
+	}
+	s.r.statements = append(s.r.statements, st)
+}
+
+func (s *stmt) admitted(st Statement, scope, allowed []span) Statement {
+	if _, refused := st.(DynamicSQL); refused {
+		return st
+	}
+	unclaimed := false
+	for _, sp := range scope {
+		for i := sp.from; i < sp.to; i++ {
+			origin := s.toks[i].origin
+			switch {
+			case origin == nil:
+			case judged(st) && !(origin.kind == 's' && origin.admission == originValue) && !slices.ContainsFunc(allowed, func(a span) bool { return a.from <= i && i < a.to }):
+				return DynamicSQL{}
+			case origin.admission == originUnclaimed:
+				unclaimed = true
 			}
 		}
 	}
-	s.r.statements = append(s.r.statements, st)
+	if unclaimed {
+		return DynamicSQL{why: dynamicOrigin}
+	}
+	return st
+}
+
+func (s *stmt) admit(from, to int, kinds string, admission originAdmission) {
+	if !s.r.template {
+		return
+	}
+	for i := max(from, 0); i < to && i < len(s.toks); i++ {
+		if origin := s.toks[i].origin; origin != nil && origin.admission == originUnclaimed && strings.IndexByte(kinds, origin.kind) >= 0 {
+			origin.admission = admission
+			s.r.claims = append(s.r.claims, origin)
+		}
+	}
+}
+
+func (s *stmt) unclaim(mark int) {
+	for _, origin := range s.r.claims[mark:] {
+		origin.admission = originUnclaimed
+	}
+	s.r.claims = s.r.claims[:mark]
+}
+
+func (s *stmt) admitItem(from, to int) bool {
+	mark := len(s.r.claims)
+	if end, ok := s.bounded(to).outputExpression(from, to, 1); ok && end == to {
+		return true
+	}
+	s.unclaim(mark)
+	return false
+}
+
+func (s *stmt) admitName(from, to int) { s.admit(from, to, "I", originName) }
+
+func (s *stmt) account(from, to int) { s.admit(from, to, "ILs", originRefused) }
+
+func (s *stmt) admitValue(i int) {
+	if i < 0 || i >= len(s.toks) {
+		return
+	}
+	if origin := s.toks[i].origin; origin != nil && (origin.kind == 'L' || origin.kind == 's' && origin.integer) {
+		s.admit(i, i+1, string(origin.kind), originValue)
+	}
+}
+
+func (s *stmt) literalOrigin(i int) bool {
+	return i >= 0 && i < len(s.toks) && s.toks[i].origin != nil && s.toks[i].origin.kind == 'L'
+}
+
+func (s *stmt) admitNames(from, to int) {
+	if !s.r.template {
+		return
+	}
+	for _, item := range s.items(from, to) {
+		if n := s.name(item.from); n.ok && n.to == item.to {
+			s.admitName(n.from, n.to)
+		}
+	}
+}
+
+func (s *stmt) admitExpression(from, to int) {
+	if s.r.template {
+		s.expression(&queryRead{}, from, to)
+	}
 }
 
 var operandWords = wordSet("like ilike similar escape between overlaps zone")

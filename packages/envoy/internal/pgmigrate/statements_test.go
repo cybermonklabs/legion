@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testpg"
+	pgparser "github.com/wasilibs/go-pgquery/parser"
+	"google.golang.org/protobuf/proto"
 )
 
 func dispatchMigrations(t *testing.T) map[string]string {
@@ -417,6 +419,99 @@ func TestSameReadingsKeepsMandatoryPartialFacts(t *testing.T) {
 	}
 }
 
+func requireTemplateRefusal(t *testing.T, reader string, placed Placed, class string) {
+	t.Helper()
+	why, fix := AnySizeRefusal(placed)
+	reason, remedy := strings.ToLower(why), strings.ToLower(fix)
+	keyword := strings.Contains(reason, "keyword")
+	conflict := strings.Contains(reason, "conflict")
+	switch class {
+	case "keyword", "template":
+		if _, ok := placed.Statement.(DynamicSQL); !ok {
+			t.Errorf("%s = %#v, want DynamicSQL for an uncertain %s production", reader, placed.Statement, class)
+		}
+		if !strings.Contains(reason, "template") || keyword != (class == "keyword") || conflict {
+			t.Errorf("%s reason = %q, want the %s-template semantic class", reader, why, class)
+		}
+	case "conflict":
+		if _, ok := placed.Statement.(DML); !ok || !conflict || !strings.Contains(reason, "placeholder") {
+			t.Errorf("%s = %#v, reason %q; want retained DML with uncertain conflict facts", reader, placed.Statement, why)
+		}
+	default:
+		t.Fatalf("unknown template refusal class %q", class)
+	}
+	if why == "" || fix == "" || !strings.Contains(remedy, "template") && !strings.Contains(remedy, "top level") && !strings.Contains(remedy, "top-level") {
+		t.Errorf("%s refusal = %q; remedy = %q; want a reason and a route through a supported template or top-level statement", reader, why, fix)
+	}
+}
+
+func comparableTemplateConflictTargets(t *testing.T, target, expected, leaf, literal string) (string, string) {
+	t.Helper()
+	tree, err := parseTree("insert into ib_conflict values (1) on conflict " + target + " do nothing")
+	if err != nil {
+		t.Fatalf("conflict target %q is not parseable: %v", target, err)
+	}
+	want, err := parseTree("insert into ib_conflict values (1) on conflict " + expected + " do nothing")
+	if err != nil {
+		t.Fatalf("expected conflict target %q is not parseable: %v", expected, err)
+	}
+	infer := tree.GetStmts()[0].GetStmt().GetInsertStmt().GetOnConflictClause().GetInfer()
+	expectedInfer := want.GetStmts()[0].GetStmt().GetInsertStmt().GetOnConflictClause().GetInfer()
+	if infer == nil {
+		t.Fatalf("conflict target %q has no inference or constraint production", target)
+	}
+	switch leaf {
+	case "arbiter_integer":
+		if len(infer.GetIndexElems()) != 1 {
+			t.Fatalf("conflict target %q has %d arbiters, want one expression", target, len(infer.GetIndexElems()))
+		}
+		expression := infer.GetIndexElems()[0].GetIndexElem().GetExpr().GetAExpr()
+		if expression.GetRexpr().GetAConst().GetIval() == nil {
+			t.Fatalf("conflict target %q has no integer placeholder leaf on the expression's right", target)
+		}
+		expression.Rexpr = expectedInfer.GetIndexElems()[0].GetIndexElem().GetExpr().GetAExpr().GetRexpr()
+	case "predicate_integer":
+		expression := infer.GetWhereClause().GetAExpr()
+		if expression.GetRexpr().GetAConst().GetIval() == nil {
+			t.Fatalf("conflict target %q has no integer placeholder leaf on the predicate's right", target)
+		}
+		expression.Rexpr = expectedInfer.GetWhereClause().GetAExpr().GetRexpr()
+	case "constraint_identifier":
+		if infer.GetConname() == "" || infer.GetConname() == literal {
+			t.Fatalf("conflict target %q loses its unknown constraint identifier or promotes the argument %q to a literal target", target, literal)
+		}
+		infer.Conname = expectedInfer.GetConname()
+	case "arbiter_identifier":
+		if len(infer.GetIndexElems()) != 1 {
+			t.Fatalf("conflict target %q has %d arbiters, want one identifier", target, len(infer.GetIndexElems()))
+		}
+		element := infer.GetIndexElems()[0].GetIndexElem()
+		if element.GetName() == "" || element.GetName() == literal {
+			t.Fatalf("conflict target %q loses its unknown arbiter identifier or promotes the argument %q to a literal target", target, literal)
+		}
+		element.Name = expectedInfer.GetIndexElems()[0].GetIndexElem().GetName()
+	default:
+		t.Fatalf("unknown conflict placeholder leaf %q", leaf)
+	}
+	encoded, err := proto.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSQL, err := pgparser.DeparseFromProtobuf(encoded)
+	if err != nil {
+		t.Fatalf("deparse conflict target %q after masking its placeholder leaf: %v", target, err)
+	}
+	encoded, err = proto.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSQL, err := pgparser.DeparseFromProtobuf(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gotSQL, wantSQL
+}
+
 func TestReadStatementsReadsBodies(t *testing.T) {
 	t.Parallel()
 	tbl := RelationName{Name: "t"}
@@ -435,16 +530,41 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 	checked := []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl}}
 	attached := []Statement{AttachPartition{Table: RelationName{Name: "p"}, Partition: RelationName{Name: "c"}}}
 	integerBody := "declare h integer; begin execute format('" + check + "', h); end"
-	keyword := "where the grammar takes a keyword"
-	conflict := "on conflict table, conflict target or constraint is a placeholder"
-	rows := []struct {
+	keyword := "keyword"
+	conflict := "conflict"
+	type templateRendering struct {
+		name, sql string
+		want      []Statement
+		calls     []RelationName
+		followed  []Statement
+		invalid   bool
+		refused   bool
+	}
+	publicFacts := func(statements []Statement) []Statement {
+		facts := slices.Clone(statements)
+		for i, statement := range facts {
+			if setting, ok := statement.(NoTable); ok {
+				facts[i] = NoTable{Head: setting.Head, ChangesRole: setting.ChangesRole}
+			}
+		}
+		return facts
+	}
+	hidden := []CreateFunction{
+		{Name: RelationName{Name: "ib_hidden"}, Args: "int4", Language: "sql", Body: "insert into t values (1) on conflict (id) do nothing returning id"},
+		{Name: RelationName{Name: "ib_hidden_independent"}, Args: "int4", Language: "sql", Body: "insert into t values (1) on conflict (independent_id) do nothing returning id"},
+	}
+	type bodyRow struct {
 		name          string
 		sql           string
 		want          []Statement
 		readerOnly    bool
 		refusal       string
-		unknownTarget bool
-	}{
+		targetLeaf    string
+		targetLiteral string
+		renderings    []templateRendering
+		calls         []RelationName
+	}
+	rows := []bodyRow{
 		{sql: inDo("begin execute format('%s', 'create index x on big (c)'); end"), want: dynamic},
 		{sql: inDo("begin execute format('create %s index x on big (c)', 'unique'); end"), want: dynamic},
 		{sql: inDo("begin execute format('reindex %s big', 'table'); end"), want: dynamic},
@@ -591,12 +711,12 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{name: "null_integer_after_on_literal_facts", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on %s conflict (id) do nothing', pad); end"), want: dynamic, refusal: keyword, readerOnly: true},
 		{name: "nonnull_integer_after_on_literal_facts", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on %s conflict (id) do nothing', pad); end"), want: dynamic, refusal: keyword, readerOnly: true},
 		{name: "no_from_source_keyword_placeholder", sql: inDo("begin execute format('insert into t select 6 on %I do nothing', 'conflict'); end"), want: dynamic, refusal: keyword, readerOnly: true},
-		{name: "null_integer_arbiter_expression", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
-		{name: "nonnull_integer_arbiter_expression", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
-		{name: "integer_arbiter_predicate", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict (id) where id > %s do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "null_integer_arbiter_expression", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "((id + 0))"}}}}, refusal: conflict, targetLeaf: "arbiter_integer", readerOnly: true},
+		{name: "nonnull_integer_arbiter_expression", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "((id + 0))"}}}}, refusal: conflict, targetLeaf: "arbiter_integer", readerOnly: true},
+		{name: "integer_arbiter_predicate", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict (id) where id > %s do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id) where id > 0"}}}}, refusal: conflict, targetLeaf: "predicate_integer", readerOnly: true},
 		{name: "conflict_table_identifier", sql: inDo("begin execute format('insert into %I values (10) on conflict (id) do nothing', 't'); end"), want: []Statement{DML{Writes: []RelationName{{Placeholder: "%I"}}, Conflicts: []Conflict{{Table: RelationName{Placeholder: "%I"}, Target: "(id)"}}}}, refusal: conflict},
-		{name: "conflict_constraint_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict on constraint %I do nothing', 't_pkey'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
-		{name: "conflict_target_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict (%I) do nothing', 'id'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "conflict_constraint_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict on constraint %I do nothing', 't_pkey'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "on constraint ib_unknown_constraint"}}}}, refusal: conflict, targetLeaf: "constraint_identifier", targetLiteral: "t_pkey", readerOnly: true},
+		{name: "conflict_target_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict (%I) do nothing', 'id'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(ib_unknown_arbiter)"}}}}, refusal: conflict, targetLeaf: "arbiter_identifier", targetLiteral: "id", readerOnly: true},
 		{name: "safe_join_identifier_with_conflict_tail", sql: inDo("begin execute format('insert into t select a.id from a join b on %I = b.id on conflict (id) do nothing', 'id'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
 		{name: "safe_qualified_cross_join_identifier", sql: inDo("begin execute format('insert into t select 9 from public.cross join b on %I on conflict (id) do nothing', 'conflict'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
 		{name: "safe_qualified_natural_join_identifier", sql: inDo("begin execute format('insert into t select 9 from public.natural join b on %I on conflict (id) do nothing', 'conflict'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
@@ -609,6 +729,174 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{name: "safe_literal_cte_delete_head", sql: inDo("begin execute format('with c as (delete from t where id = %L returning id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none"},
 		{name: "safe_literal_cte_merge_head", sql: inDo("begin execute format('with c as (merge into t using s on t.id = s.id when matched then update set id = %L returning t.id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none", readerOnly: true},
 		{name: "safe_recursive_select_head", sql: inDo("begin execute format('with recursive c as (select %L) select * from c', '1'); end"), want: []Statement{DML{}}, refusal: "none"},
+		{
+			name: "safe_literal_call_ordinary",
+			sql:  inDo("begin execute format('select (ib_hidden(%L))', '1'); end"),
+			want: []Statement{DML{}}, readerOnly: true, refusal: "none",
+			calls: []RelationName{{Name: "ib_hidden"}, {Name: "format"}},
+			renderings: []templateRendering{
+				{name: "literal", sql: "select (ib_hidden('1'))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}},
+			},
+		},
+		{
+			name: "with_outer_insert_head_identifier",
+			sql:  inDo("begin execute format('with c as (select 1) %I into t values (1) on conflict (id) do nothing', 'insert'); end"),
+			want: dynamic, readerOnly: true, refusal: "keyword",
+			renderings: []templateRendering{
+				{name: "keyword", sql: "with c as (select 1) insert into t values (1) on conflict (id) do nothing", want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}},
+				{name: "quoted", sql: `with c as (select 1) "Insert Head" into t values (1) on conflict (id) do nothing`, invalid: true},
+			},
+		},
+		{
+			name: "with_outer_delete_head_identifier",
+			sql:  inDo("begin execute format('with c as (select 1) %I from t where id = 1', 'delete'); end"),
+			want: dynamic, readerOnly: true, refusal: "keyword",
+			renderings: []templateRendering{
+				{name: "keyword", sql: "with c as (select 1) delete from t where id = 1", want: []Statement{DML{Writes: []RelationName{tbl}}}},
+				{name: "quoted", sql: `with c as (select 1) "Delete Head" from t where id = 1`, invalid: true},
+			},
+		},
+		{
+			name: "safe_literal_call_independent_key",
+			sql:  inDo("begin execute format('select (ib_hidden_independent(%L))', '1'); end"),
+			want: []Statement{DML{}}, readerOnly: true, refusal: "none",
+			calls: []RelationName{{Name: "ib_hidden_independent"}, {Name: "format"}},
+			renderings: []templateRendering{
+				{name: "literal", sql: "select (ib_hidden_independent('1'))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden_independent"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(independent_id)"}}}}},
+			},
+		},
+		{
+			name:  "safe_literal_set_config_call",
+			sql:   inDo("begin perform pg_catalog.set_config('application_name', 'ib_witness', true); end"),
+			want:  []Statement{DML{}},
+			calls: []RelationName{{Schema: "pg_catalog", Name: "set_config"}},
+			renderings: []templateRendering{
+				{name: "literal", sql: "select (pg_catalog.set_config('application_name','ib_witness',true))", want: []Statement{DML{}}, calls: []RelationName{{Schema: "pg_catalog", Name: "set_config"}}},
+			},
+		},
+		{
+			name: "null_integer_call_gap",
+			sql:  inDo("declare pad integer; begin execute format('select (pg_catalog.set_config %s (%L,%L,true))', pad, 'search_path', 'pg_catalog'); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "null", sql: "select (pg_catalog.set_config  ('search_path','pg_catalog',true))", want: []Statement{DML{}, NoTable{Head: "set_config"}}, calls: []RelationName{{Schema: "pg_catalog", Name: "set_config"}}, refused: true},
+				{name: "integer", sql: "select (pg_catalog.set_config 7 ('search_path','pg_catalog',true))", invalid: true},
+			},
+		},
+		{
+			name: "null_integer_nested_call_gap",
+			sql:  inDo("declare pad integer; begin execute format('select coalesce((pg_catalog.set_config %s (%L,%L,true)), %L)', pad, 'search_path', 'pg_catalog', 'fallback'); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "null", sql: "select coalesce((pg_catalog.set_config  ('search_path','pg_catalog',true)), 'fallback')", want: []Statement{DML{}, NoTable{Head: "set_config"}}, calls: []RelationName{{Schema: "pg_catalog", Name: "set_config"}}, refused: true},
+				{name: "integer", sql: "select coalesce((pg_catalog.set_config -7 ('search_path','pg_catalog',true)), 'fallback')", invalid: true},
+			},
+		},
+		{
+			name: "null_integer_values_call_gap",
+			sql:  inDo("declare pad integer; begin execute format('values (pg_catalog.set_config %s (%L,%L,true))', pad, 'search_path', 'pg_catalog'); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "null", sql: "values (pg_catalog.set_config  ('search_path','pg_catalog',true))", want: []Statement{DML{}, NoTable{Head: "set_config"}}, calls: []RelationName{{Schema: "pg_catalog", Name: "set_config"}}, refused: true},
+				{name: "integer", sql: "values (pg_catalog.set_config 7 ('search_path','pg_catalog',true))", invalid: true},
+			},
+		},
+		{
+			name: "null_integer_ordinary_call_gap",
+			sql:  inDo("declare pad integer; begin execute format('select (ib_hidden %s (1))', pad); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "null", sql: "select (ib_hidden  (1))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}},
+				{name: "integer", sql: "select (ib_hidden 7 (1))", invalid: true},
+			},
+		},
+		{
+			name: "null_integer_independent_key_call_gap",
+			sql:  inDo("declare pad integer; begin execute format('select (ib_hidden_independent %s (1))', pad); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "null", sql: "select (ib_hidden_independent  (1))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden_independent"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(independent_id)"}}}}},
+				{name: "integer", sql: "select (ib_hidden_independent 7 (1))", invalid: true},
+			},
+		},
+		{
+			name: "two_independently_nullable_call_gaps",
+			sql:  inDo("declare first_pad integer; second_pad integer; begin execute format('select (ib_hidden %s %s (1))', first_pad, second_pad); end"),
+			want: dynamic, readerOnly: true, refusal: "template",
+			renderings: []templateRendering{
+				{name: "both_null", sql: "select (ib_hidden   (1))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}},
+				{name: "first_null", sql: "select (ib_hidden  11 (1))", invalid: true},
+				{name: "second_null", sql: "select (ib_hidden -7  (1))", invalid: true},
+				{name: "neither_null", sql: "select (ib_hidden -7 11 (1))", invalid: true},
+			},
+		},
+		{
+			name: "safe_integer_argument_preserves_call",
+			sql:  inDo("declare pad integer := 7; begin execute format('select (ib_hidden(1 + %s))', pad); end"),
+			want: []Statement{DML{}}, readerOnly: true, refusal: "none",
+			calls: []RelationName{{Name: "ib_hidden"}, {Name: "format"}},
+			renderings: []templateRendering{
+				{name: "null", sql: "select (ib_hidden(1 + ))", invalid: true},
+				{name: "integer", sql: "select (ib_hidden(1 + 7))", want: []Statement{DML{}}, calls: []RelationName{{Name: "ib_hidden"}}, followed: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}},
+			},
+		},
+		{
+			name: "safe_nullable_integer_operand",
+			sql:  inDo("declare pad integer; begin execute format('select (%s + 1)', pad); end"),
+			want: []Statement{DML{}}, readerOnly: true, refusal: "none",
+			calls: []RelationName{{Name: "format"}},
+			renderings: []templateRendering{
+				{name: "null", sql: "select ( + 1)", want: []Statement{DML{}}},
+				{name: "integer", sql: "select (-7 + 1)", want: []Statement{DML{}}},
+			},
+		},
+	}
+	for _, command := range []string{"role", "user"} {
+		for _, slot := range []struct {
+			name, clause, arguments, declaration string
+			alternatives                         []templateRendering
+		}{
+			{
+				name: "identifier_database_keyword", clause: "in %I ib_database", arguments: "'database'",
+				alternatives: []templateRendering{
+					{name: "keyword", sql: "alter " + command + " ib_reader in database ib_database set search_path to pg_catalog", want: []Statement{NoTable{ChangesRole: true}}, refused: true},
+					{name: "quoted_identifier", sql: "alter " + command + ` ib_reader in "Data Base" ib_database set search_path to pg_catalog`, invalid: true},
+				},
+			},
+			{
+				name: "nullable_before_database", clause: "in %s database ib_database", arguments: "pad", declaration: "declare pad integer; ",
+				alternatives: []templateRendering{
+					{name: "null", sql: "alter " + command + " ib_reader in  database ib_database set search_path to pg_catalog", want: []Statement{NoTable{ChangesRole: true}}, refused: true},
+					{name: "integer", sql: "alter " + command + " ib_reader in 7 database ib_database set search_path to pg_catalog", invalid: true},
+				},
+			},
+			{
+				name: "two_nullable_database_gaps", clause: "in %s database %s ib_database", arguments: "first_pad, second_pad", declaration: "declare first_pad integer; second_pad integer; ",
+				alternatives: []templateRendering{
+					{name: "both_null", sql: "alter " + command + " ib_reader in  database  ib_database set search_path to pg_catalog", want: []Statement{NoTable{ChangesRole: true}}, refused: true},
+					{name: "first_null", sql: "alter " + command + " ib_reader in  database 11 ib_database set search_path to pg_catalog", invalid: true},
+					{name: "second_null", sql: "alter " + command + " ib_reader in -7 database  ib_database set search_path to pg_catalog", invalid: true},
+					{name: "neither_null", sql: "alter " + command + " ib_reader in -7 database 11 ib_database set search_path to pg_catalog", invalid: true},
+				},
+			},
+		} {
+			rows = append(rows, bodyRow{
+				name: command + "_" + slot.name,
+				sql:  inDo(slot.declaration + "begin execute format('alter " + command + " ib_reader " + slot.clause + " set search_path to pg_catalog', " + slot.arguments + "); end"),
+				want: dynamic, readerOnly: true, refusal: keyword, renderings: slot.alternatives,
+			})
+		}
+		rows = append(rows, bodyRow{
+			name: command + "_safe_identifier_and_value_slots",
+			sql:  inDo("begin execute format('alter " + command + " %I in database %I set statement_timeout = %L', 'ib_reader', 'ib_database', '30s'); end"),
+			want: []Statement{NoTable{ChangesRole: true}}, readerOnly: true, refusal: "none",
+			calls: []RelationName{{Name: "format"}},
+			renderings: []templateRendering{
+				{name: "plain", sql: "alter " + command + " ib_reader in database ib_database set statement_timeout = '30s'", want: []Statement{NoTable{ChangesRole: true}}},
+				{name: "quoted", sql: "alter " + command + ` "Reader Name" in database "Data Base" set statement_timeout = '30s'`, want: []Statement{NoTable{ChangesRole: true}}},
+				{name: "keyword_names", sql: "alter " + command + " database in database database set statement_timeout = '30s'", want: []Statement{NoTable{ChangesRole: true}}},
+			},
+		})
 	}
 	for _, row := range rows {
 		name := row.name
@@ -616,6 +904,73 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			name = row.sql
 		}
 		t.Run(name, func(t *testing.T) {
+			for _, rendered := range row.renderings {
+				t.Run("rendered/"+rendered.name, func(t *testing.T) {
+					if rendered.invalid {
+						if _, err := parseTree(rendered.sql); err == nil {
+							t.Fatalf("libpg_query accepts the independently rendered invalid alternative %q", rendered.sql)
+						}
+						return
+					}
+					got := readsAsLibpgQueryDoes(t, rendered.sql)
+					requireStatements(t, rendered.sql, publicFacts(got), publicFacts(rendered.want))
+					oracle, err := libpgQueryRead(rendered.sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(oracle.calls, rendered.calls) {
+						t.Errorf("libpg_query calls = %#v, want independently specified %#v", oracle.calls, rendered.calls)
+					}
+					calls := callsOf(t, rendered.sql)
+					for _, required := range rendered.calls {
+						if !slices.Contains(calls, required) {
+							t.Errorf("ReadStatementsAndCalls calls = %#v, missing required PostgreSQL call %#v", calls, required)
+						}
+					}
+					reading, err := ReadPieces(rendered.sql)
+					if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+						t.Fatalf("ReadPieces = %#v, %v; want one complete rendered statement", reading, err)
+					}
+					piece := reading.Pieces[0]
+					for _, required := range rendered.calls {
+						if !slices.Contains(piece.Calls, required) || !slices.Contains(piece.ExecutedCalls, required) {
+							t.Errorf("rendered calls = %#v, executed = %#v; missing required PostgreSQL call %#v", piece.Calls, piece.ExecutedCalls, required)
+						}
+					}
+					refused := false
+					for _, placed := range piece.Placed {
+						why, fix := AnySizeRefusal(placed)
+						if (why == "") != (fix == "") {
+							t.Errorf("rendered refusal has no matching reason or remedy: %q; %q", why, fix)
+						}
+						refused = refused || why != ""
+					}
+					if refused != rendered.refused {
+						t.Errorf("rendered refusal = %t, want %t", refused, rendered.refused)
+					}
+					if rendered.followed != nil {
+						followed, err := FollowCalls(rendered.calls, func(call RelationName) []CreateFunction {
+							for _, definition := range hidden {
+								if call.Same(definition.Name) {
+									return []CreateFunction{definition}
+								}
+							}
+							return nil
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var effects []Statement
+						for _, effect := range followed {
+							if !slices.Contains(rendered.calls, effect.Function) || effect.Template || effect.Retained {
+								t.Errorf("followed effect = %#v, want the named callee's immediate literal body", effect)
+							}
+							effects = append(effects, effect.Statement)
+						}
+						requireStatements(t, rendered.sql, effects, rendered.followed)
+					}
+				})
+			}
 			var got []Statement
 			if row.readerOnly {
 				var err error
@@ -642,6 +997,14 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 					t.Errorf("template origin lost from placed statement: %#v", placed)
 				}
 				requireStatements(t, row.sql, []Statement{placed.Statement}, got)
+				withCalls, _, err := ReadStatementsAndCalls(row.sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireStatements(t, row.sql, withCalls, got)
+				if len(withCalls) != 1 {
+					t.Fatalf("ReadStatementsAndCalls = %#v, want exactly one template outcome", withCalls)
+				}
 				why, fix := AnySizeRefusal(placed)
 				switch row.refusal {
 				case "none":
@@ -649,36 +1012,44 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 						t.Errorf("safe identifier or data-value slot refused: %q; %q", why, fix)
 					}
 				case "head":
-					switch got[0].(type) {
-					case Unclassified:
-						if why == "" || fix == "" {
-							t.Errorf("unknown mandatory query head has no refusal: %q; %q", why, fix)
-						}
-					case DynamicSQL:
-						if !strings.Contains(why, keyword) || fix == "" {
-							t.Errorf("placeholder query head refusal = %q; %q, want keyword refusal", why, fix)
-						}
-					default:
-						t.Errorf("placeholder query head read as %#v, want keyword or mandatory-classification refusal", got[0])
-					}
-					return
+					requireTemplateRefusal(t, "placeholder query head", placed, "keyword")
+					requireTemplateRefusal(t, "ReadStatementsAndCalls query head", Placed{Statement: withCalls[0], InBody: true, Template: true}, "keyword")
+					row.want = dynamic
 				default:
-					if !strings.Contains(why, row.refusal) || fix == "" {
-						t.Errorf("template refusal = %q; %q, want independently specified refusal containing %q", why, fix, row.refusal)
-					}
+					requireTemplateRefusal(t, "template", placed, row.refusal)
+					requireTemplateRefusal(t, "ReadStatementsAndCalls template", Placed{Statement: withCalls[0], InBody: true, Template: true}, row.refusal)
 				}
 			}
-			facts := got
-			if row.unknownTarget && len(got) == 1 {
+			facts, want := got, row.want
+			if row.targetLeaf != "" && len(got) == 1 {
 				if dml, ok := got[0].(DML); ok {
-					dml.Conflicts = slices.Clone(dml.Conflicts)
-					for i := range dml.Conflicts {
-						dml.Conflicts[i].Target = ""
+					expected := row.want[0].(DML)
+					if len(dml.Conflicts) != 1 {
+						t.Fatalf("read %#v, want exactly one conflict with its placeholder-bearing target", dml)
 					}
-					facts = []Statement{dml}
+					dml.Conflicts = slices.Clone(dml.Conflicts)
+					expected.Conflicts = slices.Clone(expected.Conflicts)
+					dml.Conflicts[0].Target, expected.Conflicts[0].Target = comparableTemplateConflictTargets(t, dml.Conflicts[0].Target, expected.Conflicts[0].Target, row.targetLeaf, row.targetLiteral)
+					facts, want = []Statement{dml}, []Statement{expected}
 				}
 			}
-			requireStatements(t, row.sql, facts, row.want)
+			if row.renderings != nil {
+				requireStatements(t, row.sql, publicFacts(facts), publicFacts(want))
+			} else {
+				requireStatements(t, row.sql, facts, want)
+			}
+			if row.calls != nil {
+				if calls := callsOf(t, row.sql); !slices.Equal(calls, row.calls) {
+					t.Errorf("ReadStatementsAndCalls calls = %#v, want %#v", calls, row.calls)
+				}
+				reading, err := ReadPieces(row.sql)
+				if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+					t.Fatalf("ReadPieces = %#v, %v; want one complete body", reading, err)
+				}
+				if calls := reading.Pieces[0].Calls; !slices.Equal(calls, row.calls) {
+					t.Errorf("ReadPieces calls = %#v, want %#v", calls, row.calls)
+				}
+			}
 		})
 	}
 }

@@ -865,7 +865,7 @@ func TestReadPiecesPreservesCallsInRelationContexts(t *testing.T) {
 }
 
 func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
-	for _, slot := range []relationSyntaxName{
+	slots := []relationSyntaxName{
 		{"literal_values", "insert into public.ib_sink (a, b) values (%L, %L)"},
 		{"identifier_and_values", "insert into %I (a, b) values (%L, %s)"},
 		{"public_identifier_and_values", "insert into public.%I (a, b) values (%L, %s)"},
@@ -877,11 +877,137 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 		{"create_role", "create role %I nologin"},
 		{"grant_role", "grant %I to %I"},
 		{"revoke_role", "revoke %I from %I"},
+	}
+	slots = append(slots,
+		relationSyntaxName{"user_setting", "alter user %I in database %I set statement_timeout = %L"},
+		relationSyntaxName{"join_column_identifier", "insert into public.ib_sink (a) select a.id from ib_a a join ib_b b on a.%I = b.id"},
+		relationSyntaxName{"nullable_integer_operand", "select (%s + 1)"},
+		relationSyntaxName{"two_nullable_integer_operands", "select (%s + 1), (%s + 2)"},
+		relationSyntaxName{"call_gap", "select (ib_hidden %s (1))"},
+		relationSyntaxName{"nested_call_gap", "select coalesce((ib_hidden %s (1)), 0)"},
+		relationSyntaxName{"setting_call_gap", "values (pg_catalog.set_config %s (%L,%L,true))"},
+		relationSyntaxName{"two_call_gaps", "select (ib_hidden %s %s (1))"},
+		relationSyntaxName{"mixed_operand_and_call_gap", "select (%s + 1), (ib_hidden %s (1))"},
+		relationSyntaxName{"role_database_keyword", "alter role ib_reader in %I ib_database set search_path to pg_catalog"},
+		relationSyntaxName{"user_database_keyword", "alter user ib_reader in %I ib_database set search_path to pg_catalog"},
+		relationSyntaxName{"role_nullable_before_in", "alter role ib_reader %s in database %I set search_path to pg_catalog"},
+		relationSyntaxName{"user_nullable_before_in", "alter user ib_reader %s in database %I set search_path to pg_catalog"},
+		relationSyntaxName{"role_nullable_database_gap", "alter role ib_reader in %s database %I set search_path to pg_catalog"},
+		relationSyntaxName{"user_nullable_database_gap", "alter user ib_reader in %s database %I set search_path to pg_catalog"},
+		relationSyntaxName{"role_two_nullable_database_gaps", "alter role ib_reader in %s database %s ib_database set search_path to pg_catalog"},
+		relationSyntaxName{"user_two_nullable_database_gaps", "alter user ib_reader in %s database %s ib_database set search_path to pg_catalog"},
+		relationSyntaxName{"preserve_add_column_integer_default", "alter table public.ib_sink add column preserved integer default %s"},
+		relationSyntaxName{"preserve_index_integer_predicate", "create index ib_preserved on public.ib_sink (c) where c > %s"},
+		relationSyntaxName{"preserve_index_integer_option", "create index ib_preserved on public.ib_sink (c) with (fillfactor = %s)"},
+		relationSyntaxName{"preserve_create_table_integer_option", "create table public.ib_preserved (c integer) with (fillfactor = %s)"},
+		relationSyntaxName{"preserve_alter_type_integer_using", "alter table public.ib_sink alter column c type bigint using c + %s"},
+		relationSyntaxName{"preserve_extract_arguments", "select extract(epoch from %L ::timestamp), public.extract(%L)"},
+		relationSyntaxName{"preserve_substring_arguments", "select substring(%L from %s)"},
+		relationSyntaxName{"preserve_grant_column_identifier", "grant select (%I) on public.ib_sink to ib_reader"},
+		relationSyntaxName{"preserve_grant_schema_identifier", "grant select on all tables in schema %I to ib_reader"},
+		relationSyntaxName{"preserve_policy_value", "create policy ib_preserved on public.ib_sink using (c::text = %L)"},
+		relationSyntaxName{"preserve_trigger_name", "create trigger %I before insert on public.ib_sink for each row execute function public.ib_hook()"},
+		relationSyntaxName{"preserve_trigger_value", "create trigger ib_preserved before insert on public.ib_sink for each row when (new.c::text = %L) execute function public.ib_hook()"},
+		relationSyntaxName{"preserve_extension_identifier", "create extension %I"},
+		relationSyntaxName{"preserve_set_default_integer", "alter table public.ib_sink alter column c set default %s"},
+		relationSyntaxName{"preserve_range_subtype", "create type public.ib_preserved as range (subtype = %I)"},
+		relationSyntaxName{"preserve_composite_attribute", "create type public.ib_preserved as (%I integer)"},
+		relationSyntaxName{"preserve_window_frame", "select sum(c) over (order by c rows %s preceding) from public.ib_sink"},
+		relationSyntaxName{"preserve_cycle_identifier", "with recursive walk(n) as (select 1 union all select n + 1 from walk where n < 2) cycle n set %I using path select n from walk"},
+		relationSyntaxName{"preserve_comment_arguments", "comment on function public.ib_hook(integer) is %L"},
+		relationSyntaxName{"preserve_sequence_integer_option", "create sequence public.ib_preserved increment by %s"},
+		relationSyntaxName{"preserve_parenthesized_order", "(select c from public.ib_sink) order by %I"},
+		relationSyntaxName{"preserve_cast_type", "select cast(%L as %I)"},
+		relationSyntaxName{"preserve_domain_integer_default_check", "create domain public.ib_preserved as integer default %s check (value > %s)"},
+		relationSyntaxName{"preserve_aggregate_options", "select sum(c) filter (where c > %s) from public.ib_sink"},
+		relationSyntaxName{"preserve_xml_document", "select xmlparse(document %L preserve whitespace)"},
+		relationSyntaxName{"preserve_restrict_add_column_identifier", "alter table public.ib_sink add column preserved integer default %I"},
+		relationSyntaxName{"preserve_restrict_add_column_literal", "alter table public.ib_sink add column preserved integer default %L"},
+		relationSyntaxName{"preserve_restrict_using_identifier", "alter table public.ib_sink alter column c type bigint using %I"},
+		relationSyntaxName{"preserve_restrict_using_literal", "alter table public.ib_sink alter column c type bigint using %L"},
+		relationSyntaxName{"residual_xmltable_path_not_null", "select x.a from xmltable(%L passing (%L ::xml) columns a integer path %L not null) as x"},
+		relationSyntaxName{"residual_xmltable_default_not_null", "select x.a from xmltable(%L passing (%L ::xml) columns a text default %L not null) as x"},
+		relationSyntaxName{"residual_xmltable_nullable_options", "select x.a from xmltable(%L passing (%L ::xml) columns a integer path %L default %L null) as x"},
+		relationSyntaxName{"residual_comment_cast", "comment on cast (integer as bigint) is %L"},
+		relationSyntaxName{"residual_comment_operator", "comment on operator + (integer, integer) is %L"},
+		relationSyntaxName{"residual_comment_opclass", "comment on operator class int4_ops using btree is %L"},
+		relationSyntaxName{"residual_comment_opfamily", "comment on operator family integer_ops using btree is %L"},
+		relationSyntaxName{"residual_comment_large_object", "comment on large object 123 is %L"},
+		relationSyntaxName{"residual_comment_transform", "comment on transform for integer language plpgsql is %L"},
+		relationSyntaxName{"residual_comment_language", "comment on procedural language plpgsql is %L"},
+		relationSyntaxName{"residual_restrict_comment_target", "comment on cast (%I as bigint) is %L"},
+		relationSyntaxName{"residual_index_opclass_integer", "create index ib_residual on public.ib_sink using gist (c gist_trgm_ops (siglen = %s))"},
+		relationSyntaxName{"residual_index_expression_opclass_integer", "create index ib_residual on public.ib_sink using gist ((lower(c)) collate public.ib_collation gist_trgm_ops (siglen = %s))"},
+		relationSyntaxName{"residual_exclude_opclass_integer", "alter table public.ib_sink add constraint ib_residual exclude using gist (c gist_trgm_ops (siglen = %s) with =)"},
+		relationSyntaxName{"residual_create_exclude_opclass_integer", "create table public.ib_residual (c text, constraint ib_residual exclude using gist (c gist_trgm_ops (siglen = %s) with =))"},
+		relationSyntaxName{"residual_restrict_opclass_literal", "create index ib_residual on public.ib_sink using gist (c gist_trgm_ops (siglen = %L))"},
+		relationSyntaxName{"residual_view_owner", "alter view public.ib_view owner to %I"},
+		relationSyntaxName{"residual_sequence_owner", "alter sequence public.ib_sequence owner to %I"},
+		relationSyntaxName{"residual_syntax_separator_controls", "select position(%L in %L), substring(%L similar %L escape %L), json_array(%L absent on null), json_array(%L format json null on null), pg_catalog.similar_to_escape(%L)"},
+	)
+	for _, predicate := range []relationSyntaxName{
+		{"is_null", "%L is null"},
+		{"is_not_null", "%L is not null"},
+		{"is_json", "%L is json"},
+		{"is_not_json", "%L is not json"},
+		{"is_document", "%L ::xml is document"},
+		{"is_not_document", "%L ::xml is not document"},
+		{"distinct_from", "%L is distinct from %L"},
+		{"not_distinct_from", "%L is not distinct from %L"},
+		{"not_in", "%L not in (%L)"},
+		{"similar_to", "%L similar to %L"},
 	} {
+		slots = append(slots, relationSyntaxName{"residual_syntax_" + predicate.class, "select json_array(" + predicate.text + " null on null)"})
+	}
+	for _, slot := range slots {
 		t.Run(slot.class, func(t *testing.T) {
-			for _, integerType := range []string{"smallint", "integer", "int", "bigint"} {
+			integerTypes := []string{"smallint", "integer", "int", "bigint"}
+			preserve := strings.HasPrefix(slot.class, "preserve_") || strings.HasPrefix(slot.class, "residual_")
+			if preserve && !strings.Contains(slot.text, "%s") {
+				integerTypes = []string{"integer"}
+			}
+			for _, integerType := range integerTypes {
 				t.Run(integerType, func(t *testing.T) {
 					profiles := []string{"plain", "quoted"}
+					refusal := ""
+					bodyDDL := false
+					if preserve {
+						profiles = []string{"plain"}
+						switch slot.class {
+						case "preserve_add_column_integer_default", "preserve_index_integer_predicate", "preserve_alter_type_integer_using", "preserve_set_default_integer", "preserve_sequence_integer_option", "preserve_domain_integer_default_check":
+							bodyDDL = true
+						case "preserve_index_integer_option", "preserve_create_table_integer_option":
+							profiles, bodyDDL = []string{"positive_integer"}, true
+						case "preserve_extract_arguments":
+							profiles = []string{"timestamp_literal"}
+						case "preserve_substring_arguments", "preserve_window_frame":
+							profiles = []string{"positive_integer"}
+						case "preserve_grant_column_identifier", "preserve_grant_schema_identifier", "preserve_trigger_name", "preserve_extension_identifier", "preserve_composite_attribute", "preserve_cycle_identifier", "preserve_parenthesized_order":
+							profiles = []string{"plain", "quoted", "database_keyword"}
+						case "preserve_policy_value", "preserve_trigger_value", "preserve_comment_arguments":
+							profiles, bodyDDL = []string{"plain", "quoted"}, true
+						case "preserve_range_subtype", "preserve_cast_type":
+							profiles = []string{"integer_type"}
+						case "preserve_xml_document":
+							profiles = []string{"xml_literal"}
+						case "preserve_restrict_add_column_identifier", "preserve_restrict_add_column_literal", "preserve_restrict_using_identifier", "preserve_restrict_using_literal":
+							profiles, refusal = []string{"integer_type"}, "template"
+						case "residual_xmltable_path_not_null", "residual_xmltable_default_not_null", "residual_xmltable_nullable_options":
+							profiles = []string{"xmltable_values"}
+						case "residual_syntax_is_document", "residual_syntax_is_not_document":
+							profiles = []string{"xml_literal"}
+						case "residual_syntax_separator_controls":
+							profiles = []string{"syntax_separators"}
+						case "residual_comment_cast", "residual_comment_operator", "residual_comment_opclass", "residual_comment_opfamily", "residual_comment_large_object", "residual_comment_transform", "residual_comment_language":
+							bodyDDL = true
+						case "residual_index_opclass_integer", "residual_index_expression_opclass_integer", "residual_exclude_opclass_integer", "residual_create_exclude_opclass_integer":
+							profiles, bodyDDL = []string{"positive_integer"}, true
+						case "residual_view_owner", "residual_sequence_owner":
+							profiles = []string{"plain", "quoted", "database_keyword"}
+						case "residual_restrict_comment_target", "residual_restrict_opclass_literal":
+							profiles, refusal = []string{"integer_type"}, "template"
+						}
+					}
 					switch slot.class {
 					case "keyword_identifier":
 						profiles = []string{"keyword"}
@@ -889,11 +1015,48 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 						profiles = []string{"dotted"}
 					case "null_literal":
 						profiles = []string{"null"}
+					case "role_setting", "user_setting", "join_column_identifier":
+						profiles = append(profiles, "database_keyword")
+					case "nullable_integer_operand":
+						profiles = []string{"plain", "integers_null"}
+					case "two_nullable_integer_operands":
+						profiles = []string{"plain", "integers_null", "integer_first_null", "integer_second_null"}
+					case "call_gap", "nested_call_gap", "setting_call_gap":
+						profiles = []string{"plain", "integers_null"}
+						refusal = "template"
+					case "two_call_gaps", "mixed_operand_and_call_gap":
+						profiles = []string{"plain", "integers_null", "integer_first_null", "integer_second_null"}
+						refusal = "template"
+					case "role_database_keyword", "user_database_keyword":
+						profiles = []string{"database_keyword", "quoted"}
+						refusal = "keyword"
+					case "role_nullable_database_gap", "user_nullable_database_gap", "role_nullable_before_in", "user_nullable_before_in":
+						profiles = []string{"plain", "integers_null"}
+						refusal = "keyword"
+					case "role_two_nullable_database_gaps", "user_two_nullable_database_gaps":
+						profiles = []string{"plain", "integers_null", "integer_first_null", "integer_second_null"}
+						refusal = "keyword"
 					}
 					for _, profile := range profiles {
 						t.Run(profile, func(t *testing.T) {
 							source, concrete, replacements := renderRelationSyntaxFormat(t, slot.text, profile, integerType)
-							assertRelationSyntax(t, source, concrete, replacements, true)
+							valid := true
+							switch slot.class {
+							case "call_gap", "nested_call_gap", "setting_call_gap", "two_call_gaps", "role_nullable_database_gap", "user_nullable_database_gap", "role_nullable_before_in", "user_nullable_before_in", "role_two_nullable_database_gaps", "user_two_nullable_database_gaps":
+								valid = profile == "integers_null"
+							case "mixed_operand_and_call_gap":
+								valid = profile == "integers_null" || profile == "integer_second_null"
+							case "role_database_keyword", "user_database_keyword":
+								valid = profile == "database_keyword"
+							}
+							if preserve {
+								assertRelationSyntax(t, concrete, concrete, nil, false, relationSyntaxRefusal{preserve: true})
+							}
+							assertRelationSyntax(t, source, concrete, replacements, true, relationSyntaxRefusal{class: refusal, valid: valid, preserve: preserve, bodyDDL: bodyDDL})
+							if slot.class == "preserve_extract_arguments" {
+								control := `select public.extract(1), "extract"(1)`
+								assertRelationSyntax(t, control, control, nil, false, relationSyntaxRefusal{preserve: true})
+							}
 							if slot.class == "dotted_identifier" && !strings.Contains(concrete, `"ib_schema.ib_identifier_1"`) {
 								t.Fatalf("PostgreSQL %%I must quote a dotted value as one identifier: %q", concrete)
 							}
@@ -910,6 +1073,7 @@ func renderRelationSyntaxFormat(t *testing.T, template, profile, integerType str
 	var rendered strings.Builder
 	var arguments, declarations []string
 	replacements = map[int]string{}
+	integer := 0
 	for i := 0; i < len(template); i++ {
 		if template[i] != '%' {
 			rendered.WriteByte(template[i])
@@ -930,8 +1094,12 @@ func renderRelationSyntaxFormat(t *testing.T, template, profile, integerType str
 				value = "query_to_xml"
 			case "keyword":
 				value = "select"
+			case "database_keyword":
+				value = "database"
 			case "dotted":
 				value = fmt.Sprintf("ib_schema.ib_identifier_%d", argument)
+			case "integer_type":
+				value = "int4"
 			}
 			if i+1 < len(template) && template[i+1] == '.' {
 				value = "ib_other"
@@ -950,6 +1118,20 @@ func renderRelationSyntaxFormat(t *testing.T, template, profile, integerType str
 			arguments = append(arguments, relationSyntaxLiteral(value))
 		case 'L':
 			value := fmt.Sprintf("literal '%d' payload", argument)
+			switch profile {
+			case "timestamp_literal":
+				value = "2026-01-01 00:00:00"
+			case "integer_type":
+				value = "1"
+			case "xml_literal":
+				value = "<probe/>"
+			case "xmltable_values":
+				values := []string{"/probe", "<probe><a>7</a></probe>", "a", "0"}
+				value = values[argument-1]
+			case "syntax_separators":
+				values := []string{"a", "abc", "abc", "(a)(b)(c)", "!", "1", "1", "a"}
+				value = values[argument-1]
+			}
 			if profile == "quoted" {
 				value += ` \ payload`
 			}
@@ -961,10 +1143,19 @@ func renderRelationSyntaxFormat(t *testing.T, template, profile, integerType str
 			rendered.WriteString(relationSyntaxLiteral(value))
 			arguments = append(arguments, relationSyntaxLiteral(value))
 		case 's':
+			integer++
 			name := fmt.Sprintf("ib_integer_%d", argument)
 			value := strconv.Itoa(-7 * argument)
-			declarations = append(declarations, name+" "+integerType+" := "+value+";")
-			rendered.WriteString(value)
+			if profile == "positive_integer" {
+				value = strconv.Itoa(7 * argument)
+			}
+			null := profile == "integers_null" || profile == "integer_first_null" && integer == 1 || profile == "integer_second_null" && integer == 2
+			if null {
+				declarations = append(declarations, name+" "+integerType+";")
+			} else {
+				declarations = append(declarations, name+" "+integerType+" := "+value+";")
+				rendered.WriteString(value)
+			}
 			arguments = append(arguments, name)
 		default:
 			t.Fatalf("generator used an unsupported format placeholder %%%c", template[i])
@@ -991,11 +1182,19 @@ func relationSyntaxLiteral(value string) string {
 	return prefix + "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
+type relationSyntaxRefusal struct {
+	class    string
+	valid    bool
+	preserve bool
+	bodyDDL  bool
+}
+
 type relationSyntaxReading struct {
-	statements  []Statement
-	calls       []RelationName
-	mustRefuse  bool
-	unknownCall bool
+	statements    []Statement
+	calls         []RelationName
+	retainedCalls []RelationName
+	mustRefuse    bool
+	unknownCall   bool
 }
 
 func relationSyntaxObjectStart(t *testing.T, concrete string, at int) int {
@@ -1142,17 +1341,35 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 	case *pg_query.Node_AlterTableStmt:
 		table := relation(n.AlterTableStmt.GetRelation())
 		for _, command := range n.AlterTableStmt.GetCmds() {
+			if n.AlterTableStmt.GetObjtype() == pg_query.ObjectType_OBJECT_VIEW || n.AlterTableStmt.GetObjtype() == pg_query.ObjectType_OBJECT_SEQUENCE {
+				if command.GetAlterTableCmd().GetSubtype() != pg_query.AlterTableType_AT_ChangeOwner {
+					t.Fatalf("generator has no expectation for non-owner VIEW/SEQUENCE alteration: %q", concrete)
+				}
+				reading.statements = append(reading.statements, NoTable{})
+				continue
+			}
 			cmd := command.GetAlterTableCmd()
 			targets := references(command.ProtoReflect())
 			switch cmd.GetSubtype() {
 			case pg_query.AlterTableType_AT_AddColumn:
 				column := addedColumn(cmd.GetDef().GetColumnDef(), &libpgQueryWalk{})
 				reading.statements = append(reading.statements, AddColumn{Table: table, Column: column, References: targets})
+			case pg_query.AlterTableType_AT_ColumnDefault, pg_query.AlterTableType_AT_AddIdentity:
+				reading.statements = append(reading.statements, TableStatement{Kind: TableSafeAlter, Table: table, Column: cmd.GetName()})
+			case pg_query.AlterTableType_AT_AlterColumnType:
+				definition := cmd.GetDef().GetColumnDef()
+				schema, typ, dimensions, modifiers := typeParts(definition.GetTypeName())
+				reading.statements = append(reading.statements, AlterColumnType{Table: table, Column: cmd.GetName(), Type: typ, TypeSchema: schema, TypeArrayDimensions: dimensions, TypeModifiers: modifiers, Using: definition.GetRawDefault() != nil})
 			case pg_query.AlterTableType_AT_AddConstraint:
-				if constraint := cmd.GetDef().GetConstraint(); constraint.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN {
+				constraint := cmd.GetDef().GetConstraint()
+				switch constraint.GetContype() {
+				case pg_query.ConstrType_CONSTR_FOREIGN:
+					reading.statements = append(reading.statements, TableStatement{Kind: TableSafeAlter, Table: table, References: targets})
+				case pg_query.ConstrType_CONSTR_EXCLUSION:
+					reading.statements = append(reading.statements, AddIndexConstraint{Table: table, Kind: ConstraintExclusion, Name: constraint.GetConname()})
+				default:
 					t.Fatalf("generator has no expectation for ALTER TABLE constraint %v: %q", constraint, concrete)
 				}
-				reading.statements = append(reading.statements, TableStatement{Kind: TableSafeAlter, Table: table, References: targets})
 			default:
 				t.Fatalf("generator has no expectation for ALTER TABLE subtype %v: %q", cmd.GetSubtype(), concrete)
 			}
@@ -1164,10 +1381,58 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		reading.statements = append(reading.statements, IndexBuildStatement{Table: relation(s.GetRelation()), Index: name(RelationName{Name: s.GetIdxname()}, false, -1), Unique: s.GetUnique(), Concurrent: s.GetConcurrent(), Only: !s.GetRelation().GetInh()})
 	case *pg_query.Node_CreateRoleStmt, *pg_query.Node_GrantRoleStmt, *pg_query.Node_AlterRoleSetStmt:
 		reading.statements = append(reading.statements, NoTable{ChangesRole: true})
+	case *pg_query.Node_GrantStmt:
+		grant := n.GrantStmt
+		kind := TableGrant
+		if !grant.GetIsGrant() {
+			kind = TableRevoke
+		}
+		if grant.GetTargtype() == pg_query.GrantTargetType_ACL_TARGET_OBJECT && grant.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE {
+			for _, object := range grant.GetObjects() {
+				reading.statements = append(reading.statements, TableStatement{Kind: kind, Table: relation(object.GetRangeVar())})
+			}
+		} else {
+			reading.statements = append(reading.statements, TableStatement{Kind: kind})
+		}
+	case *pg_query.Node_CreatePolicyStmt:
+		reading.statements = append(reading.statements, TableStatement{Kind: TablePolicy, Table: relation(n.CreatePolicyStmt.GetTable())})
+	case *pg_query.Node_CreateTrigStmt:
+		reading.statements = append(reading.statements, TableStatement{Kind: TableCreateTrigger, Table: relation(n.CreateTrigStmt.GetRelation())})
+		parts := stringParts(n.CreateTrigStmt.GetFuncname())
+		call := RelationName{Name: parts[len(parts)-1]}
+		if len(parts) > 1 && parts[len(parts)-2] != "public" {
+			call.Schema = parts[len(parts)-2]
+		}
+		reading.calls = append(reading.calls, call)
+		reading.retainedCalls = append(reading.retainedCalls, call)
+	case *pg_query.Node_CreateRangeStmt:
+		parts := stringParts(n.CreateRangeStmt.GetTypeName())
+		reading.statements = append(reading.statements, CreateType{Type: RelationName{Name: parts[len(parts)-1]}})
+	case *pg_query.Node_CompositeTypeStmt:
+		reading.statements = append(reading.statements, CreateType{Type: relation(n.CompositeTypeStmt.GetTypevar())})
+	case *pg_query.Node_CreateDomainStmt:
+		parts := stringParts(n.CreateDomainStmt.GetDomainname())
+		reading.statements = append(reading.statements, AlterDomain{Domain: RelationName{Name: parts[len(parts)-1]}})
+	case *pg_query.Node_CommentStmt:
+		comment := TableStatement{Kind: TableComment}
+		if n.CommentStmt.GetObjtype() == pg_query.ObjectType_OBJECT_FUNCTION {
+			comment.CommentScope, comment.CommentTarget = CommentLocal, "function"
+		}
+		reading.statements = append(reading.statements, comment)
+	case *pg_query.Node_CreateExtensionStmt, *pg_query.Node_CreateSeqStmt, *pg_query.Node_AlterOwnerStmt, *pg_query.Node_RenameStmt:
+		reading.statements = append(reading.statements, NoTable{})
 	default:
 		t.Fatalf("generator has no expectation for PostgreSQL node %T: %q", node.GetNode(), concrete)
 	}
 	var calls []*pg_query.FuncCall
+	syntaxFunctions := map[*pg_query.FuncCall]bool{}
+	visitMessages(node.ProtoReflect(), func(message protoreflect.Message) {
+		if expression, ok := message.Interface().(*pg_query.A_Expr); ok && expression.GetKind() == pg_query.A_Expr_Kind_AEXPR_SIMILAR {
+			if call := expression.GetRexpr().GetFuncCall(); call != nil && slices.Equal(stringParts(call.GetFuncname()), []string{"pg_catalog", "similar_to_escape"}) {
+				syntaxFunctions[call] = true
+			}
+		}
+	})
 	visitMessages(node.ProtoReflect(), func(message protoreflect.Message) {
 		switch n := message.Interface().(type) {
 		case *pg_query.Constraint:
@@ -1175,6 +1440,9 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 				relation(n.GetPktable())
 			}
 		case *pg_query.FuncCall:
+			if n.GetFuncformat() == pg_query.CoercionForm_COERCE_SQL_SYNTAX || syntaxFunctions[n] {
+				return
+			}
 			calls = append(calls, n)
 		}
 	})
@@ -1192,14 +1460,47 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 	return reading
 }
 
-func assertRelationSyntax(t *testing.T, source, concrete string, replacements map[int]string, template bool) {
+func assertRelationSyntax(t *testing.T, source, concrete string, replacements map[int]string, template bool, refusal ...relationSyntaxRefusal) {
 	t.Helper()
-	want := relationSyntaxAST(t, concrete, replacements)
+	expectedRefusal := ""
+	preserve := len(refusal) != 0 && refusal[0].preserve
+	if len(refusal) != 0 {
+		expectedRefusal = refusal[0].class
+	}
+	var want relationSyntaxReading
+	if expectedRefusal == "" {
+		want = relationSyntaxAST(t, concrete, replacements)
+	} else {
+		_, err := parseTree(concrete)
+		if (err == nil) != refusal[0].valid {
+			t.Fatalf("independent rendering %q parse error = %v; want valid=%t", concrete, err, refusal[0].valid)
+		}
+		if err == nil {
+			readsAsLibpgQueryDoes(t, concrete)
+			oracle, err := libpgQueryRead(concrete)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := callsOf(t, concrete)
+			reading, err := ReadPieces(concrete)
+			if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+				t.Fatalf("ReadPieces(%q) = %#v, %v; want one complete independent rendering", concrete, reading, err)
+			}
+			piece := reading.Pieces[0]
+			for _, required := range oracle.calls {
+				if !slices.Contains(calls, required) || !slices.Contains(piece.Calls, required) || !slices.Contains(piece.ExecutedCalls, required) {
+					t.Errorf("independent rendering %q calls = %#v, piece calls = %#v, executed = %#v; missing required PostgreSQL AST call %#v", concrete, calls, piece.Calls, piece.ExecutedCalls, required)
+				}
+			}
+		}
+	}
 	allowRefusal := want.mustRefuse || want.unknownCall
 	if template {
 		for _, st := range want.statements {
 			switch st := st.(type) {
-			case DML, Truncate, NoTable:
+			case DML, Truncate:
+			case NoTable:
+				allowRefusal = allowRefusal || !st.ChangesRole
 			case TableStatement:
 				allowRefusal = allowRefusal || st.Kind != TableLock
 			default:
@@ -1209,11 +1510,34 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 	}
 	check := func(reader string, placed []Placed, calls []RelationName, err error) {
 		t.Helper()
+		if expectedRefusal != "" {
+			if err != nil {
+				t.Errorf("%s(%q): %v; want a semantic template refusal", reader, source, err)
+				return
+			}
+			if len(placed) != 1 {
+				t.Errorf("%s(%q) = %#v, want exactly one template refusal", reader, source, placed)
+				return
+			}
+			p := placed[0]
+			requireTemplateRefusal(t, reader+"("+source+")", p, expectedRefusal)
+			if !p.InBody || !p.Template {
+				t.Errorf("%s(%q) loses body/template placement: %#v", reader, source, p)
+			}
+			return
+		}
 		if err != nil {
-			if !allowRefusal {
+			if preserve || !allowRefusal {
 				t.Errorf("%s(%q): %v; PostgreSQL accepts the supported SQL %q", reader, source, err, concrete)
 			}
 			return
+		}
+		if preserve && template {
+			for _, p := range placed {
+				if !p.InBody || !p.Template {
+					t.Errorf("%s(%q) loses preserved body/template placement: %#v", reader, source, p)
+				}
+			}
 		}
 		refused := false
 		var got []Statement
@@ -1230,7 +1554,7 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 		if want.mustRefuse && !refused {
 			t.Errorf("%s(%q) does not refuse unprovable public-schema confinement or temporary creation; concrete PostgreSQL SQL: %q; placed: %#v", reader, source, concrete, placed)
 		}
-		if refused && allowRefusal && (len(got) != len(want.statements) || !slices.EqualFunc(got, want.statements, func(got, want Statement) bool {
+		if !preserve && refused && allowRefusal && (len(got) != len(want.statements) || !slices.EqualFunc(got, want.statements, func(got, want Statement) bool {
 			return reflect.TypeOf(got) == reflect.TypeOf(want)
 		})) {
 			return
@@ -1252,7 +1576,17 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 		if err := sameReadings(normalize(got), normalize(want.statements), nil, false); err != nil {
 			t.Errorf("%s(%q): %v; concrete PostgreSQL SQL: %q", reader, source, err, concrete)
 		}
+		if preserve {
+			for _, statement := range got {
+				if why := ReadInPart(statement); why != "" {
+					t.Errorf("%s(%q) loses complete classification of a preserved form: %q", reader, source, why)
+				}
+			}
+		}
 		for _, call := range want.calls {
+			if reader == "ReadPieces.ExecutedCalls" && slices.Contains(want.retainedCalls, call) {
+				continue
+			}
 			if !slices.ContainsFunc(calls, func(got RelationName) bool {
 				return got == call
 			}) {
@@ -1283,6 +1617,21 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 		return
 	}
 	piece := reading.Pieces[0]
+	if preserve {
+		if piece.Err != nil {
+			t.Errorf("ReadPieces(%q) refuses a preserved form: %v", source, piece.Err)
+		}
+		for _, p := range piece.Placed {
+			if got := BodyDDL(p); got != (template && refusal[0].bodyDDL) {
+				t.Errorf("BodyDDL(%#v) = %t, want %t for preserved SQL %q", p, got, template && refusal[0].bodyDDL, concrete)
+			}
+		}
+		for _, call := range want.retainedCalls {
+			if !slices.Contains(piece.RetainedCalls, call) || slices.Contains(piece.ExecutedCalls, call) {
+				t.Errorf("preserved trigger calls = %#v, executed = %#v; want %#v retained only", piece.RetainedCalls, piece.ExecutedCalls, call)
+			}
+		}
+	}
 	check("ReadPieces", piece.Placed, piece.Calls, piece.Err)
 	check("ReadPieces.ExecutedCalls", piece.Placed, piece.ExecutedCalls, piece.Err)
 }

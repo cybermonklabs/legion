@@ -32,10 +32,26 @@ func Endpoint(adminURL string) string {
 
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
-	return databaseOn(t, nil, adminURL, template, prefix, set...)
+	return databaseOn(t, nil, fileCopy, adminURL, template, prefix, set...)
 }
 
-func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix string, set ...string) string {
+// WALLoggedDatabaseOn is DatabaseOn with PostgreSQL's WAL_LOG copy strategy in place of
+// FILE_COPY, which forces a checkpoint before and after each copy. Each copy writes about as much
+// write-ahead log as its template's size, so only the one capped test that
+// docs/testing/a-database-a-go-test-creates.md names uses it, for its tiny template.
+func WALLoggedDatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
+	t.Helper()
+	return databaseOn(t, nil, walLog, adminURL, template, prefix, set...)
+}
+
+type copyStrategy string
+
+const (
+	fileCopy copyStrategy = "file_copy"
+	walLog   copyStrategy = "wal_log"
+)
+
+func databaseOn(t testing.TB, pool *pgxpool.Pool, strategy copyStrategy, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
 	server, err := url.Parse(adminURL)
@@ -52,7 +68,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy "+string(strategy))
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
@@ -312,7 +328,7 @@ type AdminPool struct {
 
 func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...string) string {
 	t.Helper()
-	return databaseOn(t, p.pool, p.url, template, prefix, set...)
+	return databaseOn(t, p.pool, fileCopy, p.url, template, prefix, set...)
 }
 
 func (p *AdminPool) Close() { p.pool.Close() }

@@ -3,7 +3,6 @@ package pgmigrate
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -59,18 +58,18 @@ var plReserved = wordSet(`all begin by case declare else end execute for foreach
 	strict then to using when while`)
 
 func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
-	return r.readPlpgsqlContext(body, CreateFunction{})
+	return r.readPlpgsqlContext(body, routineContext{})
 }
 
-func (r *statementReader) readPlpgsqlContext(body string, routine CreateFunction) (bool, error) {
+func (r *statementReader) readPlpgsqlContext(body string, context routineContext) (bool, error) {
 	defer r.callScope()()
-	tokens, err := significantTokens(body)
+	tokens, err := lexedTokens(body)
 	if err != nil {
 		return false, err
 	}
 	r.identify(tokens)
 	p := &plBody{r: r, sql: body, toks: tokens, skip: map[uint64]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}}
-	p.scopes = append(p.scopes, routine.plScope())
+	p.scopes = append(p.scopes, context.scope())
 	p.directives()
 	if err := p.statements(); err != nil {
 		return false, err
@@ -84,7 +83,9 @@ func (r *statementReader) readPlpgsqlContext(body string, routine CreateFunction
 			r.statements = append(r.statements, DynamicSQL{})
 		}
 	}
-	p.calls()
+	if err := p.calls(); err != nil {
+		return false, err
+	}
 	r.settle(-1)
 	return p.controls && !p.nonControl, nil
 }
@@ -95,9 +96,14 @@ func (p *plBody) directives() {
 	}
 }
 
-func (p *plBody) query(from, to int) {
+func (p *plBody) query(from, to int) error {
 	p.nonControl = true
-	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], pl: true}).dml()
+	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], pl: true}
+	if err := s.decodeNames(); err != nil {
+		return err
+	}
+	s.dml()
+	return nil
 }
 
 func (p *plBody) word(i int) string             { return wordAt(p.sql, p.toks, i) }
@@ -226,7 +232,9 @@ func (p *plBody) statement() error {
 				return err
 			}
 		} else {
-			p.query(p.at, p.endOf(p.at))
+			if err := p.query(p.at, p.endOf(p.at)); err != nil {
+				return err
+			}
 		}
 		p.skipStatement()
 	case head == "perform":
@@ -313,16 +321,12 @@ func (p *plBody) declarations() map[string]plDatum {
 		datum := plDatum{kind: plUnknown, constant: constant}
 		if p.is(i, "alias", "for") && i+2 < end {
 			stream := plSQLStream{p: p, s: &stmt{r: p.r, sql: p.sql, toks: p.toks[:end]}, at: i + 2}
-			datum = stream.next(true, false).datum
-		} else {
-			s := stmt{r: p.r, sql: p.sql, toks: p.toks[:end]}
-			if typ, next, ok := s.typeAt(i); ok && next <= end {
-				datum.kind = plTypeKind(typ)
-				datum.integer = integerTypes[p.word(i)] && next == i+1
-				if p.punct(next, "%") && p.is(next+1, "rowtype") {
-					datum.kind = plRecord
-				}
+			if target := stream.next(true, false); target.to == end {
+				datum = target.datum
 			}
+		} else {
+			datum = p.declarationType(i, end)
+			datum.constant = constant
 			if p.is(i, "cursor") || p.is(i, "scroll", "cursor") || p.is(i, "no", "scroll", "cursor") || p.is(i, "refcursor") {
 				p.cursors[name] = true
 				datum.kind = plScalar
@@ -347,6 +351,12 @@ func (p *plBody) block(declared map[string]plDatum) error {
 	}
 	if p.is(p.at, "exception") {
 		p.at++
+		scope := &p.scopes[len(p.scopes)-1]
+		if scope.names == nil {
+			scope.names = map[string]plDatum{}
+		}
+		scope.names["sqlstate"] = plDatum{kind: plScalar, constant: true}
+		scope.names["sqlerrm"] = plDatum{kind: plScalar, constant: true}
 		for p.is(p.at, "when") {
 			p.at++
 			if err := p.until("then"); err != nil {
@@ -418,7 +428,7 @@ func (p *plBody) resolve(parts []string) plDatum {
 	}
 	if len(parts) == 1 {
 		switch parts[0] {
-		case "found", "sqlstate", "sqlerrm":
+		case "found":
 			return plDatum{kind: plScalar}
 		}
 	}
@@ -447,30 +457,62 @@ func plTypeKind(typ pgType) plDatumKind {
 	return plUnknown
 }
 
-func (f CreateFunction) plScope() plScope {
-	scope := plScope{label: f.Name.Name, names: map[string]plDatum{}}
-	if f.trigger {
-		scope.names["new"] = plDatum{kind: plRecord}
-		scope.names["old"] = plDatum{kind: plRecord}
+func (p *plBody) declarationType(from, end int) plDatum {
+	to := from
+scan:
+	for depth := 0; to < end; to++ {
+		switch {
+		case p.punct(to, "("), p.punct(to, "["):
+			depth++
+		case p.punct(to, ")"), p.punct(to, "]"):
+			depth--
+		case depth == 0 && (p.is(to, "collate") || p.is(to, "not") || p.is(to, "default") || p.punct(to, "=") || p.punct(to, ":=")):
+			break scan
+		}
 	}
-	fields := strings.Split(f.parameters, "\x00")
-	for i, ordinal := 0, 1; i+2 < len(fields); i, ordinal = i+3, ordinal+1 {
-		typTokens, err := significantTokens(fields[i+2])
-		datum := plDatum{kind: plUnknown}
-		if err == nil && len(typTokens) > 0 {
-			s := stmt{r: &statementReader{}, sql: fields[i+2], toks: typTokens}
-			if typ, end, ok := s.typeAt(0); ok && end == len(typTokens) {
-				datum.kind = plTypeKind(typ)
-				datum.integer = typ.dimensions == 0 && (typ.schema() == "" || typ.schema() == "pg_catalog") &&
-					(typ.name() == "int2" || typ.name() == "int4" || typ.name() == "int8")
+	unknown := plDatum{kind: plUnknown}
+	if to == from {
+		return unknown
+	}
+	if n := p.r.nameAt(p.sql, p.toks, from); n.ok && len(n.parts) <= 3 && p.punct(n.to, "%") {
+		kind := plUnknown
+		switch {
+		case p.is(n.to+1, "type"):
+		case p.is(n.to+1, "rowtype"):
+			kind = plRecord
+		default:
+			return unknown
+		}
+		i := n.to + 2
+		for p.punct(i, "[") || p.is(i, "array") {
+			kind = plScalar
+			if p.is(i, "array") {
+				i++
+				if !p.punct(i, "[") {
+					continue
+				}
 			}
+			i = closingIndex(p.sql, p.toks, i) + 1
 		}
-		scope.names["$"+strconv.Itoa(ordinal)] = datum
-		if fields[i+1] != "" {
-			scope.names[fields[i+1]] = datum
+		if i != to {
+			return unknown
 		}
+		return plDatum{kind: kind}
 	}
-	return scope
+	fragment, err := unicodeNames(p.sql, p.toks[from:to])
+	if err != nil {
+		return unknown
+	}
+	s := stmt{r: p.r, sql: p.sql, toks: fragment}
+	typ, next, ok := s.typeAt(0)
+	if !ok || next != len(fragment) {
+		return unknown
+	}
+	return plDatum{kind: plTypeKind(typ), integer: integerKeyword(p.sql, fragment)}
+}
+
+func integerKeyword(sql string, tokens []sqlToken) bool {
+	return len(tokens) == 1 && tokens[0].kind == sqlWord && integerTypes[wordAt(sql, tokens, 0)]
 }
 
 func (p *plBody) end(words ...string) error {
@@ -556,7 +598,8 @@ func (p *plBody) forStatement() error {
 		return err
 	}
 	dynamic := p.is(start, "execute")
-	declares := !dynamic && (p.is(start, "reverse") || p.cursorLoop(start, p.at))
+	cursor := !dynamic && p.cursorLoop(start, p.at)
+	declares := !dynamic && (p.is(start, "reverse") || cursor)
 	if !dynamic && !declares {
 		for i, depth := start, 0; i < p.at; i++ {
 			switch {
@@ -569,12 +612,18 @@ func (p *plBody) forStatement() error {
 			}
 		}
 		if !declares {
-			p.query(start, p.at)
+			if err := p.query(start, p.at); err != nil {
+				return err
+			}
 		}
 	}
 	var declared map[string]plDatum
 	if declares {
-		declared = map[string]plDatum{identifierAt(p.sql, p.toks, target): {kind: plScalar}}
+		kind := plScalar
+		if cursor {
+			kind = plRecord
+		}
+		declared = map[string]plDatum{identifierAt(p.sql, p.toks, target): {kind: kind}}
 	}
 	defer p.enter(p.label, declared)()
 	p.at++
@@ -594,7 +643,11 @@ func (p *plBody) execute(stops ...string) error {
 	p.at++
 	end := p.endOf(p.at, stops...)
 	using := p.word(p.endOf(end, "using", "loop")) == "using"
-	if err := p.r.dynamic(p.sql, p.toks[p.at:end], p.variable, using); err != nil {
+	tokens, err := unicodeNames(p.sql, p.toks[p.at:end])
+	if err != nil {
+		return err
+	}
+	if err := p.r.dynamic(p.sql, tokens, p.variable, using); err != nil {
 		return err
 	}
 	p.at = end
@@ -616,7 +669,9 @@ func (p *plBody) open() error {
 				return err
 			}
 		} else {
-			p.query(p.at, p.endOf(p.at))
+			if err := p.query(p.at, p.endOf(p.at)); err != nil {
+				return err
+			}
 		}
 	}
 	p.skipStatement()
@@ -658,6 +713,9 @@ func (p *plBody) sqlStatement() error {
 		return nil
 	}
 	canonical, ok := p.prepareSQL(s)
+	if err := canonical.decodeNames(); err != nil {
+		return err
+	}
 	p.prepared = append(p.prepared, plPrepared{from: from, to: to, sql: canonical})
 	canonical.headerSkips(p.skip)
 	if !ok {
@@ -667,14 +725,7 @@ func (p *plBody) sqlStatement() error {
 	return canonical.classify()
 }
 
-var plUnreserved = wordSet(`absolute alias and array assert backward call chain close collate column
-	column_name commit constant constraint constraint_name continue current cursor datatype debug default
-	detail diagnostics do dump elseif elsif errcode error exception exit fetch first forward get hint
-	import info insert is last log merge message message_text move next no notice open option perform
-	pg_context pg_datatype_name pg_exception_context pg_exception_detail pg_exception_hint
-	pg_routine_oid print_strict_params prior query raise relative return returned_sqlstate reverse
-	rollback row_count rowtype schema schema_name scroll slice sqlstate stacked table table_name type
-	use_column use_variable variable_conflict warning`)
+var plUnreserved = wordSet("insert merge import")
 
 type plToken struct {
 	from, to int
@@ -818,23 +869,32 @@ func (s *stmt) withoutTokens(from, to int) *stmt {
 	return &stmt{r: s.r, sql: text, toks: tokens, pl: s.pl}
 }
 
-func (p *plBody) calls() {
-	read := func(settings bool) {
-		from := 0
-		visit := func(sql string, tokens []sqlToken) {
-			if settings {
-				p.r.settingCalls(sql, tokens, p.skip)
-			} else {
-				p.r.collectCalls(sql, tokens, p.skip)
-			}
-		}
-		for _, prepared := range p.prepared {
-			visit(p.sql, p.toks[from:prepared.from])
-			visit(prepared.sql.sql, prepared.sql.toks)
-			from = prepared.to
-		}
-		visit(p.sql, p.toks[from:])
+func (s *stmt) decodeNames() error {
+	tokens, err := unicodeNames(s.sql, s.toks)
+	if err == nil {
+		s.toks = tokens
 	}
-	read(false)
-	read(true)
+	return err
+}
+
+func (p *plBody) calls() error {
+	visit := func(sql string, tokens []sqlToken) error {
+		decoded, err := unicodeNames(sql, tokens)
+		if err != nil {
+			return err
+		}
+		p.r.collectCalls(sql, decoded, p.skip)
+		p.r.settingCalls(sql, decoded, p.skip)
+		return nil
+	}
+	from := 0
+	for _, prepared := range p.prepared {
+		if err := visit(p.sql, p.toks[from:prepared.from]); err != nil {
+			return err
+		}
+		p.r.collectCalls(prepared.sql.sql, prepared.sql.toks, p.skip)
+		p.r.settingCalls(prepared.sql.sql, prepared.sql.toks, p.skip)
+		from = prepared.to
+	}
+	return visit(p.sql, p.toks[from:])
 }

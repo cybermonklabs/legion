@@ -95,6 +95,17 @@ go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
 
+Direct `go test` runs that include `internal/pgmigrate` require `PG_MIGRATE_PL_RESERVED_KEYWORDS`
+to name `parser/src_pl_plpgsql_src_pl_reserved_kwlist_d.h` from the `pg_query_go/v6` version
+pinned in `go.mod`.
+After the module is in the local Go module cache, set it without a network lookup:
+
+```bash
+export PG_MIGRATE_PL_RESERVED_KEYWORDS="$(GOPROXY=off GOSUMDB=off go list -m -f '{{.Dir}}' github.com/pganalyze/pg_query_go/v6)/parser/src_pl_plpgsql_src_pl_reserved_kwlist_d.h"
+```
+
+The Bazel `pgmigrate_test` target supplies that pinned header through its declared runfiles.
+
 Direct `go test` runs of `internal/dispatch/store`'s main-cache workflow fixture need `python3`
 with PyYAML, `git`, `jq`, `flock`, `timeout` and GNU `tar` on `PATH`.
 Its Bazel target, `//packages/envoy/internal/dispatch/store:store_main_cache_boundaries_test`,

@@ -44,6 +44,9 @@ func (s *stmt) create() error {
 		case s.is(n.to, "as", "range") && s.punct(n.to+2, "(") && s.rangeFunctions(n.to+2):
 			s.functionObject("create type", makesRangeType)
 		case s.is(n.to, "as") && (s.punct(n.to+1, "(") || s.is(n.to+1, "enum") || s.is(n.to+1, "range")):
+			if s.r.template {
+				s.typeDefinition(n.to + 1)
+			}
 			s.emit(CreateType{Type: n.name}, s.all())
 		default:
 			s.unclassified()
@@ -57,6 +60,7 @@ func (s *stmt) create() error {
 		if _, end, ok := s.typeAt(from); ok {
 			from = end
 		}
+		s.admitDefinitionValues(from, len(s.toks))
 		s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(from, len(s.toks)))}, s.all())
 	case s.is(i, "schema"):
 		if s.find(i+1, "create") >= 0 || s.find(i+1, "grant") >= 0 {
@@ -70,16 +74,38 @@ func (s *stmt) create() error {
 		if s.is(i, "authorization") || s.single(i) != "public" {
 			refusal = schemaRefusal
 		}
+		if !s.is(i, "authorization") {
+			s.admitName(i, i+1)
+			i++
+		}
+		if s.is(i, "authorization") {
+			s.admitName(i+1, i+2)
+		}
 		s.emit(NoTable{Head: s.head(), refusal: refusal}, s.all())
 	case s.is(i, "sequence"):
 		if i++; s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", s.name(i).name, temporary)}, s.all())
+		n := s.name(i)
+		s.admitName(n.from, n.to)
+		s.sequenceOptions(n.to, len(s.toks))
+		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", n.name, temporary)}, s.all())
 	case s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
+		if s.r.template {
+			role := s.name(i + 1)
+			if !role.ok {
+				s.unclassified()
+				return nil
+			}
+			s.admitName(role.from, role.to)
+			if end, ok := s.roleOptions(role.to, true); !ok || end < len(s.toks) {
+				s.unexpected(end)
+				return nil
+			}
+		}
 		s.emit(NoTable{Head: s.head(), role: true, ChangesRole: true}, s.all())
 	case s.is(i, "extension"):
-		s.noTable()
+		s.extension(i + 1)
 	case s.is(i, "operator", "class"):
 		s.functionObject("create operator class", makesOperatorClass)
 	case s.is(i, "operator", "family"):
@@ -94,6 +120,34 @@ func (s *stmt) create() error {
 		s.unclassified()
 	}
 	return nil
+}
+
+func (s *stmt) typeDefinition(i int) {
+	switch {
+	case s.is(i, "enum") && s.punct(i+1, "("):
+		for _, item := range s.items(i+2, s.closing(i+1)) {
+			if item.to == item.from+1 {
+				s.admitValue(item.from)
+			}
+		}
+	case s.is(i, "range") && s.punct(i+1, "("):
+		s.storageOptions(i+1, s.closing(i+1))
+	case s.punct(i, "("):
+		for _, item := range s.items(i+1, s.closing(i)) {
+			attribute := s.bounded(item.to)
+			_, next, ok := attribute.typeAt(item.from + 1)
+			if !ok || !isNamePart(s.toks[item.from].kind) {
+				continue
+			}
+			if attribute.is(next, "collate") {
+				collation := attribute.name(next + 1)
+				next, ok = collation.to, collation.ok
+			}
+			if ok && next == item.to {
+				s.admitName(item.from, item.to)
+			}
+		}
+	}
 }
 
 func (s *stmt) functionObject(head, what string) {
@@ -131,7 +185,86 @@ func (s *stmt) onTable(kind TableKind, i int) {
 			s.r.retained[token.id] = true
 		}
 	}
-	s.emit(TableStatement{Kind: kind, Table: s.object(on + 1).name}, s.all())
+	table := s.object(on + 1)
+	if s.r.template {
+		j := i
+		if kind == TableCreateTrigger && s.is(j-1, "constraint") && s.is(j, "trigger") {
+			j++
+		}
+		if s.is(j, "if", "exists") {
+			j += 2
+		}
+		if n := s.name(j); n.ok && (n.to == on || kind == TableCreateTrigger && (s.is(n.to, "before") || s.is(n.to, "after") || s.is(n.to, "instead", "of"))) {
+			s.admitName(n.from, n.to)
+		}
+		if k := s.find(on, "rename"); k >= 0 && s.is(k+1, "to") {
+			s.admitName(k+2, k+3)
+		}
+		switch kind {
+		case TablePolicy:
+			s.policyClauses(table.to)
+		case TableCreateTrigger:
+			s.triggerClauses(j, on, table.to)
+		}
+	}
+	s.emit(TableStatement{Kind: kind, Table: table.name}, s.all())
+}
+
+func (s *stmt) policyClauses(i int) {
+	for i < len(s.toks) {
+		k := i
+		if s.is(k, "with", "check") {
+			k++
+		}
+		switch {
+		case s.is(i, "to"):
+			i = max(s.roleList(i+1), i+1)
+		case (s.is(k, "using") || s.is(k, "check")) && s.punct(k+1, "("):
+			end := s.closing(k + 1)
+			s.admitExpression(k+2, end)
+			i = end + 1
+		default:
+			i++
+		}
+	}
+}
+
+func (s *stmt) triggerClauses(name, on, after int) {
+	if k := s.bounded(on).find(name, "of"); k >= 0 {
+		s.admitNames(k+1, on)
+	}
+	for i := after; i < len(s.toks); {
+		switch {
+		case s.is(i, "from"):
+			n := s.name(i + 1)
+			s.admitName(n.from, n.to)
+			i = max(n.to, i+2)
+		case s.is(i, "table") && (s.is(i-1, "old") || s.is(i-1, "new")):
+			if i++; s.is(i, "as") {
+				i++
+			}
+			s.admitName(i, i+1)
+			i++
+		case s.is(i, "when") && s.punct(i+1, "("):
+			end := s.closing(i + 1)
+			s.admitExpression(i+2, end)
+			i = end + 1
+		case s.is(i, "execute"):
+			n := s.name(i + 2)
+			s.admitName(n.from, n.to)
+			if s.punct(n.to, "(") {
+				for _, item := range s.items(n.to+1, s.closing(n.to)) {
+					if item.to == item.from+1 {
+						s.admitName(item.from, item.to)
+						s.admitValue(item.from)
+					}
+				}
+			}
+			return
+		default:
+			i++
+		}
+	}
 }
 
 func (s *stmt) createTable(i int, temporary bool) {
@@ -228,6 +361,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 			}
 			i = n.to
 		case s.clause(i, "with") && s.punct(i+1, "("):
+			s.storageOptions(i+1, s.closing(i+1))
 			i = s.closing(i+1) + 1
 		case s.clause(i, "without", "oids"):
 			i += 2
@@ -249,6 +383,11 @@ func (s *stmt) createTable(i int, temporary bool) {
 		if !ok {
 			s.unclassified()
 			return
+		}
+		if s.r.template {
+			for _, item := range s.items(columns+1, s.closing(columns)) {
+				s.admitDefinitionValues(item.from, item.to)
+			}
 		}
 		st.References = refs
 	}
@@ -316,11 +455,24 @@ func (s *stmt) partitionBound(i int) (int, bool) {
 	switch {
 	case s.is(i, "for", "values"):
 		return s.partitionBound(i + 2)
-	case s.is(i, "in") && s.punct(i+1, "("), s.is(i, "with") && s.punct(i+1, "("):
-		return s.closing(i+1) + 1, true
+	case s.is(i, "in") && s.punct(i+1, "("):
+		end := s.closing(i + 1)
+		s.admitExpression(i+2, end)
+		return end + 1, true
+	case s.is(i, "with") && s.punct(i+1, "("):
+		end := s.closing(i + 1)
+		for _, item := range s.items(i+2, end) {
+			if s.is(item.from, "modulus") || s.is(item.from, "remainder") {
+				s.admitExpression(item.from+1, item.to)
+			}
+		}
+		return end + 1, true
 	case s.is(i, "from") && s.punct(i+1, "("):
 		if to := s.closing(i+1) + 1; s.is(to, "to") && s.punct(to+1, "(") {
-			return s.closing(to+1) + 1, true
+			end := s.closing(to + 1)
+			s.admitExpression(i+2, to-1)
+			s.admitExpression(to+2, end)
+			return end + 1, true
 		}
 	}
 	return i, false
@@ -346,6 +498,7 @@ func (s *stmt) createIndex(i int) {
 	if !s.is(i, "on") {
 		index = s.name(i)
 		st.Index = index.name
+		s.admitName(index.from, index.to)
 		i = index.to
 	}
 	if !s.is(i, "on") {
@@ -381,7 +534,11 @@ func (s *stmt) createIndex(i int) {
 		i = s.name(i + 1).to
 	}
 	if s.punct(i, "(") {
-		i = s.closing(i) + 1
+		end := s.closing(i)
+		if s.r.template {
+			s.indexElements(i+1, end)
+		}
+		i = end + 1
 	} else {
 		st.partial = "an index build whose columns the reader does not read"
 	}
@@ -394,18 +551,42 @@ func (s *stmt) createIndex(i int) {
 		i += 2
 	}
 	if s.is(i, "with") && s.punct(i+1, "(") {
+		s.storageOptions(i+1, s.closing(i+1))
 		i = s.closing(i+1) + 1
 	}
 	if s.is(i, "tablespace") {
 		i = s.name(i + 1).to
 	}
 	if s.is(i, "where") {
+		s.admitExpression(i+1, len(s.toks))
 		i = len(s.toks)
 	}
 	if i != len(s.toks) && st.partial == "" {
 		st.partial = "a token of an index build the reader does not place: " + s.words(i, i+1)
 	}
 	s.emit(st, s.all(), table.span(), index.span())
+}
+
+func (s *stmt) indexElements(from, to int) {
+	for _, item := range s.items(from, to) {
+		i := item.from
+		switch n := s.name(i); {
+		case s.punct(i, "("):
+			s.admitExpression(i+1, s.closing(i))
+			i = s.closing(i) + 1
+		case n.ok && s.punct(n.to, "(") && s.closing(n.to) < item.to:
+			s.admitExpression(i, s.closing(n.to)+1)
+			i = s.closing(n.to) + 1
+		default:
+			i = n.to
+		}
+		if s.is(i, "collate") {
+			i = s.name(i + 1).to
+		}
+		if opclass := s.name(i); opclass.ok && s.punct(opclass.to, "(") && s.closing(opclass.to) < item.to {
+			s.storageOptions(opclass.to, s.closing(opclass.to))
+		}
+	}
 }
 
 func (s *stmt) languageAt(i int) string {
@@ -720,9 +901,17 @@ func (s *stmt) createFunction(i int) error {
 	if f.Language == "plpgsql" {
 		metadata = &parameters
 	}
-	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs, false, metadata)
+	var completeArgs bool
+	f.Args, f.copiesType, f.underscoreArg, completeArgs = s.functionArgs(header.name.to+1, header.closeArgs, false, metadata)
+	if !completeArgs {
+		s.unclassified()
+		return nil
+	}
 	if metadata != nil && s.is(header.closeArgs+1, "returns", "table") && s.punct(header.closeArgs+3, "(") {
-		s.functionArgs(header.closeArgs+4, s.closing(header.closeArgs+3), true, metadata)
+		if _, _, _, ok := s.functionArgs(header.closeArgs+4, s.closing(header.closeArgs+3), true, metadata); !ok {
+			s.unclassified()
+			return nil
+		}
 	}
 	f.parameters = parameters.String()
 	s.emit(f, s.all())
@@ -733,71 +922,115 @@ func (s *stmt) createFunction(i int) error {
 	if body < 0 {
 		return nil
 	}
-	return s.r.body(true, -1, func() error {
-		switch {
-		case f.Language != "plpgsql" && f.Language != "sql":
-			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
-		case backslashBeforeQuote(f.Body):
-			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
-		case f.Language == "plpgsql":
-			_, err := s.r.readPlpgsqlContext(f.Body, f)
-			return err
-		default:
-			return s.r.readSQL(f.Body)
-		}
-		return nil
-	})
+	return s.r.body(true, -1, func() error { return s.r.routineBody(f) })
 }
 
-func (s *stmt) functionArgs(from, to int, output bool, metadata *strings.Builder) (args string, copiesType, underscoreArg bool) {
-	modes := map[string]string{"in": "i", "out": "o", "inout": "b", "variadic": "v"}
-	var types []string
-	for _, item := range s.items(from, to) {
-		end := item.to
-		for i := item.from; i < item.to; i++ {
-			if s.punct(i, "(") || s.punct(i, "[") {
-				i = s.closing(i)
-				continue
-			}
-			if s.is(i, "default") || s.punct(i, "=") {
-				end = i
-				break
-			}
-		}
-		i, mode, name := item.from, "i", ""
-		if output {
-			mode = "t"
-		} else if found := modes[s.word(i)]; found != "" && i+1 < end {
-			mode = found
-			i++
-		}
-		t, next, ok := s.typeAt(i)
-		if output || !ok || next != end {
-			name = s.single(i)
-			i++
-			if found := modes[s.word(i)]; found != "" && i+1 < end {
-				mode = found
-				i++
-			}
-			t, _, _ = s.typeAt(i)
-		}
-		identity := t.identity()
-		if metadata != nil {
-			metadata.WriteString(mode)
-			metadata.WriteByte(0)
-			metadata.WriteString(name)
-			metadata.WriteByte(0)
-			metadata.WriteString(identity)
-			metadata.WriteByte(0)
-		}
-		if mode == "o" || mode == "t" {
+type routineParameter struct {
+	mode    byte
+	name    string
+	typ     pgType
+	integer bool
+}
+
+func (s *stmt) parameterMode(i, end int) (byte, int) {
+	if s.is(i, "in", "out") && i+2 < end {
+		return 'b', i + 2
+	}
+	mode := byte(0)
+	switch s.word(i) {
+	case "in":
+		mode = 'i'
+	case "out":
+		mode = 'o'
+	case "inout":
+		mode = 'b'
+	case "variadic":
+		mode = 'v'
+	}
+	if mode != 0 && i+1 < end {
+		return mode, i + 1
+	}
+	return 0, i
+}
+
+func (s *stmt) routineParameter(from, to int, output bool) (routineParameter, bool) {
+	p := routineParameter{mode: 'i'}
+	end := to
+	for i := from; i < to; i++ {
+		if s.punct(i, "(") || s.punct(i, "[") {
+			i = s.closing(i)
 			continue
 		}
-		types = append(types, identity)
-		copiesType = copiesType || t.pct
-		underscoreArg = underscoreArg || len(t.parts) > 0 && strings.HasPrefix(t.name(), "_")
+		if s.is(i, "default") || s.punct(i, "=") {
+			if i+1 == to || output {
+				return p, false
+			}
+			end = i
+			break
+		}
 	}
-	return strings.Join(types, ", "), copiesType, underscoreArg
+	i := from
+	if output {
+		p.mode = 't'
+	} else if mode, next := s.parameterMode(i, end); mode != 0 {
+		p.mode, i = mode, next
+	}
+	if s.is(i, "setof") {
+		return p, false
+	}
+	bounded := s.bounded(end)
+	typ, next, ok := bounded.typeAt(i)
+	if output || !ok || next != end {
+		if i >= end || !isNamePart(s.toks[i].kind) || reservedName(s.sql, s.toks, i) {
+			return p, false
+		}
+		p.name = s.single(i)
+		i++
+		if s.is(i, "setof") {
+			return p, false
+		}
+		if !output {
+			if mode, next := s.parameterMode(i, end); mode != 0 {
+				if p.mode != 'i' {
+					return p, false
+				}
+				p.mode, i = mode, next
+			}
+		}
+		typ, next, ok = bounded.typeAt(i)
+	}
+	if !ok || next != end || i >= end {
+		return p, false
+	}
+	p.typ = typ
+	p.integer = integerKeyword(s.sql, s.toks[i:end])
+	return p, true
+}
+
+func (s *stmt) functionArgs(from, to int, output bool, metadata *strings.Builder) (args string, copiesType, underscoreArg, complete bool) {
+	if from == to {
+		return "", false, false, true
+	}
+	if s.punct(to-1, ",") {
+		return "", false, false, false
+	}
+	var types []string
+	for _, item := range s.items(from, to) {
+		p, ok := s.routineParameter(item.from, item.to, output)
+		if !ok {
+			return "", false, false, false
+		}
+		if metadata != nil {
+			appendBinding(metadata, p.name, plDatum{kind: plTypeKind(p.typ), integer: p.integer})
+		}
+		if p.mode == 'o' || p.mode == 't' {
+			continue
+		}
+		types = append(types, p.typ.identity())
+		copiesType = copiesType || p.typ.pct
+		underscoreArg = underscoreArg || len(p.typ.parts) > 0 && strings.HasPrefix(p.typ.name(), "_")
+	}
+	return strings.Join(types, ", "), copiesType, underscoreArg, true
 }
 
 func (f CreateFunction) argTypes() []string {

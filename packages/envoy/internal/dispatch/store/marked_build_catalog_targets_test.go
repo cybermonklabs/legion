@@ -704,16 +704,22 @@ func TestAddedMigrationsPLIntoKeepsTheWrittenConflictTable(t *testing.T) {
 				}
 				checkRefusals(t, refusals, len(files), want, saysArbiter)
 				var rows, sum, intoRows, publicRows, sourceRows, plain, held int
+				readRows := func() {
+					t.Helper()
+					if err := database.Pool.QueryRow(t.Context(), `select
+						(select count(*) from public.ib_t), (select coalesce(sum(a + b), 0) from public.ib_t),
+						(select count(*) from public."into"), (select count(*) from public.public),
+						(select count(*) from public.ib_u)`).Scan(&rows, &sum, &intoRows, &publicRows, &sourceRows); err != nil {
+						t.Fatal(err)
+					}
+				}
+				readRows()
 				if err := database.Pool.QueryRow(t.Context(), `select
-					(select count(*) from public.ib_t), (select coalesce(sum(a + b), 0) from public.ib_t),
-					(select count(*) from public."into"), (select count(*) from public.public),
-					(select count(*) from public.ib_u),
 					(select count(*) from pg_index where indexrelid = 'public.ib_t_ab_plain'::regclass
 						and indrelid = 'public.ib_t'::regclass and indisunique and indisvalid
 						and indnkeyatts = 2 and indkey[0] = 1 and indkey[1] = 2),
 					(select count(*) from pg_constraint where conrelid = 'public.ib_t'::regclass
-						and contype in ('p', 'u') and not condeferrable and conkey = array[1, 2]::int2[])`).Scan(
-					&rows, &sum, &intoRows, &publicRows, &sourceRows, &plain, &held); err != nil {
+						and contype in ('p', 'u') and not condeferrable and conkey = array[1, 2]::int2[])`).Scan(&plain, &held); err != nil {
 					t.Fatal(err)
 				}
 				if rows != 1 || sum != 3 || intoRows != 0 || publicRows != 0 || sourceRows != 0 || plain != 1 || held != key.held {
@@ -732,12 +738,7 @@ func TestAddedMigrationsPLIntoKeepsTheWrittenConflictTable(t *testing.T) {
 				} else if err != nil {
 					t.Errorf("the independent primary key did not preserve the actual PL upsert: %v", err)
 				}
-				if err := database.Pool.QueryRow(t.Context(), `select
-					(select count(*) from public.ib_t), (select coalesce(sum(a + b), 0) from public.ib_t),
-					(select count(*) from public."into"), (select count(*) from public.public),
-					(select count(*) from public.ib_u)`).Scan(&rows, &sum, &intoRows, &publicRows, &sourceRows); err != nil {
-					t.Fatal(err)
-				}
+				readRows()
 				if rows != 1 || sum != 3 || intoRows != 0 || publicRows != 0 || sourceRows != 0 {
 					t.Errorf("the no-ordinary-index probe left target=%d/%d into decoy=%d public decoy=%d source=%d; want 1/3, 0, 0, 0",
 						rows, sum, intoRows, publicRows, sourceRows)
@@ -756,6 +757,13 @@ func TestAddedMigrationsTemplateOriginsCannotHideMarkedKeyReliance(t *testing.T)
 	const arbiter = "do $$ declare n integer := 1; begin execute format('insert into ib_t (a, b) values (1, 2) on conflict ((a + %s), b) do nothing', n); end $$"
 	const cteValue = "do $$ declare n integer := 1; begin execute format('with c as (insert into public.ib_t (a, b) values (%s, 2) on conflict (a, b) do nothing returning a) select * from c', n); end $$"
 	const updateValue = "do $$ begin execute format('insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) do update set b = %L', 2); end $$"
+	const callee = `
+create function public.ib_hidden(n integer, m integer) returns integer language plpgsql as $f$ begin
+	insert into public.ib_t (a, b) values (n, m) on conflict (a, b) do nothing;
+	return n;
+end $f$`
+	const hiddenCall = "do $$ declare pad integer; begin execute format('select (public.ib_hidden %s (1, 2))', pad); end $$"
+	const visibleCall = "do $$ declare n integer := 1; begin execute format('select (public.ib_hidden(%s, 2))', n); end $$"
 	runLaterRows(t, []laterRow{
 		{name: "cte_keyword_placeholder_refuses_before_the_trial",
 			laterCase: filesCase(ibPlainKey, ibBuild, cte), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
@@ -771,5 +779,81 @@ func TestAddedMigrationsTemplateOriginsCannotHideMarkedKeyReliance(t *testing.T)
 			laterCase: filesCase(ibPlainKey, ibBuild, updateValue), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "literal_update_value_with_an_independent_primary_key",
 			laterCase: filesCase(catalogTargetPrimaryKey, ibBuild, updateValue)},
+		{name: "null_integer_between_a_callee_and_its_arguments_refuses_before_the_trial",
+			laterCase: filesCase(ibPlainKey+callee, ibBuild, hiddenCall), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "null_integer_callee_gap_refuses_beside_an_independent_primary_key",
+			laterCase: filesCase(catalogTargetPrimaryKey+callee, ibBuild, hiddenCall), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "template_call_with_an_integer_argument_keeps_the_marked_key_reliance",
+			laterCase: filesCase(ibPlainKey+callee, ibBuild, visibleCall), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "template_call_with_an_integer_argument_and_an_independent_primary_key",
+			laterCase: filesCase(catalogTargetPrimaryKey+callee, ibBuild, visibleCall)},
 	})
+}
+
+func TestAddedMigrationsPLUnicodeSurvivorsKeepTheCatalogTarget(t *testing.T) {
+	t.Parallel()
+	const callee = `create function public.ib_hidden(n integer, m integer) returns integer language plpgsql as $$ begin
+		insert into public.ib_t (a, b) values (n, m) on conflict (a, b) do nothing;
+		return n;
+	end $$`
+	const decoys = `create table public.public (a integer, b integer, primary key (a, b));
+		create table public."into" (a integer, b integer, primary key (a, b))`
+	for _, statement := range []struct{ name, sql string }{
+		{name: "unicode_relation_survives_the_record_target",
+			sql: `do $$ declare r record; begin insert into public into r.U&"ib_t" (a, b) values (1, 2) on conflict (a, b) do nothing returning a; end $$`},
+		{name: "uescape_relation_survives_the_record_target",
+			sql: `do $$ declare r record; begin insert into public into r.U&"ib!005ft" uescape '!' (a, b) values (1, 2) on conflict (a, b) do nothing returning a; end $$`},
+		{name: "unicode_callable_survives_the_record_target",
+			sql: `do $$ declare r record; begin select public into r.U&"ib_hidden"(1, 2); end $$`},
+		{name: "unicode_qualified_relation_without_into",
+			sql: `do $$ begin insert into public.U&"ib_t" (a, b) values (1, 2) on conflict (a, b) do nothing; end $$`},
+		{name: "uescape_callable_survives_into_excision",
+			sql: `do $$ declare v integer; begin select (U&"ib!005fhidden" into v uescape '!' (1, 2)); end $$`},
+	} {
+		for _, key := range []struct {
+			name, tables string
+			held         int
+			reliance     bool
+		}{
+			{name: "plain_unique_index_is_not_an_independent_key", tables: ibPlainKey, reliance: true},
+			{name: "independent_primary_key_survives", tables: catalogTargetPrimaryKey, held: 1},
+		} {
+			t.Run(statement.name+"/"+key.name, func(t *testing.T) {
+				files := []string{catalogTargetBase(key.tables, "ib_t", callee) + ";\n" + decoys, ibBuild, statement.sql}
+				database, refusals := catalogCallWitness(t, files, nil)
+				var want []wantRefusal
+				if key.reliance {
+					want = []wantRefusal{atLine(3, 1, ibIndex)}
+				}
+				checkRefusals(t, refusals, len(files), want, saysArbiter)
+				checkCatalogTargetBindings(t, database, "ib_t", key.held)
+				checkRows := func() {
+					t.Helper()
+					checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 3})
+					var decoyRows int
+					if err := database.Pool.QueryRow(t.Context(), `select
+						(select count(*) from public.public) + (select count(*) from public."into")`).Scan(&decoyRows); err != nil {
+						t.Fatal(err)
+					}
+					if decoyRows != 0 {
+						t.Errorf("the Unicode survivor wrote %d decoy rows, want none", decoyRows)
+					}
+				}
+				checkRows()
+				if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
+					t.Fatal(err)
+				}
+				_, err := database.Pool.Exec(t.Context(), statement.sql)
+				if key.reliance {
+					var failure *pgconn.PgError
+					if !errors.As(err, &failure) || failure.Code != "42P10" {
+						t.Errorf("the Unicode survivor without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
+					}
+				} else if err != nil {
+					t.Errorf("the independent primary key did not preserve the Unicode survivor: %v", err)
+				}
+				checkRows()
+			})
+		}
+	}
 }

@@ -17,6 +17,7 @@ go_library(
         "giveway.go",
         "heads.go",
         "identity.go",
+        "insert.go",
         "landed.go",
         "lock.go",
         "nontransactional.go",
@@ -25,6 +26,7 @@ go_library(
         "plpgsql.go",
         "query.go",
         "reader.go",
+        "routine.go",
         "scan.go",
         "scanl.go",
         "set.go",
@@ -126,6 +128,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )

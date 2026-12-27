@@ -1671,7 +1671,17 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 // dispatch_test_<random> (copyOfTemplate).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
+	return openTemplateCopyBy(t, testdb.DatabaseOn, admin, template)
+}
+
+func openWALLoggedTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openTemplateCopyBy(t, testdb.WALLoggedDatabaseOn, admin, template)
+}
+
+func openTemplateCopyBy(t *testing.T, create func(testing.TB, string, string, string, ...string) string, admin url.URL, template string) *Store {
+	t.Helper()
+	store, err := Open(context.Background(), copyOfTemplateBy(t, create, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1683,7 +1693,12 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 
 func copyOfTemplate(t *testing.T, admin url.URL, template string, startup ...string) string {
 	t.Helper()
-	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test", startup...)
+	return copyOfTemplateBy(t, testdb.DatabaseOn, admin, template, startup...)
+}
+
+func copyOfTemplateBy(t *testing.T, create func(testing.TB, string, string, string, ...string) string, admin url.URL, template string, startup ...string) string {
+	t.Helper()
+	databaseURL := create(t, admin.String(), template, "dispatch_test", startup...)
 	destination, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal("parse the cloned database URL")

@@ -52,10 +52,11 @@ The three share one module, which pins their dependency versions, and one image;
   Expression and SQL `BEGIN ATOMIC` scopes use one bounded reader, whose success ends inside its caller's interval.
   Routine headers establish the SQL body's boundary before delimiter matching; argument names, option values and query output labels cannot open a body or expression.
   SELECT and RETURNING output lists prove each continuation's grammatical role before consuming it, so a legal keyword-shaped label cannot hide a write or creation target.
-  PL/pgSQL statement classification, calls and setting arguments share the SQL that PostgreSQL executes after removing procedural INTO targets.
-  Template origins remain unknown in keyword and conflict-target positions even when a representative value parses there.
+  PL/pgSQL lookup and INTO ownership use raw lexical categories before Unicode decoding; classification, calls and settings then share the surviving SQL.
+  A template origin proves no mandatory fact until its identifier or value production accounts for every permitted rendering, including empty integers and keyword-shaped identifiers.
+  A partial or failed production withdraws its claims; integer data outside a judged statement's object-name and bound slots needs a complete value production.
   A routine literal's complete syntax does not establish decoded meaning; undecoded languages and bodies refuse before entering definition caches.
-  A cached body reading belongs to its language, text and routine scope, including parameters, trigger records and the routine name used to qualify them.
+  A cached body reading belongs to complete parameter and lexical scope, including handler text bindings, cursor records, trigger records and the routine qualifier; overload identity alone does not establish that scope.
   Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
   Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
   They judge entry-reachable conflict targets before the piece can rebind them and refuse an unresolved intermediate target.

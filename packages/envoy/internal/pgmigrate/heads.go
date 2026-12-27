@@ -15,10 +15,15 @@ func (s *stmt) names(i int) []nameRef {
 		if !n.ok {
 			return names
 		}
+		s.admitName(n.from, n.to)
 		names = append(names, n)
 		i = n.to
 		if s.punct(i, "(") {
-			i = s.closing(i) + 1
+			end := s.closing(i)
+			if s.r.template {
+				s.argumentTypes(i+1, end)
+			}
+			i = end + 1
 		}
 		if !s.punct(i, ",") {
 			return names
@@ -197,6 +202,7 @@ func (s *stmt) vacuumRelations(i int) ([]relationTarget, int, bool) {
 			if end >= len(s.toks) || !s.punct(end, ")") {
 				return nil, i, false
 			}
+			s.admitNames(i+1, end)
 			for i++; ; i++ {
 				if i >= end || !s.relationIdentifier(i) {
 					return nil, i, false
@@ -288,6 +294,7 @@ func (s *stmt) reindex() {
 		i++
 	}
 	n := s.name(i)
+	s.admitName(n.from, n.to)
 	switch {
 	case n.ok && kind == "table":
 		s.emit(ReindexTable{Table: n.name}, s.all(), n.span())
@@ -306,6 +313,7 @@ func (s *stmt) cluster() {
 		i++
 	}
 	table := s.name(i)
+	s.admitName(table.from, table.to)
 	if !table.ok {
 		s.unclassified()
 		return
@@ -393,7 +401,9 @@ func (s *stmt) analyze() {
 
 func (s *stmt) comment() {
 	st := TableStatement{Kind: TableComment}
+	target := -1
 	if s.is(1, "on") {
+		target = 3
 		switch s.word(2) {
 		case "role", "database", "tablespace":
 			st.CommentTarget = s.word(2)
@@ -406,7 +416,11 @@ func (s *stmt) comment() {
 			st.CommentTarget = "column"
 			st.CommentScope = CommentLocal
 			if n := s.name(3); len(n.parts) > 1 {
-				st.Table, st.Column = nameOfParts(n.parts[:len(n.parts)-1], n.name.Placeholder), n.parts[len(n.parts)-1]
+				placeholders := n.placeholders
+				if placeholders != nil {
+					placeholders = placeholders[:len(n.parts)-1]
+				}
+				st.Table, st.Column = nameOfParts(n.parts[:len(n.parts)-1], placeholders), n.parts[len(n.parts)-1]
 			}
 		case "index", "sequence", "view", "function", "procedure", "routine", "type", "domain", "schema", "extension":
 			st.CommentTarget = s.word(2)
@@ -415,12 +429,49 @@ func (s *stmt) comment() {
 			if s.is(3, "view") {
 				st.CommentTarget = "materialized view"
 				st.CommentScope = CommentLocal
+				target = 4
 			}
 		case "publication":
 			st.CommentTarget = "publication"
 		}
 	}
+	if target > 0 && s.r.template {
+		switch {
+		case s.is(2, "foreign", "table"), s.is(2, "event", "trigger"), s.is(2, "access", "method"), s.is(2, "large", "object"),
+			s.is(2, "operator", "class"), s.is(2, "operator", "family"):
+			target = 4
+		case s.is(2, "foreign", "data", "wrapper"), s.is(2, "text", "search"):
+			target = 5
+		}
+		if n := s.name(target); n.ok {
+			s.admitName(n.from, n.to)
+			i := n.to
+			if s.punct(i, "(") {
+				end := s.closing(i)
+				s.argumentTypes(i+1, end)
+				i = end + 1
+			}
+			if s.is(i, "on") {
+				m := s.name(i + 1)
+				s.admitName(m.from, m.to)
+			}
+		}
+		if k := len(s.toks) - 2; s.is(k, "is") {
+			s.admitValue(k + 1)
+		}
+	}
 	s.emit(st, s.all())
+}
+
+func (s *stmt) argumentTypes(from, to int) {
+	for _, item := range s.items(from, to) {
+		for k := item.from; k < item.to; k++ {
+			if s.typeSpan(k, item.to) {
+				s.admitName(k, item.to)
+				break
+			}
+		}
+	}
 }
 
 var grantObjects = map[string]bool{
@@ -436,8 +487,15 @@ func (s *stmt) grant() {
 	}
 	on := s.find(1, "on")
 	if on < 0 {
+		if s.r.template && !s.grantedRoles() {
+			s.unexpected(len(s.toks))
+			return
+		}
 		s.emit(NoTable{Head: s.head(), role: true, ChangesRole: true}, s.all())
 		return
+	}
+	if s.r.template {
+		s.privileges(0)
 	}
 	i := on + 1
 	switch {
@@ -449,5 +507,89 @@ func (s *stmt) grant() {
 	}
 	for _, n := range s.names(i) {
 		s.emit(TableStatement{Kind: kind, Table: n.name}, s.all())
+	}
+}
+
+func (s *stmt) privileges(start int) {
+	on := s.find(start+1, "on")
+	if on < 0 {
+		return
+	}
+	for k := start + 1; k < on; k++ {
+		if s.punct(k, "(") {
+			end := s.closing(k)
+			s.admitNames(k+1, end)
+			k = end
+		}
+	}
+	grantee := "to"
+	if s.is(start, "revoke") {
+		grantee = "from"
+	}
+	to := s.find(on, grantee)
+	switch i := on + 1; {
+	case s.is(i, "all") && s.is(i+2, "in", "schema"):
+		s.names(i + 4)
+	case s.is(i, "foreign", "data", "wrapper"):
+		s.names(i + 3)
+	case s.is(i, "foreign", "server"):
+		s.names(i + 2)
+	case s.is(i, "large", "object") && to > i:
+		for _, item := range s.items(i+2, to) {
+			if item.to == item.from+1 {
+				s.admitValue(item.from)
+			}
+		}
+	case grantObjects[s.word(i)] && !s.is(i, "all") && !s.is(i, "foreign") && !s.is(i, "large"):
+		s.names(i + 1)
+	}
+	if to >= 0 {
+		s.roleList(to + 1)
+	}
+	if k := s.find(on, "granted", "by"); k >= 0 {
+		s.roleList(k + 2)
+	}
+}
+
+func (s *stmt) grantedRoles() bool {
+	i, revoke := 1, s.is(0, "revoke")
+	if revoke && (s.is(i, "admin", "option", "for") || s.is(i, "inherit", "option", "for") || s.is(i, "set", "option", "for")) {
+		i += 3
+	}
+	if i = s.roleList(i); !s.is(i, "to") && !s.is(i, "from") {
+		return false
+	}
+	i = s.roleList(i + 1)
+	if !revoke && s.is(i, "with") {
+		for i++; ; i += 3 {
+			if !s.is(i, "admin") && !s.is(i, "inherit") && !s.is(i, "set") || !s.is(i+1, "option") && !s.is(i+1, "true") && !s.is(i+1, "false") {
+				return false
+			}
+			if !s.punct(i+2, ",") {
+				i += 2
+				break
+			}
+		}
+	}
+	if s.is(i, "granted", "by") {
+		i = s.roleList(i + 2)
+	}
+	if revoke && (s.is(i, "cascade") || s.is(i, "restrict")) {
+		i++
+	}
+	return i == len(s.toks)
+}
+
+func (s *stmt) roleList(i int) int {
+	for {
+		n := s.name(i)
+		if !n.ok || len(n.parts) != 1 {
+			return i
+		}
+		s.admitName(n.from, n.to)
+		if i = n.to; !s.punct(i, ",") {
+			return i
+		}
+		i++
 	}
 }

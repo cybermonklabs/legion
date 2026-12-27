@@ -18,6 +18,7 @@ type statementReader struct {
 	functionDepth int
 	dormant       []statementRange
 	template      bool
+	claims        []*templateOrigin
 	templates     []statementRange
 	nameTemplates []statementRange
 	valued        []statementRange
@@ -57,7 +58,7 @@ func (r *statementReader) identify(tokens []sqlToken) {
 		if tokens[i].id == 0 {
 			r.nextToken++
 			tokens[i].id = r.nextToken
-			tokens[i].sourceStart, tokens[i].sourceEnd = tokens[i].start, tokens[i].end
+			tokens[i].sourceStart = tokens[i].start
 		}
 	}
 }
@@ -208,10 +209,10 @@ func (r *statementReader) readTemplate(text string, origins []templateOrigin, va
 			i++
 		}
 	}
-	outer := r.template
+	outer, claimed := r.template, len(r.claims)
 	r.template = true
 	err = r.readTokens(text, tokens)
-	r.template = outer
+	r.template, r.claims = outer, r.claims[:claimed]
 	return err
 }
 
@@ -238,7 +239,7 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(n
 			_, integer := variable(identifierAt(sql, tokens, a.from))
 			return integer
 		}
-		if text, origins, ok := renderTemplate(value, templatePlaceholder, integerArgument, true); ok {
+		if text, origins, ok := renderTemplate(value, templatePlaceholder, integerArgument); ok {
 			return r.readTemplate(text, origins, valueArguments(sql, tokens, arguments, variable), using)
 		}
 		if st, ok := placeholderConstraint(value); ok {
@@ -276,7 +277,7 @@ func valueArguments(sql string, tokens []sqlToken, arguments []span, variable fu
 }
 
 func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
-	text, origins, ok := renderTemplate(format, templatePlaceholder, nil, true)
+	text, origins, ok := renderTemplate(format, templatePlaceholder, nil)
 	if !ok {
 		return PlaceholderConstraint{}, false
 	}
@@ -288,12 +289,7 @@ func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
 	return st, ok
 }
 
-func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
-	text, _, ok := renderTemplate(format, name, integer, false)
-	return text, ok
-}
-
-func renderTemplate(format string, name func(placeholder string) string, integer func(argument int) bool, track bool) (string, []templateOrigin, bool) {
+func renderTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, []templateOrigin, bool) {
 	if strings.ContainsAny(format, `'"\`) {
 		return "", nil, false
 	}
@@ -320,7 +316,7 @@ func renderTemplate(format string, name func(placeholder string) string, integer
 			i+2 < len(format) && !space(format[i+2]) && strings.IndexByte("),.", format[i+2]) < 0 {
 			return "", nil, false
 		}
-		origin := templateOrigin{kind: c, formatAt: i, argument: argument, start: b.Len(), empty: c == 's'}
+		origin := templateOrigin{kind: c, start: b.Len()}
 		switch {
 		case c != 's' || integer == nil:
 			b.WriteString(name(format[i : i+2]))
@@ -331,9 +327,7 @@ func renderTemplate(format string, name func(placeholder string) string, integer
 			return "", nil, false
 		}
 		origin.end = b.Len()
-		if track {
-			origins = append(origins, origin)
-		}
+		origins = append(origins, origin)
 		argument++
 		i++
 	}
@@ -498,10 +492,11 @@ func closingIndex(sql string, tokens []sqlToken, i int) int {
 func isNamePart(kind sqlTokenKind) bool { return kind == sqlWord || kind == sqlQuotedIdentifier }
 
 type nameRef struct {
-	name     RelationName
-	parts    []string
-	from, to int
-	ok       bool
+	name         RelationName
+	parts        []string
+	placeholders []string
+	from, to     int
+	ok           bool
 }
 
 func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
@@ -513,17 +508,20 @@ func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
 
 func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
 	n := nameRef{from: i, to: i}
-	placeholder := ""
 	for j := i; j < len(tokens) && isNamePart(tokens[j].kind); {
 		token := tokens[j]
 		part := token.identifier
 		if token.kind == sqlWord {
 			part = downcaseIdentifier(sql[token.start:token.end])
 		}
-		if p := r.placeholderAt(tokens, j); p != "" && placeholder == "" {
-			placeholder = p
-		}
 		n.parts = append(n.parts, truncateIdentifier(part))
+		placeholder := r.placeholderAt(tokens, j)
+		if placeholder != "" && n.placeholders == nil {
+			n.placeholders = make([]string, len(n.parts)-1, len(n.parts)+1)
+		}
+		if n.placeholders != nil {
+			n.placeholders = append(n.placeholders, placeholder)
+		}
 		n.to = j + 1
 		if !punctAt(sql, tokens, j+1, ".") || j+2 >= len(tokens) || !isNamePart(tokens[j+2].kind) {
 			break
@@ -534,35 +532,33 @@ func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
 		return n
 	}
 	n.ok = true
-	n.name = nameOfParts(n.parts, placeholder)
+	n.name = nameOfParts(n.parts, n.placeholders)
 	return n
 }
 
-func nameOfParts(parts []string, placeholder string) RelationName {
-	if placeholder != "" {
-		n := RelationName{Placeholder: placeholder}
-		if len(parts) > 1 {
-			schema := parts[len(parts)-2]
-			if strings.HasPrefix(schema, "\x01") {
-				n.SchemaPlaceholder = "%" + schema[1:]
-				if last := parts[len(parts)-1]; !strings.HasPrefix(last, "\x01") {
-					n.Name = last
+func nameOfParts(parts, placeholders []string) RelationName {
+	if len(parts) == 0 {
+		return RelationName{}
+	}
+	last := len(parts) - 1
+	if k := slices.IndexFunc(placeholders, func(p string) bool { return p != "" }); k >= 0 {
+		n := RelationName{Placeholder: placeholders[k]}
+		if last > 0 {
+			switch {
+			case placeholders[last-1] != "":
+				n.SchemaPlaceholder = placeholders[last-1]
+				if placeholders[last] == "" {
+					n.Name = parts[last]
 				}
-			} else if schema != "public" {
-				n.Schema = schema
+			case parts[last-1] != "public":
+				n.Schema = parts[last-1]
 			}
 		}
 		return n
 	}
-	if len(parts) == 0 {
-		return RelationName{}
-	}
-	n := RelationName{Name: parts[len(parts)-1]}
-	if len(parts) > 1 {
-		n.Schema = parts[len(parts)-2]
-	}
-	if n.Schema == "public" {
-		n.Schema = ""
+	n := RelationName{Name: parts[last]}
+	if last > 0 && parts[last-1] != "public" {
+		n.Schema = parts[last-1]
 	}
 	return n
 }
@@ -588,9 +584,9 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[u
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		if punctAt(sql, tokens, n.to, "(") && !skip[tokens[i].id] && !tokens[i].syntax {
+		if punctAt(sql, tokens, n.to, "(") && !skip[tokens[i].id] {
 			ignored := n.name.Placeholder != "" && r.objects[tokens[i].id] ||
-				len(n.parts) == 1 && reservedName(sql, tokens, i)
+				len(n.parts) == 1 && (reservedName(sql, tokens, i) || wordAt(sql, tokens, i) == "values")
 			if !ignored {
 				r.calls = append(r.calls, n.name)
 				if r.functionDepth == 0 && !r.declarations[tokens[i].id] {

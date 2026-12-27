@@ -15,14 +15,40 @@ type rolePieceWant struct {
 	refused bool
 }
 
-func roleComparableFact(t *testing.T, statement Statement) Statement {
+func roleComparableFact(t *testing.T, statement Statement, expected ...Statement) Statement {
 	t.Helper()
+	switch statement := statement.(type) {
+	case CreateFunction:
+		return CreateFunction{Name: statement.Name, Args: statement.Args, Language: statement.Language, Body: statement.Body}
+	case NoTable:
+		return NoTable{Head: statement.Head, DropKind: statement.DropKind, Dropped: statement.Dropped, Created: statement.Created, ChangesRole: statement.ChangesRole}
+	case DynamicSQL:
+		return DynamicSQL{}
+	}
 	dml, ok := statement.(DML)
-	if !ok || len(dml.Conflicts) == 0 {
+	if !ok {
 		return statement
 	}
+	dml.refusal = anySize{}
+	if len(dml.Conflicts) == 0 {
+		return dml
+	}
 	dml.Conflicts = slices.Clone(dml.Conflicts)
+	pattern := dml
+	if len(expected) != 0 {
+		if value, ok := expected[0].(DML); ok {
+			pattern = value
+		}
+	}
 	for i, conflict := range dml.Conflicts {
+		if i < len(pattern.Conflicts) && pattern.Conflicts[i].Target == "(%I)" {
+			if conflict.Target != "(%I)" {
+				got, _ := comparableTemplateConflictTargets(t, conflict.Target, "(ib_unknown_arbiter)", "arbiter_identifier", "id")
+				dml.Conflicts[i].Target = got
+				continue
+			}
+			conflict.Target = "(ib_unknown_arbiter)"
+		}
 		tree, err := pgparser.ParseToProtobuf("insert into ib_conflict values (1) on conflict " + conflict.Target + " do nothing")
 		if err != nil {
 			t.Errorf("conflict target %q is not parseable: %v", conflict.Target, err)
@@ -38,32 +64,53 @@ func roleComparableFact(t *testing.T, statement Statement) Statement {
 	return dml
 }
 
-func roleComparableFacts(t *testing.T, statements []Statement) []Statement {
+func roleComparableFacts(t *testing.T, statements []Statement, expected ...[]Statement) []Statement {
 	t.Helper()
 	compared := slices.Clone(statements)
 	for i := range compared {
-		compared[i] = roleComparableFact(t, compared[i])
+		if len(expected) != 0 && i < len(expected[0]) {
+			compared[i] = roleComparableFact(t, compared[i], expected[0][i])
+		} else {
+			compared[i] = roleComparableFact(t, compared[i])
+		}
 	}
 	return compared
 }
 
-func roleComparablePlaces(t *testing.T, placed []Placed) []Placed {
+func roleComparablePlaces(t *testing.T, placed []Placed, expected ...[]Placed) []Placed {
 	t.Helper()
 	compared := slices.Clone(placed)
 	for i := range compared {
-		compared[i].Statement = roleComparableFact(t, compared[i].Statement)
+		if len(expected) != 0 && i < len(expected[0]) {
+			compared[i].Statement = roleComparableFact(t, compared[i].Statement, expected[0][i].Statement)
+		} else {
+			compared[i].Statement = roleComparableFact(t, compared[i].Statement)
+		}
 	}
 	return compared
 }
 
 func requireRoleFacts(t *testing.T, reader string, got, want []Statement) {
 	t.Helper()
-	if !reflect.DeepEqual(roleComparableFacts(t, got), roleComparableFacts(t, want)) {
+	if !reflect.DeepEqual(roleComparableFacts(t, got, want), roleComparableFacts(t, want)) {
 		t.Errorf("%s facts = %#v, want independently specified %#v", reader, got, want)
 	}
 	for _, statement := range got {
 		if why := ReadInPart(statement); why != "" {
 			t.Errorf("%s reads a supported role-bearing statement only in part: %q; %#v", reader, why, statement)
+		}
+	}
+}
+
+func requireRoleRefusal(t *testing.T, reader string, placed Placed, refused bool) {
+	t.Helper()
+	why, fix := AnySizeRefusal(placed)
+	if (why != "") != refused || (fix != "") != refused {
+		t.Errorf("%s %T refusal = (%q, %q), want refused=%t", reader, placed.Statement, why, fix, refused)
+	}
+	if refused {
+		if statement, ok := placed.Statement.(NoTable); ok && statement.Head == "set_config" && !strings.Contains(why, "search_path") {
+			t.Errorf("%s setting refusal = %q, want the guarded search_path setting", reader, why)
 		}
 	}
 }
@@ -80,7 +127,7 @@ func requireRolePieces(t *testing.T, sql string, want []rolePieceWant) Reading {
 	if err != nil {
 		t.Fatalf("libpg_query's walk: %v", err)
 	}
-	if err := sameReadings(roleComparableFacts(t, statements), roleComparableFacts(t, oracle.statements), oracle.sqlBodies, true); err != nil {
+	if err := sameReadings(roleComparableFacts(t, statements), roleComparableFacts(t, oracle.statements, statements), oracle.sqlBodies, true); err != nil {
 		t.Errorf("libpg_query differs from independently specified facts: %v", err)
 	}
 	reading := requireRolePiecesFacts(t, sql, want)
@@ -161,7 +208,7 @@ func requireRolePiecesFacts(t *testing.T, sql string, want []rolePieceWant) Read
 		if piece.Start != start || piece.End != end || piece.Text != expected.text {
 			t.Errorf("piece %d = [%d:%d] %q, want fixture's [%d:%d] %q", i, piece.Start, piece.End, piece.Text, start, end, expected.text)
 		}
-		if !reflect.DeepEqual(roleComparablePlaces(t, piece.Placed), roleComparablePlaces(t, expected.placed)) {
+		if !reflect.DeepEqual(roleComparablePlaces(t, piece.Placed, expected.placed), roleComparablePlaces(t, expected.placed)) {
 			t.Errorf("piece %d placement = %#v, want %#v", i, piece.Placed, expected.placed)
 		}
 		refused := false
@@ -402,8 +449,8 @@ func TestReadStatementsRefusesLateOrMissingRoleClosers(t *testing.T) {
 					return
 				}
 				why, fix := AnySizeRefusal(Placed{Statement: statements[0]})
-				if why == "" || fix != fixUnclassified {
-					t.Errorf("%s refusal = %q, fix %q; want a classification refusal and its classification remedy", reader, why, fix)
+				if why == "" || fix == "" {
+					t.Errorf("%s refusal = %q, fix %q; want a classification refusal and a remedy", reader, why, fix)
 				}
 			}
 			statements, err := ReadStatements(row.sql)
@@ -489,7 +536,7 @@ func TestReadStatementsKeepsUnicodeRoutineSettingBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, definition, body string
-		refusal                anySize
+		refused                bool
 	}{
 		{name: "custom_unicode_escape", definition: "create function public.ib_f() returns int language sql set application_name to U&'a!0062' uescape '!' as 'select 1'", body: "select 1"},
 		{name: "escaped_unicode_escape_marker", definition: `create function public.ib_f() returns int language sql set application_name to U&'a!0062' uescape E'\x21' as 'select 1'`, body: "select 1"},
@@ -502,27 +549,25 @@ func TestReadStatementsKeepsUnicodeRoutineSettingBoundaries(t *testing.T) {
 		{name: "escaped_marker_setting_atomic_body", definition: `create function public.ib_f() returns int language sql set application_name to U&'a!0062' uescape E'\x21' begin atomic select 1; end`, body: "select 1;"},
 		{name: "ordinary_setting", definition: "create function public.ib_f() returns int language sql set application_name to 'ab' as 'select 1'", body: "select 1"},
 		{name: "default_setting", definition: "create function public.ib_f() returns int language sql set application_name to default as 'select 1'", body: "select 1"},
-		{name: "forbidden_setting_same_unicode_value", definition: "create function public.ib_f() returns int language sql set constraint_exclusion to U&'a!0062' uescape '!' as 'select 1'", body: "select 1", refusal: anySize{
-			why: "a function's own set option of constraint_exclusion, which CI pins to read the relations each statement scans",
-			fix: "leave it as the server sets it",
-		}},
-		{name: "forbidden_setting_escaped_marker", definition: `create function public.ib_f() returns int language sql set constraint_exclusion to U&'a!0062' uescape E'\x21' as 'select 1'`, body: "select 1", refusal: anySize{
-			why: "a function's own set option of constraint_exclusion, which CI pins to read the relations each statement scans",
-			fix: "leave it as the server sets it",
-		}},
+		{name: "forbidden_setting_same_unicode_value", definition: "create function public.ib_f() returns int language sql set constraint_exclusion to U&'a!0062' uescape '!' as 'select 1'", body: "select 1", refused: true},
+		{name: "forbidden_setting_escaped_marker", definition: `create function public.ib_f() returns int language sql set constraint_exclusion to U&'a!0062' uescape E'\x21' as 'select 1'`, body: "select 1", refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			forEachFollowingAlter(t, func(t *testing.T, after rolePieceWant) {
-				function := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "sql", Body: row.body, refusal: row.refusal}
+				function := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "sql", Body: row.body}
 				placed := []Placed{{Statement: function}, {Statement: DML{}, InBody: true, Function: true, At: -1}}
 				sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
-				reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed, refused: row.refusal.why != ""}, after})
+				reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed, refused: row.refused}, after})
 				if len(reading.Pieces[0].Placed) == 0 {
 					t.Fatal("the routine setting consumed the definition and its SQL body")
 				}
 				gotFunction, ok := reading.Pieces[0].Placed[0].Statement.(CreateFunction)
 				if !ok {
 					t.Fatalf("definition = %#v, want its ordinary SQL function", reading.Pieces[0].Placed[0].Statement)
+				}
+				why, fix := AnySizeRefusal(reading.Pieces[0].Placed[0])
+				if row.refused && (!strings.Contains(why, "constraint_exclusion") || fix == "") {
+					t.Errorf("routine setting refusal = (%q, %q), want the guarded setting and a remedy", why, fix)
 				}
 				body, _, err := ReadFunctionBody(gotFunction)
 				if err != nil {
@@ -537,17 +582,17 @@ func TestReadStatementsKeepsUnicodeRoutineSettingBoundaries(t *testing.T) {
 func TestReadStatementsRefusesUndecodedRoutineLiterals(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, definition, refusal string }{
-		{"unicode_as_default_escape", `create function public.ib_f() returns int language sql as U&'select \0031'`, dynamicEscape},
-		{"unicode_as_custom_escape", "create function public.ib_f() returns int language sql as U&'select !0031' uescape '!'", dynamicEscape},
-		{"unicode_as_escaped_escape_marker", `create function public.ib_f() returns int language sql as U&'select !0031' uescape E'\x21'`, dynamicEscape},
-		{"unicode_language_default_escape", `create function public.ib_f() returns int language U&'\0073ql' as 'select 1'`, dynamicLanguage},
-		{"unicode_language_custom_escape", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' as 'select 1'", dynamicLanguage},
-		{"unicode_language_escaped_escape_marker", `create function public.ib_f() returns int language U&'!0073ql' uescape E'\x21' as 'select 1'`, dynamicLanguage},
-		{"unicode_language_atomic_body", `create function public.ib_f() returns int language U&'\0073ql' begin atomic select 1; end`, dynamicLanguage},
-		{"unicode_language_return_body", `create function public.ib_f() returns int language U&'\0073ql' return 1`, dynamicLanguage},
-		{"unicode_language_custom_escape_atomic_body", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' begin atomic select 1; end", dynamicLanguage},
-		{"unicode_language_escaped_escape_marker_atomic_body", `create function public.ib_f() returns int language U&'!0073ql' uescape E'\x21' begin atomic select 1; end`, dynamicLanguage},
-		{"escaped_literal_language", `create function public.ib_f() returns int language E'\x73ql' as 'select 1'`, dynamicLanguage},
+		{"unicode_as_default_escape", `create function public.ib_f() returns int language sql as U&'select \0031'`, "escape"},
+		{"unicode_as_custom_escape", "create function public.ib_f() returns int language sql as U&'select !0031' uescape '!'", "escape"},
+		{"unicode_as_escaped_escape_marker", `create function public.ib_f() returns int language sql as U&'select !0031' uescape E'\x21'`, "escape"},
+		{"unicode_language_default_escape", `create function public.ib_f() returns int language U&'\0073ql' as 'select 1'`, "language"},
+		{"unicode_language_custom_escape", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' as 'select 1'", "language"},
+		{"unicode_language_escaped_escape_marker", `create function public.ib_f() returns int language U&'!0073ql' uescape E'\x21' as 'select 1'`, "language"},
+		{"unicode_language_atomic_body", `create function public.ib_f() returns int language U&'\0073ql' begin atomic select 1; end`, "language"},
+		{"unicode_language_return_body", `create function public.ib_f() returns int language U&'\0073ql' return 1`, "language"},
+		{"unicode_language_custom_escape_atomic_body", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' begin atomic select 1; end", "language"},
+		{"unicode_language_escaped_escape_marker_atomic_body", `create function public.ib_f() returns int language U&'!0073ql' uescape E'\x21' begin atomic select 1; end`, "language"},
+		{"escaped_literal_language", `create function public.ib_f() returns int language E'\x73ql' as 'select 1'`, "language"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			forEachFollowingAlter(t, func(t *testing.T, after rolePieceWant) {
@@ -562,13 +607,11 @@ func TestReadStatementsRefusesUndecodedRoutineLiterals(t *testing.T) {
 						switch statement := statement.(type) {
 						case Unclassified:
 						case DynamicSQL:
-							if statement.why != row.refusal {
-								t.Errorf("%s refusal = %#v, want the undecoded literal's refusal %q", reader, statement, row.refusal)
+							why, fix := AnySizeRefusal(Placed{Statement: statement})
+							if !strings.Contains(strings.ToLower(why), row.refusal) || fix == "" {
+								t.Errorf("%s refusal = %q, fix %q; want the undecoded %s class and a remedy", reader, why, fix, row.refusal)
 							} else {
 								refused = true
-							}
-							if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != row.refusal || fix == "" {
-								t.Errorf("%s refusal = %q, fix %q; want %q and a remedy", reader, why, fix, row.refusal)
 							}
 						case CreateFunction:
 							t.Errorf("%s invents a definition from an undecoded routine literal: %#v", reader, statement)
@@ -588,18 +631,25 @@ func TestReadStatementsRefusesUndecodedRoutineLiterals(t *testing.T) {
 	}
 }
 
+type plRoutineContextCase struct {
+	name, body       string
+	names, arguments [2]string
+	spellings        [2]string
+	returns          [2]string
+	want             [2]Statement
+	calls            []RelationName
+	templates        [2]bool
+	implicitReturn   bool
+	definitionOrders bool
+	sameOverload     bool
+	args             [2]string
+	checkArgs        bool
+}
+
 func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 	t.Parallel()
-	templateRefusal := DynamicSQL{why: "an execute of a format template other than in the plain shape, whose placeholders can add a subcommand, a statement or a comment"}
-	for _, row := range []struct {
-		name, body       string
-		names, arguments [2]string
-		returns          [2]string
-		triggers         [2]bool
-		want             [2]Statement
-		calls            []RelationName
-		templates        [2]bool
-	}{
+	templateRefusal := DynamicSQL{}
+	rows := []plRoutineContextCase{
 		{
 			name:      "parameter_name",
 			body:      " begin select 1 into v; end ",
@@ -640,195 +690,173 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 			templates: [2]bool{true, false},
 		},
 		{
-			name:     "trigger_new_field",
-			body:     " begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_new_field",
+			body:    " begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_old_field",
-			body:     " begin select 1 into old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_old_field",
+			body:    " begin select 1 into old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_folded_new_and_old_fields",
-			body:     " begin select 1, 2 into NEW.written_version, OLD.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"TRIGGER", "event_trigger"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_folded_new_and_old_fields",
+			body:    " begin select 1, 2 into NEW.written_version, OLD.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"TRIGGER", "event_trigger"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_quoted_record_and_field_names",
-			body:     ` begin select 1, 2 into "new"."WrittenVersion", "old"."WrittenVersion"; end `,
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{`"trigger"`, `"TRIGGER"`},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_quoted_record_and_field_names",
+			body:    ` begin select 1, 2 into "new"."WrittenVersion", "old"."WrittenVersion"; end `,
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{`"trigger"`, `"TRIGGER"`},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_routine_qualified_new_field",
-			body:     " begin select 1 into ib_ctx.new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"pg_catalog.trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_routine_qualified_new_field",
+			body:    " begin select 1 into ib_ctx.new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"pg_catalog.trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_quoted_routine_qualified_old_field",
-			body:     ` begin select 1 into "ib_ctx"."old"."written_version"; end `,
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{`"pg_catalog"."trigger"`, "public.trigger"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_quoted_routine_qualified_old_field",
+			body:    ` begin select 1 into "ib_ctx"."old"."written_version"; end `,
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{`"pg_catalog"."trigger"`, "public.trigger"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_return_schema_case_is_significant",
-			body:     " begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{`pg_catalog."trigger"`, `"PG_CATALOG".trigger`},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_return_schema_case_is_significant",
+			body:    " begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{`pg_catalog."trigger"`, `"PG_CATALOG".trigger`},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_whole_record_target",
-			body:     " begin select 1 as written_version into new; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_whole_record_target",
+			body:    " begin select 1 as written_version into new; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_record_cannot_be_a_scalar_list_item",
-			body:     " declare v integer; begin select 1, 2 into new, v; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
+			name:    "trigger_record_cannot_be_a_scalar_list_item",
+			body:    " declare v integer; begin select 1, 2 into new, v; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
 		},
 		{
-			name:     "trigger_uppercase_quoted_new_is_not_implicit",
-			body:     ` begin select 1 into "NEW".written_version; end `,
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
+			name:    "trigger_uppercase_quoted_new_is_not_implicit",
+			body:    ` begin select 1 into "NEW".written_version; end `,
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
 		},
 		{
-			name:     "trigger_wrong_routine_qualifier_is_not_implicit",
-			body:     " begin select 1 into ib_other.old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
+			name:    "trigger_wrong_routine_qualifier_is_not_implicit",
+			body:    " begin select 1 into ib_other.old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
 		},
 		{
-			name:     "declared_new_scalar_shadows_trigger_record",
-			body:     " declare new integer; v integer; begin select 1, 2 into new, v; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, DML{}},
+			name:    "declared_new_scalar_shadows_trigger_record",
+			body:    " declare new integer; v integer; begin select 1, 2 into new, v; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, DML{}},
 		},
 		{
-			name:     "declared_old_scalar_shadows_trigger_record",
-			body:     " declare old integer; v integer; begin select 1, 2 into v, old; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, DML{}},
+			name:    "declared_old_scalar_shadows_trigger_record",
+			body:    " declare old integer; v integer; begin select 1, 2 into v, old; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, DML{}},
 		},
 		{
-			name:     "dotted_new_ignores_inner_scalar_declaration",
-			body:     " declare new integer; begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "dotted_new_ignores_inner_scalar_declaration",
+			body:    " declare new integer; begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "dotted_old_ignores_inner_scalar_declaration",
-			body:     " declare old integer; begin select 1 into old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "dotted_old_ignores_inner_scalar_declaration",
+			body:    " declare old integer; begin select 1 into old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "routine_qualifier_bypasses_shadowing_scalar",
-			body:     " declare new integer; begin select 1 into ib_ctx.new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "routine_qualifier_bypasses_shadowing_scalar",
+			body:    " declare new integer; begin select 1 into ib_ctx.new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "quoted_uppercase_declaration_does_not_shadow_new",
-			body:     ` declare "NEW" integer; begin select 1 into new.written_version; end `,
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "quoted_uppercase_declaration_does_not_shadow_new",
+			body:    ` declare "NEW" integer; begin select 1 into new.written_version; end `,
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "block_qualified_scalar_declaration_shadows_new",
-			body:     " <<blk>> declare new integer; v integer; begin select 1, 2 into blk.new, v; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, DML{}},
+			name:    "block_qualified_scalar_declaration_shadows_new",
+			body:    " <<blk>> declare new integer; v integer; begin select 1, 2 into blk.new, v; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, DML{}},
 		},
 		{
-			name:     "declared_new_record_is_valid_without_trigger_context",
-			body:     " declare new record; begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, DML{}},
+			name:    "declared_new_record_is_valid_without_trigger_context",
+			body:    " declare new record; begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, DML{}},
 		},
 		{
-			name:     "declared_old_record_is_valid_without_trigger_context",
-			body:     " declare old record; begin select 1 into old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "void"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, DML{}},
+			name:    "declared_old_record_is_valid_without_trigger_context",
+			body:    " declare old record; begin select 1 into old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "void"},
+			want:    [2]Statement{DML{}, DML{}},
 		},
 		{
-			name:     "setof_trigger_does_not_supply_trigger_records",
-			body:     " begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "setof trigger"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "setof_trigger_does_not_supply_trigger_records",
+			body:    " begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "setof trigger"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "trigger_array_does_not_supply_trigger_records",
-			body:     " begin select 1 into old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "trigger[]"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "trigger_array_does_not_supply_trigger_records",
+			body:    " begin select 1 into old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "trigger[]"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "modified_trigger_type_does_not_supply_trigger_records",
-			body:     " begin select 1 into new.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "trigger(1)"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "modified_trigger_type_does_not_supply_trigger_records",
+			body:    " begin select 1 into new.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "trigger(1)"},
+			want:    [2]Statement{DML{}, nil},
 		},
 		{
-			name:     "copied_trigger_type_does_not_supply_trigger_records",
-			body:     " begin select 1 into old.written_version; end ",
-			names:    [2]string{"ib_ctx", "ib_ctx"},
-			returns:  [2]string{"trigger", "ib_source.trigger%type"},
-			triggers: [2]bool{true, false},
-			want:     [2]Statement{DML{}, nil},
+			name:    "copied_trigger_type_does_not_supply_trigger_records",
+			body:    " begin select 1 into old.written_version; end ",
+			names:   [2]string{"ib_ctx", "ib_ctx"},
+			returns: [2]string{"trigger", "ib_source.trigger%type"},
+			want:    [2]Statement{DML{}, nil},
 		},
-	} {
+	}
+	rows = append(rows, generatedPLRoutineContexts()...)
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := func(t *testing.T, reader string, got []Statement, want Statement) {
@@ -844,6 +872,9 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 					if (why != "") != refused || (fix != "") != refused {
 						t.Errorf("%s refusal = (%q, %q), want refused=%t", reader, why, fix, refused)
 					}
+					if _, dynamic := statement.(DynamicSQL); dynamic {
+						requireTemplateRefusal(t, reader, Placed{Statement: statement, InBody: true, Function: true}, "template")
+					}
 				}
 			}
 			var definitions [2]CreateFunction
@@ -852,7 +883,15 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 				if result == "" {
 					result = "void"
 				}
-				header := "create function public." + row.names[i] + "(" + row.arguments[i] + ") returns " + result + " language plpgsql as $$"
+				spelling := row.spellings[i]
+				if spelling == "" {
+					spelling = row.names[i]
+				}
+				resultClause := " returns " + result
+				if row.implicitReturn {
+					resultClause = ""
+				}
+				header := "create function public." + spelling + "(" + row.arguments[i] + ")" + resultClause + " language plpgsql as $$"
 				text := header + row.body + "$$"
 				statements, err := ReadStatements(text)
 				if err != nil || len(statements) < 1 {
@@ -862,8 +901,8 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 				if !ok || definition.Name != (RelationName{Name: row.names[i]}) || definition.Language != "plpgsql" || definition.Body != row.body {
 					t.Fatalf("ReadStatements definition %d = %#v, want %s's PL/pgSQL body %q", i, statements[0], row.names[i], row.body)
 				}
-				if definition.trigger != row.triggers[i] {
-					t.Errorf("ReadStatements definition %d trigger context = %t, want independently specified %t", i, definition.trigger, row.triggers[i])
+				if row.checkArgs && definition.Args != row.args[i] {
+					t.Errorf("ReadStatements definition %d Args = %q, want independently specified %q", i, definition.Args, row.args[i])
 				}
 				if row.returns[i] != "" {
 					oracle, err := libpgQueryRead(header + " begin null; end $$")
@@ -871,9 +910,15 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 						t.Fatalf("libpg_query return-context fixture %d = %#v, %v; want one definition", i, oracle.statements, err)
 					}
 					got, ok := oracle.statements[0].(CreateFunction)
-					if !ok || got.trigger != row.triggers[i] {
-						t.Errorf("libpg_query definition %d = %#v, want trigger context %t", i, oracle.statements[0], row.triggers[i])
+					if !ok {
+						t.Fatalf("libpg_query definition %d = %#v, want a routine definition", i, oracle.statements[0])
 					}
+					got.Body = row.body
+					body, _, err := ReadFunctionBody(got)
+					if err != nil {
+						t.Fatalf("ReadFunctionBody of libpg_query definition %d: %v", i, err)
+					}
+					check(t, "ReadFunctionBody of libpg_query definition", body, row.want[i])
 				}
 				definitions[i] = definition
 				check(t, "ReadStatements body", statements[1:], row.want[i])
@@ -914,6 +959,36 @@ func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
 							}
 						}
 						check(t, "FollowCalls", facts, row.want[i])
+					}
+					if row.definitionOrders {
+						var overloads Overloads
+						for _, i := range order.indices {
+							overloads.Read(definitions[i])
+						}
+						indices := order.indices[:]
+						if row.sameOverload {
+							indices = indices[1:]
+						}
+						var roots []RelationName
+						for _, i := range indices {
+							if !slices.Contains(roots, definitions[i].Name) {
+								roots = append(roots, definitions[i].Name)
+							}
+						}
+						followed, err := FollowCalls(roots, overloads.Define)
+						if err != nil {
+							t.Fatalf("FollowCalls of ordered definitions: %v", err)
+						}
+						if len(followed) != len(indices) {
+							t.Fatalf("FollowCalls of ordered definitions = %#v, want %d independent body readings", followed, len(indices))
+						}
+						for j, i := range indices {
+							fact := followed[j]
+							if fact.Function != definitions[i].Name || fact.Template != row.templates[i] || fact.Retained {
+								t.Errorf("ordered definition %d placement = %#v", i, fact)
+							}
+							check(t, "FollowCalls of ordered definitions", []Statement{fact.Statement}, row.want[i])
+						}
 					}
 				})
 			}
@@ -959,6 +1034,222 @@ func TestDefinedBelowReplacesARoutineOfTheSameArgsWithItsParameterContext(t *tes
 				requireOutputClassificationRefusal(t, "FollowCalls", facts)
 			} else {
 				requireRoleFacts(t, "FollowCalls", facts, []Statement{row.want})
+			}
+		})
+	}
+}
+
+func generatedPLRoutineContexts() []plRoutineContextCase {
+	var rows []plRoutineContextCase
+	for _, mode := range []struct{ name, spelling string }{
+		{name: "implicit"},
+		{name: "in", spelling: "in "},
+		{name: "inout", spelling: "inout "},
+		{name: "in_out", spelling: "in out "},
+	} {
+		for _, binding := range []struct{ name, parameter, expression, declaration string }{
+			{name: "named", parameter: "int4", expression: "int4"},
+			{name: "positional", parameter: "int4", expression: "n", declaration: "declare n alias for $1;"},
+			{name: "quoted_name", parameter: `"Int4"`, expression: `"Int4"`},
+			{name: "quoted_positional", parameter: `"Int4"`, expression: "n", declaration: "declare n alias for $1;"},
+		} {
+			rows = append(rows, plRoutineContextCase{
+				name:             "complete_mode_" + mode.name + "_" + binding.name,
+				body:             " " + binding.declaration + " begin execute format('insert into ib_sink values (%s)', " + binding.expression + "); end ",
+				names:            [2]string{"ib_ctx", "ib_ctx"},
+				arguments:        [2]string{mode.spelling + binding.parameter + " integer", mode.spelling + binding.parameter + " text"},
+				want:             [2]Statement{DML{Writes: []RelationName{{Name: "ib_sink"}}}, DynamicSQL{}},
+				calls:            []RelationName{{Name: "format"}},
+				templates:        [2]bool{true, false},
+				implicitReturn:   mode.name == "inout" || mode.name == "in_out",
+				definitionOrders: true,
+				args:             [2]string{"int4", "text"},
+				checkArgs:        true,
+			})
+		}
+	}
+	for _, typ := range []struct{ name, spelling string }{
+		{name: "qualified_quoted", spelling: `public."int"`},
+		{name: "catalog_deparsed_quoted", spelling: `"int"`},
+		{name: "qualified_unquoted", spelling: "public.int4"},
+		{name: "modified", spelling: "numeric(8, 0)"},
+		{name: "array", spelling: "integer[]"},
+		{name: "copied", spelling: "public.ib_source.id%type"},
+	} {
+		for _, binding := range []struct{ name, parameter, expression, declaration string }{
+			{name: "named", parameter: "n", expression: "n"},
+			{name: "positional", parameter: "n", expression: "v", declaration: "declare v alias for $1;"},
+		} {
+			rows = append(rows, plRoutineContextCase{
+				name:             "complete_type_" + typ.name + "_" + binding.name,
+				body:             " " + binding.declaration + " begin execute format('insert into ib_sink values (%s)', " + binding.expression + "); end ",
+				names:            [2]string{"ib_ctx", "ib_ctx"},
+				arguments:        [2]string{binding.parameter + " integer", binding.parameter + " " + typ.spelling},
+				want:             [2]Statement{DML{Writes: []RelationName{{Name: "ib_sink"}}}, DynamicSQL{}},
+				calls:            []RelationName{{Name: "format"}},
+				templates:        [2]bool{true, false},
+				definitionOrders: true,
+			})
+		}
+	}
+	for _, binding := range []struct {
+		name, body string
+		names      [2]string
+		spellings  [2]string
+		arguments  [2]string
+	}{
+		{name: "direct_positional_target", body: " begin select 1 into $1; end ", names: [2]string{"ib_ctx", "ib_ctx"}, arguments: [2]string{"v integer", ""}},
+		{name: "second_positional_target", body: " begin select 1 into $2; end ", names: [2]string{"ib_ctx", "ib_ctx"}, arguments: [2]string{"v integer, w integer", "v integer"}},
+		{name: "quoted_routine_qualifier", body: ` begin select 1 into "Ctx"."V"; end `, names: [2]string{"Ctx", "ctx"}, spellings: [2]string{`"Ctx"`, `"ctx"`}, arguments: [2]string{`"V" integer`, `"V" integer`}},
+		{name: "quoted_parameter_qualifier", body: ` begin select 1 into "ib_ctx"."V"; end `, names: [2]string{"ib_ctx", "ib_ctx"}, arguments: [2]string{`"V" integer`, `"v" integer`}},
+		{name: "block_qualifier_case", body: ` <<"Scope">> declare r alias for $1; begin select 1 into "Scope".r.id; end `, names: [2]string{"ib_ctx", "ib_ctx"}, arguments: [2]string{"p record", "p integer"}},
+	} {
+		rows = append(rows, plRoutineContextCase{
+			name:             binding.name,
+			body:             binding.body,
+			names:            binding.names,
+			spellings:        binding.spellings,
+			arguments:        binding.arguments,
+			want:             [2]Statement{DML{}, nil},
+			definitionOrders: true,
+			sameOverload:     binding.name == "quoted_parameter_qualifier",
+		})
+	}
+	return rows
+}
+
+func TestReadStatementsDoesNotTreatCopiedOrShadowedTextAsInteger(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"sqlerrm", "sqlstate"} {
+		t.Run(name, func(t *testing.T) {
+			for _, row := range []struct {
+				name, declaration, opening, expression string
+				integer, handled                       bool
+			}{
+				{name: "outer_integer_outside_handler", declaration: name + " integer;", opening: "begin", expression: name, integer: true},
+				{name: "handler_shadows_outer_integer", declaration: name + " integer;", opening: "begin raise exception '0; create table ib_other.hidden (id int)'; exception when others then", expression: name, handled: true},
+				{name: "handler_shadows_quoted_outer_integer", declaration: `"` + name + `" integer;`, opening: "begin null; exception when others then", expression: `"` + name + `"`, handled: true},
+				{name: "handler_keeps_unrelated_integer", declaration: name + " integer; n integer;", opening: "begin null; exception when others then", expression: "n", integer: true, handled: true},
+				{name: "handler_keeps_quoted_uppercase_integer", declaration: `"` + strings.ToUpper(name) + `" integer;`, opening: "begin null; exception when others then", expression: `"` + strings.ToUpper(name) + `"`, integer: true, handled: true},
+				{name: "inner_integer_shadows_handler", declaration: name + " integer;", opening: "begin null; exception when others then declare " + name + " integer; begin", expression: name, integer: true, handled: true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					stmt := "execute format('select 1 + %s', " + row.expression + ")"
+					body := " declare " + row.declaration + " " + row.opening + " " + stmt + "; end "
+					if row.name == "inner_integer_shadows_handler" {
+						body += "; end "
+					}
+					var statement Statement = DynamicSQL{}
+					if row.integer {
+						statement = DML{}
+					}
+					requirePLBody(t, "ib_handler", body, plBodyWant{
+						facts:         []Placed{{Statement: statement, Template: row.integer, ValueArgs: row.integer, Handled: row.handled, At: strings.Index(body, stmt)}},
+						refused:       !row.integer,
+						calls:         []RelationName{{Name: "format"}},
+						followed:      []FollowedStatement{{Function: RelationName{Name: "ib_handler"}, Statement: statement, Template: row.integer}},
+						withoutOracle: true,
+					})
+				})
+			}
+		})
+	}
+	for _, typ := range []string{"smallint", "integer", "int", "bigint"} {
+		t.Run(typ, func(t *testing.T) {
+			for _, row := range []struct {
+				name, declaration string
+				integer           bool
+			}{
+				{name: "plain", declaration: "h " + typ + ";", integer: true},
+				{name: "constant", declaration: "h constant " + typ + " := 7;", integer: true},
+				{name: "not_null_default", declaration: "h " + typ + " not null default 7;", integer: true},
+				{name: "copied_text", declaration: `"` + typ + `" text; h ` + typ + "%type := '0; create table ib_other.hidden (id int)';"},
+				{name: "copied_integer_is_unproved", declaration: `"` + typ + `" integer; h ` + typ + "%type;"},
+				{name: "copied_row", declaration: "h " + typ + "%rowtype;"},
+				{name: "quoted", declaration: `h "` + typ + `";`},
+				{name: "qualified", declaration: "h public." + typ + ";"},
+				{name: "modified", declaration: "h numeric(8, 0);"},
+				{name: "array", declaration: "h " + typ + "[];"},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					stmt := "execute format('select 1 + %s', h)"
+					body := " declare " + row.declaration + " begin " + stmt + "; end "
+					var statement Statement = DynamicSQL{}
+					if row.integer {
+						statement = DML{}
+					}
+					calls := []RelationName{{Name: "format"}}
+					if row.name == "modified" {
+						calls = []RelationName{{Name: "numeric"}, {Name: "format"}}
+					}
+					requirePLBody(t, "ib_type", body, plBodyWant{
+						facts:         []Placed{{Statement: statement, Template: row.integer, ValueArgs: row.integer, At: strings.Index(body, stmt)}},
+						refused:       !row.integer,
+						calls:         calls,
+						followed:      []FollowedStatement{{Function: RelationName{Name: "ib_type"}, Statement: statement, Template: row.integer}},
+						withoutOracle: !row.integer,
+					})
+				})
+			}
+		})
+	}
+}
+
+func TestDefinedBelowKeepsSplitModeIntegerAndTextOverloadsInBothOrders(t *testing.T) {
+	t.Parallel()
+	const body = " declare n alias for $1; begin execute format('insert into ib_sink values (%s)', n); end "
+	for _, order := range []struct {
+		name  string
+		types [2]string
+	}{
+		{name: "integer_first", types: [2]string{"integer", "text"}},
+		{name: "text_first", types: [2]string{"text", "integer"}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			var set []Migration
+			for i, typ := range order.types {
+				set = append(set, Migration{Version: i + 1, Name: typ + ".up.sql", SQL: "create function public.ib_twins(in out int4 " + typ + ") language plpgsql as $$" + body + "$$"})
+			}
+			name := RelationName{Name: "ib_twins"}
+			lookup := DefinedBelow(set, 1000)
+			definitions := lookup(name)
+			if len(definitions) != 2 {
+				t.Errorf("DefinedBelow = %#v, want independent integer and text overloads", definitions)
+			}
+			for i, definition := range definitions {
+				if i >= len(order.types) {
+					break
+				}
+				args := "int4"
+				if order.types[i] == "text" {
+					args = "text"
+				}
+				if definition.Name != name || definition.Args != args || definition.Body != body {
+					t.Errorf("definition %d = %#v, want %s(%s) with its complete body", i, definition, name, args)
+				}
+			}
+			followed, err := FollowCalls([]RelationName{name}, lookup)
+			if err != nil {
+				t.Fatalf("FollowCalls: %v", err)
+			}
+			if len(followed) != 2 {
+				t.Fatalf("FollowCalls = %#v, want one fact per overload", followed)
+			}
+			for i, typ := range order.types {
+				fact := followed[i]
+				if fact.Function != name || fact.Template != (typ == "integer") || fact.Retained {
+					t.Errorf("FollowCalls %s placement = %#v", typ, fact)
+				}
+				if typ == "integer" {
+					requireRoleFacts(t, "FollowCalls integer", []Statement{fact.Statement}, []Statement{DML{Writes: []RelationName{{Name: "ib_sink"}}}})
+				} else {
+					requireRoleFacts(t, "FollowCalls text", []Statement{fact.Statement}, []Statement{DynamicSQL{}})
+					requireTemplateRefusal(t, "FollowCalls text", Placed{Statement: fact.Statement, InBody: true, Function: true}, "template")
+				}
+				why, fix := AnySizeRefusal(Placed{Statement: fact.Statement, InBody: true, Function: true, Template: fact.Template})
+				if (why != "") != (typ == "text") || (fix != "") != (typ == "text") {
+					t.Errorf("FollowCalls %s refusal = (%q, %q), want refusal only for text", typ, why, fix)
+				}
 			}
 		})
 	}

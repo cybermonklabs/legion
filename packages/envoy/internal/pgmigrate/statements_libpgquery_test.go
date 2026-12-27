@@ -1043,27 +1043,14 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 		var parameters strings.Builder
 		for _, node := range s.Parameters {
 			p := node.GetFunctionParameter()
-			var mode string
 			switch p.Mode {
-			case pg_query.FunctionParameterMode_FUNC_PARAM_IN, pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT:
-				mode = "i"
-			case pg_query.FunctionParameterMode_FUNC_PARAM_OUT:
-				mode = "o"
-			case pg_query.FunctionParameterMode_FUNC_PARAM_INOUT:
-				mode = "b"
-			case pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC:
-				mode = "v"
-			case pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
-				mode = "t"
+			case pg_query.FunctionParameterMode_FUNC_PARAM_IN, pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT,
+				pg_query.FunctionParameterMode_FUNC_PARAM_OUT, pg_query.FunctionParameterMode_FUNC_PARAM_INOUT,
+				pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC, pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
 			default:
 				return fmt.Errorf("libpg_query parameter %q has unsupported mode %v", p.Name, p.Mode)
 			}
-			parameters.WriteString(mode)
-			parameters.WriteByte(0)
-			parameters.WriteString(p.Name)
-			parameters.WriteByte(0)
-			parameters.WriteString(typeIdentity(p.ArgType))
-			parameters.WriteByte(0)
+			appendBinding(&parameters, p.Name, plDatum{kind: parameterKind(p.ArgType), integer: w.integerKeywordType(p.ArgType)})
 		}
 		f.parameters = parameters.String()
 	}
@@ -1158,6 +1145,43 @@ func (w *libpgQueryWalk) integerVariable(argument *pg_query.Node) bool {
 	}
 	types := w.datums[fields[0].GetString_().GetSval()]
 	return len(types) == 1 && integerTypeNames[strings.ToLower(strings.TrimSpace(types[0]))]
+}
+
+func parameterKind(tn *pg_query.TypeName) plDatumKind {
+	parts := stringParts(tn.Names)
+	if len(tn.ArrayBounds) != 0 {
+		return plScalar
+	}
+	if tn.PctType || len(parts) == 0 {
+		return plUnknown
+	}
+	name, schema := parts[len(parts)-1], ""
+	if len(parts) > 1 {
+		schema = parts[len(parts)-2]
+	}
+	switch {
+	case schema != "" && schema != "pg_catalog", schema == "" && name != "record" && !catalogTypeNames[name]:
+		return plUnknown
+	case name == "record":
+		return plRecord
+	case strings.HasPrefix(name, "any"), strings.HasPrefix(name, "pg_"):
+		return plUnknown
+	}
+	return plScalar
+}
+
+var (
+	integerKeywordSource = regexp.MustCompile(`^(?i:(smallint|integer|int|bigint))(?:[^\pL\pN_$]|$)`)
+	integerKeywordTypes  = map[string]string{"smallint": "int2", "int": "int4", "integer": "int4", "bigint": "int8"}
+)
+
+func (w *libpgQueryWalk) integerKeywordType(tn *pg_query.TypeName) bool {
+	parts, at := stringParts(tn.Names), int(tn.Location)
+	if tn.PctType || tn.Setof || len(tn.ArrayBounds) != 0 || len(tn.Typmods) != 0 || len(parts) != 2 || parts[0] != "pg_catalog" || at < 0 || at >= len(w.parsed) {
+		return false
+	}
+	keyword := integerKeywordSource.FindStringSubmatch(w.parsed[at:])
+	return keyword != nil && integerKeywordTypes[strings.ToLower(keyword[1])] == parts[1]
 }
 
 func (w *libpgQueryWalk) plExpressionsIn(v any) error {
@@ -1460,7 +1484,7 @@ func (w *libpgQueryWalk) plDynamic(v any) error {
 
 func (w *libpgQueryWalk) template(format string, integer func(argument int) bool) error {
 	added := map[string]string{}
-	text, ok := formatTemplate(format, func(placeholder string) string {
+	text, _, ok := renderTemplate(format, func(placeholder string) string {
 		w.replaced++
 		name := fmt.Sprintf("ib_ph_%d", w.replaced)
 		added[name] = placeholder

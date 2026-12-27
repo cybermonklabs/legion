@@ -779,29 +779,63 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 	} {
 		adminExec(t, admin, statement)
 	}
-	control, err := pgx.Connect(ctx, testdb.DatabaseOn(t, admin.String(), template, "dispatch_test"))
-	if err != nil {
-		t.Fatal(err)
+	for _, control := range []struct {
+		name   string
+		create func(testing.TB, string, string, string, ...string) string
+	}{
+		{name: "a file-copy-only control", create: testdb.DatabaseOn},
+		{name: "a WAL-logged-only control", create: testdb.WALLoggedDatabaseOn},
+	} {
+		conn, err := pgx.Connect(ctx, control.create(t, admin.String(), template, "dispatch_test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var missing string
+		var ownJITOff bool
+		err = conn.QueryRow(ctx, `select current_setting('application_name'), coalesce((
+			select bool_or(c = 'jit=off')
+			from pg_database d
+			join pg_db_role_setting r on r.setdatabase = d.oid and r.setrole = 0, unnest(r.setconfig) c
+			where d.datname = current_database()), false)`).Scan(&missing, &ownJITOff)
+		_ = conn.Close(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing == "catalog=it's\\exact" {
+			t.Fatalf("%s kept the template's database default %q", control.name, missing)
+		}
+		if !ownJITOff {
+			t.Errorf("%s holds no jit = off of its own (pg_db_role_setting); want the one WithoutJIT writes", control.name)
+		}
 	}
-	var missing string
-	err = control.QueryRow(ctx, "show application_name").Scan(&missing)
-	_ = control.Close(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if missing == "catalog=it's\\exact" {
-		t.Fatalf("a file-copy-only control kept the template's database default %q", missing)
+	listed := func(t *testing.T, names []string) []string {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), admin.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		var present []string
+		if err := conn.QueryRow(t.Context(), "select coalesce(array_agg(datname::text order by datname), '{}') from pg_database where datname = any($1)", names).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		return present
 	}
 	for _, row := range []struct {
 		name    string
 		version int
+		open    func(*testing.T, url.URL, string) *Store
 	}{
-		{name: "a direct copy", version: 1},
-		{name: "a later ladder rung", version: 2},
+		{name: "a direct copy", version: 1, open: openTemplateCopy},
+		{name: "a later ladder rung", version: 2, open: openTemplateCopy},
+		{name: "a WAL-logged direct copy", version: 1, open: openWALLoggedTemplateCopy},
 	} {
+		var copies []string
 		t.Run(row.name, func(t *testing.T) {
 			source := ladder.template(t, admin, row.version)
-			store := openTemplateCopy(t, admin, source)
+			store := row.open(t, admin, source)
+			destination := store.Pool.Config().ConnConfig.Database
+			copies = append(copies, destination)
 			for _, setting := range []struct {
 				name, want string
 			}{
@@ -817,7 +851,6 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 					t.Errorf("%s starts %s at %q, want %q", row.name, setting.name, got, setting.want)
 				}
 			}
-			destination := store.Pool.Config().ConnConfig.Database
 			adminExec(t, admin, "alter role current_user in database "+pgx.Identifier{destination}.Sanitize()+" reset statement_timeout")
 			conn, err := pgx.ConnectConfig(t.Context(), store.Pool.Config().ConnConfig)
 			if err != nil {
@@ -831,7 +864,41 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 			if got != "45s" {
 				t.Errorf("after resetting the login's default, %s starts statement_timeout at %q, want the database's 45s", row.name, got)
 			}
+			if _, err := store.Pool.Exec(t.Context(), "insert into things (id) values (1)"); err != nil {
+				t.Fatalf("write a row into %s: %v", row.name, err)
+			}
+			sibling := row.open(t, admin, source)
+			siblingName := sibling.Pool.Config().ConnConfig.Database
+			copies = append(copies, siblingName)
+			if siblingName == destination {
+				t.Fatalf("two copies of %s are both %s; want a database of each copy's own", source, destination)
+			}
+			if present := listed(t, copies); len(present) != 2 {
+				t.Fatalf("the server lists %v of %s's copies %v while its test runs; want both", present, row.name, copies)
+			}
+			if _, err := sibling.Pool.Exec(t.Context(), "insert into things (id) values (2)"); err != nil {
+				t.Fatalf("write a row into the second copy of %s: %v", row.name, err)
+			}
+			for _, copied := range []struct {
+				what  string
+				store *Store
+				want  string
+			}{
+				{what: "the copy written before the second was made", store: store, want: "1"},
+				{what: "the copy made after the first was written", store: sibling, want: "2"},
+			} {
+				var ids string
+				if err := copied.store.Pool.QueryRow(t.Context(), "select coalesce(string_agg(id::text, ',' order by id), '') from things").Scan(&ids); err != nil {
+					t.Fatal(err)
+				}
+				if ids != copied.want {
+					t.Errorf("%s, %s, holds things %q; want only its own row %q", row.name, copied.what, ids, copied.want)
+				}
+			}
 		})
+		if left := listed(t, copies); len(left) != 0 {
+			t.Errorf("%s left %v on the server after its test ended; want every copy it made dropped", row.name, left)
+		}
 	}
 }
 

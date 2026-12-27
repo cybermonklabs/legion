@@ -111,13 +111,15 @@ body: |-
   Function lookup visits only same-name overloads, avoiding repeated catalog-wide scans during
   migration guard preparation while retaining definition order and type-move semantics.
   The pmdoc comparison-base archive includes the declared prtext dependency that its base imports.
-  PL/pgSQL statements share canonical SQL across classification, call and setting reads, preserving
-  procedural token identity and source locations. Templates retain placeholder origins, including
-  nullable integer values, and refuse unknown keyword and conflict facts. INSERT source queries
-  and their conflict tails are read separately while preserving legal names and value placeholders.
-  Routine parameters retain their names, modes and type facts for immediate and followed body
-  readings. Trigger routines retain their implicit records, and body caches include that routine
-  scope without changing overload replacement.
+  PL/pgSQL statements keep the writes, calls and settings that PostgreSQL executes after INTO
+  targets are removed, including Unicode names. Only complete integer bindings permit integer
+  format arguments; handler constants, copied types and overloads cannot pass text as SQL.
+  Templates refuse placeholders that can hide a call, setting, keyword or conflict fact while
+  retaining supported identifier and value slots. Partial expressions grant no placeholder
+  permission; complete integer data expressions remain supported in size-judged statements.
+  INSERT sources preserve nested joins and typed table functions before their conflict tails.
+  Cursor loops retain record-field targets. Body readings distinguish parameter, handler and
+  trigger scope without changing overload replacement.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

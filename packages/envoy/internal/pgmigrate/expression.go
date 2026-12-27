@@ -63,6 +63,9 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		return b, false
 	}
 	switch word := s.word(i); {
+	case s.literalOrigin(i):
+		s.admitValue(i)
+		i++
 	case isStringLiteral(s.toks[i].kind):
 		end, complete := s.stringLiteralEnd(i)
 		if !complete || end > b {
@@ -70,6 +73,7 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		}
 		i = end
 	case s.toks[i].kind == sqlNumber, s.toks[i].kind == sqlParam:
+		s.admitValue(i)
 		i++
 	case s.punct(i, "("), s.scopeKeyword(i, "case"):
 		end, _, complete := s.expressionScope(i, b)
@@ -81,6 +85,9 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		end, _, complete := s.expressionScope(i+1, b)
 		if !complete {
 			return end, false
+		}
+		if word == "cast" && s.r.template {
+			s.syntaxArguments(i+2, end-1)
 		}
 		i = end
 	case bConstants[word]:
@@ -94,11 +101,16 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 	case reservedName(s.sql, s.toks, i):
 		return i, false
 	default:
-		if typ, next, ok := s.typeAt(i); ok && next < b && isStringLiteral(s.toks[next].kind) && typ.dimensions == 0 {
-			end, complete := s.stringLiteralEnd(next)
+		if typ, next, ok := s.typeAt(i); ok && next < b && (isStringLiteral(s.toks[next].kind) || s.literalOrigin(next)) && typ.dimensions == 0 {
+			end, complete := next+1, true
+			if !s.literalOrigin(next) {
+				end, complete = s.stringLiteralEnd(next)
+			}
 			if !complete || end > b {
 				return min(end, b), false
 			}
+			s.admitName(i, next)
+			s.admitValue(next)
 			i = end
 			if typ.catalog() && typ.name() == "interval" {
 				for i < b && (s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to")) {
@@ -118,10 +130,14 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		if !n.ok || n.to > b {
 			return i, false
 		}
+		s.admitName(n.from, n.to)
 		if i = n.to; s.punct(i, "(") {
 			end, _, complete := s.expressionScope(i, b)
 			if !complete {
 				return end, false
+			}
+			if s.r.template {
+				s.callArguments(n, i, end)
 			}
 			i = end
 			if s.is(i, "within", "group") && s.punct(i+2, "(") {
@@ -129,12 +145,18 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 				if !complete {
 					return end, false
 				}
+				if s.r.template && s.is(i+3, "order", "by") {
+					s.admitSortList(i+5, end-1)
+				}
 				i = end
 			}
 			if s.is(i, "filter") && s.punct(i+1, "(") {
 				end, _, complete = s.expressionScope(i+1, b)
 				if !complete {
 					return end, false
+				}
+				if s.r.template && s.is(i+2, "where") {
+					s.admitItem(i+3, end-1)
 				}
 				i = end
 			}
@@ -144,11 +166,15 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 					if !complete {
 						return end, false
 					}
+					if s.r.template {
+						s.windowSpecification(i+1, end-1)
+					}
 					i = end
 				} else {
 					if !s.relationIdentifier(i) {
 						return i, false
 					}
+					s.admitName(i, i+1)
 					i++
 				}
 			}
@@ -165,6 +191,7 @@ func (s *stmt) expressionPostfix(i, b int) (int, bool) {
 			if !ok || next > b {
 				return i, false
 			}
+			s.admitName(i+1, next)
 			i = next
 		case s.punct(i, "["):
 			end, _, complete := s.expressionScope(i, b)
@@ -176,12 +203,188 @@ func (s *stmt) expressionPostfix(i, b int) (int, bool) {
 			if i+1 >= b || !isNamePart(s.toks[i+1].kind) && !s.punct(i+1, "*") {
 				return i, false
 			}
+			s.admitName(i+1, i+2)
 			i += 2
 		default:
 			return i, true
 		}
 	}
 	return min(i, b), i <= b
+}
+
+var syntaxArgumentCalls = wordSet(`extract json json_array json_arrayagg json_exists json_object json_objectagg json_query
+	json_scalar json_serialize json_table json_value overlay position substring treat trim xmlattributes xmlelement xmlexists
+	xmlforest xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable`)
+
+var syntaxArgumentWords = wordSet(`absent as asc both by columns conditional content default desc document empty encoding
+	error escape first for format from in indent json keep keys last leading name nested no null nulls omit on order
+	ordinality passing path placing preserve quotes ref returning scalar similar standalone string strip trailing
+	unconditional unique value version whitespace with without wrapper yes`)
+
+func (s *stmt) callArguments(n nameRef, open, end int) {
+	from, to := open+1, end-1
+	if len(n.parts) == 1 && s.toks[n.from].kind == sqlWord && syntaxArgumentCalls[n.parts[0]] {
+		s.syntaxArguments(from, to)
+		return
+	}
+	if s.is(from, "distinct") || s.is(from, "all") {
+		from++
+	}
+	if k := s.bounded(to).find(from, "order", "by"); k >= 0 {
+		s.admitSortList(k+2, to)
+		to = k
+	}
+	for _, item := range s.items(from, to) {
+		first := item.from
+		if s.is(first, "variadic") {
+			first++
+		}
+		s.admitItem(first, item.to)
+	}
+}
+
+func (s *stmt) syntaxArguments(from, to int) {
+	start := from
+	for k := from; k <= to; {
+		if k < to && !s.punct(k, ",") && !s.punct(k, ":") && !s.syntaxWord(k) {
+			if s.punct(k, "(") || s.punct(k, "[") {
+				k = s.closing(k) + 1
+			} else {
+				k++
+			}
+			continue
+		}
+		if k > start {
+			s.syntaxSegment(start, k)
+		}
+		k++
+		start = k
+	}
+}
+
+func (s *stmt) syntaxWord(k int) bool {
+	if s.toks[k].kind != sqlWord || s.punct(k-1, ".") {
+		return false
+	}
+	switch word := s.word(k); word {
+	case "null", "json", "document":
+		return !s.is(k-1, "is") && !s.is(k-2, "is", "not")
+	case "not":
+		return s.is(k+1, "null") && !s.is(k-1, "is")
+	case "from":
+		return !s.is(k-1, "distinct")
+	case "in":
+		return !s.is(k-1, "not")
+	case "similar":
+		return !s.is(k+1, "to")
+	default:
+		return syntaxArgumentWords[word]
+	}
+}
+
+func (s *stmt) syntaxSegment(from, to int) {
+	if s.admitItem(from, to) {
+		return
+	}
+	switch {
+	case s.punct(from, "(") && s.closing(from) == to-1:
+		s.syntaxArguments(from+1, to-1)
+	case s.typeSpan(from, to):
+		s.admitName(from, to)
+	case isNamePart(s.toks[from].kind) && s.typeSpan(from+1, to):
+		s.admitName(from, to)
+	}
+}
+
+func (s *stmt) typeSpan(from, to int) bool {
+	_, next, ok := s.bounded(to).typeAt(from)
+	return ok && next == to
+}
+
+func (s *stmt) admitSortList(from, to int) {
+	for _, item := range s.items(from, to) {
+		mark := len(s.r.claims)
+		end, ok := s.bounded(item.to).outputExpression(item.from, item.to, 1)
+		if ok && s.sortTail(end, item.to) {
+			continue
+		}
+		s.unclaim(mark)
+	}
+}
+
+func (s *stmt) sortTail(i, to int) bool {
+	switch {
+	case s.is(i, "asc"), s.is(i, "desc"):
+		i++
+	case s.is(i, "using"):
+		i += 2
+	}
+	if s.is(i, "nulls", "first") || s.is(i, "nulls", "last") {
+		i += 2
+	}
+	return i == to
+}
+
+func (s *stmt) windowSpecification(from, to int) {
+	frame := func(k int) bool { return s.clause(k, "range") || s.clause(k, "rows") || s.clause(k, "groups") }
+	clauseEnd := func(at int, order bool) int {
+		for k := at; k < to; {
+			switch {
+			case frame(k), order && s.clause(k, "order", "by"):
+				return k
+			case s.punct(k, "("), s.punct(k, "["):
+				k = s.closing(k) + 1
+			default:
+				k++
+			}
+		}
+		return to
+	}
+	i := from
+	if i < to && isNamePart(s.toks[i].kind) && !s.is(i, "partition", "by") && !s.is(i, "order", "by") && !frame(i) {
+		s.admitName(i, i+1)
+		i++
+	}
+	if s.is(i, "partition", "by") {
+		end := clauseEnd(i+2, true)
+		for _, item := range s.items(i+2, end) {
+			s.admitItem(item.from, item.to)
+		}
+		i = end
+	}
+	if s.is(i, "order", "by") {
+		end := clauseEnd(i+2, false)
+		s.admitSortList(i+2, end)
+		i = end
+	}
+	if frame(i) {
+		i++
+		between := s.is(i, "between")
+		if between {
+			i++
+		}
+		if i = s.frameBound(i, to); between && s.is(i, "and") {
+			s.frameBound(i+1, to)
+		}
+	}
+}
+
+func (s *stmt) frameBound(i, to int) int {
+	if s.is(i, "unbounded") || s.is(i, "current", "row") {
+		return i + 2
+	}
+	for k := i; k < to; {
+		switch {
+		case s.is(k, "preceding"), s.is(k, "following"):
+			s.admitItem(i, k)
+			return k + 1
+		case s.punct(k, "("), s.punct(k, "["):
+			k = s.closing(k) + 1
+		default:
+			k++
+		}
+	}
+	return to
 }
 
 var syntaxCalls = map[string]bool{
@@ -316,6 +519,7 @@ func (s *stmt) outputTail(i, b, minimum int) (int, exprTail) {
 		if !n.ok || n.to > b || s.punct(n.to, ".") {
 			return n.to, tailInvalid
 		}
+		s.admitName(n.from, n.to)
 		return n.to, tailMatched
 	case s.is(i, "at", "local"):
 		return i + 2, tailMatched
