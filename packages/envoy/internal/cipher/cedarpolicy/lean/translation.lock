@@ -185,6 +185,38 @@ tags = "purego,math_big_pure_go"
 packages = ["cmp", "errors", "internal/race", "internal/reflectlite", "internal/sync", "internal/synctest", "io", "iter", "math/bits", "reflect", "sync/atomic", "unicode/utf8", "unsafe"]
 models = ["internal/gomodel", "internal/reflectcore"]
 
+# Before it initialises a package, Go initialises each package that it imports. A translated initialiser does
+# that for the packages its module imports, and says nothing of the others. These are the others, for each
+# package that a theorem's premises reach: no theorem says what their initialisers do. The checker compares
+# this with what Go says each package imports.
+[initialisers_left_out]
+"encoding/json" = ["bytes", "cmp", "encoding", "encoding/json/internal", "encoding/json/internal/jsonflags", "encoding/json/internal/jsonopts", "encoding/json/internal/jsonwire", "encoding/json/v2", "errors", "fmt", "io", "reflect", "strconv", "strings"]
+"encoding/json/jsontext" = ["bytes", "encoding/json/internal", "encoding/json/internal/jsonflags", "encoding/json/internal/jsonopts", "encoding/json/internal/jsonwire", "errors", "io", "iter", "math", "math/bits", "slices", "strconv", "strings", "sync", "unicode/utf8"]
+"fmt" = ["internal/fmtsort", "math", "os"]
+"github.com/cedar-policy/cedar-go" = ["bytes", "fmt", "github.com/cedar-policy/cedar-go/internal/json", "github.com/cedar-policy/cedar-go/internal/parser", "github.com/cedar-policy/cedar-go/types", "github.com/go-json-experiment/json", "golang.org/x/exp/constraints", "io", "iter", "maps", "slices", "time"]
+"github.com/cedar-policy/cedar-go/ast" = ["bytes", "github.com/cedar-policy/cedar-go/internal/json", "github.com/cedar-policy/cedar-go/internal/parser", "github.com/cedar-policy/cedar-go/types", "net/netip", "time"]
+"github.com/cedar-policy/cedar-go/internal/eval" = ["errors", "github.com/cedar-policy/cedar-go/internal/consts", "github.com/cedar-policy/cedar-go/internal/extensions", "github.com/cedar-policy/cedar-go/internal/mapset", "github.com/cedar-policy/cedar-go/x/exp/ast", "math", "slices", "time"]
+"github.com/cedar-policy/cedar-go/types" = ["bytes", "cmp", "encoding/binary", "github.com/cedar-policy/cedar-go/internal/consts", "github.com/cedar-policy/cedar-go/internal/mapset", "github.com/cedar-policy/cedar-go/internal/rust", "github.com/cedar-policy/cedar-go/internal/scanner", "github.com/go-json-experiment/json", "github.com/go-json-experiment/json/jsontext", "golang.org/x/exp/constraints", "hash/fnv", "iter", "maps", "math", "net/netip", "slices", "strconv", "strings", "unicode"]
+"github.com/cedar-policy/cedar-go/x/exp/ast" = ["fmt", "github.com/cedar-policy/cedar-go/internal/consts", "net/netip", "slices", "time"]
+"github.com/cedar-policy/cedar-go/x/exp/schema/resolved" = ["fmt", "github.com/cedar-policy/cedar-go/x/exp/schema/ast", "strings"]
+"github.com/cedar-policy/cedar-go/x/exp/schema/validate" = ["cmp", "errors", "fmt", "github.com/cedar-policy/cedar-go/internal/parser", "github.com/cedar-policy/cedar-go/internal/rust", "github.com/cedar-policy/cedar-go/x/exp/schema/resolved", "slices", "strings"]
+"github.com/sjawhar/envoy/internal/cipher/cedarpolicy" = ["bytes", "embed", "encoding/json", "github.com/cedar-policy/cedar-go/x/exp/schema", "github.com/cedar-policy/cedar-go/x/exp/schema/ast", "iter", "maps", "math", "strconv", "strings", "unicode/utf8"]
+"github.com/sjawhar/envoy/internal/cipher/policy" = ["bytes", "cmp", "context", "crypto/sha256", "encoding/hex", "encoding/json", "encoding/json/jsontext", "encoding/json/v2", "errors", "fmt", "github.com/sjawhar/envoy/clock", "github.com/sjawhar/envoy/internal/cipher/githubname", "github.com/sjawhar/envoy/internal/cipher/oauthwire", "github.com/sjawhar/envoy/internal/cipher/policyrev", "github.com/sjawhar/envoy/internal/cipher/proxyrules", "github.com/sjawhar/envoy/internal/cipher/record", "github.com/sjawhar/envoy/internal/cipher/rulehost", "github.com/sjawhar/envoy/internal/cipher/secrets", "github.com/sjawhar/envoy/internal/cipher/secretstore", "github.com/sjawhar/envoy/internal/contracts", "github.com/sjawhar/envoy/internal/metrics", "io", "log/slog", "maps", "math", "reflect", "regexp", "slices", "strconv", "strings", "sync", "sync/atomic", "time", "unicode/utf8"]
+"github.com/sjawhar/envoy/internal/cipher/policyrev" = ["strconv", "time"]
+"github.com/sjawhar/envoy/internal/cipher/record" = ["context", "crypto/ecdsa", "crypto/sha256", "encoding/hex", "encoding/json", "errors", "fmt", "github.com/go-jose/go-jose/v4", "github.com/google/uuid", "github.com/sjawhar/envoy/internal/cipher/githubname", "github.com/sjawhar/envoy/internal/cipher/jws", "github.com/sjawhar/envoy/internal/cipher/oauthwire", "github.com/sjawhar/envoy/internal/cipher/proof", "github.com/sjawhar/envoy/internal/contracts", "github.com/sjawhar/envoy/internal/fold", "math", "net/url", "regexp", "slices", "strconv", "strings", "time", "unicode", "unicode/utf8"]
+"internal/abi" = ["internal/goarch"]
+"internal/bytealg" = ["internal/cpu"]
+"internal/race" = ["internal/abi"]
+"internal/reflectlite" = ["internal/goarch", "internal/unsafeheader", "runtime"]
+"internal/sync" = ["internal/abi", "internal/goarch"]
+"internal/synctest" = ["internal/abi"]
+"iter" = ["internal/race", "runtime"]
+"reflect" = ["errors", "internal/abi", "internal/bytealg", "internal/goarch", "internal/goexperiment", "internal/race", "internal/runtime/maps", "internal/runtime/sys", "internal/strconv", "internal/unsafeheader", "math", "runtime", "sync", "unicode", "unicode/utf8"]
+"regexp" = ["bytes", "io", "iter", "regexp/syntax", "slices", "strconv", "strings", "sync", "unicode", "unicode/utf8"]
+"strconv" = ["internal/bytealg"]
+"sync" = ["internal/runtime/atomic", "runtime"]
+"time" = ["internal/bytealg", "internal/stringslite", "math/bits", "runtime", "sync", "syscall"]
+
 # A patch of Perennial changes the files of its `files` table, and the checker then generates its `packages`
 # with `patched_go`. `from` is Perennial's file at the revision above, which `generator_go` gives without the
 # patch, and `to` the file after it. Each patch says why.

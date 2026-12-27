@@ -133,7 +133,7 @@ def main() -> int:
         path.write_text(lock_text)
         argv = [sys.executable, str(HERE / "translation-check.py"), "--lock", str(path)]
         if project is not None:
-            argv += ["consumed", "--project", str(project)]
+            argv += ["consumed", "--project", str(project), "--module", str(module or args.module)]
         else:
             argv += ["patch" if patch else "generate", "--work", str(args.work / name), "--perennial", str(args.perennial)]
             argv += [] if patch else ["--module", str(module or args.module)]
@@ -317,6 +317,13 @@ def main() -> int:
         substitute(text, listed, 'packages = ["math", "cmp", '), patch=True)
     arm("premise-not-covered", 1, ["DIFFERS premise Perennial/Code/cmp.lean: not tied"],
         substitute(text, listed, "packages = ["), project=args.project)
+    # The packages whose initialisers the translation leaves out: one that the lock does not name, and one that
+    # it names and the translation runs.
+    left_out = r'^"fmt" = \["internal/fmtsort", '
+    arm("initialiser-left-out-unsaid", 1, ["DIFFERS initialiser fmt: leaves out internal/fmtsort, and the lock does not say so"],
+        substitute(text, left_out, '"fmt" = ['), project=args.project)
+    arm("initialiser-said-left-out", 1, ["DIFFERS initialiser fmt: does not leave out errors, and the lock says so"],
+        substitute(text, left_out, '"fmt" = ["errors", "internal/fmtsort", '), project=args.project)
 
     # The patch of Goose, with the same faults.
     goose_patch = lock["goose_patch"]

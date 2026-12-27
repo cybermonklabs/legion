@@ -12,7 +12,8 @@ patch     Check each patch of Perennial that the lock names and apply it to a co
           perennial_unchanged with the second Go: they must be Perennial's own. PATH has the first Go and
           --new-tools the second. --install copies the patched files.
 consumed  Compare the generated and the patched files in a Lake project, and its Lean and Perennial,
-          with the lock, and require the lock to cover every package that a theorem's premises name. Run
+          with the lock, and require the lock to cover every package that a theorem's premises name, and to
+          name every package whose initialiser Go runs before one of them and the translation does not. Run
           it after the build: it is what ties the files Lean read to the lock.
 
 Exit 0: everything matches. Exit 1: a difference, one line for each. Exit 2: unknown, because an
@@ -315,7 +316,27 @@ def check_unchanged(table: dict, perennial: Path, work: Path, tools: str) -> lis
             for line in compare(f"unchanged {file}", sha256(perennial / file), sha256(out / file))]
 
 
-def check_premises(lock: dict, perennial: Path) -> list[str]:
+def code_file(package: str) -> str:
+    return f"Perennial/Code/{lean_path(package)}.lean"
+
+
+def premise_modules(lock: dict, perennial: Path) -> dict[str, set[str]]:
+    """Each module that a theorem about the package assumes something of, and the modules it imports."""
+    todo, modules = [code_file(get(lock, "source", "importpath"))], {}
+    while todo:
+        file = todo.pop()
+        if file in modules:
+            continue
+        imports = re.search(r"^  pkgImportedPkgs := \[([^\]]*)\]", (perennial / file).read_text(), re.M)
+        if not imports:
+            raise Unknown(f"{file} does not say what it imports")
+        names = filter(None, (n.strip() for n in imports[1].split(",")))
+        modules[file] = {"Perennial/Code/" + re.sub("[«»]", "", n.removeprefix("pkg_id.")).replace(".", "/") + ".lean" for n in names}
+        todo += modules[file]
+    return modules
+
+
+def check_premises(lock: dict, modules: dict[str, set[str]]) -> list[str]:
     """A theorem about a package assumes what `Assumptions` says of it and of every package it imports: that
     each function has the body its module gives it. So each of those modules must be one that the lock
     ties to the Go that builds the program, or a package of Perennial's own that its models call."""
@@ -323,18 +344,32 @@ def check_premises(lock: dict, perennial: Path) -> list[str]:
     tied = set(get(lock, "generated")) | set(library_files(table["packages"] + table["models"]))
     for name in get(lock, "perennial_patch"):
         tied |= patched_files(lock, name).keys()
-    todo, seen = [f"Perennial/Code/{lean_path(get(lock, 'source', 'importpath'))}.lean"], set()
-    while todo:
-        file = todo.pop()
-        if file in seen:
-            continue
-        seen.add(file)
-        imports = re.search(r"^  pkgImportedPkgs := \[([^\]]*)\]", (perennial / file).read_text(), re.M)
-        if not imports:
-            raise Unknown(f"{file} does not say what it imports")
-        for name in filter(None, (n.strip() for n in imports[1].split(","))):
-            todo.append("Perennial/Code/" + re.sub("[«»]", "", name.removeprefix("pkg_id.")).replace(".", "/") + ".lean")
-    return [f"premise {file}: not tied to the Go that builds the program" for file in sorted(seen - tied)]
+    return [f"premise {file}: not tied to the Go that builds the program" for file in sorted(modules.keys() - tied)]
+
+
+def check_initialisers(lock: dict, module: Path, modules: dict[str, set[str]]) -> list[str]:
+    """Before it initialises a package, Go initialises every package that it imports. A translated
+    initialiser does that for the packages its module imports and for no other, and says nothing of the
+    rest. So the lock has to name the rest, for each package that a theorem's premises reach. `unsafe` has
+    no initialiser."""
+    found = compare("go", f"go{get(lock, 'generators', 'go')}", output(["go", "env", "GOVERSION"]).strip())
+    listed = output(["go", "list", "-deps", "-f", '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}', "--",
+                     get(lock, "source", "importpath")], cwd=module)
+    imports = {path: names for path, *names in map(str.split, listed.splitlines())}
+    models = {code_file(name) for name in get(lock, "perennial_unchanged", "models")}
+    unknown = modules.keys() - {code_file(path) for path in imports} - models
+    if unknown:
+        raise Unknown(f"{sorted(unknown)[0]} is a module of no package that the program has")
+    left_out = {}
+    for path, names in imports.items():
+        if code_file(path) in modules:
+            left_out[path] = {n for n in names if n != "unsafe" and code_file(n) not in modules[code_file(path)]}
+    recorded = {path: set(names) for path, names in get(lock, "initialisers_left_out").items()}
+    for path in sorted(left_out.keys() | recorded):
+        has, says = left_out.get(path, set()), recorded.get(path, set())
+        found += [f"initialiser {path}: leaves out {name}, and the lock does not say so" for name in sorted(has - says)]
+        found += [f"initialiser {path}: does not leave out {name}, and the lock says so" for name in sorted(says - has)]
+    return found
 
 
 def read_patch(lock: dict, lock_path: Path, table: tuple[str, ...], perennial: Path) -> tuple[Path, list[str]]:
@@ -402,10 +437,11 @@ def run(args: argparse.Namespace) -> list[str]:
     get(lock, "generated")
     if args.mode == "consumed":
         perennial = args.project / ".lake/packages/perennial"
+        modules = premise_modules(lock, perennial)
         return (check_project(lock, args.project) + check_generated("consumed", lock, perennial)
                 + [line for name in get(lock, "perennial_patch")
                    for line in check_patched("consumed", patched_files(lock, name), perennial, "to")]
-                + check_premises(lock, perennial))
+                + check_premises(lock, modules) + check_initialisers(lock, args.module, modules))
     if args.mode == "patch":
         old, new = os.environ["PATH"], args.new_tools
         perennial, work = args.perennial.resolve(), args.work.resolve()
@@ -476,6 +512,7 @@ def main() -> int:
                    help="directories, as in PATH, with the Go that builds the program and generators built by it")
     c = modes.add_parser("consumed")
     c.add_argument("--project", type=Path, required=True)
+    c.add_argument("--module", type=Path, required=True, help="the Go module that holds the package")
     args = parser.parse_args()
     os.environ.update(GO_ENV)
     try:
