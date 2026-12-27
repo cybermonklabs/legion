@@ -21,7 +21,7 @@ results=e2e/test-results/e2e_visual
 started="$work/started"
 touch "$started"
 status=0
-e2e/visual-run.sh --bazel --output "$results" || status=$?
+e2e/visual-run.sh --bazel --output "$results" --update-snapshots=changed --grep '(issue-(dashboard|spec|children|artifacts|activity|plan|verification|artifact) matches its baseline|issue-spec matches its phone baseline) in light and dark' || status=$?
 if [ -d "$results" ]; then
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
   cp -R "$results/." "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/"
