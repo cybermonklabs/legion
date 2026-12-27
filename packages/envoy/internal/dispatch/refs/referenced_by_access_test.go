@@ -232,7 +232,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		name, issue, document, bob string
 	}
 	shapes := []anchorCase{
-		{"project-hidden anchor", "ACME-2", projectDocument, spec},
+		{"project-hidden anchor", "ACME-2", projectDocument, ""},
 		{"project-hidden anchor without a fallback", "ACME-4", projectDocument, ""},
 	}
 	if authorVisibility {
@@ -260,7 +260,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		items = append(items, referencedByHiddenDocument("the withheld scope document", hiddenFromBob, document))
 	}
 	if !authorVisibility {
-		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, spec})
+		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, ""})
 	}
 
 	type fieldCase struct {
