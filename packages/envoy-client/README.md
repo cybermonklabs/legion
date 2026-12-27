@@ -2534,7 +2534,7 @@ A not-found refusal reads every ordinary page for its count and nearest-name hin
 The upload name check filters by the stored name and preserves slug-before-name matching.
 A named read prints `version_count` from a summary.
 Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.
-Every project-list read at a cut stays on `/api/v1`.
+A project-list read of `read` or `doc-read` at a cut stays on `/api/v1`.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

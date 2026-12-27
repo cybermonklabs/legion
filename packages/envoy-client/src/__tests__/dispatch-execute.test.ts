@@ -12716,6 +12716,7 @@ describe("executeDispatchTool", () => {
   });
   const notesId = "3f2a9c4e-7b1d-4e8a-9c5f-2d6b1a0e4f73";
   const unlinkedList = "/api/v1/projects/GREF/artifacts?unlinked=true";
+  const liveList = "/api/v2/projects/GREF/artifacts";
   const projectDispatch = (
     documents: readonly Artifact[],
     requests: string[],
@@ -12727,7 +12728,7 @@ describe("executeDispatchTool", () => {
     const answer = (request: URL): Response => {
       if (
         `${request.pathname}${request.search}` === failing ||
-        (failing === unlinkedList && request.pathname === "/api/v2/projects/GREF/artifacts")
+        (failing === liveList && request.pathname === liveList)
       ) {
         return response({ code: "UNAVAILABLE", error: `${failing} failed` }, 503);
       }
@@ -12873,7 +12874,7 @@ describe("executeDispatchTool", () => {
       [],
       {
         retired: [projectDocument("artifact-v1", "plan-v1", "plan v1")],
-        failing: unlinkedList,
+        failing: liveList,
       }
     );
     for (const [reference, id] of [
@@ -12891,7 +12892,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = projectDispatch(
       [projectDocument(slugged, slugged, "notes.md"), projectDocument(named, "brief-md", named)],
       [],
-      { failing: unlinkedList }
+      { failing: liveList }
     );
     for (const id of [slugged, named]) {
       const result = await readDocument({ project: "GREF", artifact: id }, fetchImpl);
@@ -13113,15 +13114,15 @@ describe("executeDispatchTool", () => {
       );
     for (const [args, reference, withFailingList] of [
       [{ project: "GREF", artifact: "plan-v2" }, "plan-v2", "# artifact-v2"],
-      [{ project: "GREF", artifact: "plan v2" }, "plan v2", `${unlinkedList} failed`],
-      [{ project: "GREF", artifact: shapedSlug }, shapedSlug, `${unlinkedList} failed`],
-      [{ project: "GREF", artifact: "artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
+      [{ project: "GREF", artifact: "plan v2" }, "plan v2", `${liveList} failed`],
+      [{ project: "GREF", artifact: shapedSlug }, shapedSlug, `${liveList} failed`],
+      [{ project: "GREF", artifact: "artifact-v2" }, "artifact-v2", `${liveList} failed`],
       [{ ref: "dispatch://GREF/artifact/plan-v2" }, "plan-v2", "# artifact-v2"],
-      [{ ref: "dispatch://GREF/artifact/artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
+      [{ ref: "dispatch://GREF/artifact/artifact-v2" }, "artifact-v2", `${liveList} failed`],
     ] as const) {
       const route = `/api/v1/projects/GREF/artifacts/${encodeURIComponent(reference)}`;
       expect(await outcome(args, route)).toContain(`${route} failed`);
-      expect(await outcome(args, unlinkedList)).toContain(withFailingList);
+      expect(await outcome(args, liveList)).toContain(withFailingList);
     }
   });
 
