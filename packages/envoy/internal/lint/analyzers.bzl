@@ -25,6 +25,7 @@ CODE_RULES = [
     "fencewrite",
     "fencewriter",
     "fixtureimports",
+    "flusherror",
     "formgate",
     "goingauthorrule",
     "headcuts",

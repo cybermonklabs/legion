@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
 	"github.com/sjawhar/envoy/internal/lint/fencewriter"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
+	"github.com/sjawhar/envoy/internal/lint/flusherror"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
@@ -90,6 +91,7 @@ func Analyzers() []*analysis.Analyzer {
 		fencewrite.Analyzer,
 		fencewriter.Analyzer,
 		fixtureimports.Analyzer,
+		flusherror.Analyzer,
 		formgate.Analyzer,
 		goingauthorrule.Analyzer,
 		headcuts.Analyzer,
