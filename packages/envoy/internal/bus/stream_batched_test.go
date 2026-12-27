@@ -360,32 +360,23 @@ func TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTh
 	t.Cleanup(func() { closeClient(t, client) })
 	update := jsAPI("STREAM.UPDATE", Stream)
 	held := proxy.Withhold(update, `"allow_batched":true`)
+	t.Cleanup(held.Release)
 	ended := errors.New("the row's wait for the start ended")
-	ctx, cancel := context.WithTimeoutCause(t.Context(), 5*wait, ended)
-	defer cancel()
-
-	_, err = ensureStreamWithConfig(ctx, slog.Default(), client.JS(), consumerNamesOn(client, client.Connection()), &own, capsAnUnsetStream, atStart)
-
-	if err == nil || !strings.Contains(err.Error(), "update "+Stream) || !errors.Is(err, ended) {
+	ctx, end := context.WithCancelCause(t.Context())
+	defer end(nil)
+	started := make(chan error, 1)
+	go func() {
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), client.JS(), consumerNamesOn(client, client.Connection()), &own, capsAnUnsetStream, atStart)
+		started <- err
+	}()
+	testwait.Until(t, "the update carrying allow_batched sent again after its first went unanswered", func() (int, bool) {
+		sent := held.Count()
+		return sent, sent >= 2
+	})
+	end(ended)
+	if err := testwait.Receive(t, "the start to end with its wait", started); err == nil || !strings.Contains(err.Error(), "update "+Stream) || !errors.Is(err, ended) {
 		t.Fatalf("a start whose update the server never answers = %v, want an error naming the update of %s and the wait's end", err, Stream)
 	}
-	sniffer := testnats.Connect(t, url)
-	t.Cleanup(sniffer.Close)
-	sent, err := sniffer.SubscribeSync(update)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	held.Release()
-	testwait.Until(t, "the start's updates carrying allow_batched, each held back and then released, to reach the server: one sent again after each wait", func() (int, bool) {
-		carrying, _, err := sent.Pending()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return carrying, carrying >= 2
-	})
 }
 
 func TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait(t *testing.T) {

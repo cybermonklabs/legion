@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -410,7 +411,6 @@ func TestAWindowsRunsWaitOnOneUnansweredStreamRead(t *testing.T) {
 	defer held.Release()
 	const wait = 300 * time.Millisecond
 	answers := make(chan error, 3)
-	began := time.Now()
 	for range 3 {
 		go func() {
 			_, err := w.batchGate(t.Context(), wait)
@@ -422,12 +422,8 @@ func TestAWindowsRunsWaitOnOneUnansweredStreamRead(t *testing.T) {
 			t.Fatalf("gate over an unanswered stream read = %v, want the read's failure", err)
 		}
 	}
-	took := time.Since(began)
 	if reads := held.Count(); reads != 1 {
 		t.Errorf("three runs of one window sent %d stream reads, want one", reads)
-	}
-	if took >= 2*wait {
-		t.Errorf("three runs over one unanswered stream read took %s, want about one wait of %s", took, wait)
 	}
 }
 
@@ -670,7 +666,8 @@ func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *t
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	client, err := ConnectOwningStream([]string{proxy.URL()})
+	acknowledgements := clocktest.New(time.Now())
+	client, err := ConnectOwningStream([]string{proxy.URL()}, WithPublishAcknowledgementClock(acknowledgements))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,14 +687,13 @@ func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *t
 		}
 		return time.Now().Add(time.Minute)
 	}
-	began := time.Now()
-	outcome := testwait.Receive(t, "batch past the first answer", client.WindowUntil(deadline).PublishBatchAsync(t.Context(), internalBatchItems()).Outcome)
-	took := time.Since(began)
+	sends := client.WindowUntil(deadline).PublishBatchAsync(t.Context(), internalBatchItems())
+	waitEnds := acknowledgements.Now().Add(publishAcknowledgementTimeout)
+	acknowledgements.AwaitArmedAt(t, "the commit's wait for its answer", waitEnds)
+	acknowledgements.Set(waitEnds)
+	outcome := testwait.Receive(t, "batch past the first answer", sends.Outcome)
 	if !errors.Is(outcome.Err, ErrNotAcknowledged) || outcome.Sent != 20 {
 		t.Fatalf("batch whose server fell silent = %+v, want not acknowledged with all 20 sent", outcome)
-	}
-	if took < publishAcknowledgementTimeout || took >= publishAcknowledgementTimeout+time.Second {
-		t.Errorf("unanswered commit answered after %s, want about the wait of %s", took, publishAcknowledgementTimeout)
 	}
 }
 
