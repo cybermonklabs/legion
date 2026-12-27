@@ -321,6 +321,7 @@ For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
 A record that an earlier listener wrote can lack part of its run census.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
+A queued or running run there holds the settlement unless those rules replace it, as in a complete record.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
 A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.

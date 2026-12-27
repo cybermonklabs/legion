@@ -14,7 +14,8 @@ body: |-
   A commit recorded under two spellings of its repository's name reports the runs of
   both records and waits for a run that either still runs, unless that record has
   overflowed. When one of them expires, a run that only it held keeps that part, and
-  stays reported as unresolved with its result.
+  stays reported as unresolved with its result, also where another listener found it
+  while a settlement was going out.
   Settlements name the runs that others replaced in superseded_run_ids. A head whose
   completed suite has no run count from GitHub waits for one, held as "suite's run
   count unknown". A webhook-owned head asks for it through the held-head backoff

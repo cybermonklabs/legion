@@ -662,7 +662,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", sha))
 		return publishUnread
 	}
-	sized, sum := state, SummaryOf(state)
+	read, sum := state, SummaryOf(state)
 	state.Others, state.SettledDigest, state.SettledUnheld = report.others, "", report.unheld
 	if shared {
 		if report.waits {
@@ -686,7 +686,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
-	err = publicationBound(key, env, state)
+	err = publicationBound(key, env, read, state)
 	if err == nil {
 		err = pub.Publish(env)
 	}
@@ -697,7 +697,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if err := store.markOverflowed(key, sized); err != nil {
+			if err := store.markOverflowed(key, read); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
@@ -722,7 +722,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
 	)
-	marked, err := store.MarkSettled(key, state)
+	marked, err := store.MarkSettled(key, read, state)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 		return publishEnded

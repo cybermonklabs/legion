@@ -30,11 +30,13 @@ The three share one module, which pins their dependency versions, and one image;
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
 
 - An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
-  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement like any other.
-  The records a head has under different spellings of its repository's name are one body of evidence for the run-level report: each record's settlement folds in the runs, suites and workflow facts of the others, waits for a run that any of them that has not overflowed still runs, and is incomplete while the census of any is, or while one of them cannot be read or has overflowed.
+  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced, as in a whole census, though its settlement still names no run as replaced.
+
+- The records a head has under different spellings of its repository's name are one body of evidence for the run-level report: each record's settlement folds in the runs, suites and workflow facts of the others, waits for a run that any of them that has not overflowed still runs, and is incomplete while the census of any is, or while one of them cannot be read or has overflowed.
   Name-level fields and the snapshot stay the record's own, and one that settled as incomplete for the sake of another settles again once that census is whole.
   Each record keeps what the others were seen to hold beyond it (`State.Others`), written at each review of the head and not only when it settles, because a record expires on its own and its loss shows neither that a run ended nor that it was replaced.
   That evidence stays apart from the fields that earlier builds, the hash and the readiness rule read, and joins every later report as a present record would: a kept queued or running run still holds the head, also after a restart, and a kept run that no present record holds is unresolved until one holds it again or the projection replaces it.
+  Nothing fences two listeners from one record, so a review and the mark of a published settlement each keep what another write added since their read, and the commit settles again where that changes its report.
   The loss of a record therefore settles nothing by itself; where that record was damaged, incomplete or overflowed, its runs were never all known, so the head's own census becomes incomplete.
   A record without room for that evidence overflows, as one past any other bound does, and nothing is dropped to make it fit.
   No write grows a record past 384 KiB (`maxRecordBytes`).
@@ -43,7 +45,7 @@ The three share one module, which pins their dependency versions, and one image;
   A refused write stops the head only at the record it was refused for, since a newer record may fit: the stop is part of that write, or compares the whole record that was read.
   The summary loop makes no pass until its copy of the bucket has loaded, nor while that copy is too stale to serve, since a head read beside records that are not in it would be reported without them.
   Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into the record it was asked for and every other record of the head that has not overflowed, the incomplete ones last, so a write that fails leaves the listing owed.
-  Each record that listing completes says so (`State.Listed`): a record made anew under the same key does not, so another record's doubt about the lost one stands until a listing answers it.
+  Each record counts the listings that completed it or answered a doubt in it (`State.Listed`): a record made anew under the same key counts none, so another record's doubt about the lost one stands until a listing answers it, and a report built before that listing does not bring that doubt back.
   A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement or when the incomplete member is an unmarked case alias.
   Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
   Complete heads and standalone unmarked records owe no completeness read; verification stops and retry deadlines still apply.

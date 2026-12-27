@@ -368,13 +368,13 @@ func envelopeSize(env contracts.Envelope) (int, error) {
 	return len(data), err
 }
 
-func publicationBound(key string, env contracts.Envelope, published State) error {
+func publicationBound(key string, env contracts.Envelope, read, published State) error {
 	size, err := envelopeSize(env)
 	if err != nil {
 		return err
 	}
-	settled := published
-	settled.settle(published)
+	settled := read
+	settled.settle(read, published)
 	record, err := encodeRecord(&settled)
 	if err != nil {
 		return err

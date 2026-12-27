@@ -251,7 +251,7 @@ type State struct {
 	Claim            *SettlementClaim             `json:"claim,omitempty"`
 	Runs             map[string][]Check           `json:"runs,omitempty"`
 	RunsWhole        bool                         `json:"runs_whole,omitempty"`
-	Listed           bool                         `json:"listed,omitempty"`
+	Listed           uint64                       `json:"listed,omitempty"`
 	SuiteFacts       map[string]SuiteFacts        `json:"suite_facts,omitempty"`
 	JobAttempts      map[checkRunID]int           `json:"job_attempts,omitempty"`
 	DroppedRuns      map[string][]checkRunID      `json:"dropped_runs,omitempty"`
@@ -2878,8 +2878,8 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
 // belongs to another holder, it leaves the record unchanged. An observation that re-armed the
 // record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
-// fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
+// fact that the obsolete snapshot emitted. published is the record the settlement was built from,
+// whose Generation is the claim's. A verified claim establishes SettledHash.
 // A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
@@ -2887,24 +2887,29 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // published's Others, SettledDigest and SettledUnheld are what the head's other records held in the
 // settlement, a digest of what it reported, and the runs it reported that no record held any more
 // (headReport), so a later change to one, or the return of such a run, settles this record again
-// (reviewHead). The loss of a record is neither. Where a write enlarged the record since that read, so that
-// the mark would leave it past its bound, the head is stopped instead (editOrStop), and the answer is false.
-func (s *Store) MarkSettled(key string, published State) (bool, error) {
+// (reviewHead). The loss of a record is neither. read is the record as that read found it: where another
+// write changed that evidence since, the mark keeps both (State.keepEvidence), and the digest of what was published lets
+// the next review settle the record again if its report differs. Where a write enlarged the record since that read, so
+// that the mark would leave it past its bound, the head is stopped instead (editOrStop), and the answer is false.
+func (s *Store) MarkSettled(key string, read, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.editOrStop(key, func(state *State) bool {
 		return state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt)
-	}, func(state *State) { state.settle(published) })
+	}, func(state *State) { state.settle(read, published) })
 	return marked, err
 }
 
-func (s *State) settle(published State) {
+func (s *State) settle(read, published State) {
 	s.EmittedCount++
+	digest := published.SettledDigest
+	if s.keepEvidence(read, published.Others, published.RunsWhole) {
+		digest = cmp.Or(digest, reportAlone(published).digest)
+	}
 	if s.Generation == published.Generation && s.Claim.Hash == s.Hash() {
-		s.SettledEmitted, s.Others, s.RunsWhole = true, published.Others, s.RunsWhole && published.RunsWhole
-		s.SettledDigest, s.SettledUnheld = published.SettledDigest, published.SettledUnheld
+		s.SettledEmitted, s.SettledDigest, s.SettledUnheld = true, digest, published.SettledUnheld
 		if s.Claim.Verify || s.resettles(s.Claim.Hash) {
 			s.verifiedAt(s.Claim.Hash)
 		} else {

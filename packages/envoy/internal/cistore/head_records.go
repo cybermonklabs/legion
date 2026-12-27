@@ -162,6 +162,53 @@ func (o *OtherRecords) known(stillUnknown map[string]bool) *OtherRecords {
 	return &left
 }
 
+// keepEvidence writes into the record what a report built from an older read of it (read) found of the head's other
+// records, and says whether another write changed that evidence since: then the record keeps both. A whole listing since
+// that read (State.Listed) answered the doubts that the record held then, but for those it left there because it could
+// not read or complete their records. A doubt that the report found first is none of those, and one gone without a listing
+// was dropped by a write of an earlier build, which does not know the field: both are kept.
+func (s *State) keepEvidence(read State, others *OtherRecords, runsWhole bool) (changed bool) {
+	changed = s.RunsWhole != read.RunsWhole || !s.Others.equal(read.Others)
+	answered := s.Listed > read.Listed
+	if answered && others != nil && read.Others != nil {
+		unanswered := *others
+		unanswered.Partial = slices.DeleteFunc(slices.Clone(others.Partial), func(key string) bool { return slices.Contains(read.Others.Partial, key) })
+		others = &unanswered
+	}
+	if changed || s.Generation != read.Generation {
+		s.Others = s.Others.with(others, *s)
+	} else {
+		s.Others = others
+	}
+	if !answered {
+		s.RunsWhole = s.RunsWhole && runsWhole
+	}
+	return changed
+}
+
+func (o *OtherRecords) with(others *OtherRecords, own State) *OtherRecords {
+	live, stopped := o.states(own)
+	moreLive, moreStopped := others.states(own)
+	var partial []string
+	for _, records := range []*OtherRecords{o, others} {
+		if records != nil {
+			partial = append(partial, records.Partial...)
+		}
+	}
+	slices.Sort(partial)
+	_, both := foldOthers(withLooseRuns(own), slices.Compact(partial), append(live, moreLive...), append(stopped, moreStopped...))
+	return both
+}
+
+func foldOthers(self State, partial []string, live, stopped []State) (running State, others *OtherRecords) {
+	running = MergeStates(append([]State{self}, live...)...)
+	rest := OtherRecords{Partial: partial, Live: beyond(self, live), Stopped: beyond(running, stopped)}
+	if len(partial) == 0 && rest.Live.IsZero() && rest.Stopped.IsZero() {
+		return running, nil
+	}
+	return running, &rest
+}
+
 func (o *OtherRecords) equal(other *OtherRecords) bool {
 	a, errA := json.Marshal(o)
 	b, errB := json.Marshal(other)
@@ -295,7 +342,7 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 		}
 		if !st.RunsWhole || st.Overflowed {
 			partial = append(partial, sibling)
-		} else if slices.Contains(told, sibling) && !st.Listed {
+		} else if slices.Contains(told, sibling) && st.Listed == 0 {
 			self.RunsWhole = false
 		}
 		theirs, theirStopped := st.Others.states(own)
@@ -314,10 +361,8 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 	}
 	live, stopped = append(live, remembered...), append(stopped, overflowed...)
 	report.runsWhole = self.RunsWhole
-	running := MergeStates(append([]State{self}, live...)...)
-	if rest := (OtherRecords{Partial: partial, Live: beyond(self, live), Stopped: beyond(running, stopped)}); len(partial) > 0 || !rest.Live.IsZero() || !rest.Stopped.IsZero() {
-		report.others = &rest
-	}
+	running, others := foldOthers(self, partial, live, stopped)
+	report.others = others
 	gaps := membershipGaps(running, s.verdictApp)
 	report.waits, report.owesCount = waitsOnAnEnd(running) || len(gaps) > 0, owesCount(running, s.verdictApp, gaps)
 	report.state = MergeStates(append([]State{running}, stopped...)...)
@@ -389,11 +434,10 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 	if !news && report.runsWhole == own.RunsWhole && report.others.equal(own.Others) {
 		return nil
 	}
-	_, _, err = s.editOrStop(key, func(st *State) bool {
-		return st.SettledEmitted == own.SettledEmitted && st.Generation == own.Generation && !st.Overflowed
-	}, func(st *State) {
-		st.Others, st.RunsWhole = report.others, st.RunsWhole && report.runsWhole
-		if news {
+	_, _, err = s.editOrStop(key, func(st *State) bool { return !st.Overflowed }, func(st *State) {
+		judged := st.SettledEmitted == own.SettledEmitted && st.Generation == own.Generation
+		st.keepEvidence(own, report.others, report.runsWhole)
+		if news && judged {
 			rearm(st)
 			st.LastEventAt = s.clock.Now().UnixMilli()
 		}
@@ -464,15 +508,18 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 		known = MergeStates(records...)
 	}
 	fold := s.marked(byRead, func(st *State) bool {
-		changed := takeFacts(st, known)
+		changed, answered := takeFacts(st, known), false
 		if others := st.Others.known(stillUnknown); !others.equal(st.Others) {
-			st.Others, changed = others, true
+			st.Others, answered = others, true
 			bumpGeneration(st)
 		}
 		if !st.RunsWhole {
-			st.RunsWhole, st.Listed, st.SettledEmitted = true, true, false
+			st.RunsWhole, st.SettledEmitted, answered = true, false, true
 			bumpGeneration(st)
 			st.LastEventAt = s.clock.Now().UnixMilli()
+		}
+		if answered {
+			st.Listed++
 			changed = true
 		}
 		for _, run := range listing.Runs {

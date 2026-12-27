@@ -736,6 +736,13 @@ func TestMissingWorkflowSourceAndAttemptFactsRepublishWhenResolved(t *testing.T)
 			if unknown.RunCounts.Unresolved != 2 || unknown.RunCounts.Failed != 0 || unknown.RunCounts.Passed != 0 {
 				t.Fatalf("missing %s treated unresolved evidence as an outcome: %+v", missing, unknown.RunCounts)
 			}
+			for i, want := range []CheckRunDetail{{ID: 101, Conclusion: "failure", CheckSuiteID: "501"}, {ID: 102, Conclusion: "success", CheckSuiteID: secondSuite}} {
+				got := unknown.CheckRunDetails[i]
+				if got.ID != want.ID || got.Name != "test" || got.AppID != 15368 || got.CheckSuiteID != want.CheckSuiteID ||
+					got.Status != "completed" || got.Conclusion != want.Conclusion || got.Disposition != dispositionUnresolved {
+					t.Fatalf("missing %s lists run %d as %+v, want its own App, suite %s and %s, unresolved", missing, want.ID, got, want.CheckSuiteID, want.Conclusion)
+				}
+			}
 			before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 			recordWorkflowDelivery(t, r, h, "501", "experiment-tests", 701, 1)
 			if secondSuite != "501" {
@@ -901,11 +908,14 @@ func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
 		runs[i] = reportingCheck(checkRunID(1000+i), "501", "success", "2026-12-18T21:55:12Z", 1)
 		runs[i].Name = name
 	}
-	runs[0].Conclusion = "failure"
+	runs[len(runs)-1].Conclusion = "failure"
 	st := reportingState(runs...)
 	sum := SummaryOf(st)
 	if len(sum.CheckRunDetails) != len(runs) || sum.RunCounts.Failed != 1 || sum.RunCounts.Passed != len(runs)-1 {
 		t.Fatalf("an oversized settlement lists %d of %d runs with counts %+v", len(sum.CheckRunDetails), len(runs), sum.RunCounts)
+	}
+	if last := sum.CheckRunDetails[len(runs)-1]; last.ID != uint64(1000+len(runs)-1) || last.Conclusion != "failure" {
+		t.Fatalf("an oversized settlement ends with %+v, want its one failure", last)
 	}
 	size, err := settlementSize(st)
 	if err != nil {
@@ -913,6 +923,25 @@ func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
 	}
 	if err := settlementRefusal("head", size); !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("a settlement of %d bytes listing every run was not refused: %v", size, err)
+	}
+}
+
+func TestAPublishedSettlementListsTheFailureAfterEveryPass(t *testing.T) {
+	r, h := newMissedRig(t), missedHead(99)
+	const passed = 101
+	for i := range passed {
+		r.record(appRun(h, fmt.Sprintf("pass-%03d", i), uint64(1000+i), "success"))
+	}
+	r.record(appRun(h, "zz-failure", 9999, "failure"))
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("published %d settlements, want 1", got)
+	}
+	sum := r.settled()
+	if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: passed, Failed: 1}) || len(sum.CheckRunDetails) != passed+1 || len(sum.FailingChecks) != 1 {
+		t.Fatalf("the settlement lists %d runs, counts %+v and links %+v, want %d passes and the failure", len(sum.CheckRunDetails), sum.RunCounts, sum.FailingChecks, passed)
+	}
+	if last := sum.CheckRunDetails[passed]; last.ID != 9999 || last.Name != "zz-failure" || last.Conclusion != "failure" {
+		t.Fatalf("the settlement's last run is %+v, want run 9999's failure", last)
 	}
 }
 
@@ -1300,6 +1329,32 @@ func TestAnIncompleteRunCensusPublishesUnresolvedRunsUntilHeadRecovery(t *testin
 				t.Fatalf("unchanged recovery facts rearmed publication: before %+v after %+v", settled, again)
 			}
 		})
+	}
+}
+
+func TestAListingThatAnswersADoubtFencesObsoleteClaims(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	publish := r.claimed(h)
+	if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others == nil || !held.RunsWhole {
+		t.Fatalf("the claimed record holds %+v, whole %t, want the other record's doubt alone, or the case tests nothing", held.Others, held.RunsWhole)
+	}
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{passedAppRun(h)}}); err != nil {
+		t.Fatal(err)
+	}
+	publish()
+	if got := r.pub.count(); got != 0 {
+		t.Fatalf("a claim taken before the listing answered the doubt published %d settlements, want none", got)
+	}
+	for range 3 {
+		awaitRowAtStored(t, r.store, h)
+		r.settle(h)
+	}
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("after the listing the head settled as %+v, want it complete", sum.RunCounts)
 	}
 }
 
@@ -2569,6 +2624,412 @@ func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
 	}
 }
 
+func TestEvidenceFoundDuringAPublicationOutlivesItsMark(t *testing.T) {
+	failed := func(run CheckRunDetail) bool {
+		return run.ID == 101 && run.Conclusion == "failure" && run.Disposition == dispositionUnresolved
+	}
+	for _, tc := range []struct {
+		name    string
+		earlier bool
+		sibling func(*State)
+		want    RunCounts
+	}{
+		{"a failure, as the head first settles", false, nil, RunCounts{Passed: 1, Unresolved: 1}},
+		{"a failure, as the head settles again", true, nil, RunCounts{Passed: 2, Unresolved: 1}},
+		{"a record whose runs were not all known", false, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() }, RunCounts{Unresolved: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			if tc.earlier {
+				r.settle(h)
+				r.record(appRun(h, "lint", 104, "success"))
+			}
+			publish := r.claimed(h)
+			r.pub.beforePublish = func() {
+				r.pub.beforePublish = nil
+				other, _ := siblingOf(t, r, tc.sibling)
+				row, _ := r.store.cached(h.key())
+				if err := r.store.reviewHead(h.key(), row); err != nil {
+					t.Fatal(err)
+				}
+				if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others == nil || held.Claim == nil {
+					t.Fatalf("the review left the claimed record with %+v and claim %+v, so the case tests nothing", held.Others, held.Claim)
+				}
+				r.loseRecord(other)
+			}
+			publish()
+			sent := r.pub.count()
+			told := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+			if told.RunCounts.Unresolved != 0 {
+				t.Fatalf("the settlement built before the review reports %+v, so the case tests nothing", told.RunCounts)
+			}
+			for range 3 {
+				awaitRowAtStored(t, r.store, h)
+				r.settle(h)
+			}
+			after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+			if r.pub.count() != sent+1 || after.Generation <= told.Generation || !reflect.DeepEqual(after.RunCounts, &tc.want) ||
+				tc.sibling == nil && !slices.ContainsFunc(after.CheckRunDetails, failed) {
+				t.Fatalf("after the publication %d more settlements report %+v with %+v, want one that reports %+v", r.pub.count()-sent, after.RunCounts, after.CheckRunDetails, tc.want)
+			}
+			r.record(appRun(h, "other", 103, "success"))
+			r.settle(h)
+			if next := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; r.pub.count() != sent+2 || next.RunCounts.Unresolved == 0 || tc.sibling == nil && !slices.ContainsFunc(next.CheckRunDetails, failed) {
+				t.Fatalf("the head's next own result reports %+v with %+v, want what the review found still in it", next.RunCounts, next.CheckRunDetails)
+			}
+		})
+	}
+	t.Run("what the settlement reported, where the record moves on", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		other, _ := siblingOf(t, r, nil)
+		publish := r.claimed(h)
+		r.pub.beforePublish = func() {
+			r.pub.beforePublish = nil
+			r.record(appRun(h, "other", 103, "success"))
+		}
+		publish()
+		if told := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(told.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+			t.Fatalf("the settlement reports %+v, want the failure the other record holds", told.RunCounts)
+		}
+		r.loseRecord(other)
+		awaitRowAtStored(t, r.store, h)
+		r.settle(h)
+		if next := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(next.RunCounts, &RunCounts{Passed: 2, Unresolved: 1}) || !slices.ContainsFunc(next.CheckRunDetails, failed) {
+			t.Fatalf("the settlement after it reports %+v with %+v, want the failure it told still in it", next.RunCounts, next.CheckRunDetails)
+		}
+	})
+	settledAgain := func(t *testing.T, r *missedRig, h head, publish func(), during func(), want RunCounts) {
+		t.Helper()
+		r.pub.beforePublish = func() {
+			r.pub.beforePublish = nil
+			during()
+		}
+		publish()
+		told := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+		for range 3 {
+			awaitRowAtStored(t, r.store, h)
+			r.settle(h)
+		}
+		if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; after.Generation <= told.Generation || !reflect.DeepEqual(after.RunCounts, &want) {
+			t.Fatalf("after a settlement of %+v the head last settled as %+v, want one more of %+v", told.RunCounts, after.RunCounts, want)
+		}
+	}
+	t.Run("the doubt a lost record left, where the record moves on", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		other, _ := siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		awaitRowAtStored(t, r.store, h)
+		publish := r.claimed(h)
+		r.expireRecord(other)
+		settledAgain(t, r, h, publish, func() { r.record(appRun(h, "other", 103, "success")) }, RunCounts{Unresolved: 2})
+	})
+	t.Run("what the settlement doubted, beside what a review found", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		doubted, _ := siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+		settledAgain(t, r, h, r.claimed(h), func() {
+			r.loseRecord(doubted)
+			found, _ := siblingOf(t, r, nil)
+			row, _ := r.store.cached(h.key())
+			if err := r.store.reviewHead(h.key(), row); err != nil {
+				t.Fatal(err)
+			}
+			if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others == nil || len(held.Others.Partial) != 0 || !held.RunsWhole {
+				t.Fatalf("the review left %+v, whole %t, want the failure alone, or the case tests nothing", held.Others, held.RunsWhole)
+			}
+			r.loseRecord(found)
+		}, RunCounts{Unresolved: 2})
+	})
+	t.Run("the runs an earlier build's write dropped", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		settledAgain(t, r, h, r.claimed(h), func() { rewriteAsEarlierBuild(t, r.store, func(*State) {}) }, RunCounts{Unresolved: 1})
+	})
+	for _, tc := range []struct {
+		name        string
+		gone, moves bool
+		want        RunCounts
+	}{
+		{"a doubt that an earlier build's write dropped", false, false, RunCounts{Unresolved: 1}},
+		{"a doubt that an earlier build's new run dropped", false, true, RunCounts{Unresolved: 2}},
+		{"the doubt of a lost record that an earlier build's new run dropped", true, true, RunCounts{Unresolved: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			other, _ := siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			publish := r.claimed(h)
+			if tc.gone {
+				r.expireRecord(other)
+			}
+			r.pub.beforePublish = func() {
+				r.pub.beforePublish = nil
+				if tc.moves {
+					r.record(appRun(h, "other", 103, "success"))
+				}
+				if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others == nil || len(held.Others.Partial) != 1 || !held.RunsWhole {
+					t.Fatalf("the claimed record holds %+v, whole %t, want the other record's doubt, or the case tests nothing", held.Others, held.RunsWhole)
+				}
+				r.put(h, func(st *State) { st.Others = nil })
+			}
+			publish()
+			if !tc.gone {
+				r.loseRecord(other)
+			}
+			for range 3 {
+				awaitRowAtStored(t, r.store, h)
+				r.settle(h)
+			}
+			if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(after.RunCounts, &tc.want) {
+				t.Fatalf("after an earlier build's write and the loss of a record whose runs were not all known the head settled as %+v, want it incomplete", after.RunCounts)
+			}
+		})
+	}
+	list := func(t *testing.T, r *missedRig, h head, runs ...contracts.CIObservation) {
+		t.Helper()
+		if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: runs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("a doubt that a listing answered once its record was gone", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		other, _ := siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		settledAgain(t, r, h, r.claimed(h), func() {
+			r.expireRecord(other)
+			list(t, r, h, passedAppRun(h))
+		}, RunCounts{Passed: 1})
+	})
+	for _, tc := range []struct {
+		name  string
+		noted bool
+	}{{"a damaged record that the listing passed over", true}, {"a damaged record that the settlement saw first and the listing passed over", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			damaged := Key("EXAMPLE-ORG", "EXAMPLE-REPO", h.number, h.sha)
+			damage := func() {
+				if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`)); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Until(t, "the copy to note the damaged record", func() (int, bool) {
+					n := len(r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}))
+					return n, n == 2
+				})
+			}
+			if tc.noted {
+				damage()
+			}
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			publish := r.claimed(h)
+			if !tc.noted {
+				damage()
+			}
+			settledAgain(t, r, h, publish, func() {
+				list(t, r, h, passedAppRun(h))
+				if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), damaged); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Until(t, "the copy to drop the damaged record", func() (int, bool) {
+					n := len(r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}))
+					return n, n == 1
+				})
+			}, RunCounts{Unresolved: 1})
+		})
+	}
+	t.Run("a listing that completed the record itself", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		r.put(h, func(st *State) { st.RunsWhole = false })
+		siblingOf(t, r, func(st *State) { st.Checks = sameAppCheck() })
+		settledAgain(t, r, h, r.claimed(h), func() {
+			list(t, r, h, passedAppRun(h))
+		}, RunCounts{Passed: 1})
+	})
+	t.Run("a review that finds no other result leaves it settled", func(t *testing.T) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		publish := r.claimed(h)
+		r.pub.beforePublish = func() {
+			r.pub.beforePublish = nil
+			siblingOf(t, r, func(st *State) {
+				st.Checks, st.SuiteFacts = sameAppCheck(), map[string]SuiteFacts{"777": {Name: "ci", Path: ".github/workflows/ci.yaml", Event: "push", RunID: "701"}}
+			})
+			row, _ := r.store.cached(h.key())
+			if err := r.store.reviewHead(h.key(), row); err != nil {
+				t.Fatal(err)
+			}
+			if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others == nil {
+				t.Fatal("the review wrote nothing, so the case tests nothing")
+			}
+		}
+		publish()
+		for range 3 {
+			awaitRowAtStored(t, r.store, h)
+			r.settle(h)
+		}
+		own := func() (count int) {
+			for _, env := range r.pub.all() {
+				if strings.Contains(env.Payload, `"repo":"`+h.owner+"/"+h.repo+`"`) {
+					count++
+				}
+			}
+			return count
+		}
+		if got, st := own(), getState(t, r.store, h.owner, h.repo, h.number, h.sha); got != 1 || !st.SettledEmitted {
+			t.Fatalf("a review that found no other result left %d settlements and the head settled %t, want one", got, st.SettledEmitted)
+		}
+	})
+}
+
+type hookedLeaderKV struct {
+	nats.KeyValue
+	kv     bus.KeyValue
+	before func(key string)
+}
+
+func (k hookedLeaderKV) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	k.before(key)
+	return k.kv.NewestFromLeader(ctx, key)
+}
+
+func TestOverlappingReviewsKeepWhatEachFound(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	other, _ := siblingOf(t, r, func(st *State) { st.Checks = sameAppCheck() })
+	otherKey := Key(other.Owner, other.Repo, other.Number, other.SHA)
+	awaitRowAtStored(t, r.store, h)
+	row, _ := r.store.cached(h.key())
+	base, overlapped := r.store.kv, false
+	r.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(hookedLeaderKV{base().Legacy(), base(), func(key string) {
+			if key != otherKey || overlapped {
+				return
+			}
+			overlapped, r.store.kv = true, base
+			third := other
+			third.Owner, third.Repo = "EXAMPLE-ORG", "EXAMPLE-REPO"
+			third.Checks = map[string]Check{"lint": {Name: "lint", CheckRunID: 201, AppID: "57789", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:35:00Z"}}
+			raw, err := json.Marshal(third)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), Key(third.Owner, third.Repo, third.Number, third.SHA), raw); err != nil {
+				t.Fatal(err)
+			}
+			awaitRowAtStored(t, r.store, head{third.Owner, third.Repo, third.Number, third.SHA})
+			if err := r.store.reviewHead(h.key(), row); err != nil {
+				t.Fatal(err)
+			}
+			r.loseRecord(third)
+			siblingOf(t, r, func(st *State) { st.Others = nil })
+		}}, base().WatchHandle(), base().Streams())
+	}
+	err := r.store.reviewHead(h.key(), row)
+	r.store.kv = base
+	if err != nil || !overlapped {
+		t.Fatalf("the reviews overlapped %t: %v", overlapped, err)
+	}
+	r.loseRecord(other)
+	for range 2 {
+		awaitRowAtStored(t, r.store, h)
+		r.settle(h)
+	}
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Unresolved: 2}) {
+		t.Fatalf("two reviews that overlapped left a settlement of %+v with %+v, want the failure that each found", sum.RunCounts, sum.CheckRunDetails)
+	}
+}
+
+func TestAReviewKeepsNoRunThatTheRecordHasGained(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	other, _ := siblingOf(t, r, nil)
+	otherKey := Key(other.Owner, other.Repo, other.Number, other.SHA)
+	awaitRowAtStored(t, r.store, h)
+	row, _ := r.store.cached(h.key())
+	base, gained := r.store.kv, false
+	r.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(hookedLeaderKV{base().Legacy(), base(), func(key string) {
+			if key == otherKey && !gained {
+				gained, r.store.kv = true, base
+				run := appRun(h, "test", 101, "failure")
+				run.AppID, run.ObservedAt = "57789", "2026-11-19T15:35:00Z"
+				r.record(run)
+			}
+		}}, base().WatchHandle(), base().Streams())
+	}
+	err := r.store.reviewHead(h.key(), row)
+	r.store.kv = base
+	if err != nil || !gained {
+		t.Fatalf("the record gained the run during the review %t: %v", gained, err)
+	}
+	if held := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held.Others != nil {
+		t.Fatalf("the record holds run 101 itself and beside it %+v, which counts it twice against its bound", held.Others)
+	}
+}
+
+func TestAReviewKeepsWhatItFoundOfARecordThatMovedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		moves func(*missedRig, head, func())
+		want  RunCounts
+	}{
+		{"with a run of its own", func(r *missedRig, h head, _ func()) { r.record(appRun(h, "other", 103, "success")) }, RunCounts{Passed: 2, Unresolved: 1}},
+		{"as it settled", func(_ *missedRig, _ head, publish func()) { publish() }, RunCounts{Passed: 1, Unresolved: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			other, _ := siblingOf(t, r, func(st *State) { st.Checks = sameAppCheck() })
+			otherKey := Key(other.Owner, other.Repo, other.Number, other.SHA)
+			publish := r.claimed(h)
+			row, _ := r.store.cached(h.key())
+			base, moved := r.store.kv, false
+			r.store.kv = func() bus.KeyValue {
+				return bus.NewKeyValue(hookedLeaderKV{base().Legacy(), base(), func(key string) {
+					if key == otherKey && !moved {
+						moved, r.store.kv = true, base
+						tc.moves(r, h, publish)
+						siblingOf(t, r, nil)
+					}
+				}}, base().WatchHandle(), base().Streams())
+			}
+			err := r.store.reviewHead(h.key(), row)
+			r.store.kv = base
+			if err != nil || !moved {
+				t.Fatalf("the record moved on during the review %t: %v", moved, err)
+			}
+			r.loseRecord(other)
+			for range 3 {
+				awaitRowAtStored(t, r.store, h)
+				r.settle(h)
+			}
+			if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &tc.want) {
+				t.Fatalf("the head last settled as %+v with %+v, want %+v with the failure the review read", sum.RunCounts, sum.CheckRunDetails, tc.want)
+			}
+		})
+	}
+}
+
 func TestAReviewThatLearnsNothingWritesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2769,6 +3230,22 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 			reviewAt(t, r, h.key(), h.key())
 			r.through(t, list)
 		}},
+		{"begun before it with a record that goes, and written after it", h, true, func(t *testing.T, r *missedRig, list func() error) {
+			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			other, _ := siblingOf(t, r, func(st *State) {
+				st.RunsWhole, st.Others = false, nil
+				st.Checks = map[string]Check{"lint": {Name: "lint", CheckRunID: 103, AppID: "271000", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T15:36:00Z"}}
+			})
+			r.store.casHook = func(string) {
+				r.store.casHook = nil
+				r.expireRecord(other)
+				if err := list(); err != nil {
+					t.Error(err)
+				}
+			}
+			r.through(t, func() error { return review(r, h.key()) })
+		}},
 		{"begun before it and written after it", h, false, func(t *testing.T, r *missedRig, list func() error) {
 			remake(t, r)
 			r.store.casHook = func(string) {
@@ -2853,7 +3330,7 @@ func TestAListingLeavesAnOverflowedRecordUnknown(t *testing.T) {
 }
 
 func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
-	settle := func(t *testing.T, pad int, late bool) (published int, size int, left State) {
+	settle := func(t *testing.T, pad int, late func(*missedRig, head, State)) (published int, size int, left State) {
 		r := newMissedRig(t)
 		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 		r.record(passedAppRun(h))
@@ -2862,20 +3339,14 @@ func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
 			run.URL = "https://example.test/" + strings.Repeat("x", pad)
 			st.Checks["test"] = run
 		})
-		siblingOf(t, r, func(st *State) {
+		other, _ := siblingOf(t, r, func(st *State) {
 			run := st.Checks["test"]
 			run.URL = "https://example.test/" + strings.Repeat("y", 2000)
 			st.Checks["test"] = run
 		})
 		publish := r.claimed(h)
-		if late {
-			r.pub.beforePublish = func() {
-				before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-				recordWorkflowDelivery(t, r, h, "777", "ci", 701, 1)
-				if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Overflowed || after.Generation != before.Generation || len(after.SuiteFacts) != 1 {
-					t.Errorf("the late workflow facts left the claimed record %+v, want them kept at its generation", after)
-				}
-			}
+		if late != nil {
+			r.pub.beforePublish = func() { late(r, h, other) }
 		}
 		publish()
 		entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
@@ -2886,20 +3357,46 @@ func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
 	}
 	room := 0
 	t.Run("the size its settlement leaves", func(t *testing.T) {
-		_, small, _ := settle(t, 0, false)
+		_, small, _ := settle(t, 0, nil)
 		room = maxEvidenceBytes - small
 	})
 	t.Run("at its bound", func(t *testing.T) {
-		if published, size, left := settle(t, room, false); published != 1 || size != maxEvidenceBytes || !left.SettledEmitted {
+		if published, size, left := settle(t, room, nil); published != 1 || size != maxEvidenceBytes || !left.SettledEmitted {
 			t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxEvidenceBytes, published, left.SettledEmitted)
 		}
 	})
-	t.Run("grown as its settlement goes out", func(t *testing.T) {
-		if published, size, left := settle(t, room, true); published != 1 || size > maxEvidenceBytes || left.SettledEmitted || !left.Overflowed || left.Claim == nil {
-			t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound with its claim",
-				size, maxEvidenceBytes, published, left.SettledEmitted, left.Overflowed)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		late func(*missedRig, head, State)
+	}{
+		{"grown by its own facts as its settlement goes out", func(r *missedRig, h head, _ State) {
+			before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			recordWorkflowDelivery(t, r, h, "777", "ci", 701, 1)
+			if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Overflowed || after.Generation != before.Generation || len(after.SuiteFacts) != 1 {
+				t.Errorf("the late workflow facts left the claimed record %+v, want them kept at its generation", after)
+			}
+		}},
+		{"grown by what a review found as its settlement goes out", func(r *missedRig, h head, other State) {
+			r.loseRecord(other)
+			siblingOf(t, r, func(st *State) {
+				st.Checks = map[string]Check{"lint": {Name: "lint", CheckRunID: 201, AppID: "57789", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:35:00Z"}}
+			})
+			row, _ := r.store.cached(h.key())
+			if err := r.store.reviewHead(h.key(), row); err != nil {
+				t.Error(err)
+			}
+			if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Overflowed || after.Others == nil || after.Others.Live.Runs[0].CheckRunID != 201 {
+				t.Errorf("the review left the claimed record %+v, want run 201 kept in it", after)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if published, size, left := settle(t, room, tc.late); published != 1 || size > maxEvidenceBytes || left.SettledEmitted || !left.Overflowed || left.Claim == nil {
+				t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound with its claim",
+					size, maxEvidenceBytes, published, left.SettledEmitted, left.Overflowed)
+			}
+		})
+	}
 }
 
 func TestAFullRecordOfAnEarlierBuildIsNeverOverfilled(t *testing.T) {
@@ -3178,7 +3675,7 @@ func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
 		_, small := sized(others, 0)
 		for over, refused := range []bool{false, true} {
 			published, size := sized(others, maxEvidenceBytes-small+over)
-			if err := publicationBound("the record", contracts.Envelope{}, published); size != maxEvidenceBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
+			if err := publicationBound("the record", contracts.Envelope{}, published, published); size != maxEvidenceBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
 				t.Fatalf("a verified settlement that keeps %+v of other records and leaves %d bytes of %d answered %v", others, size, maxEvidenceBytes, err)
 			}
 		}
