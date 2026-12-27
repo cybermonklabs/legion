@@ -1,9 +1,11 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -151,15 +153,21 @@ func requireNotStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subje
 	require.Equal(t, before, streamMsgs(t, s), "a refused publish of %s changed %s", subject, s.CachedInfo().Config.Name)
 }
 
+func consumerNames(ctx context.Context, s jetstream.Stream) ([]string, error) {
+	lister := s.ConsumerNames(ctx)
+	var names []string
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names, lister.Err()
+}
+
 func consumerExists(t *testing.T, s jetstream.Stream, name string) bool {
 	t.Helper()
-	lister := s.ConsumerNames(rigContext(t))
-	var found bool
-	for consumer := range lister.Name() {
-		found = found || consumer == name
-	}
-	require.NoError(t, lister.Err())
-	return found
+	names, err := consumerNames(rigContext(t), s)
+	require.NoError(t, err)
+	return slices.Contains(names, name)
 }
 
 func streamNames(t *testing.T, conn *natsgo.Conn) []string {

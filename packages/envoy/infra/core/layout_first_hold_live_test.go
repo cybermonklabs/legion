@@ -957,13 +957,8 @@ func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 
 func elsewhereState(t *testing.T, s jetstream.Stream, consumer string) string {
 	t.Helper()
-	var names []string
-	lister := s.ConsumerNames(rigContext(t))
-	for name := range lister.Name() {
-		names = append(names, name)
-	}
-	require.NoError(t, lister.Err())
-	slices.Sort(names)
+	names, err := consumerNames(rigContext(t), s)
+	require.NoError(t, err)
 	state := fmt.Sprintf("%d messages, consumers %v", streamMsgs(t, s), names)
 	if consumer != "" && slices.Contains(names, consumer) {
 		c, err := s.Consumer(rigContext(t), consumer)

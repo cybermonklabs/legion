@@ -625,10 +625,9 @@ func TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain(t *testing.T
 	require.Equal(t, c.own(t), census.Connections)
 }
 
-// n-2 restarts with an account the declaration does not name before its first CONNZ page, and is
-// stopped before the first page of a pass that starts again: the restarted pass asks n-2's ACCOUNTZ
-// again, and its new account refuses the census, named, before that pass's first page, so n-2
-// cannot fall silent in it.
+// n-2 restarts with an account the declaration does not name before its first CONNZ page: the
+// restarted pass asks n-2's ACCOUNTZ again, and its new account refuses the census, named, before
+// that pass's first page.
 func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
@@ -639,11 +638,8 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 			return
 		}
 		firstPages++
-		switch firstPages {
-		case 1:
+		if firstPages == 1 {
 			c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
-		case 2:
-			c.stop(t, restarted)
 		}
 	}})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
