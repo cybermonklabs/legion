@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,17 +36,24 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 			}
 			listener := startCILaneListener(t, uri, "github-bodies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
 			requireDelivered(t, listener, "pull_request", uuid.NewString(), body)
-			var held [][]byte
+			held := map[string][]byte{}
+			var subjects []string
 			for _, msg := range streamMessages(t, js, bus.Stream) {
 				if strings.HasPrefix(msg.Subject, contracts.GithubTopicPrefix) {
-					held = append(held, msg.Data)
+					held[msg.Subject] = msg.Data
+					subjects = append(subjects, msg.Subject)
 				}
 			}
-			if len(held) != 1 {
-				t.Fatalf("%s holds %d messages on GitHub's lane, want the pull request's envelope", bus.Stream, len(held))
+			const own, copied = "notifications.github.scrubbed-login-1.Hello-World.pr.2", "notifications.github.scrubbed-login-1.Hello-World.body"
+			want := []string{own}
+			if row.on {
+				want = append(want, copied)
+			}
+			if !slices.Equal(subjects, want) {
+				t.Fatalf("%s holds GitHub's lane messages on %q, want %q", bus.Stream, subjects, want)
 			}
 			var stored contracts.Envelope
-			if err := json.Unmarshal(held[0], &stored); err != nil {
+			if err := json.Unmarshal(held[own], &stored); err != nil {
 				t.Fatalf("decode the stored envelope: %v", err)
 			}
 			if !row.on {
@@ -53,6 +61,14 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 					t.Fatalf("the stored envelope carries event %q, %d bytes of body and marker %v, want none", stored.GithubEvent, len(stored.GithubBody), stored.GithubBodyOmitted)
 				}
 				return
+			}
+			var bodyCopy contracts.Envelope
+			if err := json.Unmarshal(held[copied], &bodyCopy); err != nil {
+				t.Fatalf("decode the stored body copy: %v", err)
+			}
+			bodyCopy.Topic = stored.Topic
+			if !reflect.DeepEqual(bodyCopy, stored) {
+				t.Errorf("the body copy differs from the pull request's envelope beyond its subject:\n copy %+v\n own  %+v", bodyCopy, stored)
 			}
 			decode := func(envelope contracts.Envelope) githubbody.PullRequestEvent {
 				t.Helper()
