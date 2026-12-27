@@ -90,6 +90,14 @@ func TestTheOriginalCheckStartKeepsItsRoundAcrossAnOutboxRetry(t *testing.T) {
 	put(replacement, initial.ID, &unmarked, marked, true)
 	check(initial.ID, &marked)
 	check(otherID, nil)
+	inTx(t, st, func(tx pgx.Tx) {
+		_, leased, err := records.ClaimRow(ctx, tx, initial.ID, now, time.Minute)
+		must(t, err)
+		if leased {
+			t.Fatal("the start ran while its replacement still held the issue's lifecycle lane")
+		}
+		must(t, records.FinishLeasedOutbox(ctx, tx, replacement.ID, replacement.LeaseToken))
+	})
 	retry := take(initial.ID)
 	put(initial, initial.ID, &marked, unmarked, false)
 	put(retry, initial.ID, &unmarked, unmarked, false)
