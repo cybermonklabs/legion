@@ -18,7 +18,7 @@ const keyFillRetry = 5 * time.Minute
 var DefaultKeyFillPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
 // RunKeyFill runs store.FillKeysInBackground at pacing under one lease, and tries again until every table is
-// filled and the fill is not paused.
+// filled, every constraint on the filled keys is validated and the fill is not paused.
 func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing) {
 	runKeyFillOn(ctx, clock.Real(), database, leases, pacing)
 }
@@ -38,7 +38,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 			}
 			return 0, err
 		},
-		done:           database.KeyFillsDone,
+		done:           database.KeysHeld,
 		retry:          keyFillRetry,
 		gone:           store.ErrKeyFillsGone,
 		table:          "key_fills",

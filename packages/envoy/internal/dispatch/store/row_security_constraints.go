@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -95,17 +96,74 @@ func (l RowSecurityList) constraintsSQL() (string, error) {
 	return sql.String(), nil
 }
 
-// validationsSQL reads the stored rows of each table once for each of its constraints. Writers go on beside it.
-func (l RowSecurityList) validationsSQL() (string, error) {
-	constraints, err := l.keyConstraints()
+// validateKeyConstraints reads the stored rows for each constraint of keyConstraints that is not validated yet, those of
+// the largest table last. Readers and writers of the table go on beside it. Where a stored row breaks one, that one stays
+// as it is and the others are still validated.
+func (s *Store) validateKeyConstraints(ctx context.Context, log *slog.Logger, around aroundBatch) error {
+	unvalidated, err := s.unvalidatedKeyConstraints(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
-	var sql strings.Builder
+	var failed []error
+	for _, constraint := range unvalidated {
+		_, err := around(ctx, func() (bool, error) { return true, s.validateKeyConstraint(ctx, constraint) })
+		if errors.Is(err, ErrKeyFillPaused) || ctx.Err() != nil {
+			return err
+		}
+		if err != nil {
+			log.Error("dispatch: a constraint on stored keys is not validated", "table", constraint.Table, "constraint", constraint.Name, "error", err)
+			failed = append(failed, fmt.Errorf("validate %s of %s: %w", constraint.Name, constraint.Table, err))
+			continue
+		}
+		log.Info("dispatch: validated a constraint on stored keys", "table", constraint.Table, "constraint", constraint.Name)
+	}
+	return errors.Join(failed...)
+}
+
+func (s *Store) unvalidatedKeyConstraints(ctx context.Context) ([]keyConstraint, error) {
+	constraints, err := RowSecurityClasses.keyConstraints()
+	if err != nil {
+		return nil, err
+	}
+	var tables, names []string
 	for _, constraint := range constraints {
-		sql.WriteString(constraint.validateSQL() + "\n")
+		tables, names = append(tables, constraint.Table), append(names, constraint.Name)
 	}
-	return sql.String(), nil
+	rows, err := s.Pool.Query(ctx, `
+		select wanted.name, wanted.held, '' from unnest($1::text[], $2::text[]) with ordinality wanted(name, held, place)
+		join pg_catalog.pg_constraint c on c.conrelid = to_regclass(format('public.%I', wanted.name)) and c.conname = wanted.held
+		where not c.convalidated
+		order by pg_catalog.pg_relation_size(c.conrelid), wanted.place`, tables, names)
+	if err != nil {
+		return nil, fmt.Errorf("read which constraints on stored keys are validated: %w", err)
+	}
+	unvalidated, err := pgx.CollectRows(rows, pgx.RowToStructByPos[keyConstraint])
+	if err != nil {
+		return nil, fmt.Errorf("read which constraints on stored keys are validated: %w", err)
+	}
+	return unvalidated, nil
+}
+
+// The wait for the lock holds up no reader or writer. It is longer than deadlock_timeout, after which PostgreSQL ends an
+// autovacuum that holds the lock.
+func (s *Store) validateKeyConstraint(ctx context.Context, constraint keyConstraint) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{"set local statement_timeout = 0", "set local lock_timeout = '5s'", constraint.validateSQL()} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// KeysHeld says whether every key fill is done and every constraint on stored keys is validated.
+func (s *Store) KeysHeld(ctx context.Context) (bool, error) {
+	if done, err := s.KeyFillsDone(ctx); err != nil || !done {
+		return false, err
+	}
+	unvalidated, err := s.unvalidatedKeyConstraints(ctx)
+	return err == nil && len(unvalidated) == 0, err
 }
 
 func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {

@@ -20,7 +20,7 @@ const (
 	dropPullRequestTexts      = 20261229100002
 	mergedStaging             = "00000000-0000-4000-8000-0000000000a1"
 	mergedStagingStarted      = "00000000-0000-4000-8000-0000000000a2"
-	insertMergedStaging       = `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha) values ('acme/merged', $1, '00000000-0000-4000-8000-0000000000b1', 'base', '[{"number":7,"head":"first"},{"number":8,"head":"second"}]', '[]', 'sha-' || $1::text)`
+	insertMergedStaging       = `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha) values ('acme/merged', $1::uuid, '00000000-0000-4000-8000-0000000000b1', 'base', '[{"number":7,"head":"first"},{"number":8,"head":"second"}]', '[]', 'sha-' || ($1::uuid)::text)`
 	insertMergedDeploy        = `insert into deploys (id, repo, program, commit_sha, deployed_at, source, recorded_by) values ($1, 'acme/merged', $2, repeat('a', 40), now(), 'route', '{"kind":"system","id":"test"}')`
 	insertMergedQueueRead     = `insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ('acme/merged', now() + $1::int * interval '1 minute', '[]', $2::jsonb)`
 	mergedTablesStanding      = `select coalesce(array_agg(relname::text order by relname), '{}') from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = any($1)`

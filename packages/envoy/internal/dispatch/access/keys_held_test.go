@@ -1,14 +1,15 @@
-package store_test
+package access
 
 import (
 	"context"
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +26,7 @@ func TestNoProjectTurnsPrivateUntilEveryKeyIsHeld(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := database.FillKeys(ctx, slog.New(slog.DiscardHandler)); err != nil {
+	if err := database.FillKeysInBackground(ctx, slog.New(slog.DiscardHandler), clock.Real(), func(time.Duration, int64) time.Duration { return 0 }); err != nil {
 		t.Fatal(err)
 	}
 	seed(`insert into people (email) values ('owner@example.com'), ('member@example.com')`)
@@ -33,11 +34,11 @@ func TestNoProjectTurnsPrivateUntilEveryKeyIsHeld(t *testing.T) {
 	unrestricted := func(context.Context, pgx.Tx) error { return nil }
 	switches := map[string]func(pgx.Tx) error{
 		"a private project": func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "HELD", model.ProjectPrivate, model.Actor{Kind: "user", ID: "owner@example.com"}, unrestricted)
+			_, _, err := SetVisibility(ctx, tx, events.NewBroker(), "HELD", model.ProjectPrivate, model.Actor{Kind: "user", ID: "owner@example.com"}, unrestricted)
 			return err
 		},
 		"a limited member": func(tx pgx.Tx) error {
-			_, err := access.SetMemberKind(ctx, tx, "member@example.com", model.MemberRestricted, unrestricted)
+			_, err := SetMemberKind(ctx, tx, "member@example.com", model.MemberRestricted, unrestricted)
 			return err
 		},
 	}

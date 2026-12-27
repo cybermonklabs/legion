@@ -9,6 +9,8 @@ ISSUE_RULE = [
     "TestTheRuleOverTheSeededCallers",
 ]
 
+KEYS_HELD = ["TestNoProjectTurnsPrivateUntilEveryKeyIsHeld"]
+
 go_library(
     name = "access",
     srcs = [
@@ -44,6 +46,7 @@ go_test(
         "document_clause_test.go",
         "global_project_facts_test.go",
         "group_delete_race_test.go",
+        "keys_held_test.go",
         "listed_rule_test.go",
         "listed_test.go",
         "lock_waits_test.go",
@@ -62,7 +65,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ISSUE_RULE),
+        anchored(ISSUE_RULE + KEYS_HELD),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
     embed = [":access"],
@@ -93,6 +96,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ISSUE_RULE),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "access_keys_held_test",
+    size = "small",
+    timeout = "short",
+    of = "access_test",
+    args = [
+        "-test.run",
+        anchored(KEYS_HELD),
     ],
     deadline = 60,
     services = ["postgres"],
