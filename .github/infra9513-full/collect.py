@@ -90,10 +90,10 @@ for label in labels:
         ledgers.append({'file': str(file.relative_to(dest)), 'records': ledger})
         if status == 'PASSED' and (collections.Counter(ledger_names) != collections.Counter(wanted) or not ledger or ledger[-1].get('complete') is not True or any(row.get('status') != 'pass' for row in ledger if 'case' in row)):
             errors.append(f'{label}: incomplete or nonpassing case ledger')
-    if status == 'PASSED' and (xml_bad or not ledgers):
+    if status == 'PASSED' and (xml_bad or (wanted and not ledgers)):
         errors.append(f'{label}: nonpassing XML or missing ledger')
     rows.append({'label': label, 'status': status, 'expected_cases': wanted, 'xml_cases': xml_names, 'nonpassing_xml_cases': xml_bad, 'ledgers': ledgers})
-report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': 'Only the targets that hold a case new or changed in c26340ea, and the two cycle cases.'}
+report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': 'The whole catch-up natslive suite at one commit.'}
 (arm / 'reconciliation.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps({'labels': len(labels), 'failures': failures, 'errors': errors}), flush=True)
 sys.exit(70 if errors else (1 if failures else 0))
