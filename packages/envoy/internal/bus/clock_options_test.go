@@ -447,9 +447,14 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
+	}
+	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
 	}
 	giveUp := clock.DeadlineAt(end, bounded)
 	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)

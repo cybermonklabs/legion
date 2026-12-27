@@ -416,10 +416,11 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	clients := make(chan *Client, 2)
 	failures := make(chan error, 2)
 	for range 2 {
+		options := answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock),
+			WithKeepClock(clocktest.New(time.Now())), WithStreamSubjectsRefresh(untilGiveUp(t)), handshakesUntilTheGiveUp(t), WithRequestWait(untilGiveUp(t)))
 		wg.Go(func() {
 			<-gate
-			client, err := ConnectOwningStream(urls, answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock),
-				WithKeepClock(clocktest.New(time.Now())), WithStreamSubjectsRefresh(untilGiveUp(t)), handshakesUntilTheGiveUp(t), WithRequestWait(untilGiveUp(t)))...)
+			client, err := ConnectOwningStream(urls, options...)
 			if err != nil {
 				failures <- err
 				return

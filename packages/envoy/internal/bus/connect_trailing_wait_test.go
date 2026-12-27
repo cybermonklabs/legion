@@ -87,8 +87,9 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	dials := listener.dials
 	start := time.Now()
 	dialClock := clocktest.New(start)
+	options := answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithDialClock(dialClock))
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, options...)
 	})
 	testwait.Receive(t, "the constructor's first dial", dials)
 	end := start.Add(connectRetryWait)
@@ -221,8 +222,9 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	listener := closingDial(t, passwordServer(t))
 	dials := listener.dials
 	dialClock := clocktest.New(time.Now())
+	options := answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithClock(clocktest.Held()), WithDialClock(dialClock))
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {
-		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, options...)
 	})
 	if err != nil {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)

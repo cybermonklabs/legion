@@ -418,9 +418,10 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range errs {
 		wg.Add(1)
+		options := answered(t, WithReplicas(3))
 		go func() {
 			defer wg.Done()
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
+			client, err := ConnectOwningStream(cluster.URLs(), options...)
 			if err != nil {
 				errs[i] = err
 				return
