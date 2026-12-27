@@ -106,7 +106,34 @@ MODULES = {
         "Cores.AgentSession.Wire",
     ],
     "Cores.AgentSession.Proofs": [
+        "Cores.AgentSession.Proofs.Accounting",
+        "Cores.AgentSession.Proofs.Acknowledgement",
+        "Cores.AgentSession.Proofs.Cancel",
+        "Cores.AgentSession.Proofs.Checkpoint",
+        "Cores.AgentSession.Proofs.Continuation",
+        "Cores.AgentSession.Proofs.Evidence",
+        "Cores.AgentSession.Proofs.Fencing",
+        "Cores.AgentSession.Proofs.Input",
+        "Cores.AgentSession.Proofs.Invariant",
+        "Cores.AgentSession.Proofs.Lease",
+        "Cores.AgentSession.Proofs.Limit",
+        "Cores.AgentSession.Proofs.Refusal",
+        "Cores.AgentSession.Proofs.SecondRun",
+        "Cores.AgentSession.Proofs.StopCompletion",
+        "Cores.AgentSession.Proofs.Stopping",
+        "Cores.AgentSession.Proofs.TurnEnd",
+    ],
+    "Cores.AgentSession.Proofs.Accounting": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
+    "Cores.AgentSession.Proofs.Acknowledgement": [
         "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Proofs.Cancel": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
+    "Cores.AgentSession.Proofs.Checkpoint": [
+        "Cores.AgentSession.Proofs.Lemmas.Effects",
     ],
     "Cores.AgentSession.Proofs.Continuation": [
         "Cores.AgentSession.Props",
@@ -114,11 +141,44 @@ MODULES = {
     "Cores.AgentSession.Proofs.Evidence": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Proofs.Fencing": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Proofs.Input": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Proofs.Invariant": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Proofs.Lease": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Proofs.Lemmas.Calls": [
+        "Cores.AgentSession.Proofs.Lemmas.Effects",
+    ],
+    "Cores.AgentSession.Proofs.Lemmas.Effects": [
+        "Cores.AgentSession.Proofs.Lemmas.Stops",
+    ],
+    "Cores.AgentSession.Proofs.Lemmas.Stops": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Proofs.Limit": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
     "Cores.AgentSession.Proofs.Refusal": [
         "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Proofs.SecondRun": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
+    "Cores.AgentSession.Proofs.StopCompletion": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
+    "Cores.AgentSession.Proofs.Stopping": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
+    ],
+    "Cores.AgentSession.Proofs.TurnEnd": [
+        "Cores.AgentSession.Proofs.Lemmas.Calls",
     ],
     "Cores.AgentSession.Props": [
         "Cores.AgentSession.Step",
@@ -187,10 +247,25 @@ ENTRIES = {
             "Cores.AgentSession.Faults.StartWhileHeld",
             "Cores.AgentSession.Faults.StartWhileStopping",
             "Cores.AgentSession.Proofs",
+            "Cores.AgentSession.Proofs.Accounting",
+            "Cores.AgentSession.Proofs.Acknowledgement",
+            "Cores.AgentSession.Proofs.Cancel",
+            "Cores.AgentSession.Proofs.Checkpoint",
             "Cores.AgentSession.Proofs.Continuation",
             "Cores.AgentSession.Proofs.Evidence",
+            "Cores.AgentSession.Proofs.Fencing",
             "Cores.AgentSession.Proofs.Input",
+            "Cores.AgentSession.Proofs.Invariant",
+            "Cores.AgentSession.Proofs.Lease",
+            "Cores.AgentSession.Proofs.Lemmas.Calls",
+            "Cores.AgentSession.Proofs.Lemmas.Effects",
+            "Cores.AgentSession.Proofs.Lemmas.Stops",
+            "Cores.AgentSession.Proofs.Limit",
             "Cores.AgentSession.Proofs.Refusal",
+            "Cores.AgentSession.Proofs.SecondRun",
+            "Cores.AgentSession.Proofs.StopCompletion",
+            "Cores.AgentSession.Proofs.Stopping",
+            "Cores.AgentSession.Proofs.TurnEnd",
             "Cores.AgentSession.Wire",
         ],
     },

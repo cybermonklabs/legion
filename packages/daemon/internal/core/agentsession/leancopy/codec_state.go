@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
 )
+
 func PutCall(w *leancodec.Writer, c agentsession.Call) {
 	w.String(string(c.ID))
 	w.Int64(int64(c.Placement))
@@ -55,8 +56,8 @@ func markID(p int64, id agentsession.CallID) agentsession.CallID {
 }
 
 func putString(w *leancodec.Writer, s string) { w.String(s) }
-func getString(r *leancodec.Reader) string { return r.String() }
-func markString(p int64, s string) string { return leancodec.MarkString(p, s) }
+func getString(r *leancodec.Reader) string    { return r.String() }
+func markString(p int64, s string) string     { return leancodec.MarkString(p, s) }
 
 func putStop(w *leancodec.Writer, s agentsession.Stop) {
 	w.Int64(s.Seq)
@@ -148,62 +149,62 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 
 func GetState(r *leancodec.Reader) agentsession.State {
 	return agentsession.State{
-		Seq:        r.Int64(),
-		Parent:     r.String(),
-		Turn:       r.Int64(),
-		Phase:      agentsession.Phase(r.Int64()),
-		Code:       agentsession.TurnCode(r.Int64()),
-		EndedBy:    agentsession.CallID(r.String()),
-		Step:       r.Int64(),
-		Calling:    r.Bool(),
-		Cancel:     agentsession.CancelState(r.Int64()),
-		Started:    leancodec.ReadList(r, getInt),
-		Taken:      leancodec.ReadList(r, getInt),
-		Joined:     leancodec.ReadList(r, getInt),
-		Waiting:    leancodec.ReadList(r, getInt),
-		Calls:      leancodec.ReadList(r, GetCall),
-		Floor:      r.Int64(),
-		Compacting: r.Bool(),
-		Method:     r.String(),
-		CoversTo:   r.Int64(),
-		Stops:      leancodec.ReadList(r, getStop),
-		Awaiting:   leancodec.ReadList(r, getChildAsk),
-		Held:       leancodec.ReadList(r, getString),
+		Seq:              r.Int64(),
+		Parent:           r.String(),
+		Turn:             r.Int64(),
+		Phase:            agentsession.Phase(r.Int64()),
+		Code:             agentsession.TurnCode(r.Int64()),
+		EndedBy:          agentsession.CallID(r.String()),
+		Step:             r.Int64(),
+		Calling:          r.Bool(),
+		Cancel:           agentsession.CancelState(r.Int64()),
+		Started:          leancodec.ReadList(r, getInt),
+		Taken:            leancodec.ReadList(r, getInt),
+		Joined:           leancodec.ReadList(r, getInt),
+		Waiting:          leancodec.ReadList(r, getInt),
+		Calls:            leancodec.ReadList(r, GetCall),
+		Floor:            r.Int64(),
+		Compacting:       r.Bool(),
+		Method:           r.String(),
+		CoversTo:         r.Int64(),
+		Stops:            leancodec.ReadList(r, getStop),
+		Awaiting:         leancodec.ReadList(r, getChildAsk),
+		Held:             leancodec.ReadList(r, getString),
 		AwaitingEvidence: leancodec.ReadList(r, getEvidenceWait),
-		Asking: r.Int64(),
-		EvidenceRound: r.Int64(),
-		Lost:       r.Bool(),
-		Shown:      r.Int64(),
+		Asking:           r.Int64(),
+		EvidenceRound:    r.Int64(),
+		Lost:             r.Bool(),
+		Shown:            r.Int64(),
 	}
 }
 
 func MarkState(p int64, s agentsession.State) agentsession.State {
 	return agentsession.State{
-		Seq:        leancodec.MarkInt64(p+1, s.Seq),
-		Parent:     leancodec.MarkString(p+2, s.Parent),
-		Turn:       leancodec.MarkInt64(p+3, s.Turn),
-		Phase:      s.Phase,
-		Code:       s.Code,
-		EndedBy:    markID(p+6, s.EndedBy),
-		Step:       leancodec.MarkInt64(p+7, s.Step),
-		Calling:    leancodec.MarkBool(p+8, s.Calling),
-		Cancel:     s.Cancel,
-		Started:    leancodec.MarkList(p+10, s.Started, markInt),
-		Taken:      leancodec.MarkList(p+11, s.Taken, markInt),
-		Joined:     leancodec.MarkList(p+12, s.Joined, markInt),
-		Waiting:    leancodec.MarkList(p+13, s.Waiting, markInt),
-		Calls:      leancodec.MarkList(p+14, s.Calls, MarkCall),
-		Floor:      leancodec.MarkInt64(p+15, s.Floor),
-		Compacting: leancodec.MarkBool(p+16, s.Compacting),
-		Method:     leancodec.MarkString(p+17, s.Method),
-		CoversTo:   leancodec.MarkInt64(p+18, s.CoversTo),
-		Stops: leancodec.MarkList(p+19, s.Stops, markStop),
-		Awaiting: leancodec.MarkList(p+20, s.Awaiting, markChildAsk),
-		Held: leancodec.MarkList(p+21, s.Held, markString),
+		Seq:              leancodec.MarkInt64(p+1, s.Seq),
+		Parent:           leancodec.MarkString(p+2, s.Parent),
+		Turn:             leancodec.MarkInt64(p+3, s.Turn),
+		Phase:            s.Phase,
+		Code:             s.Code,
+		EndedBy:          markID(p+6, s.EndedBy),
+		Step:             leancodec.MarkInt64(p+7, s.Step),
+		Calling:          leancodec.MarkBool(p+8, s.Calling),
+		Cancel:           s.Cancel,
+		Started:          leancodec.MarkList(p+10, s.Started, markInt),
+		Taken:            leancodec.MarkList(p+11, s.Taken, markInt),
+		Joined:           leancodec.MarkList(p+12, s.Joined, markInt),
+		Waiting:          leancodec.MarkList(p+13, s.Waiting, markInt),
+		Calls:            leancodec.MarkList(p+14, s.Calls, MarkCall),
+		Floor:            leancodec.MarkInt64(p+15, s.Floor),
+		Compacting:       leancodec.MarkBool(p+16, s.Compacting),
+		Method:           leancodec.MarkString(p+17, s.Method),
+		CoversTo:         leancodec.MarkInt64(p+18, s.CoversTo),
+		Stops:            leancodec.MarkList(p+19, s.Stops, markStop),
+		Awaiting:         leancodec.MarkList(p+20, s.Awaiting, markChildAsk),
+		Held:             leancodec.MarkList(p+21, s.Held, markString),
 		AwaitingEvidence: leancodec.MarkList(p+22, s.AwaitingEvidence, markEvidenceWait),
-		Asking: leancodec.MarkInt64(p+23, s.Asking),
-		EvidenceRound: leancodec.MarkInt64(p+24, s.EvidenceRound),
-		Lost: leancodec.MarkBool(p+25, s.Lost),
-		Shown: leancodec.MarkInt64(p+26, s.Shown),
+		Asking:           leancodec.MarkInt64(p+23, s.Asking),
+		EvidenceRound:    leancodec.MarkInt64(p+24, s.EvidenceRound),
+		Lost:             leancodec.MarkBool(p+25, s.Lost),
+		Shown:            leancodec.MarkInt64(p+26, s.Shown),
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
 )
+
 const (
 	tagOpened = iota
 	tagInput
@@ -40,6 +41,7 @@ const (
 	tagRetryStops
 	tagLaunchReserved
 )
+
 func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 	switch e := e.(type) {
 	case agentsession.Opened:
@@ -113,32 +115,60 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagLimitReached)
 		w.Int64(e.Turn)
 	case agentsession.StopRequested:
-		w.Int64(tagStopRequested); w.Int64(e.Seq); leancodec.List(w, e.Origins, putString)
+		w.Int64(tagStopRequested)
+		w.Int64(e.Seq)
+		leancodec.List(w, e.Origins, putString)
 	case agentsession.ChildrenStopping:
-		w.Int64(tagChildrenStopping); w.Int64(e.Seq); w.Int64(e.Request); leancodec.List(w, e.Children, putChildAsk)
+		w.Int64(tagChildrenStopping)
+		w.Int64(e.Seq)
+		w.Int64(e.Request)
+		leancodec.List(w, e.Children, putChildAsk)
 	case agentsession.ChildStopped:
-		w.Int64(tagChildStopped); w.Int64(e.Seq); w.String(e.Child); w.Int64(e.Request)
+		w.Int64(tagChildStopped)
+		w.Int64(e.Seq)
+		w.String(e.Child)
+		w.Int64(e.Request)
 	case agentsession.StopComplete:
-		w.Int64(tagStopComplete); w.Int64(e.Seq); w.Int64(e.Request)
+		w.Int64(tagStopComplete)
+		w.Int64(e.Seq)
+		w.Int64(e.Request)
 	case agentsession.HoldSet:
-		w.Int64(tagHoldSet); w.Int64(e.Seq); leancodec.List(w, e.Origins, putString)
+		w.Int64(tagHoldSet)
+		w.Int64(e.Seq)
+		leancodec.List(w, e.Origins, putString)
 	case agentsession.HoldReleased:
-		w.Int64(tagHoldReleased); w.Int64(e.Seq); w.String(e.Origin)
+		w.Int64(tagHoldReleased)
+		w.Int64(e.Seq)
+		w.String(e.Origin)
 	case agentsession.ProcessesEnded:
-		w.Int64(tagProcessesEnded); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
-		w.Int64(e.Generation); w.Int64(e.Cutoff); w.Int64(int64(e.Scope))
+		w.Int64(tagProcessesEnded)
+		w.Int64(e.Seq)
+		putIncarnation(w, e.Incarnation)
+		w.Int64(e.Generation)
+		w.Int64(e.Cutoff)
+		w.Int64(int64(e.Scope))
 	case agentsession.ProcessesLost:
-		w.Int64(tagProcessesLost); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+		w.Int64(tagProcessesLost)
+		w.Int64(e.Seq)
+		putIncarnation(w, e.Incarnation)
 	case agentsession.CallsFenced:
-		w.Int64(tagCallsFenced); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+		w.Int64(tagCallsFenced)
+		w.Int64(e.Seq)
+		putIncarnation(w, e.Incarnation)
 	case agentsession.EvidenceAsked:
-		w.Int64(tagEvidenceAsked); w.Int64(e.Seq); w.Int64(e.Request); leancodec.List(w, e.Unresolved, putIncarnation)
+		w.Int64(tagEvidenceAsked)
+		w.Int64(e.Seq)
+		w.Int64(e.Request)
+		leancodec.List(w, e.Unresolved, putIncarnation)
 	case agentsession.CompleteRefused:
-		w.Int64(tagCompleteRefused); w.Int64(e.Request)
+		w.Int64(tagCompleteRefused)
+		w.Int64(e.Request)
 	case agentsession.RetryStops:
 		w.Int64(tagRetryStops)
 	case agentsession.LaunchReserved:
-		w.Int64(tagLaunchReserved); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+		w.Int64(tagLaunchReserved)
+		w.Int64(e.Seq)
+		putIncarnation(w, e.Incarnation)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the event %T", e))
 	}
@@ -246,7 +276,7 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
 	case agentsession.CompactFailed:
 		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused),
-			Stopping: leancodec.MarkBool(p+2, e.Stopping),
+			Stopping:    leancodec.MarkBool(p+2, e.Stopping),
 			Interrupted: leancodec.MarkBool(p+3, e.Interrupted)}
 	case agentsession.LimitReached:
 		return agentsession.LimitReached{Turn: mi(p+1, e.Turn)}

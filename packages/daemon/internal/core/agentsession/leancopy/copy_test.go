@@ -181,7 +181,11 @@ func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 	}
 }
 
-func declared(t *testing.T) (theorems []string, sorries []string) {
+const lemmaNamespace = "AgentSession.Lemmas."
+
+var lemmaDir = filepath.Join(copyDir, "AgentSession", "Proofs", "Lemmas")
+
+func declared(t *testing.T) (theorems, lemmas, misplaced, sorries []string) {
 	t.Helper()
 	files := 0
 	err := filepath.WalkDir(copyDir, func(path string, d fs.DirEntry, err error) error {
@@ -205,7 +209,15 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 				namespaces[len(namespaces)-1] == m[1] {
 				namespaces = namespaces[:len(namespaces)-1]
 			} else if m := theoremRe.FindStringSubmatch(line); m != nil && !strings.Contains(m[1], "private") {
-				theorems = append(theorems, strings.Join(append(slices.Clone(namespaces), m[2]), "."))
+				name := strings.Join(append(slices.Clone(namespaces), m[2]), ".")
+				switch {
+				case !strings.HasPrefix(name, lemmaNamespace):
+					theorems = append(theorems, name)
+				case filepath.Dir(path) == lemmaDir:
+					lemmas = append(lemmas, name)
+				default:
+					misplaced = append(misplaced, path+": "+name)
+				}
 			}
 		}
 		return nil
@@ -216,11 +228,17 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 	if files == 0 {
 		t.Fatalf("UNKNOWN: %s holds no .lean file, so nothing was checked", copyDir)
 	}
-	return theorems, sorries
+	return theorems, lemmas, misplaced, sorries
 }
 
 func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
-	theorems, sorries := declared(t)
+	theorems, lemmas, misplaced, sorries := declared(t)
+	for _, entry := range misplaced {
+		t.Errorf("%s: a theorem in %s outside %s", entry, lemmaNamespace, lemmaDir)
+	}
+	if len(lemmas) == 0 {
+		t.Errorf("UNKNOWN: %s holds no shared lemma, so the namespace rule was not exercised", lemmaDir)
+	}
 	for _, file := range sorries {
 		t.Errorf("%s holds sorry", file)
 	}
@@ -231,7 +249,9 @@ func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 		}
 	}
 	for _, name := range names {
-		if !slices.Contains(theorems, name) {
+		if strings.HasPrefix(name, lemmaNamespace) {
+			t.Errorf("%s registers the shared lemma %s as a theorem", entryFile, name)
+		} else if !slices.Contains(theorems, name) {
 			t.Errorf("%s registers %s, and the copy declares no such theorem", entryFile, name)
 		}
 	}

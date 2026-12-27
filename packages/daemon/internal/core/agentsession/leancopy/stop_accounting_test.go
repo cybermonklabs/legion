@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
+
 func equalInputCounts(a, b []int64) bool {
 	counts := make(map[int64]int)
 	for _, q := range a {

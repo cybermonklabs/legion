@@ -5,12 +5,12 @@ package leancopy_test
 import (
 	"bytes"
 	"cmp"
-	"maps"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
-	"slices"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -518,5 +518,54 @@ func TestLeanEncodeFreesStrings(t *testing.T) {
 	if grown > bound {
 		t.Fatalf("resident bytes grew by %d over %d round trips of a %d-byte ID, above %d: the copy keeps the strings it encodes",
 			grown, calls, size, bound)
+	}
+}
+
+func stepOnce(start agentsession.State, event []byte) (got []byte, err error) {
+	leanlink.Batch("agent-session witness", func() {
+		var h *leanlink.Handle
+		if h, err = leancopy.AgentSession.Load(agentsession.EncodeState(start)); err != nil {
+			return
+		}
+		defer h.Close()
+		got, err = h.Step(event)
+	})
+	return got, err
+}
+
+func TestLeanReadsReservationAndInterruption(t *testing.T) {
+	requireLean(t)
+	incarnation := agentsession.Incarnation{Executor: "executor", ID: "incarnation"}
+	compacting := agentsession.State{Seq: 4, Shown: 4, Compacting: true, Method: "shake", CoversTo: 3}
+	for _, tc := range []struct {
+		name  string
+		start agentsession.State
+		event agentsession.Event
+		holds func(agentsession.State, []agentsession.Effect) bool
+	}{
+		{"launch reserved", agentsession.State{Seq: 4}, agentsession.LaunchReserved{Seq: 5, Incarnation: incarnation},
+			func(s agentsession.State, effects []agentsession.Effect) bool {
+				return len(effects) == 0 && len(s.AwaitingEvidence) == 1 && s.AwaitingEvidence[0].LastStarted == 5
+			}},
+		{"interrupted compaction", compacting, agentsession.CompactFailed{Interrupted: true},
+			func(s agentsession.State, effects []agentsession.Effect) bool {
+				return len(effects) == 0 && !s.Compacting && s.Method == "" && s.CoversTo == 0 && s.Phase == compacting.Phase
+			}},
+	} {
+		next, effects := agentsession.Step(tc.start, tc.event)
+		if !tc.holds(next, effects) {
+			t.Fatalf("%s: the Go step does not show the contract: %+v %v", tc.name, next, effects)
+		}
+		got, err := stepOnce(tc.start, leancopy.EncodeEvent(tc.event))
+		if err != nil {
+			t.Fatalf("%s: the linked copy refused %s: %v", tc.name, leancopy.FormatEvent(tc.event), err)
+		}
+		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+			t.Fatalf("%s: the copy answered differently: %s", tc.name, differ(t, want, got))
+		}
+	}
+	current := leancopy.EncodeEvent(agentsession.CompactFailed{HistoryRefused: true, Stopping: true})
+	if _, err := stepOnce(compacting, current[:len(current)-1]); err == nil {
+		t.Fatal("the copy read a CompactFailed in the two-field layout of the previous codec")
 	}
 }

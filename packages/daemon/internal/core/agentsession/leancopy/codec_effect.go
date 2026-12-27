@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
 )
+
 const (
 	tagStartTurn = iota
 	tagCallModel
@@ -23,6 +24,7 @@ const (
 	tagEndProcesses
 	tagCompleteStop
 )
+
 func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 	switch e := e.(type) {
 	case agentsession.StartTurn:
@@ -67,9 +69,13 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 		w.Int64(tagCompactSkipped)
 		w.String(e.Reason)
 	case agentsession.EndProcesses:
-		w.Int64(tagEndProcesses); w.Int64(e.Request); leancodec.List(w, e.Incarnations, putIncarnation)
+		w.Int64(tagEndProcesses)
+		w.Int64(e.Request)
+		leancodec.List(w, e.Incarnations, putIncarnation)
 	case agentsession.CompleteStop:
-		w.Int64(tagCompleteStop); w.Int64(e.Request); leancodec.List(w, e.Settled, putInt)
+		w.Int64(tagCompleteStop)
+		w.Int64(e.Request)
+		leancodec.List(w, e.Settled, putInt)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the effect %T", e))
 	}

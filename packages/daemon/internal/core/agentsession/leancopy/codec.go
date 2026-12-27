@@ -15,8 +15,6 @@ const (
 	KindAdmit
 )
 
-
-
 func EncodeEvent(e agentsession.Event) []byte {
 	var w leancodec.Writer
 	PutEvent(&w, e)
@@ -36,9 +34,6 @@ func DecodeStep(b []byte) (agentsession.State, []agentsession.Effect, error) {
 	effects := leancodec.ReadList(r, GetEffect)
 	return s, effects, r.Done()
 }
-
-
-
 
 type AcceptCase struct {
 	Head agentsession.Head

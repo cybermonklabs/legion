@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
+
 func automaticOverlap(r run) (starts int, faults []string) {
 	s := r.start
 	active := false

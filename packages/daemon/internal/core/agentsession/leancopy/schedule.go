@@ -68,11 +68,15 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("checkpoint %d %d", e.Seq, e.CoversTo)
 	case agentsession.StopRequested:
 		line := fmt.Sprintf("stop_requested %d", e.Seq)
-		for _, o := range e.Origins { line += " " + q(o) }
+		for _, o := range e.Origins {
+			line += " " + q(o)
+		}
 		return line
 	case agentsession.ChildrenStopping:
 		line := fmt.Sprintf("children_stopping %d %d", e.Seq, e.Request)
-		for _, c := range e.Children { line += fmt.Sprintf(" %s %d", q(c.Child), c.Request) }
+		for _, c := range e.Children {
+			line += fmt.Sprintf(" %s %d", q(c.Child), c.Request)
+		}
 		return line
 	case agentsession.ChildStopped:
 		return fmt.Sprintf("child_stopped %d %s %d", e.Seq, q(e.Child), e.Request)
@@ -80,7 +84,9 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("stop_complete %d %d", e.Seq, e.Request)
 	case agentsession.HoldSet:
 		line := fmt.Sprintf("hold_set %d", e.Seq)
-		for _, o := range e.Origins { line += " " + q(o) }
+		for _, o := range e.Origins {
+			line += " " + q(o)
+		}
 		return line
 	case agentsession.HoldReleased:
 		return fmt.Sprintf("hold_released %d %s", e.Seq, q(e.Origin))
@@ -92,7 +98,9 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("calls_fenced %d %s %s", e.Seq, q(e.Incarnation.Executor), q(e.Incarnation.ID))
 	case agentsession.EvidenceAsked:
 		line := fmt.Sprintf("evidence_asked %d %d", e.Seq, e.Request)
-		for _, i := range e.Unresolved { line += " " + q(i.Executor) + " " + q(i.ID) }
+		for _, i := range e.Unresolved {
+			line += " " + q(i.Executor) + " " + q(i.ID)
+		}
 		return line
 	case agentsession.CompleteRefused:
 		return fmt.Sprintf("complete_refused %d", e.Request)
@@ -195,7 +203,9 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = tp
 	case "tool_started":
 		started := agentsession.ToolStarted{Seq: p.int(), Call: agentsession.CallID(p.str())}
-		if p.more() { started.Incarnation = agentsession.Incarnation{Executor: p.str(), ID: p.str()} }
+		if p.more() {
+			started.Incarnation = agentsession.Incarnation{Executor: p.str(), ID: p.str()}
+		}
 		e = started
 	case "tool_result":
 		e = agentsession.ToolResult{Seq: p.int(), Call: agentsession.CallID(p.str()),
@@ -212,11 +222,15 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.Checkpoint{Seq: p.int(), CoversTo: p.int()}
 	case "stop_requested":
 		v := agentsession.StopRequested{Seq: p.int()}
-		for p.err == nil && p.more() { v.Origins = append(v.Origins, p.str()) }
+		for p.err == nil && p.more() {
+			v.Origins = append(v.Origins, p.str())
+		}
 		e = v
 	case "children_stopping":
 		v := agentsession.ChildrenStopping{Seq: p.int(), Request: p.int()}
-		for p.err == nil && p.more() { v.Children = append(v.Children, agentsession.ChildAsk{Child: p.str(), Request: p.int()}) }
+		for p.err == nil && p.more() {
+			v.Children = append(v.Children, agentsession.ChildAsk{Child: p.str(), Request: p.int()})
+		}
 		e = v
 	case "child_stopped":
 		e = agentsession.ChildStopped{Seq: p.int(), Child: p.str(), Request: p.int()}
@@ -224,7 +238,9 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.StopComplete{Seq: p.int(), Request: p.int()}
 	case "hold_set":
 		v := agentsession.HoldSet{Seq: p.int()}
-		for p.err == nil && p.more() { v.Origins = append(v.Origins, p.str()) }
+		for p.err == nil && p.more() {
+			v.Origins = append(v.Origins, p.str())
+		}
 		e = v
 	case "hold_released":
 		e = agentsession.HoldReleased{Seq: p.int(), Origin: p.str()}
@@ -236,7 +252,9 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.CallsFenced{Seq: p.int(), Incarnation: agentsession.Incarnation{Executor: p.str(), ID: p.str()}}
 	case "evidence_asked":
 		v := agentsession.EvidenceAsked{Seq: p.int(), Request: p.int()}
-		for p.err == nil && p.more() { v.Unresolved = append(v.Unresolved, agentsession.Incarnation{Executor: p.str(), ID: p.str()}) }
+		for p.err == nil && p.more() {
+			v.Unresolved = append(v.Unresolved, agentsession.Incarnation{Executor: p.str(), ID: p.str()})
+		}
 		e = v
 	case "complete_refused":
 		e = agentsession.CompleteRefused{Request: p.int()}

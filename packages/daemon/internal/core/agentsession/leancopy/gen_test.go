@@ -42,7 +42,6 @@ const (
 
 func seeded(seed uint64) source { return randSource{rand.New(rand.NewPCG(seed, 9156))} }
 
-
 type run struct {
 	start  agentsession.State
 	events []agentsession.Event
@@ -76,23 +75,23 @@ func draw(g *gen, length int) run {
 }
 
 type gen struct {
-	src     source
-	valid   bool
-	stopped bool
-	start   agentsession.State
-	s       agentsession.State
-	seq     int64
-	calls   int
-	owed    []agentsession.Effect
-	events  []agentsession.Event
-	logged  []bool
-	asked   map[agentsession.CallModel]int64
-	manual []manualRecord
-	manualSeq int64
-	manualActive bool
-	manualCovers int64
+	src             source
+	valid           bool
+	stopped         bool
+	start           agentsession.State
+	s               agentsession.State
+	seq             int64
+	calls           int
+	owed            []agentsession.Effect
+	events          []agentsession.Event
+	logged          []bool
+	asked           map[agentsession.CallModel]int64
+	manual          []manualRecord
+	manualSeq       int64
+	manualActive    bool
+	manualCovers    int64
 	pendingChildren []int64
-	autoTried map[agentsession.CallModel]bool
+	autoTried       map[agentsession.CallModel]bool
 }
 
 func isLogEvent(e agentsession.Event) bool {
@@ -173,7 +172,6 @@ func (g *gen) stop() {
 	}
 }
 
-
 func (g *gen) executorResult() {
 	var waiting []int
 	for i, e := range g.owed {
@@ -210,7 +208,6 @@ func (g *gen) callID() agentsession.CallID {
 	}
 	return agentsession.CallID(fmt.Sprintf("call-%d", g.calls))
 }
-
 
 func (g *gen) next() {
 	if g.valid && g.s.Compacting {

@@ -7,6 +7,17 @@
   "lean": {
     "modules": [
       "Cores.AgentSession.Proofs",
+      "Cores.AgentSession.Proofs.Lemmas.Stops",
+      "Cores.AgentSession.Proofs.Lemmas.Effects",
+      "Cores.AgentSession.Proofs.Lemmas.Calls",
+      "Cores.AgentSession.Proofs.Checkpoint",
+      "Cores.AgentSession.Proofs.SecondRun",
+      "Cores.AgentSession.Proofs.Cancel",
+      "Cores.AgentSession.Proofs.TurnEnd",
+      "Cores.AgentSession.Proofs.Limit",
+      "Cores.AgentSession.Proofs.StopCompletion",
+      "Cores.AgentSession.Proofs.Stopping",
+      "Cores.AgentSession.Proofs.Accounting",
       "Cores.AgentSession.Proofs.Refusal",
       "Cores.AgentSession.Proofs.Evidence",
       "Cores.AgentSession.Proofs.Input",
@@ -58,7 +69,7 @@
   "theorems": [
     {
       "name": "AgentSession.noSecondRun",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.SecondRun",
       "test": "TestLean_noSecondRun"
     },
     {
@@ -68,12 +79,12 @@
     },
     {
       "name": "AgentSession.checkpointKeepsPairs",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Checkpoint",
       "test": "TestLean_checkpointKeepsPairs"
     },
     {
       "name": "AgentSession.cancelKillsRunning",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Cancel",
       "test": "TestLean_cancelKillsRunning"
     },
     {
@@ -88,17 +99,17 @@
     },
     {
       "name": "AgentSession.endsTurnAfterAllResults",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.TurnEnd",
       "test": "TestLean_endsTurnAfterAllResults"
     },
     {
       "name": "AgentSession.limitKillsRunning",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Limit",
       "test": "TestLean_limitKillsRunning"
     },
     {
       "name": "AgentSession.noLostInput",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Accounting",
       "test": "TestLean_noLostInput"
     },
     {
@@ -163,7 +174,7 @@
     },
     {
       "name": "AgentSession.stopAfterWork",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.StopCompletion",
       "test": "TestLean_stopAfterWork"
     },
     {
@@ -178,12 +189,12 @@
     },
     {
       "name": "AgentSession.noWorkWhileStopping",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Stopping",
       "test": "TestLean_noWorkWhileStopping"
     },
     {
       "name": "AgentSession.noCompactWhileStopping",
-      "module": "Cores.AgentSession.Proofs",
+      "module": "Cores.AgentSession.Proofs.Stopping",
       "test": "TestLean_noCompactWhileStopping"
     },
     {

@@ -103,9 +103,9 @@ func auditStop(step stepFn, name string, r run) []string {
 func TestStopWaitsForEvidenceAndHolds(t *testing.T) {
 	controls := map[string]stepFn{
 		"complete before children": stepCompleteBeforeChildren,
-		"complete unasked": stepCompleteUnasked,
-		"start while held": stepStartWhileHeld,
-		"stale report counts": stepStaleReportCounts,
+		"complete unasked":         stepCompleteUnasked,
+		"start while held":         stepStartWhileHeld,
+		"stale report counts":      stepStaleReportCounts,
 	}
 	counts := make(map[string]int, len(controls))
 	var runs int
@@ -136,5 +136,3 @@ func TestStopWaitsForEvidenceAndHolds(t *testing.T) {
 		}
 	}
 }
-
-

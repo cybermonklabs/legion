@@ -24,11 +24,11 @@ func heldInputs(s agentsession.State) []int64 {
 
 func auditInputs(step stepFn, name string, r run) inputAudit {
 	var (
-		out      inputAudit
-		admitted []int64
-		listedAt = map[int64]int{}
-		written  = map[int64][]int64{}
-		ending   = map[int64]bool{}
+		out         inputAudit
+		admitted    []int64
+		listedAt    = map[int64]int{}
+		written     = map[int64][]int64{}
+		ending      = map[int64]bool{}
 		stopWritten = map[int64][]int64{}
 	)
 	s := r.start

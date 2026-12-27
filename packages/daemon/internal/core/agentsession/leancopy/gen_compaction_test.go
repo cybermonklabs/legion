@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
+
 type manualRecord struct {
-	seq, request int64
-	at int
+	seq, request      int64
+	at                int
 	terminal, success bool
 }
+
 func (g *gen) requestManual() {
 	if g.manualSeq != 0 {
 		return
