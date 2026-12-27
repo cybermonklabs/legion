@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -435,6 +436,7 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 		return size
 	}
 	t.Run("minute templates", func(t *testing.T) {
+		t.Parallel()
 		if len(templates) != 2 {
 			t.Fatalf("got %d minute templates, want two", len(templates))
 		}
@@ -446,6 +448,7 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 		}
 	})
 	t.Run("CI-lane phase", func(t *testing.T) {
+		t.Parallel()
 		if len(phase) != 289 {
 			t.Fatalf("got %d phase deliveries, want 288 whole 2 MiB bodies and one remainder", len(phase))
 		}
@@ -455,23 +458,36 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 			meta.PaddingField != "check_run.output.text" {
 			t.Errorf("CI-lane manifest metadata: %+v", meta)
 		}
+		workers := min(len(phase), max(1, runtime.GOMAXPROCS(0)))
+		sizes := make([]int64, len(phase))
+		t.Run("bodies", func(t *testing.T) {
+			for worker := range workers {
+				t.Run(fmt.Sprintf("worker %d", worker), func(t *testing.T) {
+					t.Parallel()
+					for i := worker; i < len(phase); i += workers {
+						line := phase[i]
+						size := requireBody(t, line)
+						want := int64(2_097_152)
+						if i == 288 {
+							want = 624_418
+						}
+						if line.Delivery != 10_003+i || size != want {
+							t.Errorf("phase body %d: delivery %d and %d bytes, want delivery %d and %d bytes", i, line.Delivery, size, 10_003+i, want)
+						}
+						remainder := size % 131_072
+						if (i < 288 && remainder != 0) || (i == 288 && remainder != 100_130) {
+							t.Errorf("phase body %d: final chunk %d bytes, only the last body's final chunk may be partial (100,130 bytes)", i, remainder)
+						}
+						sizes[i] = size
+					}
+				})
+			}
+		})
 		var total, fullChunks, partial int64
-		for i, line := range phase {
-			size := requireBody(t, line)
-			want := int64(2_097_152)
-			if i == 288 {
-				want = 624_418
-			}
-			if line.Delivery != 10_003+i || size != want {
-				t.Errorf("phase body %d: delivery %d and %d bytes, want delivery %d and %d bytes", i, line.Delivery, size, 10_003+i, want)
-			}
-			remainder := size % 131_072
-			if (i < 288 && remainder != 0) || (i == 288 && remainder != 100_130) {
-				t.Errorf("phase body %d: final chunk %d bytes, only the last body's final chunk may be partial (100,130 bytes)", i, remainder)
-			}
+		for _, size := range sizes {
 			total += size
 			fullChunks += size / 131_072
-			partial += remainder
+			partial += size % 131_072
 		}
 		if total != 604_604_194 || fullChunks != 4_612 || partial != 100_130 {
 			t.Errorf("CI-lane actual bodies: %d bytes, %d full chunks + %d partial bytes, want 604,604,194 = 4,612*131,072 + 100,130", total, fullChunks, partial)

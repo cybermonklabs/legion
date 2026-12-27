@@ -15,9 +15,12 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/webhooksig"
 )
@@ -165,9 +168,9 @@ type payload struct {
 	prefix, suffix []byte
 }
 
-func (p *payload) body(target int64, rng *rand.Rand, scratch *[]byte) []byte {
+func (p *payload) body(target int64, rng *rand.Rand, scratch *[]byte) ([]byte, bool) {
 	if target <= int64(len(p.natural)) {
-		return p.natural
+		return p.natural, false
 	}
 	b := (*scratch)[:0]
 	if int64(cap(b)) < target {
@@ -177,7 +180,7 @@ func (p *payload) body(target int64, rng *rand.Rand, scratch *[]byte) []byte {
 	b = appendPad(b, int(target)-len(p.prefix)-len(p.suffix), rng)
 	b = append(b, p.suffix...)
 	*scratch = b
-	return b
+	return b, true
 }
 
 func appendPad(b []byte, n int, rng *rand.Rand) []byte {
@@ -369,50 +372,135 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		}
 	}
 
-	w := &corpusWriter{dir: cfg.out}
-	if err := w.openIndex(); err != nil {
-		return "", err
+	totalDeliveries := len(order) + len(largeBodies) + int((ciLaneBytes+ciLaneBody-1)/ciLaneBody)
+	workers := max(1, runtime.GOMAXPROCS(0))
+	jobs := make(chan deliveryJob, workers)
+	freeBufs := make(chan []byte, workers*2)
+	results := make([]deliveryResult, totalDeliveries)
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				if !failed.Load() {
+					res := runDelivery(cfg.out, job)
+					if res.err != nil {
+						failed.Store(true)
+					}
+					results[job.index] = res
+				}
+				if job.owned && cap(job.body) <= ciLaneBody {
+					select {
+					case freeBufs <- job.body[:0]:
+					default:
+					}
+				}
+			}
+		}()
 	}
-	var padding []byte
+
+	takeBuf := func() []byte {
+		select {
+		case b := <-freeBufs:
+			return b
+		default:
+			return nil
+		}
+	}
+	dispatch := func(index, n int, p *payload, target int64, large *largeBody) error {
+		var buf []byte
+		if target > int64(len(p.natural)) {
+			buf = takeBuf()
+		}
+		body, owned := p.body(target, rng, &buf)
+		if large != nil && int64(len(body)) != target {
+			return fmt.Errorf("%s: its payload is larger than %d bytes", p.key, target)
+		}
+		id := ""
+		if p.key.Route == "github" {
+			id = deliveryID(rng)
+		}
+		jobs <- deliveryJob{
+			index: index, n: n, p: p, body: body, owned: owned,
+			large: large, deliveryID: id,
+		}
+		return nil
+	}
+
+	var dispatchErr error
 	for j, p := range order {
-		if err := w.delivery(j+1, p, p.body(targets[j], rng, &padding), nil, rng); err != nil {
-			return "", err
+		if failed.Load() {
+			break
+		}
+		if dispatchErr = dispatch(j, j+1, p, targets[j], nil); dispatchErr != nil {
+			break
 		}
 	}
 	var large []largeBody
 	phasePayload := loaded[pairKey{"github", "check_run", "completed"}]
 	writeLarge := func(size int64, template bool) error {
-		n := len(order) + len(large) + 1
-		body := phasePayload.body(size, rng, &padding)
-		if int64(len(body)) != size {
-			return fmt.Errorf("%s: its payload is larger than %d bytes", phasePayload.key, size)
-		}
+		index := len(order) + len(large)
+		n := index + 1
 		entry := largeBody{
 			Delivery: n, Event: phasePayload.key.Event, Bytes: size,
 			Phase: ciLanePhaseName, Template: template,
 		}
-		if err := w.delivery(n, phasePayload, body, &entry, rng); err != nil {
+		if err := dispatch(index, n, phasePayload, size, &entry); err != nil {
 			return err
 		}
 		large = append(large, entry)
 		return nil
 	}
-	for _, size := range largeBodies {
-		if err := writeLarge(size, true); err != nil {
-			return "", err
+	if dispatchErr == nil {
+		for _, size := range largeBodies {
+			if failed.Load() {
+				break
+			}
+			if dispatchErr = writeLarge(size, true); dispatchErr != nil {
+				break
+			}
 		}
 	}
-	for remaining := ciLaneBytes; remaining > 0; {
-		size := min(remaining, ciLaneBody)
-		if err := writeLarge(size, false); err != nil {
+	if dispatchErr == nil && !failed.Load() {
+		for remaining := ciLaneBytes; remaining > 0; {
+			if failed.Load() {
+				break
+			}
+			size := min(remaining, ciLaneBody)
+			if dispatchErr = writeLarge(size, false); dispatchErr != nil {
+				break
+			}
+			remaining -= size
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if dispatchErr != nil {
+		return "", dispatchErr
+	}
+	for _, res := range results {
+		if res.err != nil {
+			return "", res.err
+		}
+	}
+
+	w := &corpusWriter{dir: cfg.out, files: make([]manifestFile, 0, totalDeliveries+1)}
+	if err := w.openIndex(); err != nil {
+		return "", err
+	}
+	for _, res := range results {
+		w.files = append(w.files, res.file)
+		w.bytes += res.file.Bytes
+		if err := w.encoder.Encode(res.line); err != nil {
+			_ = w.index.Close()
 			return "", err
 		}
-		remaining -= size
 	}
 	if err := w.closeIndex(); err != nil {
 		return "", err
 	}
-
 	var payloads []manifestPayload
 	derivedDirReady := false
 	for i, mp := range mix.Pairs {
@@ -509,40 +597,58 @@ func (w *corpusWriter) closeIndex() error {
 	return nil
 }
 
-func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody, rng *rand.Rand) error {
-	rel := fmt.Sprintf("bodies/%05d.json", n)
-	if err := w.file(rel, body); err != nil {
-		return err
+type deliveryJob struct {
+	index      int
+	n          int
+	p          *payload
+	body       []byte
+	owned      bool
+	large      *largeBody
+	deliveryID string
+}
+
+type deliveryResult struct {
+	file manifestFile
+	line deliveryLine
+	err  error
+}
+
+func runDelivery(dir string, job deliveryJob) deliveryResult {
+	rel := fmt.Sprintf("bodies/%05d.json", job.n)
+	path := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.WriteFile(path, job.body, 0o644); err != nil {
+		return deliveryResult{err: err}
 	}
+	file := manifestFile{Path: rel, Bytes: int64(len(job.body)), SHA256: sha256Hex(job.body)}
 	var headers map[string]string
-	switch p.key.Route {
+	switch job.p.key.Route {
 	case "github":
 		headers = map[string]string{
 			"Content-Type":                           "application/json",
 			"User-Agent":                             userAgent,
-			"X-GitHub-Delivery":                      deliveryID(rng),
-			"X-GitHub-Event":                         p.key.Event,
+			"X-GitHub-Delivery":                      job.deliveryID,
+			"X-GitHub-Event":                         job.p.key.Event,
 			"X-GitHub-Hook-ID":                       hookID,
 			"X-GitHub-Hook-Installation-Target-ID":   hookTargetID,
 			"X-GitHub-Hook-Installation-Target-Type": hookTargetType,
-			"X-Hub-Signature-256":                    webhooksig.GithubSignature(testSecret, body),
+			"X-Hub-Signature-256":                    webhooksig.GithubSignature(testSecret, job.body),
 		}
 	case "slack":
-		ts := strconv.FormatInt(slackTimeBase+int64(n), 10)
+		ts := strconv.FormatInt(slackTimeBase+int64(job.n), 10)
 		headers = map[string]string{
 			"Content-Type":              "application/json",
 			"X-Slack-Request-Timestamp": ts,
-			"X-Slack-Signature":         webhooksig.SlackSignature(testSecret, ts, body),
+			"X-Slack-Signature":         webhooksig.SlackSignature(testSecret, ts, job.body),
 		}
 	}
 	line := deliveryLine{
-		Delivery: n, Route: p.key.Route, Event: p.key.Event, Action: p.key.Action, Large: large != nil,
-		Body: rel, Bytes: int64(len(body)), Headers: headers,
+		Delivery: job.n, Route: job.p.key.Route, Event: job.p.key.Event, Action: job.p.key.Action,
+		Large: job.large != nil, Body: rel, Bytes: int64(len(job.body)), Headers: headers,
 	}
-	if large != nil {
-		line.Phase, line.Template = large.Phase, large.Template
+	if job.large != nil {
+		line.Phase, line.Template = job.large.Phase, job.large.Template
 	}
-	return w.encoder.Encode(line)
+	return deliveryResult{file: file, line: line}
 }
 
 func deliveryID(rng *rand.Rand) string {
