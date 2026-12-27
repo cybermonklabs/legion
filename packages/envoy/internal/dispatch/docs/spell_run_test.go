@@ -555,12 +555,23 @@ func TestWorkThatMayNeedASpellPlaceIsCheckedWhereItsDocumentNeedsNone(t *testing
 	seedRoom(t, service, artifactID, "Plain.\n", nil)
 	plain := parsed(t, "Plain.\n")
 	for name, work := range map[string]func(ctx context.Context) error{
-		"a document's text":   func(ctx context.Context) error { _, err := service.Text(ctx, artifactID); return err },
-		"a read's rendering":  func(ctx context.Context) error { _, err := service.readMarkdown(ctx, artifactID, plain); return err },
-		"a write's rendering": func(ctx context.Context) error { _, err := service.searchesOf(ctx).renderTree(plain); return err },
+		"a document's text":           func(ctx context.Context) error { _, err := service.Text(ctx, artifactID); return err },
+		"a document's stored text":    func(ctx context.Context) error { _, _, err := service.TextWithToken(ctx, artifactID); return err },
+		"a document's asked text":     func(ctx context.Context) error { return service.heldAskedRead(ctx, artifactID, false).err },
+		"a read's rendering":          func(ctx context.Context) error { _, err := service.readMarkdown(ctx, artifactID, plain); return err },
+		"a write's rendering":         func(ctx context.Context) error { _, err := service.searchesOf(ctx).renderTree(plain); return err },
+		"a write's tries":             func(ctx context.Context) error { return service.SpellingTries(ctx, nil, func(context.Context) {}) },
+		"a read of a joined document": func(ctx context.Context) error { return readJoinedWithNoRun(ctx, service, artifactID) },
 		"a write's spelling": func(ctx context.Context) error {
 			_, err := service.spellInRun(ctx, artifactID, pathEdit, pmdoc.Form{}, plain)
 			return err
+		},
+		"a settlement": func(ctx context.Context) error {
+			state := service.room(artifactID)
+			state.mu.Lock()
+			generation := state.roomGeneration
+			state.mu.Unlock()
+			return service.settleRoomWithin(ctx, artifactID, generation, true).err
 		},
 	} {
 		service.places = newSpellPlaces(1, time.Hour, time.Now)
@@ -572,10 +583,22 @@ func TestWorkThatMayNeedASpellPlaceIsCheckedWhereItsDocumentNeedsNone(t *testing
 		}
 		err = work(ctx)
 		held.release()
-		if faults := service.places.check.faults; err != nil || len(faults) == 0 || !strings.HasPrefix(faults[0], secondPlaceFault) {
+		if faults := service.places.check.faults; err != nil || !slices.ContainsFunc(faults, func(fault string) bool { return strings.HasPrefix(fault, secondPlaceFault) }) {
 			t.Errorf("%s in a request that holds the only place: error %v, and the check names %v, want the second place it may need", name, err, faults)
 		}
 	}
+}
+
+func readJoinedWithNoRun(ctx context.Context, service *Service, artifactID string) error {
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	_, err = service.Text(joined, artifactID)
+	return err
 }
 
 // A request that tries twice more than it needs leaves what one that spelled once leaves: its

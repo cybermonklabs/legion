@@ -186,6 +186,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	s.places.mayTake(parent, false)
 	run := &spellRun{service: s, settlement: true, document: room, path: pathSettlement}
 	defer run.end()
 	settle.run = run

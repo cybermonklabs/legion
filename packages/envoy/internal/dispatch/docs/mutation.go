@@ -1424,6 +1424,7 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 }
 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
+	s.places.mayTake(ctx, true)
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
 		return stored, token, err

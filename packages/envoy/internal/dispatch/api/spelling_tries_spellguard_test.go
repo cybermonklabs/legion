@@ -260,7 +260,7 @@ func guardedRequests() map[string][]guardedRequest {
 		},
 		"writeHeadingKeep": {{name: "keep a decision under a heading", prepare: func(t *testing.T, f spellingGuardFixture) func() {
 			keep := guardedHeadingKeep(t, f)
-			return func() { requireCommandStatus(t, "keep the decision", keep(), 200) }
+			return func() { requireCommandStatus(t, "keep the decision", keep(f.alice, ""), 200) }
 		}}},
 		"writeRunRewrite":        {{name: "worker rewrites an ask block", prepare: guardedRewrite}},
 		"sweepClosedIssueAsksTx": {{name: "sweep a closed issue", several: true, prepare: guardedSweep}},
@@ -345,9 +345,10 @@ func guardedRepair(open bool) func(*testing.T, spellingGuardFixture) func() {
 
 type guardedTryRecorder struct {
 	docs.API
-	calls    map[string]int
-	tries    int
-	afterTry func(int)
+	calls       map[string]int
+	tries       int
+	beforeTries func()
+	afterTry    func(int)
 }
 
 func (g *guardedTryRecorder) SpellingTries(ctx context.Context, prelock func(context.Context), try func(context.Context)) error {
@@ -362,6 +363,9 @@ func (g *guardedTryRecorder) SpellingTries(ctx context.Context, prelock func(con
 		if !more {
 			break
 		}
+	}
+	if g.beforeTries != nil {
+		g.beforeTries()
 	}
 	return g.API.SpellingTries(ctx, prelock, func(ctx context.Context) {
 		g.tries++

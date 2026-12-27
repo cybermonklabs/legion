@@ -98,7 +98,7 @@ func (p *spellPlaces) mayTake(ctx context.Context, read bool) {
 	if p == nil || p.check == nil {
 		return
 	}
-	if _, joined := txFromContext(ctx); read && joined {
+	if _, joined := txFromContext(ctx); read && joined && spellRunFrom(ctx) != nil {
 		return
 	}
 	p.check.asks(ctx, p)

@@ -807,10 +807,11 @@ func (s *server) writeIssueInTry(ctx context.Context, call *issueWriteCall) (iss
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if after.artifact != "" && !call.closeRead.inputs.basis.equal(after.basis) {
+		kept := call.closeRead.inputs
+		if after.artifact != "" && (!kept.basis.equal(after.basis) || kept.approved != after.approved) {
 			return issueWriteResult{}, closeBasisChanged(key)
 		}
-		if after.artifact != "" && !call.closeRead.inputs.equal(after) {
+		if after.artifact != "" && !kept.equal(after) {
 			return issueWriteResult{}, errStaleCloseChecks
 		}
 	}

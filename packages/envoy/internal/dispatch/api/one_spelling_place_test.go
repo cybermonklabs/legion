@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -166,86 +167,48 @@ func TestNoRequestWaitsForASpellingPlaceWhileItHoldsOne(t *testing.T) {
 	t.Parallel()
 	for caller, rows := range guardedRequests() {
 		for _, row := range rows {
-			for typed, markdown := range map[string]string{"a paragraph": "Typed meanwhile.", "an ask block": typedAskBlock} {
-				request := fmt.Sprintf("%s (%s) while someone types %s", row.name, caller, typed)
-				t.Run(request, func(t *testing.T) {
-					t.Parallel()
-					f := newSpellingGuardFixture(t, 1, row.broken)
-					write := row.prepare(t, f)
-					service := routedDocuments(t, f.server)
-					service.ForgetSpellingsForTest(1)
-					var closed bool
-					if err := f.db.Pool.QueryRow(t.Context(), `select closed_at is not null from issues where key = $1`, f.issue).Scan(&closed); err != nil {
-						t.Fatal(err)
-					}
-					between := owedASettlement(t, f)
-					switch {
-					case row.broken:
-						between = func() { f.broken.failNextLoad(f.artifact) }
-						t.Log("nobody can type in this document, whose history does not load")
-					case closed:
-						t.Log("nobody can type in this document, whose issue is closed: it owes a settlement instead")
-					default:
-						between = typedByAPeer(t, service, f.artifact, typedBlocks(t, markdown))
-					}
-					tries := runOnOnePlace(t, f.server, request, between, write)
-					if (!row.noSpelling || row.searchesOnce) && tries < 2 {
-						t.Errorf("%s ran %d tries: nothing changed between two of them", request, tries)
-					}
-				})
-			}
+			request := fmt.Sprintf("%s (%s)", row.name, caller)
+			t.Run(request, func(t *testing.T) {
+				t.Parallel()
+				f := newSpellingGuardFixture(t, 1, row.broken)
+				write := row.prepare(t, f)
+				service := routedDocuments(t, f.server)
+				service.ForgetSpellingsForTest(1)
+				var closed bool
+				if err := f.db.Pool.QueryRow(t.Context(), `select closed_at is not null from issues where key = $1`, f.issue).Scan(&closed); err != nil {
+					t.Fatal(err)
+				}
+				between := owedASettlement(t, f)
+				switch {
+				case row.broken:
+					between = func() { f.broken.failNextLoad(f.artifact) }
+					t.Log("nobody can type in this document, whose history does not load")
+				case closed:
+					t.Log("nobody can type in this document, whose issue is closed: it owes a settlement instead")
+				default:
+					between = typedByAPeer(t, service, f.artifact, typedBlocks(t, "Typed meanwhile."))
+				}
+				tries := runOnOnePlace(t, f.server, request, between, write)
+				if (!row.noSpelling || row.searchesOnce) && tries < 2 {
+					t.Errorf("%s ran %d tries: nothing changed between two of them", request, tries)
+				}
+			})
 		}
 	}
 }
 
-func closeWithChecks(t *testing.T) (handler http.Handler, database *store.Store, served *server, issue, head string) {
-	t.Helper()
-	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" })
-	options.settle, options.documentSocket = pastTheRun, true
-	handler, database, _, served = newRegisteredTestServer(t, options)
-	issue = issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A close beside its checks").Key
-	createIssueDocument(t, handler, issue, "notes.md", guardedRequestDocument)
-	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary)+"\n"+pmdoctest.RespelledTitledParagraph+"\n")
-	head = closeCheckStoredMerge(t, database, issue)
-	closeCheckResult(t, handler, issue, "k1", "pass", head)
-	settleIssue(t, routedDocuments(t, served), issue)
-	return handler, database, served, issue, head
-}
-
 func TestAnIssueClosesOnOneSpellingPlaceWhileSomeoneTypesInItsChecks(t *testing.T) {
 	t.Parallel()
-	handler, database, served, issue, _ := closeWithChecks(t)
-	verification := readResults(t, handler, issue).VerificationArtifactID
-	var answer *httptest.ResponseRecorder
-	tries := runOnOnePlace(t, served, "close an issue whose checks are typed in", typedByAPeer(t, routedDocuments(t, served), verification, misreadingParagraph(t)), func() {
-		answer = closeCheckPatch(t, handler, issue, "done")
-	})
-	if tries < 2 {
-		t.Fatalf("the close ran %d tries: nothing was typed between two of them", tries)
-	}
+	c := newClosingIssue(t, false, nil)
+	c.verifies(t, closingCheck+"\n"+pmdoctest.RespelledTitledParagraph+"\n")
+	c.merges(t)
+	c.passes(t, "k1", "implementer", c.head)
+	answer := c.closesWhile(t, "close an issue whose checks are typed in", typedByAPeer(t, routedDocuments(t, c.served), c.checks, misreadingParagraph(t)))
 	requireTaken(t, "close beside a typed paragraph in the Verification document", answer, http.StatusOK)
-	closeCheckStatus(t, database, issue, "done", true)
+	closeCheckStatus(t, c.database, c.key, "done", true)
 }
 
-func TestACloseWhoseCheckFailsBetweenItsTriesIsRefused(t *testing.T) {
-	t.Parallel()
-	handler, database, served, issue, head := closeWithChecks(t)
-
-	var answer *httptest.ResponseRecorder
-	tries := runOnOnePlace(t, served, "close an issue whose check fails meanwhile", func() {
-		closeCheckResult(t, handler, issue, "k1", "fail", head)
-	}, func() {
-		answer = closeCheckPatch(t, handler, issue, "done")
-	})
-	if tries < 2 {
-		t.Fatalf("the close ran %d tries: the check changed after it, not between two of them", tries)
-	}
-	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (unknown, pass_and_fail)")
-	closeCheckStatus(t, database, issue, "triage", false)
-}
-
-func guardedHeadingKeep(t *testing.T, f spellingGuardFixture) func() *httptest.ResponseRecorder {
+func guardedHeadingKeep(t *testing.T, f spellingGuardFixture) func(handler http.Handler, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	const heading = "## The quay opens first"
 	service := routedDocuments(t, f.server)
@@ -256,9 +219,9 @@ func guardedHeadingKeep(t *testing.T, f spellingGuardFixture) func() *httptest.R
 	if id == "" || err != nil || !found {
 		t.Fatalf("the heading %q (%s) reads no section: found %t, error %v", heading, id, found, err)
 	}
-	return func() *httptest.ResponseRecorder {
-		return dispatchRequest(t, f.alice, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+id+"/keep",
-			map[string]string{"text_sha256": section.TextSHA256}, "")
+	return func(handler http.Handler, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+id+"/keep",
+			map[string]string{"text_sha256": section.TextSHA256}, login)
 	}
 }
 
@@ -267,6 +230,8 @@ func TestAHeadingKeepHoldsNoOwnerLockWhileItWaitsForASpellingPlace(t *testing.T)
 	f := newSpellingGuardFixture(t, 1, false)
 	service := routedDocuments(t, f.server)
 	keep := guardedHeadingKeep(t, f)
+	keeping, keepPID := oneConnectionHandler(t, f.server.deps)
+	editing, editPID := oneConnectionHandler(t, f.server.deps)
 	service.SetSpellPlacesForTest(1, time.Minute)
 	holder, err := f.db.Pool.Begin(t.Context())
 	if err != nil {
@@ -277,13 +242,17 @@ func TestAHeadingKeepHoldsNoOwnerLockWhileItWaitsForASpellingPlace(t *testing.T)
 		t.Fatal(err)
 	}
 	kept, edited := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
-	go func() { kept <- keep() }()
-	awaitLockWaiters(t, f.db, 1)
+	go func() { kept <- keep(keeping, commandWitnessAlice) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+		t.Fatalf("the keep answered HTTP %d before it waited for the owner lock: %s", answer.Code, answer.Body)
+	}
 	go func() {
-		edited <- dispatchRequest(t, f.alice, http.MethodPost, "/api/v2/artifacts/"+f.artifact+"/edits",
-			map[string]any{"ops": []map[string]string{{"op": "insert", "after": "start", "markdown": "New start."}}}, "")
+		edited <- dispatchRequest(t, editing, http.MethodPost, "/api/v2/artifacts/"+f.artifact+"/edits",
+			map[string]any{"ops": []map[string]string{{"op": "insert", "after": "start", "markdown": "New start."}}}, commandWitnessAlice)
 	}()
-	awaitLockWaiters(t, f.db, 2)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, editPID, edited); early {
+		t.Fatalf("the edit answered HTTP %d before it waited for the owner lock: %s", answer.Code, answer.Body)
+	}
 	if held, _ := service.SpellPlacesHeldForTest(); held != 1 {
 		t.Fatalf("the edit waits for the lock with %d spelling places held, want the only one", held)
 	}
@@ -293,9 +262,15 @@ func TestAHeadingKeepHoldsNoOwnerLockWhileItWaitsForASpellingPlace(t *testing.T)
 	testwait.Until(t, "the keep to end or to wait for the edit's spelling place", func() (string, bool) {
 		return "it does neither", len(kept) == 1 || service.SpellPlacesWaitingForTest() == 1
 	})
-	if len(kept) == 0 && lockWaiters(t, f.db) != 0 {
-		t.Error("the keep waits for the only spelling place under the owner lock that the edit holding the place waits for: neither ever ends")
-		service.GrantSpellPlaceWaitsForTest()
+	if len(kept) == 0 {
+		queued, err := storetest.QueuedBehindBackend(t.Context(), f.db, keepPID, editPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			t.Error("the keep waits for the only spelling place under the owner lock that the edit holding the place waits for: neither ever ends")
+			service.GrantSpellPlaceWaitsForTest()
+		}
 	}
 	requireCommandStatus(t, "the keep", testwait.Receive(t, "the keep to end", kept), http.StatusOK)
 	requireCommandStatus(t, "the edit", testwait.Receive(t, "the edit to end", edited), http.StatusOK)

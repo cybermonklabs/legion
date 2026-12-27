@@ -119,6 +119,7 @@ func (held askedRead) failed() bool {
 }
 
 func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool) askedRead {
+	s.places.mayTake(ctx, true)
 	var held askedRead
 	if !withBlocks {
 		version, versionToken, served, err := s.storedText(ctx, artifactID)

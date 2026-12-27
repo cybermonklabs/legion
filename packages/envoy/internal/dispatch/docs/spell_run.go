@@ -127,6 +127,7 @@ func spellRunFrom(ctx context.Context) *spellRun {
 // hold path took, which the last try answered, is logged once when that try ends where no commit
 // logged it: that release's refusal, or its bytes the write was refused after (logAnswered).
 func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error {
+	s.places.mayTake(ctx, false)
 	run := &spellRun{service: s}
 	defer run.end()
 	ctx = withSpellRun(ctx, run)

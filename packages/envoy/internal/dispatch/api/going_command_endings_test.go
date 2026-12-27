@@ -656,7 +656,7 @@ func (e commandEnding) run(t *testing.T, cell commandCell) {
 	}
 	resume()
 	got := testwait.Receive(t, "the call to answer", done)
-	if armed := r.pauses.failing.Swap(nil); armed != nil && cell.moment == "" {
+	if armed := r.pauses.failing.Swap(nil); armed != nil {
 		t.Errorf("the call ended before the read of %q that this row tells to fail", *armed)
 	}
 	cell.want.require(t, r, got)
@@ -723,6 +723,7 @@ func commandExecutionEndings() []commandEnding {
 		failed      = commandOutcome{code: agentwire.CodeCallFailed}
 		unavailable = commandOutcome{code: agentwire.CodeSignInUnavailable}
 		likeLanded  = commandCovered("execution: its write lands", "until it commits, the call is that one")
+		likeRefused = commandCovered("execution: the route refuses the change", "the locked pass refuses what changed while the call waited before it makes this read")
 	)
 	landed := func(status int) commandOutcome { return commandOutcome{landed: status} }
 	copyEndsLease := func(ending string) commandOutcome {
@@ -784,7 +785,7 @@ func commandExecutionEndings() []commandEnding {
 		{
 			name: "a read of the locked pass fails", start: execution(plain, edit), park: commandAtRoute(commandRouteAnswers(apicode.InvalidMarkdown)),
 			during: func(_ *testing.T, r *commandEndingRun) { r.pauses.failNext(commandAdmissionRead) },
-			own:    failed, replaced: replaced, stopped: stopped, ended: ended, uncommitted: commandImpossible(stillApproved),
+			own:    failed, replaced: likeRefused, stopped: likeRefused, ended: likeRefused, uncommitted: commandImpossible(stillApproved),
 		},
 		{
 			name: "the reviewer's sign-in cannot be confirmed", start: newLapsingCommandRun,

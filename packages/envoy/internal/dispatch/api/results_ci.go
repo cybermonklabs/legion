@@ -209,6 +209,20 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
+	asked := slices.Sorted(maps.Keys(names))
+	if reader.readsForClose && len(heads) != 0 {
+		attributed, err := reader.attributedHeads(ctx, issueKey)
+		if err != nil {
+			return nil, err
+		}
+		reader.closeCI = closeCIRead{heads: heads, names: asked}
+		for _, head := range heads {
+			reader.closeCI.openCurrent = append(reader.closeCI.openCurrent, ciOpenCurrent(head, attributed))
+		}
+		if reader.closeCI.outcomes, err = s.closeCIOutcomes(ctx, s.deps.Store.Pool, reader.closeCI); err != nil {
+			return nil, err
+		}
+	}
 	words, event, err := s.readLineWordsAndCIServing(ctx)
 	if err != nil {
 		return nil, err
@@ -216,7 +230,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if windowEvent, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && windowEvent != event {
 		return nil, errors.New("the CI serving mode changed after the merge window read the head")
 	}
-	asked := slices.Sorted(maps.Keys(names))
 	var atHeads []ciAtHead
 	switch {
 	case len(heads) == 0:
