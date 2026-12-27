@@ -9,17 +9,6 @@ import (
 	"testing"
 )
 
-func requireMemoryDirectory(t testing.TB) string {
-	t.Helper()
-	removeAbandonedOnce(t)
-	requireMemoryFilesystem(t, memoryRoot)
-	dir, err := ownMemoryDirectory(t)
-	if err != nil {
-		t.Fatalf("testnats: a server whose store is in memory needs a directory of its own at %s: %v", memoryRoot, err)
-	}
-	return dir
-}
-
 func memoryDirectoryOrDisk(t testing.TB) string {
 	t.Helper()
 	removeAbandonedOnce(t)
@@ -43,7 +32,7 @@ func reportFullMemory(t testing.TB, servers []*Server) {
 	t.Helper()
 	for _, server := range servers {
 		if err := server.log.memoryWhenOutOfRoom(); err != nil {
-			t.Errorf("testnats: the NATS server %s turned its JetStream off for want of room: %s %v then", server.name, memoryRoot, err)
+			t.Errorf("testnats: the NATS server %s ran out of room for its store: %s %v then", server.label(), memoryRoot, err)
 		}
 	}
 }

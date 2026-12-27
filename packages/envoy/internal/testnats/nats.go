@@ -1320,6 +1320,7 @@ type logCapture struct {
 const (
 	jetStreamStarting  = "Starting JetStream"
 	jetStreamOutOfRoom = "JetStream out of "
+	noRoomForAWrite    = "no space left"
 	clientsListening   = "Listening for client connections"
 )
 
@@ -1333,7 +1334,7 @@ func (c *logCapture) write(level, format string, args ...any) {
 		c.jetStreamFrom = observeBegin()
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
 		c.jetStreamTo = observeBegin()
-	case c.outOfRoom == nil && strings.HasPrefix(line, jetStreamOutOfRoom):
+	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
 		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
 	}
 }
