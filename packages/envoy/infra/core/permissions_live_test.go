@@ -149,6 +149,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	require.Equal(t, "notifications.team.deploy-squad", team.Topic)
 	require.Equal(t, "example ad-hoc message", team.PayloadSummary)
 
+	row469LeaveFourSeconds(t)
 	const offline = "s3"
 	postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+offline+
 		`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
