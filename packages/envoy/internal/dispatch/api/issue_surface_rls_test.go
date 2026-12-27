@@ -421,107 +421,88 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 	ancestor := rig.issue(t, privateTestProject, "Private priority origin", map[string]any{"priority": 1, "advances": []string{"kept-goal"}})
 	child := rig.issue(t, brokerTestProject, "Visible inherited advance", map[string]any{"parent": ancestor})
 	owner := rig.issue(t, brokerTestProject, "Visible restated advance", map[string]any{"parent": ancestor, "advances": []string{"kept-goal"}})
-	fillPriorityMembers(t, rig.database)
-	fillIssueResolved(t, rig.database)
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "pin both visible issues", `insert into user_issue_state (login, issue_key, pinned) select 'bob', unnest($1::text[]), true`, []string{child, owner})
 	want := []string{child, owner}
 	slices.Sort(want)
 
 	project := "project=" + brokerTestProject
-	for _, stage := range []struct {
-		name              string
-		members, resolved bool
-	}{
-		{"before the fills", false, false},
-		{"before the resolved fill", true, false},
-		{"after the fills", true, true},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			seedExec(t, rig.database, "the priority members fill", `update priority_members_fill set done = $1`, stage.members)
-			seedExec(t, rig.database, "the resolved fill", `update issue_resolved_fill set done = $1`, stage.resolved)
-			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
-			read := func(path string) (keys []string, total int, after string) {
-				t.Helper()
-				response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
-				requireTaken(t, "list hidden inherited values", response, http.StatusOK)
-				var rows []displaymodel.IssueSummary
-				switch {
-				case strings.HasPrefix(path, "/api/v2/"):
-					page := decodeBody[page[displaymodel.IssueSummary]](t, response)
-					rows, total = page.Items, page.Total
-				case strings.Contains(path, "limit="):
-					page := decodeBody[displaymodel.IssueSummaryPage](t, response)
-					rows, total, after = page.Issues, page.Total, page.NextAfter
-				default:
-					rows = decodeBody[[]displaymodel.IssueSummary](t, response)
-					total = len(rows)
-				}
-				for _, row := range rows {
-					keys = append(keys, row.Key)
-					if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
-						t.Errorf("%s disclosed source or lost priority: %+v", path, row)
-					}
-					if inherits := slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}); row.Key == child && inherits == strings.HasPrefix(path, "/api/v2/") {
-						t.Errorf("%s child advances = %+v", path, row.Advances)
-					}
-				}
-				if strings.Contains(response.Body.String(), ancestor) {
-					t.Errorf("%s names the hidden ancestor: %s", path, response.Body)
-				}
-				return keys, total, after
+	read := func(path string) (keys []string, total int, after string) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+		requireTaken(t, "list hidden inherited values", response, http.StatusOK)
+		var rows []displaymodel.IssueSummary
+		switch {
+		case strings.HasPrefix(path, "/api/v2/"):
+			page := decodeBody[page[displaymodel.IssueSummary]](t, response)
+			rows, total = page.Items, page.Total
+		case strings.Contains(path, "limit="):
+			page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+			rows, total, after = page.Issues, page.Total, page.NextAfter
+		default:
+			rows = decodeBody[[]displaymodel.IssueSummary](t, response)
+			total = len(rows)
+		}
+		for _, row := range rows {
+			keys = append(keys, row.Key)
+			if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
+				t.Errorf("%s disclosed source or lost priority: %+v", path, row)
 			}
-			listed := func(path string) []string {
-				v2 := strings.HasPrefix(path, "/api/v2/")
-				switch {
-				case strings.Contains(path, "advances=none") && v2:
-					return []string{child}
-				case strings.Contains(path, "advances=none"):
-					return nil
-				case strings.Contains(path, "advances=") && v2:
-					return []string{owner}
-				}
-				return want
+			if inherits := slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}); row.Key == child && inherits == strings.HasPrefix(path, "/api/v2/") {
+				t.Errorf("%s child advances = %+v", path, row.Advances)
 			}
-			paths := []string{
-				"/api/v1/issues?advances=kept-goal", "/api/v1/issues?advances=kept-goal&limit=20",
-				"/api/v1/issues?" + project + "&order=rank&limit=20", "/api/v2/issues?" + project + "&sort=rank&limit=20",
-				"/api/v2/issues?" + project + "&sort=-rank&limit=20", "/api/v2/issues?" + project + "&sort=-status&limit=20",
+		}
+		if strings.Contains(response.Body.String(), ancestor) {
+			t.Errorf("%s names the hidden ancestor: %s", path, response.Body)
+		}
+		return keys, total, after
+	}
+	listed := func(path string) []string {
+		v2 := strings.HasPrefix(path, "/api/v2/")
+		switch {
+		case strings.Contains(path, "advances=none") && v2:
+			return []string{child}
+		case strings.Contains(path, "advances=none"):
+			return nil
+		case strings.Contains(path, "advances=") && v2:
+			return []string{owner}
+		}
+		return want
+	}
+	paths := []string{
+		"/api/v1/issues?advances=kept-goal", "/api/v1/issues?advances=kept-goal&limit=20",
+		"/api/v1/issues?" + project + "&order=rank&limit=20", "/api/v2/issues?" + project + "&sort=rank&limit=20",
+		"/api/v2/issues?" + project + "&sort=-rank&limit=20", "/api/v2/issues?" + project + "&sort=-status&limit=20",
+	}
+	for _, filter := range []string{"advances=kept-goal", "advances=any", "advances=none", "priority=1", "pinned=true", "key=" + child + "&key=" + owner, "changed_after=0"} {
+		paths = append(paths, "/api/v1/issues?"+project+"&"+filter, "/api/v2/issues?"+project+"&"+filter)
+	}
+	for _, path := range paths {
+		keys, total, _ := read(path)
+		slices.Sort(keys)
+		if want := listed(path); !slices.Equal(keys, want) || total != len(want) && !strings.Contains(path, "changed_after=") {
+			t.Errorf("%s keys/total = %v/%d, want %v/%d", path, keys, total, want, len(want))
+		}
+	}
+	for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
+		want := listed(path)
+		for offset := range 3 {
+			if keys, total, _ := read(fmt.Sprintf("%s&offset=%d", path, offset)); len(keys) != min(1, max(0, len(want)-offset)) || total != len(want) {
+				t.Errorf("%s offset %d = %v of %d, want one of the %d from there", path, offset, keys, total, len(want))
 			}
-			for _, filter := range []string{"advances=kept-goal", "advances=any", "advances=none", "priority=1", "pinned=true", "key=" + child + "&key=" + owner, "changed_after=0"} {
-				paths = append(paths, "/api/v1/issues?"+project+"&"+filter, "/api/v2/issues?"+project+"&"+filter)
-			}
-			for _, path := range paths {
-				keys, total, _ := read(path)
-				slices.Sort(keys)
-				if want := listed(path); !slices.Equal(keys, want) || total != len(want) && !strings.Contains(path, "changed_after=") {
-					t.Errorf("%s keys/total = %v/%d, want %v/%d", path, keys, total, want, len(want))
-				}
-			}
-			for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
-				want := listed(path)
-				for offset := range 3 {
-					if keys, total, _ := read(fmt.Sprintf("%s&offset=%d", path, offset)); len(keys) != min(1, max(0, len(want)-offset)) || total != len(want) {
-						t.Errorf("%s offset %d = %v of %d, want one of the %d from there", path, offset, keys, total, len(want))
-					}
-				}
-			}
-			if stage.members {
-				first, _, after := read("/api/v1/issues?advances=kept-goal&limit=1")
-				second, total, _ := read("/api/v1/issues?advances=kept-goal&limit=1&after=" + url.QueryEscape(after))
-				keys := append(first, second...)
-				slices.Sort(keys)
-				if !slices.Equal(keys, want) || total != len(want) {
-					t.Errorf("pages after a cursor = %v of %d, want %v of %d", keys, total, want, len(want))
-				}
-				return
-			}
-			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+project+"&advances=any&own=true", nil, "bob")
-			requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
-			if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
-				t.Errorf("restated child was treated as a new priority origin: %+v", rows)
-			}
-		})
+		}
+	}
+	first, _, after := read("/api/v1/issues?advances=kept-goal&limit=1")
+	second, total, _ := read("/api/v1/issues?advances=kept-goal&limit=1&after=" + url.QueryEscape(after))
+	keys := append(first, second...)
+	slices.Sort(keys)
+	if !slices.Equal(keys, want) || total != len(want) {
+		t.Errorf("pages after a cursor = %v of %d, want %v of %d", keys, total, want, len(want))
+	}
+	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?"+project+"&advances=any&own=true", nil, "bob")
+	requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
+	if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
+		t.Errorf("restated child was treated as a new priority origin: %+v", rows)
 	}
 }
 

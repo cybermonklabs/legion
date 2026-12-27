@@ -28,29 +28,19 @@ var hiddenRowsCounted = map[string]string{
 	"GET /api/v2/priorities": ".items[].work.by_status.triage",
 }
 
-func TestV1ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
+func TestV1ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false, false)
+	compareReadsBelowAHiddenParent(t, false)
 }
 
-func TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
+func TestV2ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true, false)
+	compareReadsBelowAHiddenParent(t, true)
 }
 
-func TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
-	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false, true)
-}
-
-func TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
-	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true, true)
-}
-
-func compareReadsBelowAHiddenParent(t *testing.T, filled, v2 bool) {
+func compareReadsBelowAHiddenParent(t *testing.T, v2 bool) {
 	in := func(pattern string) bool { return strings.HasPrefix(pattern, "/api/v2/") == v2 }
-	world := newWorldBelowAnotherProject(t, filled)
+	world := newWorldBelowAnotherProject(t)
 	pair := newAllPublicPair(t, world)
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
@@ -122,7 +112,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, filled, v2 bool) {
 	t.Logf("%d reads answered, %d routes with an inherited priority", answered, len(inherited))
 }
 
-func newWorldBelowAnotherProject(t *testing.T, filled bool) *driveWorld {
+func newWorldBelowAnotherProject(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveWorld(t)
 	handler := world.rig.handler
@@ -148,10 +138,6 @@ func newWorldBelowAnotherProject(t *testing.T, filled bool) *driveWorld {
 		t.Fatal("the seeded project has no component to attach an issue to")
 	}
 	requireTaken(t, "attach a component", patchComponents(t, handler, boarded, map[string]any{"mode": "explicit", "ids": []string{architecture.Components[0].ID}}), http.StatusOK)
-	if filled {
-		fillPriorityMembers(t, world.raw)
-		fillIssueResolved(t, world.raw)
-	}
 	return world
 }
 
