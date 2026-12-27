@@ -3,6 +3,7 @@ import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -68,6 +69,7 @@ test("without an answer model the bar explains why and keeps matching search hit
 }) => {
   test.skip(Boolean(process.env.DISPATCH_E2E_MODELS), "requires an unconfigured answer model");
   const issue = await createIssue({ project: "CORE", title: "Quasar sightings log" });
+  await searchable(question, "issue", issue.key);
   const context = await asUser(browser, "alice");
   await withAnswerCard(context, "alice");
   try {

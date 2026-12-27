@@ -268,9 +268,13 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 	}
 }
 
-func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+func rebuildCannotRepair(err error) bool {
 	var missing *bucketsMissingError
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
+	return errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing)
+}
+
+func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+	if err == nil || rebuildCannotRepair(err) || !client.Connected() {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -407,7 +411,7 @@ func runSelfHealthMonitor(
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -454,13 +458,19 @@ func checkRoleLane(lane *bus.Client) error {
 	return errRoleLaneInactive
 }
 
-func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error, reread func()) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
 		if c.bucketMissing() {
 			continue
 		}
 		if err := c.cache.Ping(); err != nil {
+			if reread != nil && errors.Is(err, nats.ErrStreamNotFound) {
+				reread()
+				if c.bucketMissing() {
+					continue
+				}
+			}
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
 		if c.cache.NeedsRead() {
@@ -473,6 +483,16 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 		}
 	}
 	return roleLaneErr
+}
+
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	if err := checkSelfHealth(caches, roleLane, durable, func() {
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	}); err != nil {
+		return err
+	}
+	return missing.err()
 }
 
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
@@ -1060,7 +1080,6 @@ func main() {
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
@@ -1092,6 +1111,8 @@ func main() {
 
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
@@ -1129,7 +1150,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects))
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	startingClient.Store(client)
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
@@ -1694,7 +1715,16 @@ func main() {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, func(info *nats.ConsumerInfo, at time.Time) {
+			if relays.owned.Load() {
+				return
+			}
+			subject := info.Config.DeliverSubject
+			acquisition := bindings.acquire()
+			acquisition.read(info, at, subject)
+			acquisition.bound(subject)
+			relays.setOwned(true)
+		})
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}
@@ -1709,11 +1739,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

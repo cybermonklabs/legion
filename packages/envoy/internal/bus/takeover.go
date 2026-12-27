@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const TakeoverSubjectPrefix = NotificationTopicPrefix + "envoy.takeover."
@@ -129,14 +127,6 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 
 const handoverRecordWriter = "handover_record"
 
-// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
-// (RegisterUnreadableSubjects), which the client's guarded writes count on: the handover record's
-// (WriteHandoverRecord), under the writer handover_record. The client exports that series at 0
-// from its start. A client without it counts nothing.
-func WithUnreadableSubjects(counter *metrics.Counter) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.unreadableSubjects = counter })
-}
-
 // WriteHandoverRecord stores record on subject while the subject is empty, through the guard of a
 // write that expects its subject empty (CreateIfAbsent). A subject that already holds a record
 // answers nil, since the handover it records stands. Every other answer of the guard is an error,
@@ -180,6 +170,8 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	return ack.Sequence, nil
 }
 
+// TakeoverRecords returns readable records and ErrUnreadableSubject when another listed record
+// cannot be read, so an independent role's handover need not wait for that record to recover.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
@@ -206,6 +198,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		c.finishedTakeovers.keepListed(info.State.Subjects)
 	}
 	records := make([]StoredTakeoverRecord, 0, len(subjects))
+	var readErrors []error
 	for _, subject := range subjects {
 		held := info.State.Subjects[subject]
 		if stored, ok := c.finishedTakeovers.read(subject, held); ok && caches {
@@ -217,6 +210,10 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 			continue
 		}
 		if err != nil {
+			if errors.Is(err, ErrUnreadableSubject) {
+				readErrors = append(readErrors, fmt.Errorf("bus: read the takeover record %s: %w", subject, err))
+				continue
+			}
 			return nil, fmt.Errorf("bus: read the takeover record %s: %w", subject, err)
 		}
 		var record TakeoverRecord
@@ -233,7 +230,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		}
 		records = append(records, read)
 	}
-	return records, nil
+	return records, errors.Join(readErrors...)
 }
 
 type finishedTakeovers struct {
@@ -304,9 +301,14 @@ func (c *Client) sessionReader() *SessionConsumers {
 	return c.sessionReaderHandle
 }
 
+// FirstStoredMessageSince reads the first message on subject stored at or after since, by
+// NextStoredMessage's rule: it answers nats.ErrMsgNotFound only where the newest message the
+// stream's leader lists on subject was stored before since, or it lists none.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		StartTime time.Time `json:"start_time"`
-		NextFor   string    `json:"next_by_subj"`
-	}{StartTime: since.UTC(), NextFor: subject})
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "since", since: since}, func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			StartTime time.Time `json:"start_time"`
+			NextFor   string    `json:"next_by_subj"`
+		}{StartTime: since.UTC(), NextFor: subject})
+	}, func(end storedEnd) bool { return end.seq != 0 && !end.time.Before(since) })
 }

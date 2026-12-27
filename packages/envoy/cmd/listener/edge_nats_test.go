@@ -119,7 +119,9 @@ func TestTheOwningAndTheEdgeListenersClientsExportTheHandoverRecordsUnreadableSe
 		{"the edge listener", testEdgeGrant(t, metrics.New())},
 	} {
 		registry := metrics.New()
-		client, err := connectListenerBus(cfg, listener.edge, listenerTryInstance, newNATSStart(listenerCredentialWait), bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		start := newNATSStart(listenerCredentialWait)
+		start.extra = []bus.ConnectOption{bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener")}
+		client, err := connectListenerBus(cfg, listener.edge, listenerTryInstance, start)
 		if err != nil {
 			t.Fatalf("connect %s: %v", listener.name, err)
 		}

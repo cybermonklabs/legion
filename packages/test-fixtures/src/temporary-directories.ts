@@ -9,7 +9,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
@@ -68,7 +68,7 @@ export function temporaryDirectories(
     );
   }, NO_HOOK_LIMIT);
   return (suffix) => {
-    const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
+    const directory = mkdtempSync(join(resolve(root), nameTemplate(prefix, suffix)));
     made.push({ directory, madeAt: madeAt() });
     return directory;
   };
@@ -136,7 +136,7 @@ export function temporaryDirectory(
   options: TemporaryDirectoryOptions = {}
 ): string {
   const root = options.root ?? tmpdir();
-  const parent = options.real === true ? realpathSync(root) : root;
+  const parent = options.real === true ? realpathSync(root) : resolve(root);
   const directory = join(
     parent,
     `${nameTemplate(prefix, undefined)}${randomBytes(4).toString("hex")}`
@@ -161,20 +161,17 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
+  const part = `the removal of ${directories.join(", ")}`;
   const removal = await onHookClock(() =>
     spawnWithinAsync(
-      {
-        part: `the removal of ${directories.join(", ")}`,
-        boundMs: Number.POSITIVE_INFINITY,
-      },
-      [process.execPath, REMOVAL_SCRIPT, ...directories],
-      { cwd: import.meta.dir }
+      { part: `${part} by /bin/rm`, boundMs: Number.POSITIVE_INFINITY },
+      ["/bin/rm", "-rf", "--", ...directories],
+      { cwd: import.meta.dir },
+      { part, command: [process.execPath, REMOVAL_SCRIPT, ...directories] }
     )
   );
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
-    throw new Error(
-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
-    );
+    throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
   }
 }

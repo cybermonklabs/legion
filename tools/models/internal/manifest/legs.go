@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -217,6 +219,10 @@ func (v validator) legs(m object, facts modelFacts) error {
 	return nil
 }
 
+func shardedSamples(simulate object) json.Number {
+	return cmp.Or(number(simulate, "sharded_samples"), number(simulate, "samples"))
+}
+
 // SampleShard splits the sample count and separates Quint's starting RNG counters by the
 // reviewed Slice F stride. Quint's random choices advance the counter within each shard.
 func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok bool) {
@@ -270,6 +276,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
+	needed[PartHold] = needed[PartHold] && !needed[PartWitness]
 	proofs := make(map[Obligation]int)
 	steps := make(set)
 	for i, item := range items {
@@ -362,7 +369,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	sim := d.obj("simulate")
 	base, seedErr := ParseSeed(sim.text("seed"))
-	samples, sampleErr := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+	samples, sampleErr := strconv.ParseUint(shardedSamples(sim).String(), 10, 64)
 	for _, part := range []Part{PartScripted, PartInductive, PartHold, PartWitness, PartFaults} {
 		n := count[part]
 		if n == 0 && needed[part] {
