@@ -1,6 +1,27 @@
 import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const BUN_DEFAULT_GUARD_MS = 5_000;
+
+// Bun's fake clock holds every clock of this realm still until the test advances it:
+// performance.now(), Date.now(), process.hrtime, Bun.nanoseconds and Temporal.Now; and it moves
+// performance.timeOrigin to the moment the fake clock started. The origin is read once here, as
+// this module loads, before any row can start a fake clock.
+const TIME_ORIGIN = performance.timeOrigin;
+
+let realmClock: (() => number) | undefined;
+
+// Now, in performance.now() milliseconds of the real clock, under Bun's fake clock too. A row's
+// mark, the end of the target's budget and every alarm are real time, so each moment set against
+// them is read here, never from performance.now(), which the fake clock may hold at 0 or have
+// advanced by minutes. The fake clock runs where performance.timeOrigin is no longer the origin
+// read at load; then the time is Date.now() of a realm of its own, which Bun does not hold, on the
+// same origin.
+function realNow(): number {
+  if (performance.timeOrigin === TIME_ORIGIN) return performance.now();
+  realmClock ??= runInNewContext("() => Date.now()") as () => number;
+  return realmClock() - TIME_ORIGIN;
+}
 
 export interface Runner {
   readonly inBunTest: boolean;
@@ -75,7 +96,7 @@ export function useRowGuard(ms: number): void {
   if (newestMark !== undefined) {
     if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
     const { at } = deadlineFor(newestMark, "the row-deadline preload");
-    markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
+    markAlarm = Number.isFinite(at) ? alarmAfter(at - realNow()) : undefined;
   }
 }
 
@@ -85,7 +106,7 @@ export function restartRowGuard(ms: number): void {
       `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
     );
   }
-  if (newestMark !== undefined) newestMark = performance.now();
+  if (newestMark !== undefined) newestMark = realNow();
   useRowGuard(ms);
 }
 
@@ -132,7 +153,7 @@ let markAlarm: Alarm | undefined;
 
 export function markRow(): void {
   rowGuardMs = undefined;
-  newestMark = performance.now();
+  newestMark = realNow();
   if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
   const { at } = deadlineFor(newestMark, "the row-deadline preload");
   markAlarm = Number.isFinite(at) ? alarmAfter(at - newestMark) : undefined;
@@ -148,8 +169,9 @@ export function realTimeDeadline(caller: string): {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
   // With no mark, the wait's own start is now, so the deadline is read from now and the alarm
-  // takes the time between. A mark's alarm is already armed, at the same moment.
-  const now = performance.now();
+  // takes the time between. A mark's alarm is already armed, at the same moment. Now is the real
+  // clock's, because the end of the target is real time and this wait runs under the fake clock.
+  const now = realNow();
   const { at, source } = deadlineFor(newestMark ?? now, caller);
   const never = new Promise<void>(() => undefined);
   if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
@@ -157,20 +179,17 @@ export function realTimeDeadline(caller: string): {
   return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
 }
 
-// Bun's fake clock moves performance.timeOrigin, and a row's mark is taken in real time, so the
-// origin is read once here, as this module loads, before any row can start a fake clock.
-const TIME_ORIGIN = performance.timeOrigin;
-
-// The end of the target's own budget, in performance.now() milliseconds, or undefined where no
-// deadline.sh runs this target. bazel/sh/deadline.sh exports it as whole epoch seconds, 5 s
-// before its TERM, so it is the room a row's failure has to be printed and read.
+// The end of the target's own budget, in performance.now() milliseconds, or undefined outside
+// Bazel. bazel/sh/deadline.sh exports it, and where no deadline.sh runs the target,
+// bazel/bun/runner.sh does from Bazel's own TEST_TIMEOUT, as whole epoch seconds, 5 s before the
+// target's TERM, so it is the room a row's failure has to be printed and read.
 function targetEndAt(): number | undefined {
   const end = process.env["LEGION_DEADLINE_END"];
   if (end === undefined || end === "") return undefined;
   if (!/^[0-9]+$/.test(end)) {
     throw new Error(
-      `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not the whole epoch seconds ` +
-        "bazel/sh/deadline.sh exports as the end of the target's budget"
+      `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not the whole epoch seconds that ` +
+        "bazel/sh/deadline.sh or bazel/bun/runner.sh exports as the end of the target's budget"
     );
   }
   return Number(end) * 1_000 - TIME_ORIGIN;
@@ -183,10 +202,12 @@ export function deadlineFor(start: number, caller: string): Deadline {
     // its margin, and the end of the target's budget. A guard that reaches or passes the end of
     // the target would expire after the target is already dead, so a hang under it could only
     // appear as a bare TIMEOUT; the end is what gives the failure its room to name the fact it
-    // waited for. The only rows this moves are those still waiting in the target's last 5 s.
+    // waited for. The end is the deadline of every row whose guard, less its margin, would pass
+    // it: in a target whose budget is shorter than the guard, that is every row, from its start.
+    // Such a row reads a shorter timeLeft(), but only a row still waiting at the end fails by it.
     const end = targetEndAt();
     const endSource =
-      "at the end of the target's budget (LEGION_DEADLINE_END), 5 s before deadline.sh's TERM";
+      "at the end of the target's budget (LEGION_DEADLINE_END), 5 s before its TERM";
     const guard = rowGuardMs ?? runner.guardMs;
     if (guard === 0) {
       if (end === undefined) {
