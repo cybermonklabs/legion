@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -139,6 +140,79 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 				constructed.name, constructed.entry.authorOnly, constructed.entry.visibility.compares, constructed.entry.stated,
 				constructed.flagged, constructed.compares)
 		}
+	}
+}
+
+func TestConversationProjectionWalksOnlyStandingOrUnknownSources(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+		select kind,id,kind,'project','live',attrs::jsonb,now(),'{"kind":"system","id":"visibility-test"}',0
+		from (values
+			('requirement','source-guard-direct','{}'),
+			('requirement','source-guard-standing','{}'),
+			('requirement','source-guard-unknown','{}'),
+			('requirement','source-guard-missing','{}'),
+			('lens','source-guard-lens','{"artifact_id":"replaced-artifact"}')
+		) as fixture(kind,id,attrs);
+		insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		select from_kind,from_id,'part_of',to_kind,to_id,now(),'{"kind":"system","id":"visibility-test"}',0,true
+		from (values
+			('requirement','source-guard-direct','comment','source-guard-comment'),
+			('requirement','source-guard-standing','constraint','source-guard-constraint'),
+			('constraint','source-guard-constraint','lens','source-guard-lens'),
+			('lens','source-guard-lens','artifact','SYN-1/replaced-artifact'),
+			('requirement','source-guard-unknown','future_source','source-guard-future')
+		) as fixture(from_kind,from_id,to_kind,to_id)`); err != nil {
+		t.Fatal(err)
+	}
+	from := ` from graph_nodes n
+		left join lateral (` + CurrentFarEndSQL("n.kind", "n.id", graphstore.TuplePartOf) + `) source on true
+		where n.kind='requirement' and n.id=$1`
+	guard := VisibleConversationSourceRow(graphstore.KindRequirement, "n", "source", "$2")
+	original := VisibleKindRow(graphstore.KindRequirement, "n", "$2")
+	type planNode struct {
+		Type  string     `json:"Node Type"`
+		Loops int        `json:"Actual Loops"`
+		Plans []planNode `json:"Plans"`
+	}
+	var walked func(planNode) bool
+	walked = func(node planNode) bool {
+		return node.Type == "Recursive Union" && node.Loops > 0 || slices.ContainsFunc(node.Plans, walked)
+	}
+	for _, tc := range []struct {
+		name          string
+		visible, walk bool
+	}{
+		{"direct", true, false},
+		{"standing", false, true},
+		{"unknown", true, true},
+		{"missing", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			criterion := []any{"source-guard-" + tc.name, VisibilityArg(model.Actor{})}
+			var before, after bool
+			query := "select " + original + ", " + guard + from
+			if err := database.Pool.QueryRow(ctx, query, criterion...).Scan(&before, &after); err != nil {
+				t.Fatal(err)
+			}
+			if before != tc.visible || after != tc.visible {
+				t.Fatalf("original=%t, guarded=%t, want %t", before, after, tc.visible)
+			}
+			var raw []byte
+			if err := database.Pool.QueryRow(ctx, "explain (analyze, format json) select "+guard+from, criterion...).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var plans []struct{ Plan planNode }
+			if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("expected one PostgreSQL plan: %v", err)
+			}
+			if got := walked(plans[0].Plan); got != tc.walk {
+				t.Fatalf("recursive source walk ran=%t, want %t", got, tc.walk)
+			}
+		})
 	}
 }
 

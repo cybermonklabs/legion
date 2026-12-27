@@ -115,9 +115,10 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
 		from check_results
-		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
+		where check_artifact_id is not distinct from nullif($1, '')::uuid
+		  and check_block_id = $2 and commit_sha = $3 and check_issue_key = $4
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
+		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from, check.IssueKey)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,9 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		return resolvedCheck{}, err
 	}
 	scope := append([]string{issueKey}, ancestors...)
+	if id, graph := graphCheckAddress(value); graph {
+		return graphResultCheck(ctx, q, caller, id, scope)
+	}
 
 	blockID, artifactFilter := value, ""
 	var pin int

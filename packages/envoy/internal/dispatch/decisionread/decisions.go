@@ -270,25 +270,36 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
-		select w.n, s.to_id, s.at, s.source_event,
-		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
+		select w.n, s.to_kind, s.to_id, s.at, s.source_event,
+		       coalesce(target.block_id, ''), coalesce(target.excerpt, graph_text.to_id, ''),
+		       target.changed_version, coalesce(target_version.created_at,graph_text.at),
 		       `+versionEventRead("doc", "target.changed_version")+`,
 		       doc.id is not null, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 		       coalesce((select r.created_version from block_refs r
 		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+refs.TupleShaped+`'
-		                   and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = s.to_id
-		                 order by r.created_version limit 1), 0)
+		                   and r.to_kind = s.to_kind and r.to_id = s.to_id
+		                 order by r.created_version limit 1), 0), coalesce(requirement.state, '')
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
-		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
+		left join artifacts doc on s.to_kind = 'block' and doc.ref_key = split_part(s.to_id, '#', 1)
+		left join document_blocks target on s.to_kind = 'block' and target.node_kind = 'block' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
-		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
+		left join graph_nodes decision on decision.kind=w.kind and decision.id=w.id
+		left join graph_nodes requirement on s.to_kind='requirement' and requirement.kind=s.to_kind and requirement.id=s.to_id
+		left join lateral (
+			select value.to_id,value.at from (`+graphstore.CurrentTupleRead(`t.to_id`, `t.to_id,t.at,t.seq,t.asserted`,
+		`t.from_kind=requirement.kind and t.from_id=requirement.id and t.kind='text' and t.to_kind='value'`)+`) value
+			where value.asserted order by value.seq desc limit 1
+		) graph_text on requirement.id is not null
+		where s.asserted and (
+			(s.to_kind='block' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`)
+			or (requirement.project_key=decision.project_key and `+refs.VisibleRow("requirement", "$3")+`)
+		)
 		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
 	`, kinds, ids, refs.VisibilityArg(who))
@@ -299,7 +310,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 	links := map[int][]model.DecisionLink{}
 	for rows.Next() {
 		var n int64
-		var address string
+		var kind, address string
 		var event int64
 		var link model.DecisionLink
 		var changedVersion *int
@@ -308,13 +319,16 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		var refKey, slug, artifactKind string
 		var issueKey, project, session *string
 		var primary bool
-		if err := rows.Scan(&n, &address, &link.CreatedAt, &event,
+		if err := rows.Scan(&n, &kind, &address, &link.CreatedAt, &event,
 			&link.To.BlockID, &link.To.Text, &changedVersion, &link.TextChangedAt, &changedEvent,
 			&document, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary,
-			&link.CreatedVersion); err != nil {
+			&link.CreatedVersion, &link.To.State); err != nil {
 			return nil, fmt.Errorf("read a decision node's shaped link: %w", err)
 		}
-		link.To.Kind, link.To.ID = refs.BlockNodeKind, address
+		link.To.Kind, link.To.ID = kind, address
+		if kind == graphstore.KindRequirement {
+			link.To.Ref = refs.StoreRef(kind, address)
+		}
 		if link.To.BlockID == "" && document {
 			link.To.BlockID = strings.TrimPrefix(address, refKey+"#")
 		}

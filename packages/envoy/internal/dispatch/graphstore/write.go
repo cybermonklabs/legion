@@ -221,7 +221,7 @@ func registerWrite(b *store.WriteBatch, nodes []Node, count int, tuple func(inde
 func heldTuplesRead(held []UncausedTuple) bool {
 	for index := range held {
 		tuple := &held[index].Tuple
-		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
+		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID) {
 			return true
 		}
 	}

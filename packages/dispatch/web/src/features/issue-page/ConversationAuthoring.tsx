@@ -844,7 +844,13 @@ export function AuthoredConversationProjection({
   );
 }
 
-function SourceLink({ issue, node }: { issue: string; node: AuthoredNode }): ReactNode {
+export function SourceLink({
+  issue,
+  node,
+}: {
+  issue: string;
+  node: Pick<AuthoredNode, "id" | "parent">;
+}): ReactNode {
   const parent = node.parent;
   if (parent == null) return null;
   if (parent.removed) return <p>Source removed</p>;

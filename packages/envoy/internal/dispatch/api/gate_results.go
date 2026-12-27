@@ -214,27 +214,28 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []gateUnread
 	for _, check := range atHead {
-		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
+		id := resultApplicabilityID(check)
+		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, id) {
 			continue
 		}
 		if !known {
-			results.Failing = append(results.Failing, check.BlockID)
+			results.Failing = append(results.Failing, id)
 			continue
 		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
-			unread = append(unread, gateUnread{check: check.BlockID, block: check})
+			unread = append(unread, gateUnread{check: id, block: check})
 		}
 		if answer != model.PassStandsYes {
-			results.Failing = append(results.Failing, check.BlockID)
+			results.Failing = append(results.Failing, id)
 			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
-				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
+				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: id, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == ciCaseAbsent && ciOKAbsent[check.BlockID]) {
-				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
+				(check.CI == nil || check.CI.Case == ciCaseAbsent && ciOKAbsent[id]) {
+				results.NoBranchNoResult = append(results.NoBranchNoResult, id)
 			}
 		}
 	}

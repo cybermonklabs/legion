@@ -2008,9 +2008,14 @@ func BlockTargets(
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
 	var elsewhere, qualified []string
+	var requirements []Target
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == graphstore.KindRequirement {
+			requirements = append(requirements, Target{Kind: target.Kind, ID: nodeID})
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2021,7 +2026,7 @@ func BlockTargets(
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
 		}
 	}
-	if len(elsewhere) == 0 {
+	if len(elsewhere) == 0 && len(requirements) == 0 {
 		return writing, found, nil
 	}
 	above := writing.Issue
@@ -2034,6 +2039,25 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	writing.Ancestors = append(writing.Ancestors, ancestors...)
+	if len(requirements) > 0 && actor.Credential != nil && writing.Issue != "" {
+		viewer, err := access.Resolve(ctx, q, actor)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		actor.Viewer = &viewer
+		nodes, err := Nodes(ctx, q, actor, requirements)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		for target, node := range nodes {
+			if node.IssueKey != nil && node.State != graphstore.StateGone {
+				found[target.ID] = pmdoc.BlockTarget{Types: []string{node.Kind}, Issue: *node.IssueKey}
+			}
+		}
+	}
+	if len(elsewhere) == 0 {
+		return writing, found, nil
+	}
 
 	const ordinaryTargets = `
 		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), false

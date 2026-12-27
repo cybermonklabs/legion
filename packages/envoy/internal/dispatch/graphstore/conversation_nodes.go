@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	KindRequirement  = "requirement"
-	KindCheck        = "check"
+	KindRequirement   = "requirement"
+	KindCheck         = "check"
 	CriterionSupertag = "criterion"
-	TupleOfIssue     = "of_issue"
-	TupleServes      = "serves"
-	AttributeRank    = "rank"
+	TupleOfIssue      = "of_issue"
+	TupleServes       = "serves"
+	AttributeRank     = "rank"
 )
 
 type NodeKey struct{ Kind, ID string }
@@ -66,6 +66,14 @@ func IsConversationNode(kind string) bool { return kind == KindRequirement || ki
 
 func isConversationWrite(node Node) bool {
 	return IsConversationNode(node.Kind) || node.Kind == blockKind && node.Supertag == CriterionSupertag
+}
+
+func criterionAddress(kind, id string) bool {
+	if kind != blockKind {
+		return false
+	}
+	issue, block, found := strings.Cut(id, "/tree#")
+	return found && issue != "" && len(block) == 36 && uuid.Validate(block) == nil
 }
 
 func MaySettleConversationNode(proving model.Actor) bool {
@@ -204,10 +212,6 @@ func servedOwnerSQL(kind, id string) string {
 		when 'block' then (` + planTaskSourceOwner(id) + `) end)`
 }
 
-func sourceUsesUUID(kind string) bool {
-	return kind == KindAsk || kind == KindComment || kind == KindMessage
-}
-
 func sourceOwnerSQL(kind, id string) string {
 	return `(case ` + kind + exchangeSourceCasesSQL(id) + `
 		when 'constraint' then (select parent.to_id from graph_nodes source cross join lateral (
@@ -240,12 +244,13 @@ func criterionSourceOwner(id string) string {
 			select max(held.to_kind) as kind,max(held.to_id) as id from (` + CurrentTupleRead(`t.to_kind,t.to_id`,
 		`t.to_kind,t.to_id,t.asserted`, `t.from_kind=c.kind and t.from_id=c.id and t.kind='part_of'`) + `) held
 			where held.asserted having count(*)=1
-		) parent
+		) exchange
 		where c.kind='block' and c.id=` + id + ` and c.supertag='` + CriterionSupertag + `'
+			and split_part(c.id,'#',1)=i.key||'/tree'
 			and c.state='live' and c.visibility='project' and cardinality(coalesce(c.parties,'{}'))=0
 			and c.made_by->>'kind'='user' and nullif(c.made_by->>'id','') is not null
 			and c.made_by->'act'->>'session' is null and c.made_by->'act'->>'agent' is null
-			and i.key=(case parent.kind ` + exchangeSourceCasesSQL(`parent.id`) + ` end)`
+			and i.key=(case exchange.kind ` + exchangeSourceCasesSQL(`exchange.id`) + ` end)`
 }
 
 func requirementSourceOwner(id string) string {
@@ -265,7 +270,7 @@ func postSourceOwner(table, kind, reply, id string) string {
 		where parent.id=` + id + ` and parent.deleted_at is null and (
 			` + personAuthoredSQL(kind, `parent.id::text`) + ` or exists (
 				select 1 from ` + table + ` reply where reply.` + reply + `=parent.id
-				and reply.deleted_at is null and ` + personAuthoredSQL(kind, `reply.id::text`) + `
+				and reply.issue_key=parent.issue_key and reply.deleted_at is null and ` + personAuthoredSQL(kind, `reply.id::text`) + `
 			)
 		)`
 }
@@ -282,30 +287,44 @@ func currentRelationshipSQL(kind, id, relation, toKind string) string {
 }
 
 func ConversationSourcePresent(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
-	if sourceUsesUUID(kind) && uuid.Validate(id) != nil {
-		return false, nil
+	parent := NodeKey{Kind: kind, ID: id}
+	present, err := ConversationSourcesPresent(ctx, q, []NodeKey{parent})
+	return present[parent], err
+}
+
+func ConversationSourcesPresent(ctx context.Context, q store.Queryer, parents []NodeKey) (map[NodeKey]bool, error) {
+	present := make(map[NodeKey]bool, len(parents))
+	if len(parents) == 0 {
+		return present, nil
 	}
-	var statement string
-	switch kind {
-	case KindComment:
-		statement = `select exists(select 1 from comments where id=$1::uuid and deleted_at is null)`
-	case KindMessage:
-		statement = `select exists(select 1 from messages where id=$1::uuid and deleted_at is null)`
-	case KindAsk:
-		statement = `select exists(select 1 from asks where id=$1::uuid and state<>'retracted')`
-	case blockKind:
-		statement = `select exists(
-			select 1 from graph_nodes where kind='block' and id=$1 and supertag='criterion' and state<>'gone'
-		) or exists (` + planTaskSourceOwner(`$1::text`) + `)`
-	default:
-		statement = `select exists(select 1 from graph_nodes where id=$1 and kind=$2 and state<>'gone')`
-		var found bool
-		err := q.QueryRow(ctx, statement, id, kind).Scan(&found)
-		return found, err
+	kinds, ids := make([]string, len(parents)), make([]string, len(parents))
+	for index, parent := range parents {
+		kinds[index], ids[index] = parent.Kind, parent.ID
 	}
-	var found bool
-	err := q.QueryRow(ctx, statement, id).Scan(&found)
-	return found, err
+	rows, err := q.Query(ctx, `
+		select parent.kind,parent.id from unnest($1::text[],$2::text[]) parent(kind,id)
+		cross join lateral (select case when pg_input_is_valid(parent.id, 'uuid') then parent.id::uuid end as id) as parsed
+		where case parent.kind
+			when 'comment' then exists(select 1 from comments where id=parsed.id and deleted_at is null)
+			when 'message' then exists(select 1 from messages where id=parsed.id and deleted_at is null)
+			when 'ask' then exists(select 1 from asks where id=parsed.id and state<>'retracted')
+			when 'block' then exists(`+planTaskSourceOwner(`parent.id`)+`) or exists(
+				select 1 from graph_nodes where kind='block' and id=parent.id and supertag='criterion' and state<>'gone'
+			)
+			else exists(select 1 from graph_nodes where id=parent.id and kind=parent.kind and state<>'gone')
+		end`, kinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parent NodeKey
+		if err := rows.Scan(&parent.Kind, &parent.ID); err != nil {
+			return nil, err
+		}
+		present[parent] = true
+	}
+	return present, rows.Err()
 }
 
 type conversationChange struct {
@@ -336,6 +355,9 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 		if isConversationWrite(node) {
 			change := subject(node.Kind, node.ID)
 			if node.Kind == blockKind {
+				if !criterionAddress(node.Kind, node.ID) {
+					change.invalid = true
+				}
 				change.sourceKind = CriterionSupertag
 			}
 			change.state, change.writer = node.State, node.MadeBy
@@ -349,6 +371,10 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 	for _, tuple := range tuples {
 		change := changes[NodeKey{Kind: tuple.FromKind, ID: tuple.FromID}]
 		if change == nil {
+			if criterionAddress(tuple.FromKind, tuple.FromID) {
+				queueRefusal(b, ErrConversationState)
+				return
+			}
 			if !IsConversationNode(tuple.FromKind) {
 				continue
 			}
@@ -376,6 +402,9 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 		switch tuple.Kind {
 		case TupleOfIssue:
 			if !tuple.Asserted || tuple.ToKind != KindIssue || change.owner != "" && change.owner != tuple.ToID {
+				change.invalid = true
+			}
+			if change.sourceKind == CriterionSupertag && !strings.HasPrefix(tuple.FromID, tuple.ToID+"/tree#") {
 				change.invalid = true
 			}
 			change.owner = tuple.ToID
@@ -453,7 +482,7 @@ func conversationValueSQL(kind string) string {
 func (c conversationChange) checkValues(previous string, authorJSON []byte, when, control string) error {
 	if c.sourceKind == CriterionSupertag {
 		if !PersonOwnsCriterion(c.writer) || len(c.serves) != 0 ||
-			(c.state != StateLive && (c.state != StateGone || previous == "")) {
+			previous == StateGone || (c.state != StateLive && (c.state != StateGone || previous == "")) {
 			return ErrConversationState
 		}
 		if previous == "" && (strings.TrimSpace(c.fields[AttributeText]) == "" || c.fields[AttributeRank] == "") {

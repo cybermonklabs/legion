@@ -490,6 +490,34 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 	}
 }
 
+func TestTheGateDistinguishesACheckNodeFromABlockWithTheSameID(t *testing.T) {
+	const id = "a95a60a0-ffe0-495f-ac8b-a19b12972fd5"
+	const authoredRef = "dispatch://check/" + id
+	for _, legacy := range []struct{ id, want string }{{id, id}, {authoredRef, "block:" + authoredRef}} {
+		t.Run(legacy.id, func(t *testing.T) {
+			const legacyRef = "dispatch://GATE-1/verification#b-test"
+			checks := []displaymodel.CheckBlock{
+				{BlockID: legacy.id, Ref: legacyRef, ArtifactID: "verification-document", When: docs.CheckWhenBeforeMerge, Branches: []string{"work/block"}},
+				{BlockID: id, Ref: authoredRef, When: docs.CheckWhenBeforeMerge, Branches: []string{"work/node"}},
+			}
+			doc := checkapply.DocOf(checkapplyChecks(checks))
+			for _, row := range []struct{ branch, want string }{{"work/block", legacy.want}, {"work/node", authoredRef}} {
+				applicable := checkapply.ChecksForPR(doc, "acme/widgets", row.branch)
+				got, _ := gateResultsOf(checks, applicable, true, nil)
+				if !slices.Equal(got.Failing, []string{row.want}) {
+					t.Errorf("%s requires %v, want only %s", row.branch, got.Failing, row.want)
+				}
+			}
+			if got := selectCheckHistory(checks, authoredRef); len(got) != 1 || got[0].Ref != authoredRef || got[0].ArtifactID != "" {
+				t.Errorf("graph check history selected %+v, want %s", got, authoredRef)
+			}
+			if got := selectCheckHistory(checks, legacyRef); len(got) != 1 || got[0].ArtifactID != "verification-document" {
+				t.Errorf("document check history selected %+v, want %s", got, legacyRef)
+			}
+		})
+	}
+}
+
 // TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
 // for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
 // it as it answers a 40-digit head: a passing check and acceptance at that head make the pull

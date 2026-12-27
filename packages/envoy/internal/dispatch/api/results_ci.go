@@ -87,7 +87,7 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	g.ciOKAbsent[check] = ciOK && (!seen || prior)
 }
 
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[checkBlockRef]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
 		if validCICheck(checks[index], hasOrdinaryResult(checks[index].Results)) {
@@ -191,7 +191,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			return nil, err
 		}
 	}
-	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
+	answers := make(map[checkBlockRef]map[ciHeadKey]*model.CheckCI, len(proved))
 	for _, p := range proved {
 		if p.unordered {
 			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", ciIssueIn(issueKey, p.repo))
@@ -257,14 +257,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name], words)
 				case run != nil && legacyCIOKProvesNothing(run.name, run.startedAt):
 					if gate != nil {
-						gate.noteAbsent(p.check.BlockID, true)
+						gate.noteAbsent(resultApplicabilityID(*p.check), true)
 					}
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent, legacyCIOKDetail(run, ciHeadPlace(head)), words)
 				case run == nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
 						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)), words)
 					if gate != nil {
-						gate.noteAbsent(p.check.BlockID, false)
+						gate.noteAbsent(resultApplicabilityID(*p.check), false)
 					}
 				default:
 					atHead[key], result = ciAnswerOf(*p.check, p.name, head, &run.ciRun, false, words)
@@ -303,7 +303,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
 				if gate != nil && answer.Case == ciCaseAbsent {
-					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+					gate.noteAbsent(resultApplicabilityID(*p.check), selected.CIOKProvesNothing)
 				}
 				atHead[key] = answer
 				if result != nil {
@@ -314,7 +314,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		annotateBridgeCI(p.check.Results, atHead)
 		p.check.Results = newestResultsFirst(p.check.Results)
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
-		answers[p.check.BlockID] = atHead
+		answers[resultCheckIdentity(*p.check)] = atHead
 	}
 	return answers, nil
 }

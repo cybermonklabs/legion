@@ -7,7 +7,8 @@ import {
 } from "@legion/contracts/check-results-words";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
@@ -25,6 +26,7 @@ import {
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
+import { SourceLink } from "../issue-page/ConversationAuthoring";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -366,13 +368,14 @@ function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): Re
   );
 }
 
-function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+export function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
+  const reference = check.ref || check.block_id;
+  const history = useQuery({ ...checkHistoryQuery(issueKey, reference), enabled: open });
   const opened = open
-    ? history.data?.checks?.find((row) => row.block_id === check.block_id)
+    ? history.data?.checks?.find((row) => (row.ref || row.block_id) === reference)
     : undefined;
   const results = opened?.results ?? kept;
   const unproved =
@@ -423,12 +426,48 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
   );
 }
 
+export function AuthoredChecks({ checks, issue }: { checks: readonly CheckBlock[]; issue: string }): ReactNode {
+  const { hash } = useLocation();
+  const target = /^#authored-projection-([a-f0-9-]{36})$/i.exec(hash)?.[1];
+  const reached = target !== undefined && checks.some((check) => check.block_id === target);
+  useEffect(() => {
+    if (reached) document.getElementById(`authored-projection-${target}`)?.scrollIntoView({ block: "nearest" });
+  }, [target, reached]);
+  if (checks.length === 0) return null;
+  return (
+    <section className="mb-4 min-w-0 space-y-2" aria-label="Authored checks">
+      <ul className="space-y-2">
+        {checks.map((check) => (
+          <li
+            className="break-words"
+            data-projected-authored-id={check.block_id}
+            id={`authored-projection-${check.block_id}`}
+            key={check.ref}
+          >
+            <p className="whitespace-pre-wrap">{check.text}</p>
+            <p>{check.state === "proposed" ? "Proposed" : "Settled"}</p>
+            <p>{PASS_STANDS_LABELS[check.pass_stands.answer]}</p>
+            <SourceLink issue={issue} node={{ id: check.block_id, parent: check.parent ?? null }} />
+            {check.negative_control === "" ? null : <p>Negative control · {check.negative_control}</p>}
+            {(check.requirements ?? []).map((requirement) => (
+              <p key={requirement.ref}>
+                Serves · {requirement.text ?? requirement.ref}
+                {requirement.removed ? " (removed)" : ""}
+              </p>
+            ))}
+            <CheckResults check={check} issueKey={issue} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 function Checks({
-  hasAuthoredContent,
+  hasDocument,
   issueKey,
   markEmpty,
 }: {
-  hasAuthoredContent: boolean;
+  hasDocument: boolean;
   issueKey: string;
   markEmpty: boolean;
 }): ReactNode {
@@ -448,8 +487,11 @@ function Checks({
       </p>
     );
   }
-  if ((results.data.checks ?? []).length === 0) {
-    if (hasAuthoredContent) return null;
+  const checks = results.data.checks ?? [];
+  const authored = checks.filter((check) => check.ref.startsWith("dispatch://check/"));
+  const legacy = checks.filter((check) => !check.ref.startsWith("dispatch://check/"));
+  if (checks.length === 0) {
+    if (!hasDocument) return <MissingVerification issueKey={issueKey} />;
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
@@ -463,24 +505,21 @@ function Checks({
   }
 
   return (
-    <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
-        <Check check={check} issueKey={issueKey} key={check.block_id} />
-      ))}
-    </ul>
+    <>
+      <AuthoredChecks checks={authored} issue={issueKey} />
+      {legacy.length === 0 ? null : (
+        <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
+          {legacy.map((check) => (
+            <Check check={check} issueKey={issueKey} key={check.ref || check.block_id} />
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
-export function VerificationTab({
-  artifact,
-  children,
-  documentHasWords,
-  hasAuthoredContent = false,
-  issueKey,
-}: RoleDocumentTabProps): ReactNode {
-  if (artifact === undefined) {
-    if (hasAuthoredContent) return null;
-    return (
+function MissingVerification({ issueKey }: { issueKey: string }): ReactNode {
+  return (
       <div data-testid="verification-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
@@ -494,14 +533,20 @@ export function VerificationTab({
           message={`${issueKey} has no Verification document. Make one with:`}
         />
       </div>
-    );
-  }
+  );
+}
 
+export function VerificationTab({
+  artifact,
+  children,
+  documentHasWords,
+  issueKey,
+}: RoleDocumentTabProps): ReactNode {
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
       <Checks
-        hasAuthoredContent={hasAuthoredContent}
+        hasDocument={artifact !== undefined}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}
       />

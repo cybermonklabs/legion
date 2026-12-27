@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/conversation-nodes", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath, ProjectOf: projectPathIssue, Read: readNoHistory,
 		ReadBoundLogin: true,
-		Description:    "Read the requirement and check nodes authored on this issue with their states, sources, served requirements and revisions. Select one kind with kind. For requirements only, ancestors includes eligible ancestor issues the caller may read. Follow next as after for the next page.",
+		Description:    "Read this issue's requirements, checks and criteria with their states, sources, served requirements and revisions. Use kind to select only requirements or only checks. With kind=requirement, ancestors includes eligible ancestor issues the caller can read. Follow next as after for the next page.",
 		Handler:        s.readConversationNodes, Resource: "conversation-nodes", Kind: kindCollection,
 		Query: conversationNodesQuery{}, Shape: routeShape{Status: http.StatusOK, Response: refs.ConversationPage{}},
 		Refusals: []apicode.Refusal{{Condition: apicode.ConversationOperationInvalid, Code: apicode.NodeOperationInput}},

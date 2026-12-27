@@ -104,7 +104,7 @@ func TestAnAgentCommentAPersonRepliedToLicenses(t *testing.T) {
 	}
 }
 
-func TestRequirementsKeepTheirCanonicalCriterionAsTheSource(t *testing.T) {
+func TestRequirementsKeepCriterionPlacementOnlyUnderAQualifyingExchange(t *testing.T) {
 	r := newPointerFixture(t)
 	ctx := t.Context()
 	makeCriterion := func(answer, issue, project string) Node {
@@ -129,6 +129,48 @@ func TestRequirementsKeepTheirCanonicalCriterionAsTheSource(t *testing.T) {
 			t.Fatalf("stored requirement parents = %v (%v), want the same canonical criterion", parents, err)
 		}
 	}
+	t.Run("an agent cannot reparent a criterion by appending tuples alone", func(t *testing.T) {
+		before := countTuples(t, ctx, r.database)
+		tx, err := r.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		change := pointerTuple(blockKind, criterion.ID, TuplePartOf, KindIssue, pointerIssue)
+		change.Who = model.Actor{Kind: KindSession, ID: "source-agent"}
+		if err := Write(ctx, tx, nil, []Tuple{change}); !errors.Is(err, ErrConversationState) {
+			t.Fatalf("a tuple-only criterion move returned %v", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if after := countTuples(t, ctx, r.database); after != before {
+			t.Fatalf("refused move left %d tuples, want %d", after, before)
+		}
+	})
+	t.Run("a person's comment can support both placements", func(t *testing.T) {
+		post := sourceComment(t, r, "", pointerWho)
+		if err := writeSourceBoundRequirement(t, r, pointerIssue, uuid.NewString(), KindComment, post); err != nil {
+			t.Fatal(err)
+		}
+		placed := pointerNode(blockKind, pointerIssue+"/tree#"+uuid.NewString())
+		placed.Supertag = CriterionSupertag
+		if err := writeBoundNode(t, r, placed, pointerIssue, KindComment, post); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeSourceBoundRequirement(t, r, pointerIssue, uuid.NewString(), blockKind, placed.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.database.Pool.Exec(ctx, `update comments set deleted_at=clock_timestamp() where id=$1`, post); err != nil {
+			t.Fatal(err)
+		}
+		var refusal *NeedsSourceError
+		id := uuid.NewString()
+		if err := writeSourceBoundRequirement(t, r, pointerIssue, id, blockKind, placed.ID); !errors.As(err, &refusal) {
+			t.Fatalf("criterion whose source was deleted returned %v", err)
+		}
+		requireNoNode(t, ctx, r.database, KindRequirement, id)
+	})
 	if _, err := r.database.Pool.Exec(ctx,
 		`insert into projects (key, name, default_assignee) values ('FAR', 'Other project', 'alice')`); err != nil {
 		t.Fatal(err)

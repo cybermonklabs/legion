@@ -46,6 +46,9 @@
     "negative_control": {
       "type": "string"
     },
+    "parent": {
+      "$ref": "#/components/schemas/GraphNodeParent"
+    },
     "pass_stands": {
       "$ref": "#/components/schemas/CheckPassStands"
     },
@@ -55,8 +58,20 @@
     "ref": {
       "type": "string"
     },
+    "removed_serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "repo": {
       "type": "string"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/components/schemas/ServedRequirement"
+      },
+      "type": "array"
     },
     "result_count": {
       "type": "integer"
@@ -80,6 +95,13 @@
       "type": "array"
     },
     "sha256": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "settled"
+      ],
       "type": "string"
     },
     "subject": {
