@@ -315,8 +315,7 @@ func (d TaskReportOutcome) RecordCurrent(ctx context.Context, tx pgx.Tx, receipt
 	return w.SettleProducerCI(ctx, tx, a)
 }
 
-// RecordHistory keeps authored evidence and defects against delivered work,
-// without updating standing, readiness or the open failure rounds.
+// RecordHistory keeps authored evidence without changing the workflow's decisions.
 func (d TaskReportOutcome) RecordHistory(ctx context.Context, tx pgx.Tx, r report.Receipt, afterReceipt string) (report.Receipt, error) {
 	if !d.Historical() {
 		return report.Receipt{}, ErrTaskStale
@@ -331,12 +330,6 @@ func (d TaskReportOutcome) RecordHistory(ctx context.Context, tx pgx.Tx, r repor
 	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest, afterReceipt, r.Rating, r.RatingReason).Scan(&r.ID)
 	if err != nil {
 		return report.Receipt{}, err
-	}
-	w := d.target.workflow
-	for _, id := range d.outcome.failed {
-		if _, err := w.recordDeliveredDefect(ctx, tx, w.Attempt(id), r.ID); err != nil {
-			return report.Receipt{}, err
-		}
 	}
 	return r, nil
 }

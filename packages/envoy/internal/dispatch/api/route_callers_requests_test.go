@@ -50,6 +50,15 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, request := range written {
 		add(name, request)
 	}
+	for _, name := range []string{
+		"POST /api/v2/issues/{key}/tasks/{task}/take",
+		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
+		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+	} {
+		add(name, callerTaskWrite)
+		written[name] = nil
+	}
 	for _, reversal := range []bool{false, true} {
 		name := "PUT /api/v2/going-runs/{id}/plan-review"
 		if reversal {
@@ -239,6 +248,47 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 	}
 }
 
+func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+	return w.writesBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		issue := w.tour.issue(t)
+		rig := taskWorkflowRig{routeTour: w.tour, issue: issue,
+			daemon: outageByItsDaemon(t, w.tour, legionProjectOf(issue.Key), nil).As}
+		const task = "write-probe"
+		rig.setPlan(t, map[string]any{"id": task, "role": "implementer"})
+		team := uuid.NewString()
+		send := callerSend{method: mount.method, target: "/api/v2/issues/" + issue.Key}
+		switch mount.name() {
+		case "POST /api/v2/issues/{key}/tasks/{task}/take":
+			send.target += "/tasks/" + task + "/take"
+			send.body = takeTaskBody(team, uuid.NewString(), rig.revision(t, task))
+		case "POST /api/v2/issues/{key}/tasks/{task}/release/close":
+			send.target += "/tasks/" + task + "/release/close"
+			send.body = map[string]any{"team_run": team, "attempt": rig.take(t, task, team)}
+		case "POST /api/v2/issues/{key}/tasks/{task}/release/open":
+			attempt := rig.take(t, task, team)
+			close := wantStatus(t, "close task for the caller's release", rig.call(t, http.MethodPost,
+				"/tasks/"+task+"/release/close", rig.daemon, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK)
+			release := decodeBody[struct {
+				ReleaseID string `json:"release_id"`
+			}](t, close).ReleaseID
+			if release == "" {
+				t.Fatalf("fixture task closed without a release id: %s", close.Body.String())
+			}
+			send.target += "/tasks/" + task + "/release/open"
+			send.body = map[string]any{"team_run": team, "release_id": release, "ended": []any{}}
+		case "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":
+			attempt := rig.take(t, task, team)
+			binding := rig.confirm(t, attempt, team, tourCaller{Token: w.session})
+			send.target += "/runs/" + attempt + "/launches/1/execution"
+			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
+		default:
+			t.Fatalf("no task write fixture for %s", mount.name())
+		}
+		return send
+	})
+}
+
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
 	person := mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
@@ -310,6 +360,10 @@ func callerPathSession(target string) string {
 func callerGET(drive rowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
+			target := cmp.Or(drive.stepReportTarget, drive.target)
+			if strings.Contains(target, "$workflow") && w.drive.values["workflowIssue"] == "" {
+				w.drive.seedWorkflowReads(t)
+			}
 			t.Helper()
 			values := w.drive.values
 			if drive.stored != "" {
@@ -318,10 +372,10 @@ func callerGET(drive rowDrive) callerRequest {
 					values[name] = w.freshGETValue(t, name)
 				}
 			}
-			return callerSend{method: http.MethodGet, target: os.Expand(drive.target, func(name string) string {
+			return callerSend{method: http.MethodGet, target: os.Expand(target, func(name string) string {
 				value, ok := values[name]
 				if !ok {
-					t.Fatalf("the target %s names $%s, which the seeded store holds no value of", drive.target, name)
+					t.Fatalf("the target %s names $%s, which the seeded store holds no value of", target, name)
 				}
 				return value
 			})}

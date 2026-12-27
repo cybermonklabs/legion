@@ -169,6 +169,15 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 }
 
 func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
+	checkLateTaskDefect(t, false)
+}
+
+func TestLateFailedTaskReportAfterCloseKeepsOnlyTheReceipt(t *testing.T) {
+	checkLateTaskDefect(t, true)
+}
+
+func checkLateTaskDefect(t *testing.T, closeFirst bool) {
+	t.Helper()
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 	h := mergewindowtest.NewHarness(t, f.database)
 	const repo = mergewindowtest.Repo
@@ -179,20 +188,33 @@ func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
 	review := f.take(t, "review", f.team)
 	reviewer := f.worker(t, "session-reviewer")
 	binding := f.confirm(t, review, f.team, reviewer)
-	closeReportedTask(t, f, "review", review)
+	if closeFirst {
+		closeReportedTask(t, f, "review", review)
+	}
 	writeTaskCarryHead(t, f, repo, taskWorkflowHead, h.Origin.SHA("main"))
 	if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
 		t.Fatalf("test did not seed delivered work: %+v", got)
 	}
 	facts := report.Facts{Summary: "Found a defect in delivered work", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}
-	late := decodeBody[report.Receipt](t, wantStatus(t, "report the late defect",
-		f.submit(t, review, binding, reviewer, facts), http.StatusOK))
-	wantStatus(t, "replay the late defect", f.submit(t, review, binding, reviewer, facts), http.StatusOK)
+	submit := func() report.Receipt {
+		return decodeBody[report.Receipt](t, wantStatus(t, "record or replay the review's original failure",
+			f.submit(t, review, binding, reviewer, facts), http.StatusOK))
+	}
+	late := submit()
+	wantState := report.Accepted
+	var wantDefects []report.TaskDefect
+	if closeFirst {
+		wantState = report.Historical
+	} else {
+		wantDefects = []report.TaskDefect{{Attempt: joined, Receipt: late.ID}}
+		closeReportedTask(t, f, "review", review)
+	}
+	replay := submit()
 	view := f.workflow(t)
-	if late.ID == "" || late.Status != "historical" || !slices.Equal(view.Defects, []report.TaskDefect{{Attempt: joined, Receipt: late.ID}}) ||
-		len(view.FailureRounds) != 0 || taskSlotIn(t, view, "join").Attempt != joined ||
-		taskAttemptIn(t, view, review).Report != nil {
-		t.Fatalf("late evidence did not remain history for only the delivered defect: receipt=%+v workflow=%+v", late, view)
+	if late.ID == "" || late.Status != wantState || replay.ID != late.ID || replay.Status != wantState ||
+		!replay.Facts.SameAs(facts) || !slices.Equal(view.Defects, wantDefects) ||
+		len(view.FailureRounds) != 0 || taskSlotIn(t, view, "join").Attempt != joined {
+		t.Fatalf("closing or replaying changed the authority of the late report: receipt=%+v replay=%+v workflow=%+v", late, replay, view)
 	}
 }
 
