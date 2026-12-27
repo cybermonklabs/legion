@@ -115,7 +115,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	if len(pending) != 1 || pending[0].event.ID != event.ID {
 		t.Fatalf("the batch read %d events, want event %d alone", len(pending), event.ID)
 	}
-	item := &batchEvent{pendingEvent: pending[0], delivered: publishedDestinationSet(pending[0].destinations)}
+	item := &batchEvent{pendingEvent: pending[0], delivered: recordedSetOf(pending[0].destinations)}
 	if item.item, err = envelope(item.event, item.slug, item.record); err != nil {
 		t.Fatalf("the envelope of event %d: %v", event.ID, err)
 	}

@@ -50,7 +50,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 		t.Fatalf("the batch read %d events, want the %d marked ones", len(pending), len(ids))
 	}
 	for _, read := range pending {
-		item := &batchEvent{pendingEvent: read, delivered: publishedDestinationSet(read.destinations)}
+		item := &batchEvent{pendingEvent: read, delivered: recordedSetOf(read.destinations)}
 		if item.item, err = envelope(read.event, read.slug, read.record); err != nil {
 			t.Fatalf("the envelope of event %d: %v", read.event.ID, err)
 		}
