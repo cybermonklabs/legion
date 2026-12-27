@@ -105,6 +105,7 @@ func TestARoleClaimNoReaderTakesIsNotEncoded(t *testing.T) {
 	holder := listenerwire.RoleClaimHolder{Session: "ses_infra_holder"}
 	for name, answer := range map[string]listenerwire.RoleClaimAnswer{
 		"no answer":                       nil,
+		"a pointer to no grant":           (*listenerwire.RoleClaimGrant)(nil),
 		"a grant whose projects are nil":  listenerwire.RoleClaimGrant{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeGranted, Holder: holder, HolderGeneration: 1},
 		"a grant with another outcome":    listenerwire.RoleClaimGrant{Protocol: listenerwire.RoleClaimProtocol, Outcome: "grant", Holder: holder, HolderGeneration: 1, Projects: map[string]listenerwire.RoleClaimProject{}},
 		"a refusal with no reason":        listenerwire.RoleClaimRefusal{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeRefused},
@@ -118,6 +119,28 @@ func TestARoleClaimNoReaderTakesIsNotEncoded(t *testing.T) {
 		if raw, err := listenerwire.EncodeRoleClaimRequest(listenerwire.RoleClaimRequest{Protocol: listenerwire.RoleClaimProtocol, ControlID: id, Role: "controller"}); err == nil {
 			t.Errorf("a claim of the control id %q is encoded as %s, want an error", id, raw)
 		}
+	}
+}
+
+// A pointer to an answer's form is an answer too, and is written as the form is.
+func TestAPointerToARoleClaimAnswerIsWrittenAsTheAnswer(t *testing.T) {
+	t.Parallel()
+	reason := "role_move_failed"
+	grant := listenerwire.RoleClaimGrant{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeGranted, Holder: listenerwire.RoleClaimHolder{Session: "ses_infra_holder"}, HolderGeneration: 1, Projects: map[string]listenerwire.RoleClaimProject{"INFRA": {HandledPosition: 4}}}
+	refusal := listenerwire.RoleClaimRefusal{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeRefused, Reason: listenerwire.RoleClaimHeldByAnotherProcess}
+	unavailable := listenerwire.RoleClaimUnavailable{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeUnavailable, RetryAfterMs: 1000, Reason: &reason}
+	for _, forms := range [][2]listenerwire.RoleClaimAnswer{{grant, &grant}, {refusal, &refusal}, {unavailable, &unavailable}} {
+		want, err := listenerwire.EncodeRoleClaimAnswer(forms[0])
+		if err != nil {
+			t.Fatalf("encode a %T: %v", forms[0], err)
+		}
+		if got, err := listenerwire.EncodeRoleClaimAnswer(forms[1]); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("a %T is encoded as %s, %v; want %s", forms[1], got, err, want)
+		}
+	}
+	refusal.Reason = "x\xff"
+	if raw, err := listenerwire.EncodeRoleClaimAnswer(&refusal); err == nil {
+		t.Errorf("a pointer to a refusal for the reason %q is encoded as %s, want an error", refusal.Reason, raw)
 	}
 }
 

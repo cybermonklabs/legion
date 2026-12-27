@@ -106,7 +106,7 @@ func writeRoleClaim[T roleClaimBody](body T, decode func([]byte) (T, error)) ([]
 	if err != nil {
 		return nil, fmt.Errorf("encode a role claim: %w", err)
 	}
-	if !reflect.DeepEqual(read, body) {
+	if !reflect.DeepEqual(any(read), reflect.Indirect(reflect.ValueOf(body)).Interface()) {
 		return nil, fmt.Errorf("encode a role claim: %+v reads back as %+v", body, read)
 	}
 	return raw, nil
