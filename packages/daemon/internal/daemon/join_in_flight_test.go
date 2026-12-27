@@ -150,6 +150,9 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	if migrated != 0 {
 		t.Fatalf("fixture applied %d join migrations before daemon boot, want both pending", migrated)
 	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate the store the staged release left to the branch's schema: %v", err)
+	}
 	r.boot()
 	for _, issue := range r.walks {
 		r.on(issue.key)

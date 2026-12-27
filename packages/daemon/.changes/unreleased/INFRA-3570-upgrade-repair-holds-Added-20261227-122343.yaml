@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The daemon keeps the records of the v36 upgrade repair (migration `20261227053450_upgrade_repair`)
+  and honours them: a claim whose deliberate stop the conversion kept starts nothing (a spawn, a
+  retry, a deliver, a wake or a boot relaunch parks or answers 409 `CLAIM_HELD`) until an
+  authorized `POST /legion/v1/operator/claims/{token}/resume` (`legion claims resume --claim`) or,
+  for a controller's hold, `POST /legion/v1/agents/resume` consumes it once (contract entry
+  `20261227105611`); a task or issue a person holds launches nothing until a person releases it,
+  and a sibling task still runs; each pause keeps the controller scope it began with, so a pause
+  an earlier release opened leaves the controller running and a new operator pause stops it until
+  its authorized resume; each sweep settles an external call the conversion found uncertain once,
+  with evidence. A daemon refuses, before any write, a store with a lossy v36 migration pending
+  and no converted or native cutover, and a daemon that does not keep these records takes no
+  leader epoch on a store that has them.
+time: 2026-12-27T12:23:43Z
+custom:
+  Issue: INFRA-3570

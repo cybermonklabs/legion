@@ -135,6 +135,20 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the seeded plan rows of %s = %q, want the 13 steps, the 6 tasks and the one version of OSSV-1424's shape", key, seeded)
 	}
 
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store legion-v34.1.0 left to this release's schema: %v", err)
+	}
+	var newer []string
+	for _, migration := range all[cut+1:] {
+		newer = append(newer, strconv.Itoa(migration.Version))
+	}
+	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); !slices.Equal(got, newer) {
+		t.Fatalf("the migrate applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
+	}
+	rolesTable, tasksTable = "retained_roles", "retained_tasks"
+	if got := planRows(); !slices.Equal(got, seeded) {
+		t.Fatalf("the plan rows of %s after the migrate = %q, want them as legion-v34.1.0 left them, %q", key, got, seeded)
+	}
 	for boot := 1; boot <= 2; boot++ {
 		d := startDaemon(t, cfg, o)
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
@@ -142,20 +156,12 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
-		rolesTable, tasksTable = "retained_roles", "retained_tasks"
 		if got := planRows(); !slices.Equal(got, seeded) {
 			t.Fatalf("the plan rows of %s after boot %d = %q, want them as legion-v34.1.0 left them, %q", key, boot, got, seeded)
 		}
 		if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
 			t.Fatalf("boot %d queued the plan-not-taken notices %+v, want none: no step of cutover has started", boot, added)
 		}
-	}
-	var newer []string
-	for _, migration := range all[cut+1:] {
-		newer = append(newer, strconv.Itoa(migration.Version))
-	}
-	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); !slices.Equal(got, newer) {
-		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
 	}
 
 	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
@@ -949,6 +955,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store legion-v34.1.0 left to this release's schema: %v", err)
 	}
 	firstLogs, firstAt := &syncBuffer{}, time.Now()
 	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))

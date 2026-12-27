@@ -40,8 +40,10 @@ Four gates hold the project's work:
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
-A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role (`store.Pause.HoldsController`).
+A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role.
 Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
+Each pause stores whether it holds the controller when it begins (`project_pauses.holds_controller`, read by `store.Pause.HoldsController`), and the boot, the stops, the gates and the resume read the stored value, not who paused.
+So a pause that an earlier release opened while the controller ran keeps the controller running until its resume, and a `pause_stop` row of the controller for a pause that does not hold the controller ends without acting (`outbox.pauseStop`, `internal/daemon/pause.go`).
 The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks:
 the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
@@ -189,7 +191,7 @@ Resume the project first, and run the release again.
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.
 No second daemon of the project boots beside a live one ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)), so the sweep's read is for a pause or a resume that a daemon of an earlier release made during an upgrade: it holds or frees this daemon's launches within one sweep.
 The outbox's claim and the admission pass read the store each time they run, so they wait for no sweep.
-A boot while the project is paused launches no session but the controller's, and the controller's only while its own pause stands.
+A boot while the project is paused launches no session but the controller's, and the controller's only while the pause that stands does not hold it: the controller's own pause, or one an earlier release opened.
 It asks the stop of each live role that the pause has not asked yet.
 It also asks again, at once, each stop that the pause still waits on, because the daemon that stopped held those stops in memory alone.
 A boot that cannot read the pause does not start.
