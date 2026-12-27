@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// storedMessage is the message a stored-message get answers with: its subject, its sequence and
-// its body.
 type storedMessage struct {
 	Message struct {
 		Subject string `json:"subject"`

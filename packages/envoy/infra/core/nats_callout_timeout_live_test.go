@@ -66,7 +66,7 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 	service, _ := connect(t, server.URL, rig.serviceSeed, trust)
 	requests, err := service.SubscribeSync(calloutSubject)
 	require.NoError(t, err)
-	require.NoError(t, service.FlushWithContext(ctx))
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 
 	for _, answer := range []bool{true, false} {
 		name := "without an answer"

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// todayOwnKey is a key a listener of machine writes that names that machine or a session, so no
-// reviewed row can carry it, with its bucket. A required key is one every listener's grant admits
-// and no other machine's does.
 type todayOwnKey struct {
 	bucket, key string
 	required    bool
@@ -22,8 +19,6 @@ func (k todayOwnKey) get() string {
 	return "$JS.API.DIRECT.GET." + kvStream(k.bucket) + "." + k.subject()
 }
 
-// todayOwnKeys are machine's lease, a session's last-seen key and a refusal record of machine's
-// durable, the required one.
 func todayOwnKeys(machine string) []todayOwnKey {
 	return []todayOwnKey{
 		{bucket: bus.ListenerStateBucket, key: bus.ListenerLeaseKey(machine)},
@@ -32,10 +27,6 @@ func todayOwnKeys(machine string) []todayOwnKey {
 	}
 }
 
-// ownKeyWrites: c, a static user of the listener's kind for machine, reaches through CLIENTS'
-// imports each key of todayOwnKeys its rendered grant admits, each required one among them: the
-// bucket's stream info where the grant admits it, the key's write, stored, and the key's direct get,
-// which answers the stored value. Another machine's required keys are refused it, write and get.
 func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
 	for _, k := range todayOwnKeys(machine) {
 		stream, subject := kvStream(k.bucket), k.subject()

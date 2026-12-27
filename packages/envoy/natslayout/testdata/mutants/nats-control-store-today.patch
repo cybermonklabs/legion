@@ -11,6 +11,6 @@
  	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 -	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 +	rows = append(rows, store{topology.ControlStream, StoreAccount, true})
+ 	bucket(native.MarksBucket, StoreAccount, false)
+ 	bucket(native.EndsBucket, StoreAccount, false)
  	deliveries, bodies, _ := intakeStores()
- 	for _, declared := range topology.Declared() {
- 		name := declared.Name()

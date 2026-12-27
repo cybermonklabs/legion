@@ -31,12 +31,8 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-// controlReads are the control store's two leader reads, its info and its stored-message get,
-// written here as literals.
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
-// allowsSomeOf reports whether grant publishes some subject of pattern: an allow entry meets it
-// and no deny entry covers that meeting whole, by the server's matcher.
 func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	for _, allow := range grant.Publish {
 		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
@@ -574,7 +570,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
-		// The hold's census reader's prefix is under the root from its start.
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},

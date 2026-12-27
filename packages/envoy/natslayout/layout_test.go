@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// declaredSteps are the steps the declaration carries.
 var declaredSteps = []Step{StepFirstHold, StepContainment}
 
-// containmentHolders is the account the containment cut places each store in, written by hand
-// with the store names this module defines. Every store sits in JETSTREAM at the first hold.
 var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
@@ -54,13 +51,14 @@ var containmentHolders = map[string]string{
 	"KV_envoy_consumer_repairs":   "STORE",
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
+	"KV_envoy_session_marks":      "STORE",
+	"KV_envoy_session_ends":       "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
 }
 
-// containmentWords are the containment cut's store accounts, each with its account word.
 var containmentWords = map[string]string{
 	"JETSTREAM":      "notifications",
 	"MAILBOXES":      "mailboxes",
@@ -74,9 +72,6 @@ var containmentWords = map[string]string{
 	"STORE":          "store",
 }
 
-// fixtureContextRows are context-source crossing rows in the shape the context source's rows take,
-// for a fixture epoch consumer: its info and reset under the envoyctx alias, both flow-control forms
-// under their own names, and one source subject.
 var fixtureContextRows = topology.ContextSourceRows{
 	Services: []topology.ServiceCrossingRow{
 		{
@@ -95,8 +90,6 @@ var fixtureContextRows = topology.ContextSourceRows{
 	Streams: []topology.StreamCrossingRow{{Subject: "envoyctx.deliver.>"}},
 }
 
-// fixtureReaders are fan-out's provisioned readers as fixture rows: two on the presence bucket and
-// one on the position bucket.
 var fixtureReaders = []Reader{
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-1"},
@@ -117,7 +110,6 @@ func mustAccount(t *testing.T, l Layout, name string) Account {
 	return a
 }
 
-// holderOf is the account whose JetStream holds stream, "" for none.
 func holderOf(l Layout, stream string) string {
 	for _, a := range l.Accounts {
 		if a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream) {
@@ -279,9 +271,6 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 	require.ElementsMatch(t, users, OperatorUsers())
 }
 
-// accountsMissingINFO are the JetStream-disabled accounts of l that import a $JS.API. subject with
-// no import covering $JS.API.INFO from the account they must take it from: a reader account's
-// store account, and JETSTREAM for every other.
 func accountsMissingINFO(l Layout) []string {
 	var missing []string
 	for _, a := range l.Accounts {
@@ -359,7 +348,7 @@ func TestDeclaredRefusesAnEdgeMachineTheEdgeRefuses(t *testing.T) {
 		index int
 		id    string
 	}
-	overLong := strings.Repeat("a", 247) // listener-<id> is 256 bytes
+	overLong := strings.Repeat("a", 247)
 	var rows []row
 	for _, id := range []string{"", "a b", "*", ">", "m.*", "a\tb", "host%2Eexample", overLong} {
 		rows = append(rows, row{[]string{"m1", id}, 1, id})
@@ -411,8 +400,6 @@ func TestNoAccountIsDeclaredTwice(t *testing.T) {
 	}
 }
 
-// streamRow is one stream export or import of an account: the account, which of the two, the
-// subject and the other account or accounts.
 type streamRow struct{ account, kind, subject, peer string }
 
 func streamRows(l Layout) []streamRow {
@@ -510,7 +497,6 @@ func TestEdgeExportsComeFromTheAccountsItsGrantCreatesConsumersIn(t *testing.T) 
 	require.ElementsMatch(t, consumed, exporters)
 }
 
-// heldUnion is the union of OperatorHeldIn over the streams of each store account of accounts.
 func heldUnion(accounts []Account) []string {
 	var union []string
 	for _, a := range accounts {
@@ -938,8 +924,6 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
-// ciCopyAdvisoryRows are the export from holder, and CLIENTS' import, of each of ENVOY_CI_COPIES's
-// create and delete advisories.
 func ciCopyAdvisoryRows(holder string) []streamRow {
 	var rows []streamRow
 	for _, subject := range []string{"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"} {
@@ -948,12 +932,6 @@ func ciCopyAdvisoryRows(holder string) []streamRow {
 	return rows
 }
 
-// defaultInboxWords are the store accounts other than JETSTREAM, with their words, that hold a
-// bucket a client on nats.go's default inbox watches or scans through an ordered push consumer:
-// CISTATE (envoy-dispatch's CI state and merge-state buckets, and the private-projects bucket that
-// Dispatch's writer and every listener but an edge listener list) and REDELIVERY (the webhook
-// redelivery records). LEGACY and ROLECLAIMS are not among them: their watchers are the listener
-// family and the edge listeners, each under its own prefix.
 var defaultInboxWords = map[string]string{"CISTATE": "cistate", "REDELIVERY": "redelivery"}
 
 // From the containment cut, a push consumer's deliveries to a default-inbox client cross into
@@ -1106,8 +1084,6 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 	}
 }
 
-// containmentHolderAt is the account that holds stream at step, as containmentHolders writes it:
-// JETSTREAM at the first hold.
 func containmentHolderAt(step Step, stream string) string {
 	if step == StepFirstHold {
 		return "JETSTREAM"
@@ -1115,9 +1091,6 @@ func containmentHolderAt(step Step, stream string) string {
 	return containmentHolders[stream]
 }
 
-// writerFamilyRows are the protected families whose writers sit in FANOUT or ROLE, written by hand:
-// each family, the stream that captures it, and the accounts its stored publishes cross into,
-// CLIENTS beside ROLE for the kept lane's expiry notices, which the listeners write too.
 var writerFamilyRows = []struct {
 	family, stream string
 	writers        []string
@@ -1189,18 +1162,10 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	}
 }
 
-// fixtureCatchupRequests is a fixture subject of the catch-up requests stream, to which this
-// module gives no subjects.
 const fixtureCatchupRequests = "layout.catchup.requests.>"
 
-// catchupDurables are catch-up's two durables, each with the stream it reads.
 var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}
 
-// fixtureCatchupInputs are catch-up's storage calls as a fixture: an info of each of its stores but
-// the control store, a put and a direct get of each bucket, the stored publishes of the visibility
-// record, the dead letters and a request, and an info, a pull and the acknowledgements of each of
-// its two durables; with the requests stream's fixture subject and the notification stream's two
-// catch-up families, which no stream of this module captures.
 func fixtureCatchupInputs() Inputs {
 	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	calls := []CatchupStorageCall{
@@ -1471,5 +1436,44 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 		require.GreaterOrEqual(t, k, 0, "STORE exports no %s", read)
 		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
 		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
+	}
+}
+
+func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+	t.Parallel()
+	first := declared(t, StepFirstHold, Inputs{})
+	contained := declared(t, StepContainment, Inputs{})
+	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
+		t.Run(bucket, func(t *testing.T) {
+			t.Parallel()
+			stream := "KV_" + bucket
+			require.Equal(t, "JETSTREAM", holderOf(first, stream))
+			require.Equal(t, "STORE", holderOf(contained, stream))
+			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
+			require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: "STORE"})
+			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
+				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
+			}
+			forms := []string{
+				"$JS.API.*." + stream, "$JS.API.*." + stream + ".>",
+				"$JS.API.*.*." + stream, "$JS.API.*.*." + stream + ".>",
+				"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream,
+				"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
+				"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
+				"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
+				"$KV." + bucket + ".>",
+			}
+			clients := mustAccount(t, contained, "CLIENTS")
+			for _, form := range forms {
+				for _, i := range clients.ServiceImports {
+					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
+						"CLIENTS imports service %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
+				}
+				for _, i := range clients.StreamImports {
+					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
+						"CLIENTS imports stream %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
+				}
+			}
+		})
 	}
 }

@@ -102,6 +102,34 @@ func TestCoveringTopicsDropsOnlyWhatAnotherTopicCovers(t *testing.T) {
 	}
 }
 
+func TestCoveringTopicsDropsEachTopicAWildcardFormCovers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		why          string
+		topics, want []string
+	}{
+		{
+			why:    "the wildcard sorts after the topics it covers",
+			topics: []string{"notifications.team.f.0001", "notifications.team.f.>", "notifications.team.f.0002-x"},
+			want:   []string{"notifications.team.f.>"},
+		},
+		{
+			why:    "a wildcard ahead of literal tokens covers each topic that differs from it only at the wildcard",
+			topics: []string{"notifications.team.g.x.y", "notifications.team.*.x.y", "notifications.team.f.x.z", "notifications.team.f.x.y"},
+			want:   []string{"notifications.team.*.x.y", "notifications.team.f.x.z"},
+		},
+		{
+			why:    "the old form of a session's agent subject covers the subject under a project through its new form, whose project is a wildcard",
+			topics: []string{contracts.AgentSubject("INFRA", "ses_view"), contracts.LegacyAgentSubject("ses_view")},
+			want:   []string{contracts.LegacyAgentSubject("ses_view")},
+		},
+	} {
+		if got := CoveringTopics(row.topics); !slices.Equal(got, row.want) {
+			t.Errorf("CoveringTopics(%v) answered %v, want %v: %s", row.topics, got, row.want, row.why)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 	t.Parallel()
@@ -223,5 +251,26 @@ func TestCoveringTopicsKeepsGlobalAndProjectRoleLanes(t *testing.T) {
 		if !slices.Contains(view, lane) {
 			t.Fatalf("CoveringTopics answered %v, without the role lane %s", view, lane)
 		}
+	}
+}
+
+func TestCoveringTopicsTakesLongDotHeavyTopics(t *testing.T) {
+	t.Parallel()
+	head := "notifications.team.x." + strings.Repeat("a.", 2000)
+	long := strings.Repeat("a.", 1<<21) + "b"
+	covered := head + long
+	topics := []string{head + ">", covered}
+	for _, family := range []string{"u", "v", "w"} {
+		topics = append(topics, "notifications.team."+family+"."+long)
+	}
+	for i := range 64 {
+		topics = append(topics, fmt.Sprintf("notifications.team.k%02d.>", i))
+	}
+	for i := range 1000 {
+		topics = append(topics, fmt.Sprintf("notifications.team.*.q%04d", i))
+	}
+	want := slices.Sorted(slices.Values(slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return topic == covered })))
+	if got := CoveringTopics(topics); !slices.Equal(got, want) {
+		t.Fatalf("CoveringTopics kept %d topics, want %d: all but the long topic under %.40q…, which its wildcard covers", len(got), len(want), head)
 	}
 }

@@ -39,7 +39,7 @@ type Target struct {
 type Opener func(target Target) (Source, error)
 
 func OpenKubectl(target Target) (Source, error) {
-	return openKubectl(target)
+	return openKubectl(target, nil, serviceAccountCA)
 }
 
 // JSONReader reads a cluster's objects through kubectl's get: Cluster reads the context it reads
@@ -55,15 +55,15 @@ type JSONReader interface {
 // the caller's kubeconfig allows it, under target's context; target's namespace is the one
 // Cluster's own read runs in.
 func OpenKubectlJSON(target Target) (JSONReader, error) {
-	return openKubectl(target)
+	return openKubectl(target, nil, serviceAccountCA)
 }
 
-func openKubectl(target Target) (*kubectlSource, error) {
+func openKubectl(target Target, env []string, caFile string) (*kubectlSource, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
 	}
-	return &kubectlSource{Target: target, path: path, forwards: map[string]*forward{}}, nil
+	return &kubectlSource{Target: target, path: path, env: env, caFile: caFile, forwards: map[string]*forward{}}, nil
 }
 
 var ErrClusterNotRead = errors.New("kubectl's Source reads the cluster first, to learn what kubectl's errors must not show, " +
@@ -72,6 +72,8 @@ var ErrClusterNotRead = errors.New("kubectl's Source reads the cluster first, to
 type kubectlSource struct {
 	Target
 	path        string
+	env         []string
+	caFile      string
 	mu          sync.Mutex
 	forwards    map[string]*forward
 	clusterRead bool
@@ -121,8 +123,17 @@ func (k *kubectlSource) redact(stderr string) string {
 
 func (k *kubectlSource) command(ctx context.Context, namespace string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, k.path, k.args(namespace, args...)...)
-	cmd.Env = append(os.Environ(), "KUBERC=off")
+	cmd.Env = append(append(os.Environ(), k.env...), "KUBERC=off")
 	return cmd
+}
+
+func (k *kubectlSource) getenv(key string) string {
+	for _, entry := range slices.Backward(k.env) {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
+			return value
+		}
+	}
+	return os.Getenv(key)
 }
 
 func (k *kubectlSource) args(namespace string, args ...string) []string {
@@ -153,20 +164,20 @@ func (k *kubectlSource) clusterCA(ctx context.Context) ([]byte, error) {
 
 const inClusterContext = "in-cluster"
 
-var serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+const serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
 func (k *kubectlSource) Cluster(ctx context.Context) (Cluster, error) {
 	out, err := k.run(ctx, k.Namespace, "config", "view", "--minify", "--output", "json")
 	if err != nil {
-		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+		host, port := k.getenv("KUBERNETES_SERVICE_HOST"), k.getenv("KUBERNETES_SERVICE_PORT")
 		if k.Context == "" && host != "" && port != "" {
-			bundle, caErr := os.ReadFile(serviceAccountCA)
+			bundle, caErr := os.ReadFile(k.caFile)
 			if caErr != nil && !errors.Is(caErr, os.ErrNotExist) {
 				return Cluster{}, fmt.Errorf("read the pod's ServiceAccount CA certificate: %w", caErr)
 			}
 			ca, caErr := caCertificates(bundle)
 			if caErr != nil {
-				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", serviceAccountCA, caErr)
+				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", k.caFile, caErr)
 			}
 			k.clusterRead = true
 			return Cluster{Context: inClusterContext, Server: "https://" + net.JoinHostPort(host, port), CA: ca}, nil

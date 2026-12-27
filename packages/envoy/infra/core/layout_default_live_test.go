@@ -33,9 +33,6 @@ func TestTheDefaultRenderAnswersAGUsersJetStreamRequest(t *testing.T) {
 	require.Equal(t, bus.Stream, stream.CachedInfo().Config.Name)
 }
 
-// completesFirstRequest provides through store, a test-only admin's connection, the stores that
-// kind's first reviewed request names, and requires conn's request to succeed: the one operation a
-// placement row completes, which an answer that carries a JetStream error does not complete.
 func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) {
 	t.Helper()
 	first := reviewedRequestsOfKind(t, kind)[0]
@@ -117,7 +114,6 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	}
 }
 
-// adminIn adds a test-only static user under adminGrant to account ("" with no accounts block).
 func adminIn(account string) *rigStatic {
 	return &rigStatic{name: "layout-admin", account: account, grant: adminGrant}
 }

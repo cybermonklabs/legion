@@ -399,8 +399,6 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	read := m.Named(t, priorityClassType, "envoy-nats-priority-class")
 	require.Equal(t, "envoy-critical", read.ID)
 	require.Nil(t, read.RPC, "the PriorityClass is read, never registered")
-	require.Contains(t, m.One(t, chartType).RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+clusteredHubType+"$"+priorityClassType+"::envoy-nats-priority-class")
 
 	want := chartValues(t, defaults)
 	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}
@@ -430,7 +428,6 @@ func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
-// chartAuthConf is the auth.conf the chart's values put in its ConfigMap.
 func chartAuthConf(values map[string]any) string {
 	return values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
 }

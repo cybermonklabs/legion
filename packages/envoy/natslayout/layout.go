@@ -42,7 +42,6 @@ const SystemAccount = "$SYS"
 // in it, since it loses JetStream as soon as the render declares any account.
 const SourceGlobal = "$G"
 
-// readerAccountPrefix begins the name of each store account's reader account (ReaderAccount).
 const readerAccountPrefix = "READER_"
 
 // ReaderAccount is the reader account of storeAccount, where the diagnostic readers of that store
@@ -163,7 +162,6 @@ type Account struct {
 	StreamExports  []StreamExport
 }
 
-// clone is a deep copy of a.
 func (a Account) clone() Account {
 	c := a
 	if a.JetStream != nil {
@@ -316,8 +314,6 @@ func OperatorUsers() []string {
 	return users
 }
 
-// operatorUsers is OperatorUsers built once, since the declarations never change and Cipher asks
-// on every decision.
 var operatorUsers = OperatorUsers()
 
 // IsOperatorUser reports whether user is the operator user of a store account of a declared step.

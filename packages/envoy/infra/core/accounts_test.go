@@ -25,7 +25,6 @@ import (
 
 var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the step renders' goldens in testdata")
 
-// stepRenderInput is defaultRenderInput rendering step, with its edge listener's machine id.
 func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
@@ -33,7 +32,6 @@ func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	return a
 }
 
-// renderedStep is a's render of its step, which the test requires to succeed.
 func renderedStep(t *testing.T, a core.Authorization) string {
 	t.Helper()
 	text, err := a.Render(hubHeader)
@@ -41,8 +39,6 @@ func renderedStep(t *testing.T, a core.Authorization) string {
 	return text
 }
 
-// unverifiedRender is a's render of l through the seam that skips the verifier and the render's
-// check, which the test requires to succeed.
 func unverifiedRender(t *testing.T, a core.Authorization, l natslayout.Layout) string {
 	t.Helper()
 	text, err := core.UnverifiedRender(a, hubHeader, l)
@@ -50,26 +46,19 @@ func unverifiedRender(t *testing.T, a core.Authorization, l natslayout.Layout) s
 	return text
 }
 
-// renderedImport is one import of a rendered account as nats-server reads it: a service or a
-// stream, the account it imports from, the exporter's subject, and the subject it arrives on in the
-// importing account, the "to" mapping or the subject itself.
 type renderedImport struct {
 	service       bool
 	from, subject string
 	local, prefix string
 }
 
-// renderedAccount is one account of a rendered accounts block.
 type renderedAccount struct {
-	jetStream bool
-	imports   []renderedImport
-	// serviceExports are the account's service exports by subject, each with its response type.
+	jetStream      bool
+	imports        []renderedImport
 	serviceExports map[string]string
 	users          int
 }
 
-// renderedAccounts parses text with nats-server's configuration parser and returns each account of
-// its accounts block, by name.
 func renderedAccounts(t *testing.T, text string) map[string]renderedAccount {
 	t.Helper()
 	parsed, err := conf.Parse(text)
@@ -114,9 +103,6 @@ func renderedAccounts(t *testing.T, text string) map[string]renderedAccount {
 	return out
 }
 
-// requireRenderRefusal requires err to be a core.InputError naming accountLayout that joins the
-// verifier's refusals, one of them of rule and subject, and no refusal of the render's own check: so
-// the verifier refused the layout the text would be written from.
 func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject string) {
 	t.Helper()
 	require.Error(t, err, "the render passed")
@@ -135,7 +121,6 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-// controlReads are Dispatch's two reads of the control store, written here as literals.
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
 // With no layout step the render is default-render-main.golden but the barrier deny and Dispatch's
@@ -238,9 +223,6 @@ func TestEachStepRendersItsGolden(t *testing.T) {
 	}
 }
 
-// requireImportsAreDeclared requires each service import text renders to be l's in the same
-// account and order, from the same account, of the same subject, arriving on its LocalSubject: a
-// same-name import's own subject, an alias's alias.
 func requireImportsAreDeclared(t *testing.T, l natslayout.Layout, text string) {
 	t.Helper()
 	accounts := renderedAccounts(t, text)
@@ -286,10 +268,6 @@ func TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias(t *testing.T) {
 	})
 }
 
-// fixtureFlowControlLayout is a two-account fixture layout: STORE holds the context records and
-// exports both flow-control forms to JETSTREAM, which holds a stream and imports them as a listed
-// disjoint pair, with the deny every client takes of both forms. It declares every fixture
-// context-source row, of which only the two flow-control forms cross.
 func fixtureFlowControlLayout() natslayout.Layout {
 	first, second := contextFlowFirstRow.Local, contextFlowSecondRow.Local
 	rows := contextInputs()
@@ -364,9 +342,6 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 	})
 }
 
-// staticUserKinds are the reviewed kinds whose operations defaultRenderInput's static users run,
-// by the user's name: the listener's own user, a listener's host user and a host's run the
-// listener's, the webhook listener's user the webhook listener's, and so on.
 var staticUserKinds = map[string]string{
 	"example-listener":      natsgrant.KindListener,
 	"example-listener-host": natsgrant.KindListener,
@@ -409,8 +384,6 @@ func TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS(t *testing.T) {
 	require.NotZero(t, judged, "no reviewed operation of a static user")
 }
 
-// mutatedLayoutRow is one mutation of a step's declaration with the fixture context-source rows
-// that renderLayout must refuse, naming rule and subject.
 type mutatedLayoutRow struct {
 	name    string
 	step    natslayout.Step
@@ -419,8 +392,6 @@ type mutatedLayoutRow struct {
 	subject string
 }
 
-// layoutServiceImport adds to's service import of subject from from, under alias unless it is "",
-// with from's export of it to to.
 func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
 	t.Helper()
 	exporter := layoutAccount(t, l, from)
@@ -433,7 +404,6 @@ func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, 
 	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
 }
 
-// layoutServiceImportOf is account's service import of subject.
 func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {
 	t.Helper()
 	a := layoutAccount(t, l, account)
@@ -442,7 +412,6 @@ func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject 
 	return &a.ServiceImports[i]
 }
 
-// layoutServiceExportOf is account's service export of subject.
 func layoutServiceExportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceExport {
 	t.Helper()
 	a := layoutAccount(t, l, account)
@@ -459,8 +428,6 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutStreamImport(t, l, jetStream, clients, subject, local)
 		}
 	}
-	// dispatchAllows adds subject to the publish allow of the input's Dispatch user, built on
-	// natsgrant.Dispatch.
 	dispatchAllows := func(subject string) func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
 		return func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
 			k := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == "example-dispatch" })

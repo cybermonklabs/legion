@@ -8,13 +8,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// defaultRenderGolden is a frozen render of defaultRenderInput without the barrier deny and
-// without Dispatch's two reads of the control store, which no -update flag rewrites.
 const defaultRenderGolden = "default-render-main.golden"
 
-// defaultRenderInput is a hub-shaped authorization with a callout whose users are a listener's own
-// user, a listener's host user, the webhook listener's, Dispatch's, a host's, a daemon's, an edge
-// listener's and the session user, beside the auth service's. Its keys are public keys only.
 func defaultRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})

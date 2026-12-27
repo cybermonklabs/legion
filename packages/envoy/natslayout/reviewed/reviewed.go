@@ -29,7 +29,6 @@ import (
 //go:embed placements.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
 var files embed.FS
 
-// steps are the layout steps the reviewed rows are written for, by their names.
 var steps = []string{"first-hold", "containment"}
 
 // The identities the reviewed rows name: the writers of the family table, the holders of the
@@ -109,15 +108,11 @@ type Placement struct {
 
 // Family is one row of the protected family table.
 type Family struct {
-	Pattern string
-	// Writers are the identities that may publish the family; Except are the patterns of rows
-	// under Pattern whose writers this row leaves out.
+	Pattern         string
 	Writers, Except []string
 	Class           Class
-	// WriterAccounts are the accounts its writers sit in, and CaptureAccount the account whose
-	// stream captures it, "" where no stream does, each keyed by step.
-	WriterAccounts map[string][]string
-	CaptureAccount map[string]string
+	WriterAccounts  map[string][]string
+	CaptureAccount  map[string]string
 }
 
 // ResidualException is a writer of a captured subject that no covered row names, which the
@@ -219,7 +214,6 @@ func cloneGrant(grant Grant) Grant {
 	}
 }
 
-// reviewedData is every file, decoded.
 type reviewedData struct {
 	placements      map[string][]Placement
 	families        []Family
@@ -232,7 +226,6 @@ type reviewedData struct {
 	cutWriters      map[string]map[Occupant]Grant
 }
 
-// fileDecoders decode each embedded file into a reviewedData.
 var fileDecoders = []struct {
 	name   string
 	decode func(raw []byte, into *reviewedData) error
@@ -261,8 +254,6 @@ var load = sync.OnceValues(func() (*reviewedData, error) {
 	return &data, nil
 })
 
-// loaded is the decoded data. The files are compiled in and TestEachReviewedFileDecodesStrictly
-// decodes each, so a file that does not decode is a defect of the build, not of its input.
 func loaded() *reviewedData {
 	data, err := load()
 	if err != nil {
@@ -319,7 +310,6 @@ type familyRow struct {
 	CaptureAccount stepAccount  `json:"capture_account"`
 }
 
-// identities are the names a family writer or a residual exception may give.
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
@@ -479,8 +469,6 @@ type grantFields struct {
 	SubscribeDeny []string `json:"subscribe_deny"`
 }
 
-// grant is fields as a Grant, refused where a direction's allow list is empty, which nats-server
-// reads as every subject in that direction.
 func (fields grantFields) grant() (Grant, error) {
 	grant := Grant{Publish: fields.Publish, Subscribe: fields.Subscribe, PublishDeny: fields.PublishDeny, SubscribeDeny: fields.SubscribeDeny}
 	if direction, open := natsgrant.OpenDirection(grant); open {
@@ -552,7 +540,6 @@ func decodeCutWriters(raw []byte, into *reviewedData) error {
 	return nil
 }
 
-// knownOnce refuses a writer that is no reviewed identity, or one named twice.
 func knownOnce(writers []string) error {
 	for index, writer := range writers {
 		if !slices.Contains(identities, writer) {
@@ -565,7 +552,6 @@ func knownOnce(writers []string) error {
 	return nil
 }
 
-// subjectsOnce refuses an empty list, an empty subject, or a subject the list holds twice.
 func subjectsOnce(subjects []string) error {
 	if len(subjects) == 0 {
 		return errors.New("the list is empty")
@@ -581,8 +567,6 @@ func subjectsOnce(subjects []string) error {
 	return nil
 }
 
-// decodeStrict decodes raw, one JSON value, into v, refusing a field of an object that v's type does
-// not name and an object that lacks one of the fields it names.
 func decodeStrict(raw []byte, v any) error {
 	if err := requireFields(raw, reflect.TypeOf(v).Elem()); err != nil {
 		return err
@@ -598,9 +582,6 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-// requireFields refuses an object of raw that lacks a field its type t names, at any depth, and a
-// null where t is a struct or a list. A field tagged omitempty may be absent. Embedded structs'
-// fields are the object's own.
 func requireFields(raw json.RawMessage, t reflect.Type) error {
 	switch t.Kind() {
 	case reflect.Struct:

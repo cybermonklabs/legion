@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/natsholdwire",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgxpool",

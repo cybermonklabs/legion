@@ -195,12 +195,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
-	// The layout step is a step's name and its edge machines machine ids, plain values a consumer's
-	// stack gives, both optional: unset renders the single-account text.
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
-	// The held render is a plain switch, off unless a hold's apply sets it.
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -445,9 +442,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, eventStore.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
 	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
-	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+	eventStoreFields := []string{"url", "schemaUser", "schemaPassword", "readUser", "readPassword"}
+	require.ElementsMatch(t, eventStoreFields, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required, "the read login is an optional pair")
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true, "readUser": false, "readPassword": true} {
 		require.Equal(t, "string", store.Properties[field].Type, field)
 		require.False(t, store.Properties[field].Plain, field)
 		require.Equal(t, secret, store.Properties[field].Secret, field)
@@ -527,6 +525,17 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
 	require.NotContains(t, dispatch.Properties, "censusReport")
+	awsEventStoreFields := []string{"url", "schemaUser", "schemaPasswordSecretArn", "readUser", "readPasswordSecretArn"}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchEventStore", dispatch.InputProperties["eventStore"].Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	eventStore := schema.Types["envoy-infra:aws:DispatchEventStore"]
+	require.ElementsMatch(t, awsEventStoreFields, slices.Collect(maps.Keys(eventStore.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPasswordSecretArn"}, eventStore.Required, "the read login is an optional pair")
+	for _, field := range awsEventStoreFields {
+		require.Equal(t, "string", eventStore.Properties[field].Type, field)
+		require.False(t, eventStore.Properties[field].Plain, field)
+		require.False(t, eventStore.Properties[field].Secret, "%s is no secret: the passwords stay in Secrets Manager", field)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

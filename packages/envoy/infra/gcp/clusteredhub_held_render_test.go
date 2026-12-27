@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// heldRenderArgs is a clustered hub serving clusteredArgs' users, session user and listener, with
-// a daemon user beside them.
 func heldRenderArgs() *gcp.ClusteredNatsHubArgs {
 	args := clusteredArgs()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Daemon: true})

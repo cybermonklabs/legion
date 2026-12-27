@@ -46,7 +46,7 @@ worker_image() {
     return
   fi
   kind_sandbox_worker_image "$source" ||
-    fail "no worker image sha-${source:0:12}; run worker-image.yaml for $source or set LEGION_E2E_IMAGE by digest"
+    fail "No worker image for $source. Run release.yaml on a non-main ref at that commit, then wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
 }
 
 begin prerequisites

@@ -55,17 +55,16 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 var AuthorizationRefusal = authorizationRefusal
 
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL string
-	NatsImage, ReloaderImage, ExporterImage  string
-	NatsReplicas, StreamMaxBytes             int
-	DiskSizeGb, MaxFileStoreGb               int
-	NatsCPU, NatsMemory                      string
-	StorageClassName, PriorityClassName      string
-	ClientNamespaces                         []string
-	MonitorNamespaces                        []string
-	MetricsNamespaces                        []string
-	AuthConf                                 string
-	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	Name, Namespace, ServiceName, ServiceURL    string
+	NatsImage, ReloaderImage, ExporterImage     string
+	NatsReplicas, StreamMaxBytes                int
+	DiskSizeGb, MaxFileStoreGb                  int
+	NatsCPU, NatsMemory                         string
+	StorageClassName, PriorityClassName         string
+	ClientNamespaces                            []string
+	MonitorNamespaces                           []string
+	MetricsNamespaces                           []string
+	AuthConf                                    string
 	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings

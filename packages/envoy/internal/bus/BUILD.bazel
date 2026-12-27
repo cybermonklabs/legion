@@ -69,6 +69,7 @@ go_library(
         "socks5.go",
         "start_wait.go",
         "stored.go",
+        "stored_header_block.go",
         "stream.go",
         "stream_exists.go",
         "stream_state.go",
@@ -122,6 +123,7 @@ go_test(
         "bounded_panic_test.go",
         "bucket_grant_test.go",
         "callback_lines_test.go",
+        "caller_key_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
@@ -317,6 +319,7 @@ go_test(
         "stop_during_dial_test.go",
         "stored_denial_test.go",
         "stored_forward_test.go",
+        "stored_header_block_test.go",
         "stored_test.go",
         "stream_cap_reconnect_test.go",
         "stream_config_test.go",
@@ -357,8 +360,6 @@ go_test(
     shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
-    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/clock",
