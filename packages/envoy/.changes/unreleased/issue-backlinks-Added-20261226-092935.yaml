@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The issue references endpoint accepts `graph=true` to include visible child and blocker relationships and outgoing links.
   Reference names and display trees no longer expose private issue keys from generated status comments. Graph and link reads share the reference timeout, excluding the issue lookup and document reads.
+  A parent that moved to a private project stays hidden even when its issue key still names a public project.
 time: 2026-12-26T09:29:35Z
 custom:
     Issue: issue-backlinks

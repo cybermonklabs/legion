@@ -74,6 +74,13 @@ func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pg
 	return b.Tx.QueryRow(ctx, sql, args...)
 }
 
+func (b closureBudget) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	if err := b.spend(ctx); err != nil {
+		return err
+	}
+	return store.AsOwnerIn(ctx, b.Tx, rule, read)
+}
+
 func (b closureBudget) remaining() time.Duration {
 	return b.bound - b.clock.Now().Sub(b.started)
 }
