@@ -198,6 +198,10 @@ const ReasonNothingToCompact = "nothing_to_compact"
 
 const ReasonStopping = "stopping"
 
+// ReasonInterrupted retires a compaction a takeover ended. The new worker writes it with no
+// request, because nobody waits for its answer.
+const ReasonInterrupted = "interrupted"
+
 // HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
 const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
