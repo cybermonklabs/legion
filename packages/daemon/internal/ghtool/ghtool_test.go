@@ -1303,7 +1303,7 @@ func TestACommentRunsWithNoHeadRead(t *testing.T) {
 func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	for _, argv := range [][]string{
 		{"pr", "create", "-R", "acme/widgets", "--title", "-Fix the leak", "--body", "-worker.Stop() is gone"},
-		{"pr", "create", "-R", "acme/widgets", "--fill", "--body", "-Fixed in abc123"},
+		{"pr", "create", "-R", "acme/widgets", "--fill", "--title", "-Fix", "--body", "-Fixed in abc123"},
 		{"pr", "create", "-R", "acme/widgets", "-t", "-Fix", "-b", "-worker.Stop() is gone"},
 		{"pr", "edit", "5", "-R", "acme/widgets", "--body", "-worker.Stop() is gone"},
 		{"pr", "edit", "5", "-R", "acme/widgets", "--title", "-Fix the leak"},
@@ -1346,6 +1346,22 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 		if why := refusal(tc.argv, commandWords(tc.argv), ""); !strings.Contains(why, tc.want) {
 			t.Errorf("gh %q is refused with %q; want a refusal containing %q", tc.argv, why, tc.want)
 		}
+	}
+}
+
+func TestTheGhToolRefusesPullRequestTextGhWritesFromCommits(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, implementer, behaviour{Stdout: "created\n"})
+	autofill := []string{"pr", "create", "-R", "acme/widgets", "--fill"}
+	const want = `"--fill" has gh write the pull request's title and body from the clone's commits, which the leak guard never reads`
+	if got := f.run(1, autofill...); got.Ran || !strings.Contains(got.Output, want) || len(f.invocations(false)) != 0 || f.checked() != "" {
+		t.Errorf("gh %q = %+v, ran %+v, checked %q; want a refusal containing %q before the check and gh run", autofill, got, f.invocations(false), f.checked(), want)
+	}
+	f.clearInvocations()
+	explicit := []string{"pr", "create", "-R", "acme/widgets", "--fill", "--title", "Fix the leak", "--body", "Fixed."}
+	got := f.run(2, explicit...)
+	if ran := f.invocations(false); !got.Ran || got.Output != "created\n" || len(ran) != 1 || !slices.Equal(ran[0].Argv, explicit) {
+		t.Errorf("gh %q = %+v, ran %+v; want gh run once with the call as given", explicit, got, ran)
 	}
 }
 

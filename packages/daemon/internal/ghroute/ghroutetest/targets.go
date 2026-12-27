@@ -190,7 +190,7 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"search", "issues", "is:open"}, Env: ghRepoAcme},
 	{Argv: []string{"api", "-X", "GET", "https://api.github.com/orgs/Acme/teams"}, Owner: "acme"},
 	{Argv: []string{"pr", "-R", "sjawhar/legion", "view", "1"}, Owner: "sjawhar"},
-	{Argv: []string{"pr", "create", "--fill", "-R", "github.com/Acme/widgets"}, Owner: "acme"},
+	{Argv: []string{"pr", "create", "--fill", "--title", "t", "--body", "b", "-R", "github.com/Acme/widgets"}, Owner: "acme"},
 	{Argv: []string{"repo", "clone", "sjawhar/legion", "--", "--depth=1", "--branch", "acme/w"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "create", "sjawhar/new", "--private"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "create", "newrepo", "--private"}},

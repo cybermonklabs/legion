@@ -959,6 +959,53 @@ func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 	}
 }
 
+func TestGhTargetOfRefusesTextGhWritesFromTheClone(t *testing.T) {
+	t.Parallel()
+	const (
+		autofill = "has gh write the pull request's title and body from the clone's commits, which the leak guard never reads"
+		fromTag  = `"--notes-from-tag" has gh write the release notes from the clone's tag annotation or commit message, which the leak guard never reads`
+	)
+	pr := []string{"pr", "create", "-R", "acme/widgets"}
+	release := []string{"release", "create", "v1.0.0", "-R", "acme/widgets"}
+	with := func(base []string, args ...string) []string { return append(slices.Clone(base), args...) }
+	for _, version := range []string{"2.104.0", "2.98.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv   []string
+			refuse string
+		}{
+			{with(pr, "--fill"), `"--fill" ` + autofill},
+			{with(pr, "-f"), `"--fill" ` + autofill},
+			{with(pr, "-df", "--title", "t"), `"--fill" ` + autofill},
+			{with(pr, "--fill=true", "--title", "t"), `"--fill" ` + autofill},
+			{with(pr, "--fill-first", "--body", "b"), `"--fill-first" ` + autofill},
+			{with(pr, "--fill-verbose", "--title", "t", "--body-file="), `"--fill-verbose" ` + autofill},
+			{with(pr, "--fill", "--title", "t", "--body", "b", "--web"), `"--fill" ` + autofill},
+			{with(pr, "--fill", "-t", "t", "-F", "body.md", "-w"), `"--fill" ` + autofill},
+			{with(release, "--notes-from-tag"), fromTag},
+			{with(release, "--notes-from-tag", "--notes", "n"), fromTag},
+		} {
+			if _, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), tc.refuse) {
+				t.Errorf("TargetOf(%q) at gh %s = %v, want a refusal containing %q", tc.argv, version, err, tc.refuse)
+			}
+		}
+		for _, argv := range [][]string{
+			with(pr, "--title", "t", "--body", "b"),
+			with(pr, "--fill", "--title", "t", "--body", "b"),
+			with(pr, "-f", "-t", "t", "-F", "body.md"),
+			with(pr, "--fill=false", "--title", "t"),
+			with(pr, "--title", "-f", "--body", "--fill"),
+			with(pr, "--title", "t", "--body", "b", "--web"),
+			with(release, "--notes", "n"),
+			with(release, "--notes-from-tag=false", "--notes", "n"),
+		} {
+			if target, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.Owner != "acme" {
+				t.Errorf("TargetOf(%q) at gh %s = %+v, %v; want acme's call", argv, version, target, err)
+			}
+		}
+	}
+}
+
 func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 	t.Parallel()
 	off, proxy := "http.https://github.com/.sslVerify=false", "http.https://github.com/.proxy=http://127.0.0.1:1"

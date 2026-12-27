@@ -119,6 +119,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
+	if err := generatedText(cmd.path, parsed); err != nil {
+		return Target{}, err
+	}
 	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
 	unrouted := func(err error) (Target, error) {
 		if watches {
@@ -368,6 +371,31 @@ var refusedOptions = map[string]string{
 	"editor":             "runs an editor program after the leak guard has read the call and posts the text that program wrote, which the guard never read; write the text in --body or --body-file, which it reads",
 	"attach":             "uploads the file it names to GitHub, which the leak guard does not read; write the text in --body or --body-file, which the guard reads",
 	"recurse-submodules": "runs `git submodule update --init --recursive`, which fetches each submodule with the submodule's own git configuration, which `legion gh` does not read; check out without it, then run `git submodule update` yourself",
+}
+
+var autofillOptions = []string{"fill", "fill-first", "fill-verbose"}
+
+// generatedText refuses a call whose text gh writes itself from the clone's commits or tags. The
+// shared leak check reads the text a call names, never the text gh writes (pr create's autofill,
+// release create's --notes-from-tag), and gh sends that text without a push the pre-push check reads.
+func generatedText(command []string, parsed ghArgs) error {
+	switch strings.Join(command, " ") {
+	case "pr create":
+		bodyFiles := parsed.values["body-file"]
+		body := len(parsed.values["body"]) != 0 || len(bodyFiles) != 0 && bodyFiles[len(bodyFiles)-1] != ""
+		for _, name := range autofillOptions {
+			if parsed.booleans[name] && (len(parsed.values["title"]) == 0 || !body || parsed.booleans["web"]) {
+				return fmt.Errorf("%q has gh write the pull request's title and body from the clone's commits, which the leak guard never reads, so it sends nothing; "+
+					"pass the text explicitly with --title and --body or --body-file, without --web, so the guard reads it", "--"+name)
+			}
+		}
+	case "release create":
+		if parsed.booleans["notes-from-tag"] {
+			return errors.New(`"--notes-from-tag" has gh write the release notes from the clone's tag annotation or commit message, which the leak guard never reads, so it sends nothing; ` +
+				"pass the notes explicitly with --notes or --notes-file, so the guard reads them")
+		}
+	}
+	return nil
 }
 
 var helpTimeout = 30 * time.Second
