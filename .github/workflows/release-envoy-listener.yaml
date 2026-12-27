@@ -230,13 +230,36 @@ jobs:
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ $RUN_ID =~ ^[1-9][0-9]*$ && $ATTEMPT =~ ^[1-9][0-9]*$ ]]
-          selection=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" |
-            jq -ser --arg prefix "test-publication-$ATTEMPT-" '
-              [.[].artifacts[] | select(.expired == false) | .name | select(startswith($prefix)) | ltrimstr($prefix)] |
-              if . == ["worker"] or . == ["listener"] or . == ["all"] then .[0] else "none" end')
+          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          # The runs API has no dispatch inputs. Only interpret a complete title
+          # rendered by the same issuer as the protected receiver's revision.
+          selection=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" \
+              --argjson id "$RUN_ID" --argjson attempt "$ATTEMPT" '
+                select(.id == $id and .run_attempt == $attempt and .head_sha == $sha and
+                  .head_repository.full_name == $repo and .path == ".github/workflows/release.yaml" and
+                  .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success" and
+                  (.head_branch | type == "string" and length > 0 and . != "main")) |
+                .display_title | capture("\\ARelease Packages \\[(?<choice>none|worker|listener|all)\\] [a-zA-Z0-9_.-]{1,96} \\(test\\)\\z") | .choice')
+          if [ "$selection" = none ]; then
+            echo 'selection=none' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo=$(mktemp -d)
+          git init --bare --quiet "$repo"
+          git -C "$repo" fetch --quiet --no-tags --depth=1 --filter=blob:none \
+            "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA" "$HEAD_SHA"
+          issuer=.github/workflows/release.yaml
+          trusted=$(git -C "$repo" ls-tree "$GITHUB_SHA" -- "$issuer")
+          actual=$(git -C "$repo" ls-tree "$HEAD_SHA" -- "$issuer")
+          [[ $trusted == '100644 blob '* && $actual == "$trusted" ]] || {
+            echo '::error::The manual build used a different release workflow. No test images were published.'
+            exit 1
+          }
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
 
   publish_test_images:

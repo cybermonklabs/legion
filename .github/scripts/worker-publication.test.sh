@@ -143,8 +143,12 @@ SH
 cat > bin/gh <<'SH'
 #!/bin/bash
 set -eu
-test "$*" = 'api --paginate repos/example/project/actions/runs/23/artifacts?per_page=100'
-printf '%s\n' "$ARTIFACTS"
+case "$*" in
+  'api repos/example/project/actions/runs/23') printf '%s\n' "$RUN_DATA" ;;
+  'api --paginate repos/example/project/actions/runs/23/artifacts?per_page=100')
+    echo '{"artifacts":[{"name":"test-publication-2-all","expired":false}]}' ;;
+  *) exit 2 ;;
+esac
 SH
 chmod +x bin/*
 : > calls
@@ -181,14 +185,34 @@ echo 'PASS: worker imports the published digest and builds when it cannot resolv
 request=$(jq -er '.test_intent.steps[] | select(.id=="request") | .run' <<< "$listener")
 preflight=$(jq -er '.publish_test_images.steps[] | select(.id=="preflight") | .run' <<< "$listener")
 publish=$(jq -er '.publish_test_images.steps[] | select(.name=="Publish test images") | .run' <<< "$listener")
+mkdir -p origin/.github/workflows
+git -C origin init -q -b main
+cp "$flows/release.yaml" origin/.github/workflows/
+commit_source() {
+  git -C origin add -A
+  git -C origin -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'release test'
+  git -C origin rev-parse HEAD
+}
+trusted=$(commit_source)
+echo 'branch' > origin/README
+sha=$(commit_source)
+echo '# different issuer' >> origin/.github/workflows/release.yaml
+forged=$(commit_source)
+git -C origin config uploadpack.allowFilter true
 branch() {
-  local artifacts selected
+  local title=$1 head=${2:-$sha} selected run
   : > calls; : > output; : > summary
-  artifacts=$(jq -cn --arg marker "$1" '{artifacts:[{name:$marker,expired:false}]}') || return
-  execute "$request" RUN_ID=23 ATTEMPT=2 ARTIFACTS="$artifacts" || return
+  run=$(jq -cn --arg sha "$head" --arg title "$title" \
+    '{id:23,run_attempt:2,event:"workflow_dispatch",path:".github/workflows/release.yaml",
+      head_repository:{full_name:"example/project"},head_branch:"feature",
+      head_sha:$sha,display_title:$title,status:"completed",conclusion:"success"}' |
+    jq -c "${4:-.}") || return
+  execute "$request" GITHUB_SHA="$trusted" HEAD_SHA="$head" RUN_ID=23 ATTEMPT=2 RUN_DATA="$run" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$work/origin.insteadOf" \
+    GIT_CONFIG_VALUE_0="https://github.com/example/project.git" || return
   selected=$(<output)
-  execute "$preflight" SELECTION="${selected#selection=}" HEAD_SHA="${2:-$sha}" || return
-  execute "$publish" SELECTION="${selected#selection=}" HEAD_SHA="${2:-$sha}" STORED="${3:-}" || return
+  execute "$preflight" SELECTION="${selected#selection=}" HEAD_SHA="$head" || return
+  execute "$publish" SELECTION="${selected#selection=}" HEAD_SHA="$head" STORED="${3:-}" || return
 }
 mkdir -p layout/blobs/sha256
 printf '{"manifests":[{"digest":"%s"}]}\n' "$digest" > layout/index.json
@@ -196,31 +220,44 @@ for part in "${digest#*:}" config layer; do echo "$part" > "layout/blobs/sha256/
 tar -cf complete.tar -C layout index.json blobs
 names=(envoy-amd64 envoy-arm64 loadtest-amd64 loadtest-arm64 worker)
 for name in "${names[@]}"; do cp complete.tar "oci/$name.oci.tar"; done
-for marker in '' 'worker-oci' test-publication-1-all test-publication-2-other; do
-  refuse branch "$marker"
+all='Release Packages [all] test-key (test)'
+worker_title='Release Packages [worker] - (test)'
+for title in '' 'Release Packages [none] - (test)' 'Release Packages [none] Release Packages [worker] - (test)' \
+    'Release Packages [worker] abc' 'Release Packages [other] abc (test)' "$all extra" \
+    'test-publication-2-all'; do
+  refuse branch "$title"
   [[ ! -s calls ]]
 done
-refuse branch test-publication-2-all latest
+refuse branch "$all" "$forged"
 [[ ! -s calls ]]
+refuse branch "$all" latest
+[[ ! -s calls ]]
+for change in '.run_attempt=3' 'del(.run_attempt)' 'del(.head_sha)' 'del(.display_title)' \
+  '.id=24' '.conclusion="failure"' '.head_branch="main"' '.path=".github/workflows/other.yaml"' \
+  '.head_repository.full_name="elsewhere/project"' '.event="push"' '.head_sha="0000000000000000000000000000000000000000"'; do
+  refuse branch "$all" "$sha" '' "$change"
+  [[ ! -s calls ]]
+done
+echo 'PASS: unchecked issuers, forged artifacts, stale attempts and malformed titles cannot authorize registry writes'
 for name in "${names[@]}"; do
   mv "oci/$name.oci.tar" absent
-  refuse branch test-publication-2-all
+  refuse branch "$all"
   [[ ! -s calls ]]
   mv absent "oci/$name.oci.tar"
 done
 for part in "${digest#*:}" config layer; do
   tar -cf oci/worker.oci.tar --exclude="blobs/sha256/$part" -C layout index.json blobs
-  if branch test-publication-2-all; then exit 1; else test "$?" -eq 18; fi
+  if branch "$all"; then exit 1; else test "$?" -eq 18; fi
   [[ ! -s calls ]]
 done
 cp complete.tar oci/worker.oci.tar
-branch test-publication-2-worker
+branch "$worker_title"
 [[ $(wc -l < calls) == 1 ]]
 grep -qxF "copy oci:$work/worker-oci docker://$image:test-$sha" calls
-branch test-publication-2-listener
+branch 'Release Packages [listener] 00000000-0000-4000-8000-000000000042 (test)'
 [[ $(wc -l < calls) == 6 ]]
 if grep -qF -- '-worker' calls; then exit 1; fi
-branch test-publication-2-all
+branch "$all"
 [[ $(wc -l < calls) == 7 ]]
 for family in envoy loadtest; do
   dest="ghcr.io/example/project/$family"
@@ -229,6 +266,6 @@ for family in envoy loadtest; do
   grep -qF "$dest@$digest" summary
 done
 grep -qF "$image@$digest" summary
-refuse branch test-publication-2-worker "$sha" "sha256:$(printf '9%.0s' {1..64})"
+refuse branch "$worker_title" "$sha" "sha256:$(printf '9%.0s' {1..64})"
 grep -qF 'holds digest' stderr
 echo 'PASS: opt-in test image families, no intent and incomplete archives, wrong worker digest'

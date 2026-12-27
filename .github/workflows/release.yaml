@@ -1,5 +1,5 @@
 name: Release Packages
-run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release Packages [{0}] {1} (test)', inputs.publish_test_images || 'none', inputs.request_id || '-') || '' }}
 on:
   push:
     branches: [main]
@@ -337,19 +337,9 @@ jobs:
           source=$GITHUB_SHA
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             source=$(worker-release source "$GITHUB_SHA")
-          else
-            printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/test-source"
           fi
           [[ $source =~ ^[0-9a-f]{40}$ ]]
           printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
-      - if: >-
-          github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' &&
-          (inputs.publish_test_images == 'worker' || inputs.publish_test_images == 'listener' || inputs.publish_test_images == 'all')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: test-publication-${{ github.run_attempt }}-${{ inputs.publish_test_images }}
-          path: ${{ runner.temp }}/test-source
-          if-no-files-found: error
       - run: .github/scripts/release-push.sh no-credential
 
   release:

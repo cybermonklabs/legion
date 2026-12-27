@@ -49,7 +49,13 @@ func packagePaths(data []byte) ([]string, error) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		return nil, err
 	}
-	paths := []string{"packages/daemon/.changes/unreleased/"}
+	// A policy change can invalidate a version that is already being built,
+	// but does not by itself require another image after a completed release.
+	paths := []string{
+		"packages/daemon/.changes/unreleased/",
+		".github/scripts/release-plan.sh",
+		".github/scripts/release-bump.sh",
+	}
 	for _, prefix := range []string{"PI_LEGION", "PI_ENVOY", "CLAUDE_ENVOY"} {
 		args := strings.Fields(workflow.Env[prefix+"_VERSION_ARGS"])
 		at := slices.Index(args, "--")

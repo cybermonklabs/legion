@@ -108,6 +108,7 @@ write_green() {
   local dir=$1
   cat > "$dir/release.yaml" <<'YAML'
 name: Release Packages
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release Packages [{0}] {1} (test)', inputs.publish_test_images || 'none', inputs.request_id || '-') || '' }}
 on:
   push:
     branches: [main]
@@ -1172,6 +1173,10 @@ mutate "$root/$RELEASE" $'      request_id:\n        type: string\n' $'      req
 run_check "$root"
 check "rejects a change to the manual release input" "$(is "$status" 1)"
 check "requires the manual request ID to be a string" "$(contains "$out" 'workflow_dispatch must accept the string request_id and opt-in test image selection')"
+root=$(fixture test-image-title)
+mutate "$root/$RELEASE" "inputs.publish_test_images || 'none'" "inputs.request_id"
+run_check "$root"
+check "rejects replacing the dispatcher choice with an untrusted request ID" "$(is "$status" 1)"
 root=$(fixture automatic-manual-release)
 mutate "$root/$RELEASE" 'default: none' 'default: all'
 run_check "$root"

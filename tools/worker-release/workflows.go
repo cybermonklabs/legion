@@ -107,6 +107,9 @@ func checkWorkflows() error {
 		}
 		switch name {
 		case release:
+			if doc["run-name"] != `${{ github.event_name == 'workflow_dispatch' && format('Release Packages [{0}] {1} (test)', inputs.publish_test_images || 'none', inputs.request_id || '-') || '' }}` {
+				report("", "the release title must bind the test image choice separately from the request ID")
+			}
 			manual := mapping{"inputs": mapping{"request_id": mapping{"type": "string"}, "publish_test_images": mapping{"type": "choice", "options": []any{"none", "worker", "listener", "all"}, "default": "none"}}}
 			if !reflect.DeepEqual(object(doc["on"])["workflow_dispatch"], manual) {
 				report("", "workflow_dispatch must accept the string request_id and opt-in test image selection")

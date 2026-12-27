@@ -18,6 +18,7 @@ The stable version tag becomes available after the regular GitHub Release contai
 The next worker publisher repairs a missing stable tag from that completed release without rebuilding the image.
 
 For a test image, [run the release workflow on your ref](../deployment.md) with `-f publish_test_images=worker`.
+For that option, the dispatching `release.yaml` must match `main` exactly. A branch with a different issuer can produce test archives but cannot publish test tags.
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The worker planner compares the source with the last public Legion release.
 It follows the Dockerfile's repository copies and bind mounts through the effective `.dockerignore`.
@@ -58,7 +59,7 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` for the failed push at its tip.
-The worker queue key is the last first-parent change to worker inputs, daemon release notes or paths that determine the plugin versions.
+The worker queue key follows the last first-parent change to worker inputs, daemon release notes, the release planner and bump scripts, or the plugin version inputs.
 Archive planning also follows the `go.mod` and `go.sum` files of every module in `go.work`, even those excluded from the Docker build.
 The shared writer also checks the Claude and Codex version arguments. Changing those arguments alone does not rebuild the worker.
 Unrelated pushes share that queue, so a pending build can finish and the next run can skip it.

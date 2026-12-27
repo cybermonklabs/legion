@@ -61,6 +61,8 @@ write docs/site/package.json '{}'
 write packages/proof-editor/proof-sdk-fixture.tgz base
 write go.work $'go 1.27.3\nuse (\n  ./packages/daemon\n  ./packages/envoy/infra\n)'
 write packages/envoy/infra/go.mod $'module example.org/infra\nrequire golang.org/x/sync v0.25.0'
+mkdir -p .github/scripts
+cp "$scripts/release-bump.sh" "$scripts/release-plan.sh" .github/scripts/
 write .github/workflows/release.yaml $'jobs:\n  legacy:\n    runs-on: ubuntu-24.04'
 commit 'old release layout'
 cp "$root/.github/workflows/release.yaml" .github/workflows/
@@ -268,6 +270,35 @@ test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
 test "$(current "$before_claude")" = current=false
 test "$(current "$(git rev-parse HEAD)")" = current=true
 echo 'PASS: changed Claude/Codex arguments fence the older package writer independently'
+
+plan_version() {
+  local result
+  result=$(env PATH="$work:$PATH" PUBLIC="$work/public" GITHUB_REPOSITORY=example/project \
+    bash .github/scripts/release-plan.sh legion-v packages/daemon "$work/notes" --worker-inputs -- packages/daemon/)
+  grep -qxF "version=$1" <<< "$result"
+}
+write "$role" revised
+commit 'fix: update the role before a version policy change'
+role_source=$(git rev-parse HEAD)
+plan_version 2.0.2
+replace .github/scripts/release-bump.sh 'patch=$((patch + 1))' 'patch=$((patch + 2))'
+commit 'change the version policy, not the role'
+plan_version 2.0.3
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+test "$(current "$role_source")" = current=false
+policy_source=$(git rev-parse HEAD)
+replace .github/scripts/release-plan.sh '    conventional=$base' '    version=2.0.4
+    conventional=$base'
+commit 'apply a new minimum version for this release'
+plan_version 2.0.4
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+test "$(current "$policy_source")" = current=false
+test "$(current "$(git rev-parse HEAD)")" = current=true
+echo 'PASS: both planner helpers fence the old writer and the next run uses the new version'
+cp "$scripts/release-bump.sh" "$scripts/release-plan.sh" .github/scripts/
+write "$role" updated
+commit 'restore original policy and published role'
+expect_plan skip=true
 
 write "$plugin" updated
 commit 'change an embedded plugin'
