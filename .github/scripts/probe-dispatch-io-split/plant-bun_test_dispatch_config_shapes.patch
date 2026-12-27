@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/__tests__/dispatch-config-shapes.test.ts b/packages/envoy-client/src/__tests__/dispatch-config-shapes.test.ts
+index 6438f044279..84150304c58 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-config-shapes.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-config-shapes.test.ts
+@@ -184,7 +184,7 @@ describe("config setting shapes through the CLI", () => {
+ 
+     requests = [];
+     const list = await run("list", "--project", "CORE");
+-    expect(list.code).toBe(0);
++    expect(list.code).toBe(99);
+     const values = new Map((JSON.parse(list.stdout) as ListRow[]).map((row) => [row.setting, row]));
+     expect(values.get("default-repository")).toEqual({
+       setting: "default-repository",

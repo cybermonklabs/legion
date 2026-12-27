@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/__tests__/dispatch-bin.test.ts b/packages/envoy-client/src/__tests__/dispatch-bin.test.ts
+index e03057da3a3..7c270f29b4b 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-bin.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-bin.test.ts
+@@ -106,7 +106,7 @@ describe("the dispatch entry", () => {
+   test("writes all of its output to a pipe, however long", async () => {
+     const { code, stdout, stderr } = await runEntry(["projects"], OMP);
+     expect(stderr).toBe("");
+-    expect(code).toBe(0);
++    expect(code).toBe(99);
+     const text = new TextDecoder().decode(stdout);
+     expect(stdout.length).toBeGreaterThan(64 * 1024);
+     expect(text).toContain(`P${PROJECTS - 1}`);

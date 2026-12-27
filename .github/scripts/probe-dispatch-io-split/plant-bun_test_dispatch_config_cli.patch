@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts b/packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts
+index 7d56af3aae5..006fe8e557c 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts
+@@ -141,7 +141,7 @@ describe("dispatch config through the CLI", () => {
+       "--project",
+       "CORE"
+     );
+-    expect(set.code).toBe(0);
++    expect(set.code).toBe(99);
+     expect(requests[0]).toEqual({
+       method: "PUT",
+       path: "/api/v1/projects/CORE/legion/daemon",

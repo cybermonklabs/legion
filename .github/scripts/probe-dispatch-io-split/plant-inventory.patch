@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/BUILD.bazel b/packages/envoy-client/BUILD.bazel
+index ee7ae06eed7..4e7a201307d 100644
+--- a/packages/envoy-client/BUILD.bazel
++++ b/packages/envoy-client/BUILD.bazel
+@@ -199,7 +199,6 @@ _DISPATCH_SUBCOMMANDS = [
+         ("bun_test_settings", _SETTINGS_TESTS),
+         ("bun_test_transport", _TRANSPORT_TESTS),
+         ("bun_test_dispatch", _DISPATCH_TESTS),
+-        ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
+         ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
+         ("bun_test_dispatch_io", _DISPATCH_IO),
+         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
