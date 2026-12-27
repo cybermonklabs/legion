@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,9 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/poolguard"
@@ -104,43 +100,8 @@ func (bound windowBound) parsed() (*time.Time, error) {
 	return &parsed, nil
 }
 
-func (s *server) deliverySettings(w http.ResponseWriter, r *http.Request) (delivery.DeliverySettings, bool) {
-	settings, err := delivery.GetSettings(r.Context(), s.deps.Store.Pool)
-	if err != nil {
-		if errors.Is(err, delivery.ErrNoSettings) {
-			writeError(w, r, apicode.DeliveryNotConfigured, deliveryNotConfigured(requestAPIVersion(r)))
-			return delivery.DeliverySettings{}, false
-		}
-		s.writeHandlerError(w, r, err)
-		return delivery.DeliverySettings{}, false
-	}
-	return settings, true
-}
-
 func deliveryNotConfigured(version apiVersion) string {
 	return "delivery is not configured; set delivery_settings through PUT " + versionPrefix(version) + "/settings/delivery"
-}
-
-func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	query := r.URL.Query()
-	from, to, err := parseDeliveryWindow(query)
-	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, err.Error())
-		return
-	}
-	settings, ok := s.deliverySettings(w, r)
-	if !ok {
-		return
-	}
-	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
 }
 
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
@@ -298,8 +259,6 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			pop.windowShipped[runID] = len(prs)
 		}
 	}
-	s.productionApplies(ctx, pop.applyRuns, pop.jobsByRun, settings.Production())
-	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
 
 	if !pop.labeled() {
 		return pop, nil
@@ -519,42 +478,6 @@ func nextUTCMidnight(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 }
 
-func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || runID < 1 {
-		writeError(w, r, apicode.RunIDInput, "run id must be a positive integer")
-		return
-	}
-	settings, ok := s.deliverySettings(w, r)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	pool := s.deps.Store.Pool
-	run, err := delivery.ScanRun(pool.QueryRow(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, settings.DeployRepo, runID))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.DeployRunNotFound, "no run "+strconv.FormatInt(runID, 10)+" of "+settings.DeployRepo)
-			return
-		}
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	jobs, err := delivery.ListRunJobs(ctx, pool, settings.DeployRepo, runID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	views := make([]delivery.DeliveryRunJobDetailView, len(jobs))
-	for i, job := range jobs {
-		views[i] = delivery.DeliveryRunJobDetailView{Name: job.Name, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Conclusion: job.Conclusion}
-	}
-	WriteJSON(w, http.StatusOK, delivery.DeliveryRunDetailView{ID: run.RunID, URL: run.URL, Jobs: views})
-}
-
 func deliveryJobViews(jobs []delivery.DeliveryRunJob) []delivery.DeliveryRunJobView {
 	views := make([]delivery.DeliveryRunJobView, len(jobs))
 	for i, job := range jobs {
@@ -576,55 +499,6 @@ func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.
 		return nil
 	}
 	return &delivery.DeliveryRunProductionView{Conclusion: production.Conclusion(*job), CompletedAt: job.CompletedAt}
-}
-
-func (s *server) productionApplies(ctx context.Context, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
-	judged := delivery.ProductionApplies(runs, jobsByRun, production)
-	names := strings.Join(production.JobNames, "\x00")
-	for _, missing := range judged.Unmatched {
-		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
-			continue
-		}
-		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
-		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
-			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
-		} else {
-			seen := make([]string, len(jobs))
-			for i, job := range jobs {
-				seen[i] = job.Name
-			}
-			attributes = append(attributes, "job_names_seen", seen)
-		}
-		s.log().Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
-	}
-	for _, run := range judged.StepMissing {
-		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
-		if !s.firstToWarn(ctx, key, production.JobNames) {
-			continue
-		}
-		s.log().Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
-			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", production.JobNames, "configured_apply_step", *production.ApplyStep)
-	}
-	return judged.Applies
-}
-
-func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNames []string) bool {
-	if _, warned := s.warnedUnmatchedRuns.LoadOrStore(key, struct{}{}); warned {
-		return false
-	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
-		on conflict do nothing
-		returning true
-	`, key.repo, key.runID, jobNames, key.applyStep).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false
-	}
-	if err != nil {
-		s.log().Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
-			"repo", key.repo, "run_id", key.runID, "error", err)
-	}
-	return true
 }
 
 type deliveryIssue struct {
