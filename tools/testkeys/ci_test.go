@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
@@ -781,36 +780,34 @@ func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
 	}
 }
 
-// overlap counts the calls a fake store has in flight, and holds each caller until want of them
-// have arrived, so that a test of the workers fails on the count rather than hanging when the
-// calls come one at a time: the first caller waits two seconds, gives up for all of them, and
-// the run goes on with the peak at 1.
+// overlap counts the calls a fake store has in flight and holds each of them on a channel until
+// want of them have arrived. A test of the workers therefore cannot pass by chance: where the
+// calls come one at a time, the first waits for a call that never comes and the test ends at its
+// deadline, naming the goroutine that waits, instead of passing.
 type overlap struct {
 	mu       sync.Mutex
+	gate     chan struct{}
 	inFlight int
 	most     int
 	want     int
-	gaveUp   bool
 }
+
+func waitingFor(want int) overlap { return overlap{gate: make(chan struct{}), want: want} }
 
 func (o *overlap) enter() {
 	o.mu.Lock()
 	o.inFlight++
 	o.most = max(o.most, o.inFlight)
-	o.mu.Unlock()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		o.mu.Lock()
-		enough := o.most >= o.want || o.gaveUp
-		if !enough && time.Now().After(deadline) {
-			o.gaveUp, enough = true, true
+	if o.inFlight >= o.want {
+		select {
+		case <-o.gate:
+		default:
+			close(o.gate)
 		}
-		o.mu.Unlock()
-		if enough {
-			return
-		}
-		time.Sleep(time.Millisecond)
 	}
+	gate := o.gate
+	o.mu.Unlock()
+	<-gate
 }
 
 func (o *overlap) leave() {
@@ -893,7 +890,7 @@ func storedPass(t *testing.T, st store.Store, k keys.TestKey) passRecord {
 // read the store at once.
 func TestADamagedStoredPassIsNeverTakenUnderManyWorkers(t *testing.T) {
 	tests, out := manyTests(200)
-	f := &storeFake{overlap: overlap{want: storeWorkers}, records: map[string][]byte{}}
+	f := &storeFake{overlap: waitingFor(storeWorkers), records: map[string][]byte{}}
 	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
 	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
 	for i, k := range tests {
@@ -940,7 +937,7 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 			unwritten[passKey(target, k.Name, k.Key)] = true
 		}
 	}
-	f := &storeFake{overlap: overlap{want: storeWorkers}, records: map[string][]byte{},
+	f := &storeFake{overlap: waitingFor(storeWorkers), records: map[string][]byte{},
 		failGet: func(key string) bool { return unread[key] },
 		failPut: func(key string) bool { return unwritten[key] }}
 	r := compareOver(tests, out, f, "abc123")
@@ -1070,7 +1067,7 @@ func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.
 	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
 	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
 	tests, out := manyTests(60)
-	cache := &remoteCache{overlap: overlap{want: storeWorkers}, entries: map[string][]byte{}}
+	cache := &remoteCache{overlap: waitingFor(storeWorkers), entries: map[string][]byte{}}
 	server := httptest.NewServer(cache)
 	defer server.Close()
 	st := store.NewRemote(server.URL)
@@ -1099,7 +1096,7 @@ func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entries := 0
-	cache := &remoteCache{overlap: overlap{want: storeWorkers}, entries: map[string][]byte{}, onPut: func(path string) {
+	cache := &remoteCache{overlap: waitingFor(storeWorkers), entries: map[string][]byte{}, onPut: func(path string) {
 		if strings.HasPrefix(path, "/ac/") {
 			if entries++; entries == 20 {
 				cancel()
